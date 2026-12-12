@@ -45,6 +45,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if err == nil {
 		err = json.Unmarshal(data, &in)
 	}
+	if selfTest && in.HookEventName != gateHookType {
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: "self-test requires PreToolUse"})
+	}
 	if err == nil && (in.HookEventName == gatePostHookType || in.HookEventName == gateFailureHookType) {
 		return runGateCompletion(home, in, err)
 	}

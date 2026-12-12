@@ -81,9 +81,9 @@ active policy and repository facts, so custom `ask` rules do not create false
 mismatches. A disabled policy still checks the ordinary allow path and is
 reported as disabled.
 
-A missing, duplicated, unreadable, unrecognized, or failing hook produces a
-doctor warning with the affected call. A decision mismatch also names the
-actual and expected decisions.
+A missing, duplicated, unreadable, or unrecognized hook produces a clear
+doctor warning. A failing call or decision mismatch names that call; a
+mismatch also includes the actual and expected decisions.
 
 The self-test is read-only. Doctor first checks a no-write capability response,
 so an older installed binary is rejected before a canned call can reach its

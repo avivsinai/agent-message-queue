@@ -13,11 +13,18 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
-	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
-const gateSelfTestCommandTimeout = 5 * time.Second
+const (
+	gateSelfTestOutputLimit = 64 << 10
+	gateSelfTestErrorLimit  = 512
+)
+
+var (
+	gateSelfTestCommandTimeout = 5 * time.Second
+	errGateSelfTestOutputLimit = errors.New("installed hook output exceeds 64 KiB")
+)
 
 type doctorGateCall struct {
 	name      string
@@ -104,37 +111,25 @@ func doctorGateExpectations(home, cwd string) ([]string, bool, error) {
 		return nil, false, err
 	}
 	expected := make([]string, len(doctorGateCalls))
-	if policy.Enabled && strings.TrimSpace(os.Getenv("AM_ROOT")) != "" && strings.TrimSpace(os.Getenv("AM_ME")) == "" {
-		for i := range expected {
-			expected[i] = gate.Deny
-		}
-		return expected, false, nil
-	}
-	var repository gate.Repository
-	if policy.Enabled {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		repository, err = gatefacts.Discover(ctx, cwd)
+	for i, call := range doctorGateCalls {
+		payload, err := doctorGatePayload(cwd, i, call)
 		if err != nil {
 			return nil, false, err
 		}
-	}
-	for i, call := range doctorGateCalls {
-		result, decideErr := gate.Decide(policy, gate.Facts{
-			Session: "amq-doctor-self-test", Harness: "claude", Cwd: cwd,
-			OwnerChannel: "terminal", ToolName: call.tool, ToolInput: call.toolInput,
-			Repository: repository,
-		})
-		if decideErr != nil && result.Decision != gate.Deny {
-			return nil, false, fmt.Errorf("%s: %w", call.name, decideErr)
+		var stdout bytes.Buffer
+		if code := claude.RunGateHookSelfTest(home, bytes.NewReader(payload), &stdout); code != 0 {
+			return nil, false, fmt.Errorf("%s: in-process self-test exit %d", call.name, code)
 		}
-		expected[i] = result.Decision
+		expected[i], err = doctorGateDecision(stdout.Bytes())
+		if err != nil {
+			return nil, false, fmt.Errorf("%s: %w", call.name, err)
+		}
 	}
 	return expected, !policy.Enabled, nil
 }
 
-func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (string, error) {
-	payload, err := json.Marshal(struct {
+func doctorGatePayload(cwd string, index int, call doctorGateCall) ([]byte, error) {
+	return json.Marshal(struct {
 		HookEventName  string          `json:"hook_event_name"`
 		SessionID      string          `json:"session_id"`
 		PermissionMode string          `json:"permission_mode"`
@@ -148,6 +143,10 @@ func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (
 		ToolUseID: fmt.Sprintf("toolu_doctor_%d", index),
 		ToolName:  call.tool, ToolInput: call.toolInput,
 	})
+}
+
+func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (string, error) {
+	payload, err := doctorGatePayload(cwd, index, call)
 	if err != nil {
 		return "", err
 	}
@@ -155,6 +154,10 @@ func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (
 	if err != nil {
 		return "", err
 	}
+	return doctorGateDecision(stdout)
+}
+
+func doctorGateDecision(stdout []byte) (string, error) {
 	if len(stdout) == 0 {
 		return gate.Allow, nil
 	}
@@ -195,16 +198,55 @@ func runInstalledGateHook(bin, cwd string, args []string, input []byte) ([]byte,
 	command.Dir = cwd
 	command.Env = os.Environ()
 	command.Stdin = bytes.NewReader(input)
-	var stdout, stderr bytes.Buffer
+	command.WaitDelay = time.Second
+	var stdout, stderr gateHookOutputBuffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, errors.New("installed hook timed out")
-		}
-		if message := strings.TrimSpace(stderr.String()); message != "" {
+	runErr := command.Run()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, errors.New("installed hook timed out")
+	}
+	if stdout.err != nil {
+		return nil, stdout.err
+	}
+	if stderr.err != nil {
+		return nil, stderr.err
+	}
+	if runErr != nil {
+		if message := gateHookStderr(stderr.String()); message != "" {
 			return nil, fmt.Errorf("installed hook: %s", message)
 		}
-		return nil, fmt.Errorf("installed hook: %w", err)
+		return nil, fmt.Errorf("installed hook: %w", runErr)
+	}
+	if message := gateHookStderr(stderr.String()); message != "" {
+		return nil, fmt.Errorf("installed hook: %s", message)
 	}
 	return stdout.Bytes(), nil
+}
+
+type gateHookOutputBuffer struct {
+	buf bytes.Buffer
+	err error
+}
+
+func (b *gateHookOutputBuffer) Len() int       { return b.buf.Len() }
+func (b *gateHookOutputBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *gateHookOutputBuffer) String() string { return b.buf.String() }
+func (b *gateHookOutputBuffer) Write(p []byte) (int, error) {
+	remaining := gateSelfTestOutputLimit - b.Len()
+	if len(p) > remaining {
+		b.err = errGateSelfTestOutputLimit
+		if remaining > 0 {
+			_, _ = b.buf.Write(p[:remaining])
+		}
+		return remaining, errGateSelfTestOutputLimit
+	}
+	return b.buf.Write(p)
+}
+
+func gateHookStderr(stderr string) string {
+	message := strings.TrimSpace(gate.Redact(stderr))
+	if len(message) > gateSelfTestErrorLimit {
+		message = message[:gateSelfTestErrorLimit]
+	}
+	return message
 }
