@@ -3,6 +3,7 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -345,6 +346,39 @@ type lateClaim struct {
 	unsentReply string
 }
 
+// errNotMailboxEvent is mailboxEvent's answer for an event that is not this
+// agent's mailbox turn.
+var errNotMailboxEvent = errors.New("not this agent's mailbox event")
+
+// mailboxEvent returns the binding and first-delivery claim of eventID. It
+// returns errNotMailboxEvent for an event with no claim, one that is not a
+// mailbox turn, or another agent's: another agent posts its own replies.
+// Any other error is a claim that cannot be read.
+func (s *Agent) mailboxEvent(eventID string) (b binding.Binding, claim mailboxClaim, err error) {
+	dir := s.eventDir()
+	rec, found, err := readClaim(filepath.Join(dir, eventID+".json"))
+	switch {
+	case err != nil:
+		return b, claim, err
+	case !found || !rec.Mailbox() || !s.ownsClaim(*rec):
+		return b, claim, errNotMailboxEvent
+	}
+	if err := rec.Valid(); err != nil {
+		return b, claim, fmt.Errorf("event claim: %w", err)
+	}
+	raw, err := readSmallRegular(filepath.Join(dir, eventID+".mailbox.json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &claim)
+	}
+	if err == nil && claim.MessageID == "" {
+		err = errors.New("no message id")
+	}
+	if err != nil {
+		return b, claim, fmt.Errorf("first-delivery claim: %w", err)
+	}
+	return rec.binding(), claim, nil
+}
+
 // loadLateClaim returns the event's claim when the sweep may post for it
 // now; keep is false when the event leaves the sweep for good.
 func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) {
@@ -365,16 +399,11 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 		}
 		c.unsentReply = out.ReplyID
 	}
-	dir := s.eventDir()
-	// Only this agent's own claim: another agent posts its own replies.
-	var rec eventClaim
-	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".json")); err != nil || json.Unmarshal(raw, &rec) != nil || rec.Valid() != nil || !rec.Mailbox() || !s.ownsClaim(rec) {
+	b, claim, err := s.mailboxEvent(eventID)
+	if err != nil {
 		return nil, false
 	}
-	c.b = rec.binding()
-	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".mailbox.json")); err != nil || json.Unmarshal(raw, &c.claim) != nil || c.claim.MessageID == "" {
-		return nil, false
-	}
+	c.b, c.claim = b, claim
 	created, err := time.Parse(time.RFC3339Nano, c.claim.Created)
 	if err != nil || now.Sub(created) > lateReplyHorizon {
 		return nil, false
@@ -406,6 +435,8 @@ func (s *Agent) resendFinal(c *lateClaim) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
+	// The report delivers an AMQ message, so it runs after the post lock.
+	var uncertainErr error
 	_ = s.withPostLock(c.eventID, func() error {
 		if out, ok := s.mailboxAnswered(c.eventID); !ok || !s.finalUnsent(c.eventID, out) {
 			return nil
@@ -424,7 +455,12 @@ func (s *Agent) resendFinal(c *lateClaim) {
 			}
 			return fsq.SyncDir(filepath.Dir(unsent))
 		}
-		s.recordFinal(c.eventID, result, err)
+		if _, uncertain := s.recordFinal(c.eventID, result, err); uncertain {
+			uncertainErr = err
+		}
 		return nil
 	})
+	if uncertainErr != nil {
+		s.reportUncertain(c.eventID, uncertainErr)
+	}
 }

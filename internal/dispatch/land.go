@@ -37,6 +37,7 @@ func (o *operation) land() error {
 	o.Result.Opener = assignment.Opener.ID
 	o.Result.Assignee = assignment.Owner.Handle
 	var reviewed source.DispatchPR
+	var reviews []approval
 	verify := func() error {
 		steps.Evidence = false
 		o.Result.FailedLeg = "evidence"
@@ -71,7 +72,7 @@ func (o *operation) land() error {
 				return fmt.Errorf("cannot land a settled or withdrawn assignment")
 			}
 		}
-		reviews, err := o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
+		reviews, err = o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
 		if err != nil {
 			return err
 		}
@@ -121,6 +122,7 @@ func (o *operation) land() error {
 	if err := o.finish(&pr); err != nil {
 		return err
 	}
+	o.emitLandingEvents(pr, reviews)
 	o.Result.FailedLeg = ""
 	return nil
 }

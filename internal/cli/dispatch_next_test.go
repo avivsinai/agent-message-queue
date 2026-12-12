@@ -35,6 +35,9 @@ func TestDispatchNextReportsPullToRequester(t *testing.T) {
 	if opener.Header.From != "seat" || opener.Header.Subject != "Parser" || opener.Header.Thread != format.DispatchThreadID(cards[0].ID) || notice.Header.Thread != opener.Header.Thread || !slices.Equal(notice.Header.Refs, []string{result.Opener}) {
 		t.Fatalf("opener %+v, notice %+v", opener.Header, notice.Header)
 	}
+	if !strings.HasSuffix(opener.Body, "\nBead: work-123\n") || !strings.HasSuffix(notice.Body, "\nBead: work-123\n") {
+		t.Fatalf("assignment bodies lack the PR trailer: opener=%q notice=%q", opener.Body, notice.Body)
+	}
 	// The assignment notice must leave the seat's work open; a later result goes to the lead.
 	roots := []thread.ScanRoot{threadOpenScanRoot(root)}
 	checkPull := func(closed bool) {
@@ -56,6 +59,17 @@ func TestDispatchNextReportsPullToRequester(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkPull(true)
+}
+
+func TestDispatchNextPrintsPRTrailer(t *testing.T) {
+	root := pullTestQueue(t)
+	cards := pullTestCards{{ID: "work-123", Title: "Parser", Description: "Build the parser.", Status: "open", Labels: []string{"fleet"}}}
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "seat"}, cards.run, syncSharedPR)
+	})
+	if err != nil || !strings.Contains(stdout, "End the PR body with: Bead: work-123\n") {
+		t.Fatalf("dispatch next output = %q, err = %v", stdout, err)
+	}
 }
 
 func TestDispatchNextTriesAnotherItemAfterClaimRace(t *testing.T) {
