@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func readRecords(t *testing.T, path string) []record {
@@ -66,7 +68,7 @@ func TestAppendRecordsOnlyDecisionFieldsWithPrivateMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Errorf("%s mode = %04o, want 0600", name, info.Mode().Perm())
 		}
 	}
@@ -86,7 +88,7 @@ func TestAppendRotatesAtTheBoundAndKeepsRecordsReadable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Size() > capBytes || info.Mode().Perm() != 0o600 {
+		if info.Size() > capBytes || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Errorf("%s size/mode = %d/%04o", name, info.Size(), info.Mode().Perm())
 		}
 		if records := readRecords(t, path); len(records) == 0 {
@@ -102,7 +104,6 @@ func TestAppendRefusesInvalidFieldsAndUnsafeFilesWithoutMutation(t *testing.T) {
 	}{
 		{name: "relative home", home: "relative", result: gate.Result{Decision: gate.Allow}},
 		{name: "unknown decision", home: t.TempDir(), result: gate.Result{Decision: "permit"}},
-		{name: "tool control", home: t.TempDir(), tool: "Bash\nsecret", result: gate.Result{Decision: gate.Allow}},
 		{name: "rule control", home: t.TempDir(), result: gate.Result{Decision: gate.Ask, Action: "rule\nsecret"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -126,6 +127,41 @@ func TestAppendRefusesInvalidFieldsAndUnsafeFilesWithoutMutation(t *testing.T) {
 	}
 }
 
+func TestAppendSanitizesToolNameAndCapsBytes(t *testing.T) {
+	for _, test := range []struct {
+		name, input, want string
+	}{
+		{name: "control", input: "Bash\nsecret", want: "Bash?secret"},
+		{name: "long ASCII", input: strings.Repeat("x", 200), want: strings.Repeat("x", maxToolBytes)},
+		{name: "UTF-8 boundary", input: "a" + strings.Repeat("é", 81), want: "a" + strings.Repeat("é", 79)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := Append(home, test.input, gate.Result{Decision: gate.Allow}); err != nil {
+				t.Fatal(err)
+			}
+			records := readRecords(t, filepath.Join(home, ".amq", Filename))
+			if len(records) != 1 || records[0].ToolName != test.want {
+				t.Fatalf("records = %+v, want tool name %q", records, test.want)
+			}
+			if len(records[0].ToolName) > maxToolBytes {
+				t.Fatalf("tool name is %d bytes, cap is %d", len(records[0].ToolName), maxToolBytes)
+			}
+		})
+	}
+}
+
+func appendForConcurrency(home, toolName string, result gate.Result, maxBytes int64) error {
+	var err error
+	for attempt := 0; attempt < 20; attempt++ {
+		err = appendWithLimit(home, toolName, result, maxBytes)
+		if !errors.Is(err, lock.ErrStopped) {
+			return err
+		}
+	}
+	return fmt.Errorf("append did not acquire the lock after retries: %w", err)
+}
+
 func TestConcurrentAppendsProduceWholeJSONLines(t *testing.T) {
 	home := t.TempDir()
 	const writers = 64
@@ -135,7 +171,7 @@ func TestConcurrentAppendsProduceWholeJSONLines(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- Append(home, "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"})
+			errs <- appendForConcurrency(home, "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"}, MaxBytes)
 		}()
 	}
 	wg.Wait()
@@ -153,7 +189,8 @@ func TestConcurrentAppendsProduceWholeJSONLines(t *testing.T) {
 
 func TestConcurrentProcessesProduceWholeJSONLines(t *testing.T) {
 	if os.Getenv("GATELOG_TEST_HELPER") == "1" {
-		if err := Append(os.Getenv("GATELOG_TEST_HOME"), "Bash", gate.Result{Decision: gate.Allow}); err != nil {
+		err := appendForConcurrency(os.Getenv("GATELOG_TEST_HOME"), "Bash", gate.Result{Decision: gate.Allow}, MaxBytes)
+		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -181,7 +218,8 @@ func TestConcurrentProcessesProduceWholeJSONLines(t *testing.T) {
 			t.Fatalf("helper process: %v: %s", err, <-outputs)
 		}
 	}
-	if records := readRecords(t, filepath.Join(home, ".amq", Filename)); len(records) != writers {
+	records := readRecords(t, filepath.Join(home, ".amq", Filename))
+	if len(records) != writers {
 		t.Fatalf("cross-process log records = %d, want %d", len(records), writers)
 	}
 }

@@ -5,9 +5,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 type partialWriter struct {
@@ -58,7 +61,37 @@ func TestRotationFailurePreservesCurrentLog(t *testing.T) {
 	}
 }
 
+func TestHeldLockStopsAppendWithoutCreatingARecord(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, ok, err := lock.TryExclusive(filepath.Join(dir, lockName))
+	if err != nil || !ok {
+		t.Fatalf("acquire fixture lock: ok=%v err=%v", ok, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Append(home, "Bash", gate.Result{Decision: gate.Allow}) }()
+	select {
+	case err := <-done:
+		release()
+		if !errors.Is(err, lock.ErrStopped) {
+			t.Fatalf("append error = %v, want ErrStopped", err)
+		}
+	case <-time.After(3 * time.Second):
+		release()
+		t.Fatal("append stayed blocked behind the held log lock")
+	}
+	if _, err := os.Stat(filepath.Join(dir, Filename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("timed-out append created a log: %v", err)
+	}
+}
+
 func TestWrongExistingModeIsRefusedWithoutChangingBytes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not preserve Unix permission bits")
+	}
 	home := t.TempDir()
 	path := filepath.Join(home, ".amq", Filename)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

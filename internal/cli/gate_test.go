@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func gateCall(cwd, tool string, input any) string {
@@ -115,6 +117,76 @@ func TestGateCheckHomeFailureDoesNotChangeDecision(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), `"decision":"allow"`) {
 		t.Fatalf("output = %q, want allow", output.String())
+	}
+}
+
+func TestGateCheckLogFailureKeepsDecisions(t *testing.T) {
+	nativeGatePolicy(t, `{"enabled":true}`)
+	if err := os.Mkdir(filepath.Join(os.Getenv("HOME"), ".amq", "gate-decisions.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		command  string
+		decision string
+	}{
+		{command: "make test", decision: gate.Allow},
+		{command: "gh pr merge 11", decision: gate.Ask},
+	} {
+		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": test.command}), "terminal")
+		if result.Decision != test.decision {
+			t.Errorf("%s decision = %q, want %q", test.command, result.Decision, test.decision)
+		}
+	}
+}
+
+func TestGateCheckHeldLogLockKeepsDecisions(t *testing.T) {
+	for _, test := range []struct {
+		command  string
+		decision string
+	}{
+		{command: "make test", decision: gate.Allow},
+		{command: "gh pr merge 11", decision: gate.Ask},
+	} {
+		t.Run(test.decision, func(t *testing.T) {
+			nativeGatePolicy(t, `{"enabled":true}`)
+			home := os.Getenv("HOME")
+			release, ok, err := lock.TryExclusive(filepath.Join(home, ".amq", "gate-decisions.jsonl.lock"))
+			if err != nil || !ok {
+				t.Fatalf("fixture lock: ok=%v err=%v", ok, err)
+			}
+			type outcome struct {
+				output string
+				err    error
+			}
+			done := make(chan outcome, 1)
+			call := gateCall(t.TempDir(), "Bash", map[string]string{"command": test.command})
+			go func() {
+				var output bytes.Buffer
+				err := runGateCheck([]string{"--json", "--owner-channel", "terminal"}, strings.NewReader(call), &output)
+				done <- outcome{output: output.String(), err: err}
+			}()
+			var got outcome
+			select {
+			case got = <-done:
+				release()
+			case <-time.After(3 * time.Second):
+				release()
+				t.Fatal("gate check stayed blocked behind the held log lock")
+			}
+			if got.err != nil {
+				t.Fatalf("gate check: %v", got.err)
+			}
+			var result gate.Result
+			if err := json.Unmarshal([]byte(got.output), &result); err != nil {
+				t.Fatalf("output %q: %v", got.output, err)
+			}
+			if result.Decision != test.decision {
+				t.Fatalf("decision = %q, want %q", result.Decision, test.decision)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".amq", "gate-decisions.jsonl")); !os.IsNotExist(err) {
+				t.Fatalf("timed-out log attempt added a record: %v", err)
+			}
+		})
 	}
 }
 
