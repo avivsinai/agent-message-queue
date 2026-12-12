@@ -73,6 +73,9 @@ var (
 	amqTestOnce sync.Once
 	amqTestExe  string
 	amqTestDir  string
+	// amqTestBuildEnv is the process environment captured before TestMain points
+	// HOME at the scratch dir, so the go build keeps the real Go caches.
+	amqTestBuildEnv []string
 )
 
 func amqBoardTestPackageDir() string {
@@ -94,6 +97,7 @@ func buildAMQTestBinary() {
 		exe := filepath.Join(dir, "amq.exe")
 		build := exec.Command("go", "build", "-o", exe, "../amq")
 		build.Dir = amqBoardTestPackageDir()
+		build.Env = amqTestBuildEnv
 		if out, err := build.CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
@@ -154,6 +158,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "amq-board test scratch home: %v\n", err)
 		os.Exit(1)
 	}
+	amqTestBuildEnv = os.Environ()
 	for _, home := range []struct{ name, value string }{
 		{"HOME", scratchHome},
 		{"USERPROFILE", scratchHome},
