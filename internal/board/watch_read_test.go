@@ -181,7 +181,7 @@ func TestWatchIndexCompactRoundTripAndSwapDeleteReviewParents(t *testing.T) {
 	prs := map[string]*openPRTarget{
 		"owner/repo#2": {head: "2222222222222222222222222222222222222222"},
 	}
-	for key := range snap.reviewResponseKeys(prs) {
+	for key := range snap.reviewResponseKeys(prs, nil) {
 		t.Fatalf("swap-deleted slot aliased another PR: matched %s", key)
 	}
 
@@ -196,7 +196,7 @@ func TestWatchIndexCompactRoundTripAndSwapDeleteReviewParents(t *testing.T) {
 	var matched []string
 	for key := range snap.reviewResponseKeys(map[string]*openPRTarget{
 		"owner/repo#3": {head: "3333333333333333333333333333333333333333"},
-	}) {
+	}, nil) {
 		matched = append(matched, key)
 	}
 	if !slices.Equal(matched, []string{danglingResp.Key}) {
