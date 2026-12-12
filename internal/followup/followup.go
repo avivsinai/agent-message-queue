@@ -255,16 +255,12 @@ func Notice(t Timer, me string) format.Message {
 // never fires before its due time. A timer file that does not parse is
 // renamed with QuarantineSuffix and reported in the returned error; it never
 // fires.
-func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string)) error {
-	return PromoteWithDelivery(root, me, now, recipientStatus, fsq.DeliverToInbox)
-}
-
 // InboxDelivery publishes one follow-up notice. The CLI supplies the
 // owner-evidence-aware delivery wrapper without making this bus package depend
 // on the runtime instruction package.
 type InboxDelivery func(root *fsq.DeliveryRoot, agent, filename string, data []byte) (string, error)
 
-// PromoteWithDelivery is Promote with the caller's authorized inbox writer.
+// PromoteWithDelivery promotes due timers with the caller's authorized inbox writer.
 func PromoteWithDelivery(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string), deliver InboxDelivery) error {
 	timers, broken, err := scan(root, me)
 	if err != nil || (broken == 0 && !anyDue(timers, now)) {

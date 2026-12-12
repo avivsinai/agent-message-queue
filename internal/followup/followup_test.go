@@ -11,6 +11,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+// Promote keeps the original test fixture call shape while production callers
+// must choose an authorized delivery function explicitly.
+func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string)) error {
+	return PromoteWithDelivery(root, me, now, recipientStatus, fsq.DeliverToInbox)
+}
+
 func openTestRoot(t *testing.T) (string, *fsq.DeliveryRoot) {
 	t.Helper()
 	base := t.TempDir()

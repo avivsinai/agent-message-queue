@@ -52,36 +52,51 @@ func TestOwnerInboxWritesUseEvidenceLock(t *testing.T) {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				ident, ok := sel.X.(*ast.Ident)
-				if !ok || ident.Name != fsqAlias {
-					return true
-				}
-				switch sel.Sel.Name {
-				case "DeliverToInbox", "DeliverToInboxes", "DeliverToExistingInbox":
-				default:
-					return true
-				}
+			if refs := ownerInboxDeliveryRefs(fn, fsqAlias); len(refs) != 0 {
 				key := filepath.ToSlash(rel) + ":" + fn.Name.Name
 				seen[key] = true
 				if !allowed[key] {
 					t.Errorf("%s writes an inbox without the owner-evidence lock; use internal/instruction delivery wrappers", key)
 				}
-				return true
-			})
+			}
 		}
 	}
 	for key := range allowed {
 		if !seen[key] {
 			t.Errorf("stale owner-inbox delivery exception %s", key)
 		}
+	}
+}
+
+func ownerInboxDeliveryRefs(fn *ast.FuncDecl, fsqAlias string) []string {
+	var refs []string
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		sel, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		if !ok || ident.Name != fsqAlias {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "DeliverToInbox", "DeliverToInboxes", "DeliverToExistingInbox":
+			refs = append(refs, sel.Sel.Name)
+		}
+		return true
+	})
+	return refs
+}
+
+func TestOwnerInboxWritesRejectsDeliveryFunctionValue(t *testing.T) {
+	parsed, err := parser.ParseFile(token.NewFileSet(), "fixture.go", `package fixture
+		func promote() { followup.PromoteWithDelivery(nil, "user", now, nil, fsq.DeliverToInbox) }`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := parsed.Decls[0].(*ast.FuncDecl)
+	refs := ownerInboxDeliveryRefs(fn, "fsq")
+	if len(refs) != 1 || refs[0] != "DeliverToInbox" {
+		t.Fatalf("function-value delivery refs = %v, want DeliverToInbox", refs)
 	}
 }
