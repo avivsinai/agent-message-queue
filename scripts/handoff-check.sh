@@ -14,8 +14,10 @@ git diff --quiet HEAD -- || fail "tracked changes differ from HEAD; commit and p
 base="$(git merge-base HEAD origin/main)" || fail "cannot find the merge base with origin/main"
 
 # Newline-delimited package list: Bash 3.2 treats an empty array as unbound
-# under set -u, so packages never live in an array.
+# under set -u, so packages never live in an array. The inputs list remembers
+# untracked or ignored Go sources in selected packages for final certification.
 packages=""
+inputs=""
 add_package() {
   local package="$1"
   case "$packages
@@ -35,7 +37,6 @@ git diff --name-only --diff-filter=ACMRD --no-renames -z "$base" -- '*.go' >"$li
   fail "git diff of changed Go files failed"
 git ls-files --others --exclude-standard -z -- '*.go' >>"$listing" ||
   fail "git ls-files of untracked Go files failed"
-
 while IFS= read -r -d '' path; do
   dir="${path%/*}"
   package="./$dir"
@@ -45,6 +46,14 @@ while IFS= read -r -d '' path; do
   fi
   compgen -G "$dir/*.go" >/dev/null || continue
   add_package "$package"
+  package_inputs="$({
+    git ls-files --others --exclude-standard -- "$dir/*.go"
+    git ls-files --others --ignored --exclude-standard -- "$dir/*.go"
+  })" || fail "git ls-files of Go inputs in $dir failed"
+  if [[ -n "$package_inputs" ]]; then
+    inputs="$inputs
+$package_inputs"
+  fi
 done <"$listing"
 
 if [[ -n "$packages" ]]; then
@@ -80,9 +89,7 @@ make check
 
 # Untracked Go files may demonstrate failures during vet, but they are not
 # part of the pushed tree and must never contribute to a passing certification.
-untracked_go="$(git ls-files --others --exclude-standard -- '*.go')" ||
-  fail "final git ls-files of untracked Go files failed"
-[[ -z "$untracked_go" ]] || fail "untracked Go files were present; commit or remove them before PASS"
+[[ -z "$inputs" ]] || fail "untracked or ignored Go inputs were present in changed packages; commit or remove them before PASS"
 [[ "$(git rev-parse HEAD)" == "$entry_head" ]] || fail "HEAD changed during handoff-check"
 git diff --quiet HEAD -- || fail "tracked worktree changed during handoff-check"
 

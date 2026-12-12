@@ -74,8 +74,23 @@ def test_changed_packages_and_pushed_head() -> None:
         ], call_lines
         assert call_lines[7:] == ["test ./newpkg"], call_lines
         assert make_calls.read_text() == "check\n"
-        assert "untracked Go files were present" in result.stderr
+        assert "untracked or ignored Go inputs were present" in result.stderr
         assert "PASS" not in result.stdout
+
+        # An ignored correction in a selected package reaches vet/tests but
+        # cannot certify the pushed tree. The scan does not walk unrelated
+        # ignored trees such as .agent-mail.
+        write(work / ".git/info/exclude", "newpkg/correction.go\n")
+        write(work / "newpkg/correction.go", "package newpkg\n")
+        ignored = subprocess.run(
+            ["/bin/bash", str(SCRIPT)], cwd=work, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        assert ignored.returncode != 0
+        assert "untracked or ignored Go inputs were present" in ignored.stderr
+        assert "PASS" not in ignored.stdout
+        (work / "newpkg/correction.go").unlink()
+        (work / ".git/info/exclude").write_text("")
 
         # A deleted file still selects its package when a Go sibling remains.
         git("add", "newpkg/new.go")
