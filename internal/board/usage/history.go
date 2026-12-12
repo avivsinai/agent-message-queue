@@ -155,6 +155,17 @@ func (m *HistoryMerger) MergeResponses(prices Prices, filter HistoryResponseFilt
 	return m.merge(prices, false, &filter)
 }
 
+// MergeReadOnly merges without taking the on-disk history lock. The two-pass
+// record signature still rejects a snapshot that changes during the read.
+func (m *HistoryMerger) MergeReadOnly(prices Prices) (HistoryMerge, error) {
+	return m.mergeLocked(prices, false, nil)
+}
+
+// MergeResponsesReadOnly is MergeResponses without filesystem writes.
+func (m *HistoryMerger) MergeResponsesReadOnly(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
+	return m.mergeLocked(prices, false, &filter)
+}
+
 // MergeListPrices prices every deduplicated response from the effective
 // table. Recorded provider costs and their cost kinds never enter this view.
 func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {

@@ -31,9 +31,9 @@ func readModelCostHistoryFiltered(store edge.HistoryPersistence, prices boardusa
 	var merge boardusage.HistoryMerge
 	var err error
 	if filter == nil {
-		merge, err = result.merger.Merge(prices)
+		merge, err = result.merger.MergeReadOnly(prices)
 	} else {
-		merge, err = result.merger.MergeResponses(prices, *filter)
+		merge, err = result.merger.MergeResponsesReadOnly(prices, *filter)
 	}
 	if err != nil {
 		return result, err
