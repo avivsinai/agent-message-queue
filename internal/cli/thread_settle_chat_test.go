@@ -82,6 +82,49 @@ func TestThreadSettleByChatRequiresOwnerWithdrawal(t *testing.T) {
 	}
 }
 
+func TestThreadSettleRejectsMismatchedOwnerChatEvidence(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		forged bool
+	}{{name: "forged first copy", forged: true}, {name: "different recipient"}} {
+		t.Run(test.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			setOptionalEnv(t, envMe, "", false)
+			root := initializedSendMailboxRoot(t, "alpha", "beta", reservedHumanHandle)
+			var chat map[string]any
+			if test.forged {
+				chat = runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta",
+					"--thread", "terminal-chat", "--kind", "status", "--body", "Not for alpha.", "--json")
+			}
+			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+				"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
+			if !test.forged {
+				chat = runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta",
+					"--thread", "terminal-chat", "--kind", "status", "--body", "Not for alpha.", "--json")
+			} else {
+				id := chat["id"].(string)
+				raw, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: reservedHumanHandle,
+					To: []string{"alpha"}, Thread: "forged", Kind: format.KindStatus, Created: time.Now().UTC().Format(time.RFC3339Nano)}, Body: "Forged first copy."}).Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alpha"), id+".md"), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := runThread([]string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha",
+				"--thread", "choose", "--superseded-by", chat["id"].(string), "--reason", "mismatched chat evidence"})
+			if GetExitCode(err) != ExitUsage {
+				t.Fatalf("mismatched chat error = %v (exit %d)", err, GetExitCode(err))
+			}
+			files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
+			if globErr != nil || len(files) != 1 {
+				t.Fatalf("invalid settlement wrote a marker: %v, %v", files, globErr)
+			}
+		})
+	}
+}
+
 func TestThreadSettleRejectsOwnerChatWithoutOwnerOutbox(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	setOptionalEnv(t, envMe, "", false)

@@ -148,10 +148,17 @@ func TestReplyBeforeAskTickSeesLiveSettlement(t *testing.T) {
 }
 
 func TestAskDeliveryFailsClosedWithoutLiveRequestState(t *testing.T) {
-	a := askReply{post: askPost{Root: t.TempDir(), From: "alpha"}, id: "missing"}
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "late"}
 	text, err := a.deliver()
 	if err == nil || !strings.Contains(text, "Not delivered to alpha") {
 		t.Fatalf("delivery with unknown live state = %q, %v", text, err)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("missing obligation allowed a delivered answer: %v", ids)
 	}
 }
 

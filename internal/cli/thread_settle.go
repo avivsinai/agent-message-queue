@@ -213,8 +213,12 @@ func runThreadSettle(args []string) error {
 		}
 		if successor == nil && ownerWithdrawal {
 			for i := range scan.Entries {
-				if scan.Entries[i].ID == *successorID && scan.Entries[i].From == thread.HumanHandle {
-					successor = &scan.Entries[i]
+				if scan.Entries[i].ID == *successorID {
+					ownerMessage, readErr := thread.ReadOwnerChatMessage(scanRoots, *successorID)
+					if readErr != nil {
+						return UsageError("--superseded-by: %v", readErr)
+					}
+					successor = &ownerMessage
 					chatSettlement = true
 					break
 				}

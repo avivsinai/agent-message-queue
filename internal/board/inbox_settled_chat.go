@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -25,10 +26,17 @@ func settledInChatItems(s Snapshot, obligations map[string][]*thread.Obligation,
 			if !ok {
 				continue
 			}
-			chatEntry := obligationEntry(chat, "")
-			if !thread.ValidChatSettlement(ob.Opener, &chatEntry) {
+			roots := make([]thread.ScanRoot, 0, len(chat.Copies))
+			for _, copy := range chat.Copies {
+				if slices.Contains(copy.Agents, reservedHuman) {
+					roots = append(roots, thread.ScanRoot{Root: copy.Root, Session: copy.Session})
+				}
+			}
+			chatEntry, err := thread.ReadOwnerChatMessage(roots, chatID)
+			if err != nil || !thread.ValidChatSettlement(ob.Opener, &chatEntry) {
 				continue
 			}
+			chat.Thread = chatEntry.Thread
 			it := AnsweredItem{
 				ID: question.Namespace + "#" + ob.ClosedBy.ID, Title: cleanTitle(question.Subject),
 				From: question.From, Answer: "settled in chat", AnsweredAt: ob.ClosedBy.RawTime.UTC(), settledInChat: true,
