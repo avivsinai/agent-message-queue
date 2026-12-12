@@ -52,17 +52,21 @@ type NotifyPlan struct {
 	// It selects only the idle-seat remedy, not the availability of work.
 	DispatchNext bool
 	// PullWork reads the project lead and the first claimable fleet item.
-	PullWork        func(context.Context) (lead, item string, err error)
-	Sender, Session string
-	Recipients      []string
-	Roster          []RosterEntry
-	Env             Env
-	Store           Store
-	Config          Config
-	Published       *Snapshot
-	Obligations     *ObligationState
-	Now             func() time.Time
-	Projected       func(Snapshot, time.Time) Model
+	PullWork func(context.Context) (lead, item string, err error)
+	// RemoteOpenDialogs returns the machine's currently open, posted,
+	// answerable remote dialogs at notice time for owner-only dialog alerts.
+	// Nil or errors fall back to locate-seat with no remote claim.
+	RemoteOpenDialogs func(context.Context) ([]RemoteOpenDialog, error)
+	Sender, Session   string
+	Recipients        []string
+	Roster            []RosterEntry
+	Env               Env
+	Store             Store
+	Config            Config
+	Published         *Snapshot
+	Obligations       *ObligationState
+	Now               func() time.Time
+	Projected         func(Snapshot, time.Time) Model
 }
 
 type NotifyReport struct {
@@ -260,7 +264,22 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		var failures []error
 		ownerAttempted := map[string]bool{}
+		remoteDialogs := sync.OnceValue(func() []RemoteOpenDialog {
+			if plan.RemoteOpenDialogs == nil {
+				return nil
+			}
+			rows, err := plan.RemoteOpenDialogs(ctx)
+			if err != nil {
+				return nil
+			}
+			return rows
+		})
 		deliver := func(problem Problem, pair deliveredEntry, seatTargeted bool) error {
+			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
+				if matched, ok := matchRemoteOpenDialog(remoteDialogs(), plan.Store.BaseRoot, problem); ok {
+					problem.noticeText = dialogOwnerRemoteNotice(problem.Text, Station{Session: problem.Session, Handle: problem.Handle}, matched)
+				}
+			}
 			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
 			}
@@ -366,12 +385,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 						break
 					}
 				}
-				if unread {
-					pr, ok := readinessProblemPR(report.Model, problem)
-					if !ok || plan.PRHeadOpen == nil || !plan.PRHeadOpen(ctx, pr.repo, pr.number, pr.head) {
-						canPrune = false
-						continue
-					}
+				if unread && !confirmReadinessHead(ctx, plan, report.Model, problem) {
+					// A terminal or moved head remains active without consuming
+					// delivery. It must not hold unrelated delivered incidents open.
+					continue
 				}
 			}
 			if plan.AfterServiceGap {
@@ -699,6 +716,31 @@ func githubSourceIncomplete(m Model) bool {
 			return source.ReadFailed || source.Partial
 		}
 	}
+	return false
+}
+
+func confirmReadinessHead(ctx context.Context, plan NotifyPlan, m Model, problem Problem) bool {
+	pr, ok := readinessProblemPR(m, problem)
+	if !ok || plan.PRHeadOpen == nil {
+		return false
+	}
+	if plan.Obligations == nil {
+		return plan.PRHeadOpen(ctx, pr.repo, pr.number, pr.head)
+	}
+	if plan.Obligations.readinessRefusals == nil {
+		plan.Obligations.readinessRefusals = map[string]readinessRefusal{}
+	}
+	observation := fmt.Sprintf("%d/%s/%s", m.Generation, m.PublishedAt.UTC().Format(time.RFC3339Nano), m.GeneratedAt.UTC().Format(time.RFC3339Nano))
+	now := plan.Now()
+	previous, refused := plan.Obligations.readinessRefusals[problem.Incident()]
+	if refused && previous.observation == observation && now.Sub(previous.at) < readinessNegativeProbeInterval {
+		return false
+	}
+	if plan.PRHeadOpen(ctx, pr.repo, pr.number, pr.head) {
+		delete(plan.Obligations.readinessRefusals, problem.Incident())
+		return true
+	}
+	plan.Obligations.readinessRefusals[problem.Incident()] = readinessRefusal{observation: observation, at: now}
 	return false
 }
 

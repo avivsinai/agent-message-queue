@@ -563,6 +563,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 					AgeSeconds float64 `json:"age_seconds"`
 					Harness    string  `json:"harness"`
 					What       string  `json:"what"`
+					PromptID   string  `json:"prompt_id"`
 				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
@@ -670,6 +671,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				AgeSeconds: a.Dialog.AgeSeconds,
 				Harness:    a.Dialog.Harness,
 				What:       a.Dialog.What,
+				PromptID:   a.Dialog.PromptID,
 			}
 		}
 	}

@@ -1003,9 +1003,10 @@ Before delivering either readiness notice, the notifier makes one bounded
 `gh pr view` read and requires the PR still to be OPEN at that exact head.
 This prevents a delayed floor pass from turning a cached pre-merge card into
 a merge request after the PR merged or moved. A terminal, moved or unreadable
-head withholds the notice without consuming its deduplication entry. Quiet
-passes, already-delivered incidents, other floor notices and read-only checks
-do not make this extra read.
+head withholds the notice without consuming its deduplication entry. Repeated
+refusals on unchanged source evidence retry after one minute; a new source
+observation retries immediately. Quiet passes, already-delivered incidents,
+other floor notices and read-only checks do not make this extra read.
 
 Red CI names the failed check and its HTTPS URL. Its assigned bead agent is
 the builder, not the forge login. The builder gets the first notice, with

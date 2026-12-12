@@ -211,6 +211,121 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 	}
 }
 
+// Regression for agent-message-queue-c27z and PR #2346 review finding 1:
+// exercises RosterDialog.PromptID through Snapshot -> ProjectCheck -> Notify,
+// requiring exact (root, session, handle, prompt_id) match for user only and
+// keeping locate-seat on missing or mismatched marker prompt_ids even when a
+// single posted dialog exists for the same seat.
+func TestNotifyDialogOffersPostedRemoteAnswerToOwnerOnly(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	plan.Config.DialogWait = 10 * time.Minute
+
+	at := time.Now().UTC().Truncate(time.Second)
+	opened := at.Add(-15 * time.Minute)
+	seatRoot := filepath.Join(store.BaseRoot, "s1")
+	dialogID := "d-0123456789abcdef0123456789abcdef"
+	promptID := "550e8400-e29b-41d4-a716-446655440000"
+	otherPromptID := "660e8400-e29b-41d4-a716-446655440000"
+	answerHint := "React ✅ = 1, ❌ = Deny, or reply a number / yes / no"
+
+	initial, err := store.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishDialog := func(now time.Time, dlg *RosterDialog) {
+		a := Acquisition{
+			ProjectID: initial.ProjectID,
+			Input: Input{
+				Now: now,
+				Results: []NamedResult{{
+					Name: "amq",
+					Result: Result{
+						Status:     StatusOK,
+						ObservedAt: now,
+						AMQ:        &AMQContext{BaseRoot: store.BaseRoot, Sessions: []SessionInfo{{Name: "s1"}}},
+						Roster: []RosterEntry{
+							{Session: "s1", Handle: "floor", ValidHandle: true},
+							{Session: "s1", Handle: "lead", ValidHandle: true},
+							{Session: "s1", Handle: "worker", ValidHandle: true, Harness: "claude", LastReadAt: opened, PresenceAt: opened, NotifierStatus: "live", Dialog: dlg},
+						},
+					},
+				}},
+			},
+		}
+		if err := store.Commit(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		plan.Now = func() time.Time { return now }
+	}
+	plan.RemoteOpenDialogs = func(context.Context) ([]RemoteOpenDialog, error) {
+		return []RemoteOpenDialog{
+			{ID: dialogID, PromptID: promptID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: answerHint},
+		}, nil
+	}
+
+	inspection := "`amq wake check --me worker --json --locate-seat --session s1`"
+	wantLead := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection
+	wantUserRemote := `s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ host" (dialog ` + dialogID + `): ` + answerHint + `; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
+	wantUserFallback := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection + " (Bash)"
+
+	// 1. Exact (root, session, handle, prompt_id) match through store.Commit -> RosterDialog -> floor -> Notify.
+	publishDialog(at, &RosterDialog{
+		State: "open", OpenedAt: opened.Format(time.RFC3339), Harness: "claude", What: "Bash", PromptID: promptID,
+	})
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify matched: %v, %v", report.Err, report.NoticeErr)
+	}
+	var got []string
+	for _, call := range runner.calls {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserRemote}) {
+		t.Fatalf("matched got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserRemote})
+	}
+
+	// 2. Missing marker ID with ONE different posted Bash dialog on the same seat
+	// must NOT guess — user keeps locate-seat.
+	opened2 := opened.Add(time.Second)
+	publishDialog(at.Add(time.Second), &RosterDialog{
+		State: "open", OpenedAt: opened2.Format(time.RFC3339), Harness: "claude", What: "Bash",
+	})
+	before := len(runner.calls)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify missing id: %v, %v", report.Err, report.NoticeErr)
+	}
+	got = nil
+	for _, call := range runner.calls[before:] {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserFallback}) {
+		t.Fatalf("missing-id got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserFallback})
+	}
+
+	// 3. Mismatched marker prompt_id with ONE posted Bash dialog on the same seat
+	// must keep locate-seat.
+	opened3 := opened.Add(2 * time.Second)
+	publishDialog(at.Add(2*time.Second), &RosterDialog{
+		State: "open", OpenedAt: opened3.Format(time.RFC3339), Harness: "claude", What: "Bash", PromptID: otherPromptID,
+	})
+	before = len(runner.calls)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify mismatched id: %v, %v", report.Err, report.NoticeErr)
+	}
+	got = nil
+	for _, call := range runner.calls[before:] {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserFallback}) {
+		t.Fatalf("mismatched-id got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserFallback})
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -1542,6 +1657,7 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 			store := noticeStore(t)
 			plan, r := noticeTestPlan(t, store)
 			plan.Recipients = []string{"lead"}
+			plan.Obligations = NewObligationState()
 			head := "1234567890123456789012345678901234567890"
 			card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
 			card.ReviewVerdicts = []ReviewVerdict{{
@@ -1551,7 +1667,8 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 			model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
 				Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
 			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
-			plan.Now = func() time.Time { return radarNow }
+			now := radarNow
+			plan.Now = func() time.Time { return now }
 			currentChecks := 0
 			plan.PRHeadOpen = func(_ context.Context, repo string, number int, currentHead string) bool {
 				currentChecks++
@@ -1560,26 +1677,68 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 				}
 				return tc.currentOpen
 			}
-			for range 2 {
+			notify := func() {
+				t.Helper()
 				report := Notify(context.Background(), plan)
 				if report.Err != nil || report.NoticeErr != nil {
 					t.Fatalf("notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
 				}
 			}
+			notify()
+			now = now.Add(time.Second)
+			notify() // Same observation backs off without another forge read.
+			wantChecks := 1
+			if tc.currentOpen {
+				model.Generation++
+				now = now.Add(time.Second)
+				notify() // Successful delivery is deduplicated without a forge read.
+			} else {
+				now = now.Add(time.Minute)
+				notify() // Unchanged source evidence retries only after the bound.
+				wantChecks = 2
+			}
+			if !tc.currentOpen {
+				model.Generation++
+				now = now.Add(time.Second)
+				notify() // Fresh source evidence bypasses the negative-probe bound.
+				wantChecks = 3
+			}
 			if len(r.calls) != tc.wantCalls {
 				t.Fatalf("notice calls = %+v, want %d", r.calls, tc.wantCalls)
-			}
-			wantChecks := 0
-			if tc.currentOpen {
-				wantChecks = 1
-			} else if len(r.calls) == 0 {
-				// A terminal or moved head must not consume delivery eligibility.
-				wantChecks = 2
 			}
 			if currentChecks != wantChecks {
 				t.Fatalf("current PR checks = %d, want %d", currentChecks, wantChecks)
 			}
 		})
+	}
+}
+
+// agent-message-queue-7p57: one withheld readiness incident must not retain an
+// unrelated delivered incident after its card disappears from the projection.
+func TestWithheldReadinessDoesNotRetainUnrelatedIncident(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Obligations = NewObligationState()
+	plan.Now = func() time.Time { return radarNow }
+	plan.PRHeadOpen = func(_ context.Context, _ string, number int, _ string) bool { return number == 1965 }
+	for _, number := range []string{"1965", "1966", "1965"} {
+		head := "1234567890123456789012345678901234567890"
+		card := radarCard(head, "APPROVED", "SUCCESS")
+		card.ReviewVerdicts = []ReviewVerdict{{Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head, Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-" + number}}
+		card.ID = "pr-" + number
+		card.Items[0].Ref.ID = "github.com/demo/project#" + number
+		card.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/" + number
+		plan.Projected = func(_ Snapshot, _ time.Time) Model {
+			return Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow, Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+		}
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("PR %s: err=%v noticeErr=%v", number, report.Err, report.NoticeErr)
+		}
+	}
+	if len(r.calls) != 2 {
+		t.Fatalf("reopened PR was suppressed after absence during stale PR: %d sends", len(r.calls))
 	}
 }
 

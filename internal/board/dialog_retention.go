@@ -2,8 +2,13 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // retainDialogIncidents carries a formerly notified prompt marker only while
@@ -139,15 +144,123 @@ func dialogBaseIncident(incident string) string {
 	return base
 }
 
-func dialogInspectionNotice(text string, st Station) string {
+// RemoteOpenDialog is one bounded, read-only open dialog row reported by
+// amq-remote for notice-time owner guidance. It carries no prompt text.
+type RemoteOpenDialog struct {
+	ID          string
+	PromptID    string
+	Root        string
+	Handle      string
+	Tool        string
+	ChannelName string
+	AnswerHint  string
+}
+
+func dialogLocateCommand(st Station) string {
 	if !validHandle(st.Handle) {
-		return text
+		return ""
 	}
 	command := "amq wake check --me " + st.Handle + " --json --locate-seat"
 	if st.Session != "" && validHandle(st.Session) {
 		command += " --session " + st.Session
 	}
+	return command
+}
+
+func dialogInspectionNotice(text string, st Station) string {
+	command := dialogLocateCommand(st)
+	if command == "" {
+		return text
+	}
 	return text + "; inspect the seat's terminal pane: `" + command + "`"
+}
+
+func dialogOwnerRemoteNotice(text string, st Station, remote RemoteOpenDialog) string {
+	channel := sanitizeRemoteDialogField(remote.ChannelName)
+	hint := sanitizeRemoteDialogField(remote.AnswerHint)
+	if channel == "" || hint == "" || !dialog.ValidDialogID(remote.ID) {
+		return dialogInspectionNotice(text, st)
+	}
+	remoteLine := fmt.Sprintf("answer in Buzz channel %q (dialog %s): %s", channel, remote.ID, hint)
+	command := dialogLocateCommand(st)
+	if command == "" {
+		return text + "; " + remoteLine
+	}
+	return text + "; " + remoteLine + "; or inspect the seat's terminal pane: `" + command + "`"
+}
+
+func sanitizeRemoteDialogField(value string) string {
+	var b strings.Builder
+	b.Grow(len(value))
+	lastSpace := false
+	for _, r := range strings.TrimSpace(value) {
+		if r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		if r == ' ' {
+			if lastSpace {
+				continue
+			}
+			lastSpace = true
+		} else {
+			lastSpace = false
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func canonicalBoardPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
+}
+
+// matchRemoteOpenDialog joins one floor dialog problem to an open, posted,
+// answerable remote dialog by exact seat identity (baseRoot, session, handle)
+// and exact lowercase RFC 4122 UUID prompt_id. Missing, unknown, mismatched, or
+// ambiguous identities fail closed even when only one dialog is open for that
+// seat.
+func matchRemoteOpenDialog(dialogs []RemoteOpenDialog, baseRoot string, problem Problem) (RemoteOpenDialog, bool) {
+	if len(dialogs) == 0 || baseRoot == "" || problem.ambiguousSession || !validHandle(problem.Handle) {
+		return RemoteOpenDialog{}, false
+	}
+	if !dialog.ValidPromptID(problem.promptID) {
+		return RemoteOpenDialog{}, false
+	}
+	seatRoot := baseRoot
+	if problem.Session != "" {
+		if !validHandle(problem.Session) {
+			return RemoteOpenDialog{}, false
+		}
+		seatRoot = filepath.Join(baseRoot, problem.Session)
+	}
+	wantRoot := canonicalBoardPath(seatRoot)
+	var matches []RemoteOpenDialog
+	for _, d := range dialogs {
+		if !dialog.ValidDialogID(d.ID) || d.PromptID != problem.promptID || d.Handle != problem.Handle || canonicalBoardPath(d.Root) != wantRoot {
+			continue
+		}
+		if sanitizeRemoteDialogField(d.ChannelName) == "" || sanitizeRemoteDialogField(d.AnswerHint) == "" {
+			continue
+		}
+		if problem.dialogWhat != "" && d.Tool != "" && d.Tool != problem.dialogWhat {
+			continue
+		}
+		matches = append(matches, d)
+	}
+	if len(matches) != 1 {
+		return RemoteOpenDialog{}, false
+	}
+	return matches[0], true
 }
 
 // lostDialogCandidate keeps ordinary commits off the ledger and usage joins.

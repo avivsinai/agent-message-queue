@@ -54,3 +54,37 @@ func TestNotifyRosterBaseOnlyProject(t *testing.T) {
 		}
 	}
 }
+
+type remoteOpenDialogStubRunner struct {
+	out []byte
+	err error
+}
+
+func (r remoteOpenDialogStubRunner) Run(_ context.Context, _ string, _ []string) ([]byte, error) {
+	return r.out, r.err
+}
+
+func (r remoteOpenDialogStubRunner) RunLimited(_ context.Context, _ string, _ []string, _ int) ([]byte, error) {
+	return r.out, r.err
+}
+
+func TestFloorRemoteOpenDialogsParsesRunningProjectionAndFailsClosed(t *testing.T) {
+	t.Parallel()
+	id := "d-0123456789abcdef0123456789abcdef"
+	pid := "550e8400-e29b-41d4-a716-446655440000"
+	payload := `{"schema":"amq/remote-open-dialogs/v1","machine":"running","dialogs":[{"id":"` + id + `","prompt_id":"` + pid + `","root":"/tmp/r/s1","handle":"claude","tool":"Bash","channel_name":"claude · demo/s1 @ host","answer_hint":"React ✅ = 1, ❌ = Deny, or reply a number / yes / no"}]}`
+	rows, err := floorRemoteOpenDialogs(board.Env{Run: remoteOpenDialogStubRunner{out: []byte(payload)}})(context.Background())
+	if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].PromptID != pid || rows[0].ChannelName != "claude · demo/s1 @ host" {
+		t.Fatalf("running projection = %+v, %v", rows, err)
+	}
+	offline := `{"schema":"amq/remote-open-dialogs/v1","machine":"offline","dialogs":[{"id":"` + id + `","root":"/tmp/r/s1","handle":"claude","channel_name":"ch","answer_hint":"hint"}]}`
+	rows, err = floorRemoteOpenDialogs(board.Env{Run: remoteOpenDialogStubRunner{out: []byte(offline)}})(context.Background())
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("offline projection = %+v, %v; want nil, nil", rows, err)
+	}
+	truncated := `{"schema":"amq/remote-open-dialogs/v1","machine":"running","truncated":true,"dialogs":[{"id":"` + id + `","prompt_id":"` + pid + `","root":"/tmp/r/s1","handle":"claude","channel_name":"ch","answer_hint":"hint"}]}`
+	rows, err = floorRemoteOpenDialogs(board.Env{Run: remoteOpenDialogStubRunner{out: []byte(truncated)}})(context.Background())
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("truncated projection = %+v, %v; want nil, nil", rows, err)
+	}
+}
