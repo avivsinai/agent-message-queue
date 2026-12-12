@@ -403,8 +403,7 @@ test("an open extension prompt holds the wake doorbell until it ends", async () 
 	assert.equal(opened.kind, "confirm");
 	assert.equal(opened.pid, process.pid);
 	assert.equal(opened.session_generation, h.generation());
-	assert.equal(typeof opened.prompt_id, "string");
-	assert.ok(opened.prompt_id.length > 0);
+	assert.match(opened.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 	assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
 	const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 	assert.equal(live.open_prompts, 1);
