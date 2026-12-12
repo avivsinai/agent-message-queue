@@ -383,29 +383,33 @@ type directPair struct {
 }
 
 type cachedOpenOb struct {
-	key            string
-	namespace      string
-	kind           string
-	ruling         bool
-	subject        string
-	thread         string
-	ownerRoot      string
-	fromProject    string
-	replyProject   string
-	contextError   string
-	taskRefContext map[string]any
-	from           Participant
-	owner          Participant
-	human          bool
-	ownerReplied   bool
-	opened         time.Time
-	replyBy        time.Time
-	newsBy         time.Time
-	hasNewsBy      bool
-	blocked        bool
-	progressKey    string
-	answer         *ObligationFacts
-	question       *Message
+	key                     string
+	id                      string
+	namespace               string
+	kind                    string
+	ruling                  bool
+	subject                 string
+	thread                  string
+	ownerRoot               string
+	requesterRoot           string
+	requesterSettleEligible bool
+	fromProject             string
+	replyProject            string
+	contextError            string
+	taskRefContext          map[string]any
+	handoffContext          map[string]any
+	from                    Participant
+	owner                   Participant
+	human                   bool
+	ownerReplied            bool
+	opened                  time.Time
+	replyBy                 time.Time
+	newsBy                  time.Time
+	hasNewsBy               bool
+	blocked                 bool
+	progressKey             string
+	answer                  *ObligationFacts
+	question                *Message
 }
 
 type directPairTime struct {
@@ -494,22 +498,27 @@ func snapshotHistoryReader(s Snapshot) HistoryReader {
 	return nil
 }
 
-func (o *ObligationState) projectAsksAndDoors(s Snapshot, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, map[string]bool) {
+func (o *ObligationState) projectAsksAndDoorsAt(s Snapshot, cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string]bool, map[string]bool) {
 	ctx := context.Background()
 	if s.evidence != nil && s.evidence.ctx != nil {
 		ctx = s.evidence.ctx
 	}
-	open, asks, openWork, answeredDoors, withdrawnPRs, err := o.projectWithHistory(ctx, s, snapshotHistoryReader(s), cutoff)
+	open, asks, openWork, mergedReviews, answeredDoors, withdrawnPRs, err := o.projectWithHistoryAt(ctx, s, snapshotHistoryReader(s), cfg, now, cutoff)
 	if err != nil {
 		if s.evidence != nil && s.evidence.err == nil {
 			s.evidence.err = err
 		}
-		return map[string]bool{}, []Ask{}, []openWorkAsk{}, map[string]bool{}, map[string]bool{}
+		return map[string]bool{}, []Ask{}, []openWorkAsk{}, []mergedReviewAsk{}, map[string]bool{}, map[string]bool{}
 	}
-	return open, asks, openWork, answeredDoors, withdrawnPRs
+	return open, asks, openWork, mergedReviews, answeredDoors, withdrawnPRs
 }
 
 func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr HistoryReader, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, map[string]bool, error) {
+	open, asks, openWork, _, answeredDoors, withdrawnPRs, err := o.projectWithHistoryAt(ctx, s, hr, DefaultConfig(), time.Time{}, cutoff)
+	return open, asks, openWork, answeredDoors, withdrawnPRs, err
+}
+
+func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, hr HistoryReader, cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string]bool, map[string]bool, error) {
 	o.ensureMaps()
 	project := s.configuredProject()
 	prunedFP := fingerprintPrunedIDs(s.PrunedIDs)
@@ -521,8 +530,8 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 		s.publication != (publicationIdentity{}) && s.publication == o.lastPub &&
 		project == o.project &&
 		s.PrunedBefore.Equal(o.prunedBefore) && prunedFP == o.prunedDigest {
-		open, asks, openWork, answered, withdrawn := o.emit(s, cutoff)
-		return open, asks, openWork, answered, withdrawn, nil
+		open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
+		return open, asks, openWork, mergedReviews, answered, withdrawn, nil
 	}
 
 	if !o.initialized || project != o.project || !s.PrunedBefore.Equal(o.prunedBefore) || prunedFP != o.prunedDigest || cutoffWidened {
@@ -625,8 +634,8 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 
 	if len(dirtyFP) == 0 && len(deleted) == 0 {
 		o.recordMeta(s, project, prunedFP, cutoff)
-		open, asks, openWork, answered, withdrawn := o.emit(s, cutoff)
-		return open, asks, openWork, answered, withdrawn, nil
+		open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
+		return open, asks, openWork, mergedReviews, answered, withdrawn, nil
 	}
 
 	lookupTargetThread := func(ns, refID string) (threadKey, bool) {
@@ -821,7 +830,7 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 			if mutated {
 				o.reset()
 			}
-			return nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		if len(msgs) == 0 {
 			continue
@@ -927,7 +936,7 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 					if mutated {
 						o.reset()
 					}
-					return nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, err
 				}
 				localIDs := make(map[string]struct{}, len(msgs))
 				for i := range msgs {
@@ -1010,7 +1019,7 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 					if mutated {
 						o.reset()
 					}
-					return nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, err
 				}
 				if len(msgs) > 0 {
 					compLoaded[tk] = msgs
@@ -1041,8 +1050,8 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 	}
 
 	o.recordMeta(s, project, prunedFP, cutoff)
-	open, asks, openWork, answered, withdrawn := o.emit(s, cutoff)
-	return open, asks, openWork, answered, withdrawn, nil
+	open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
+	return open, asks, openWork, mergedReviews, answered, withdrawn, nil
 }
 
 func (o *ObligationState) recordMeta(s Snapshot, project string, prunedFP threadFingerprint, cutoff time.Time) {
@@ -1382,6 +1391,18 @@ func (o *ObligationState) reduceComponent(
 				}
 			}
 		}
+		var requesterRoot string
+		var requesterSettleEligible bool
+		var handoffCtx map[string]any
+		if env.Kind == format.KindReviewRequest {
+			requesterRoot, requesterSettleEligible = mergedReviewRequesterRoot(env, Participant(ob.Requester), Participant(ob.Owner))
+			if raw, ok := env.Context[format.HandoffKey]; ok {
+				handoffCtx = map[string]any{format.HandoffKey: raw}
+				if taskRaw, hasTask := env.Context[format.TaskRefKey]; hasTask {
+					handoffCtx[format.TaskRefKey] = taskRaw
+				}
+			}
+		}
 		var taskRefCtx map[string]any
 		if raw, ok := env.Context[format.TaskRefKey]; ok {
 			taskRefCtx = map[string]any{format.TaskRefKey: raw}
@@ -1396,39 +1417,45 @@ func (o *ObligationState) reduceComponent(
 			}
 		}
 		ct.openObs = append(ct.openObs, cachedOpenOb{
-			key:            m.Key,
-			namespace:      m.Namespace,
-			kind:           env.Kind,
-			ruling:         slices.Contains(env.Labels, "ruling"),
-			subject:        env.Subject,
-			thread:         ob.Opener.Thread,
-			ownerRoot:      ownerRoot,
-			fromProject:    env.FromProject,
-			replyProject:   env.ReplyProject,
-			contextError:   env.ContextError,
-			taskRefContext: taskRefCtx,
-			from:           Participant(ob.Requester),
-			owner:          Participant(ob.Owner),
-			human:          human,
-			ownerReplied:   ob.OwnerReplied,
-			opened:         ob.Opener.RawTime,
-			replyBy:        replyTime(env),
-			newsBy:         deadlineTime(env.NewsBy),
-			hasNewsBy:      ob.Opener.NewsBy != "",
-			blocked:        blocked,
-			progressKey:    progressKey,
-			answer:         ans,
-			question:       question,
+			key:                     m.Key,
+			id:                      env.ID,
+			namespace:               m.Namespace,
+			kind:                    env.Kind,
+			ruling:                  slices.Contains(env.Labels, "ruling"),
+			subject:                 env.Subject,
+			thread:                  ob.Opener.Thread,
+			ownerRoot:               ownerRoot,
+			requesterRoot:           requesterRoot,
+			requesterSettleEligible: requesterSettleEligible,
+			fromProject:             env.FromProject,
+			replyProject:            env.ReplyProject,
+			contextError:            env.ContextError,
+			taskRefContext:          taskRefCtx,
+			handoffContext:          handoffCtx,
+			from:                    Participant(ob.Requester),
+			owner:                   Participant(ob.Owner),
+			human:                   human,
+			ownerReplied:            ob.OwnerReplied,
+			opened:                  ob.Opener.RawTime,
+			replyBy:                 replyTime(env),
+			newsBy:                  deadlineTime(env.NewsBy),
+			hasNewsBy:               ob.Opener.NewsBy != "",
+			blocked:                 blocked,
+			progressKey:             progressKey,
+			answer:                  ans,
+			question:                question,
 		})
 	}
 }
 
-func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, map[string]bool) {
+func (o *ObligationState) emit(s Snapshot, cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
+	mergedReviews := []mergedReviewAsk{}
 	answeredDoors := map[string]bool{}
 	withdrawnPRs := map[string]bool{}
+	mergedIdx := s.mergedReviewIndex(cfg, now)
 	for _, ct := range o.threads {
 		for _, ref := range ct.answeredDoors {
 			answeredDoors[ref] = true
@@ -1445,13 +1472,35 @@ func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, [
 				continue
 			}
 			open[co.key] = true
-			closedBead := s.closedRequestBead(Message{
+			ctx := co.taskRefContext
+			if co.handoffContext != nil {
+				ctx = co.handoffContext
+			}
+			checkMsg := Message{
+				Kind:         co.kind,
 				FromProject:  co.fromProject,
 				ReplyProject: co.replyProject,
 				ContextError: co.contextError,
-				Context:      co.taskRefContext,
-			}) != ""
-			if !co.human && !closedBead && (co.kind == "todo" || co.kind == "review_request") {
+				Context:      ctx,
+			}
+			mergedPR, headBound, mergedHead := mergedIdx.match(checkMsg)
+			if mergedHead && !co.requesterSettleEligible {
+				mergedHead = false
+			}
+			closedBead := !headBound && s.closedRequestBead(checkMsg) != ""
+			if mergedHead {
+				mergedReviews = append(mergedReviews, mergedReviewAsk{
+					root:      co.requesterRoot,
+					Key:       co.key,
+					ID:        co.id,
+					Subject:   co.subject,
+					Thread:    co.thread,
+					Requester: co.from,
+					Owner:     co.owner,
+					Opened:    co.opened.UTC(),
+					PR:        mergedPR,
+				})
+			} else if !co.human && !closedBead && (co.kind == "todo" || co.kind == "review_request") {
 				openWork = append(openWork, openWorkAsk{
 					root:          co.ownerRoot,
 					progressKey:   co.progressKey,
@@ -1484,7 +1533,7 @@ func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, [
 				Key: co.key, Kind: co.kind, Ruling: co.ruling, Subject: co.subject,
 				From: co.from, Owner: co.owner, Human: co.human,
 				Opened: co.opened.UTC(), ReplyBy: co.replyBy, NewsBy: co.newsBy,
-				OwnerReplied: ownerReplied, closedBead: closedBead,
+				OwnerReplied: ownerReplied, closedBead: closedBead, mergedHead: mergedHead,
 			}
 			if co.human {
 				ask.answer = co.answer
@@ -1497,8 +1546,9 @@ func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, [
 		}
 	}
 	sortOpenWork(openWork)
+	sortMergedReviews(mergedReviews)
 	sortAsks(asks)
-	return open, asks, openWork, answeredDoors, withdrawnPRs
+	return open, asks, openWork, mergedReviews, answeredDoors, withdrawnPRs
 }
 
 func openWorkProgress(opener Message, owner Participant, replies []*Message, project string) (string, bool) {

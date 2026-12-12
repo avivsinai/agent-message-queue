@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func dispatchResult(t *testing.T, root string, run func([]string) ([]byte, error), args ...string) dispatch.Result {
@@ -619,6 +620,85 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 	}
 	if syncErr != nil && got.SyncError != syncErr.Error() {
 		t.Errorf("sync error = %q, want %q", got.SyncError, syncErr)
+	}
+}
+
+// Happy path for agent-message-queue-7p97: dispatch land closes only the
+// landing reviewer's own open review request bound to the landed head (owner
+// authority), leaves other seats' requests and older-head requests open, and
+// is replay-safe on rerun.
+func TestDispatchLandSettlesOnlyLandingReviewerRequests(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer", "other")
+	const item = "demo-item"
+	const head = landingTestHead
+	const olderHead = "2222222222222222222222222222222222222222"
+
+	assigned := dispatchResult(t, root, dispatchTool, "assign", item, "--me", "lead", "--to", "builder", "--body", "Build", "--tracker", "none")
+	// Reviewer holds an open request on the landed head in a P2P thread, and
+	// approves on the work thread, so the P2P request is still open at land.
+	ownCurrent := runSendJSONForTest(t, "--root", root, "--me", "builder", "--to", "reviewer",
+		"--thread", "p2p/builder__reviewer", "--kind", "review_request", "--subject", "Review current",
+		"--context", `{"handoff":{"commit":"`+head+`","reviewer":"reviewer"},"task_ref":"`+item+`"}`, "--body", "current head", "--json")["id"].(string)
+	ownOlder := runSendJSONForTest(t, "--root", root, "--me", "builder", "--to", "reviewer",
+		"--thread", "topic/older", "--kind", "review_request", "--subject", "Review older",
+		"--context", `{"handoff":{"commit":"`+olderHead+`","reviewer":"reviewer"}}`, "--body", "older head", "--json")["id"].(string)
+	otherCurrent := runSendJSONForTest(t, "--root", root, "--me", "builder", "--to", "other",
+		"--thread", "p2p/builder__other", "--kind", "review_request", "--subject", "Review other",
+		"--context", `{"handoff":{"commit":"`+head+`","reviewer":"other"},"task_ref":"`+item+`"}`, "--body", "other seat", "--json")["id"].(string)
+	runSendJSONForTest(t, "--root", root, "--me", "reviewer", "--to", "builder", "--thread", assigned.Thread, "--kind", "review_response", "--body", "GO "+head, "--json")
+
+	forge := landingTestForge{state: "OPEN"}
+	run := func(args []string) ([]byte, error) {
+		if len(args) > 2 && args[0] == "gh" && args[1] == "pr" && args[2] == "list" {
+			return []byte(`[{"number":7,"state":"` + forge.state + `","body":"Bead: ` + item + `"}]`), nil
+		}
+		raw, err := forge.run(args)
+		if err == nil && len(args) > 2 && args[2] == "view" {
+			raw = []byte(strings.Replace(string(raw), `{"number":7,`, `{"number":7,"body":"Bead: `+item+`",`, 1))
+		}
+		return raw, err
+	}
+	sync := func(pr source.DispatchPR) error { return nil }
+	land := func() dispatch.Result {
+		out, _, err := captureEnvOutput(t, func() error {
+			return dispatchWithTools([]string{"land", item, "--me", "reviewer", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)
+		})
+		if err != nil {
+			t.Fatalf("land: %v\n%s", err, out)
+		}
+		var res dispatch.Result
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("decode land result: %v\n%s", err, out)
+		}
+		return res
+	}
+
+	first := land()
+	if first.Landing == nil || !slices.Equal(first.Landing.SettledReviews, []string{ownCurrent}) {
+		t.Fatalf("first land settled_reviews = %+v, want [%s]", first.Landing, ownCurrent)
+	}
+	// Replay must not emit a duplicate settlement.
+	second := land()
+	if second.Landing == nil || len(second.Landing.SettledReviews) != 0 {
+		t.Fatalf("replay land settled_reviews = %+v, want empty", second.Landing)
+	}
+
+	scan, red, err := thread.ScanObligations([]thread.ScanRoot{{Root: root}}, time.Time{}, nil)
+	if err != nil || len(scan.Entries) == 0 {
+		t.Fatalf("ScanObligations: err=%v entries=%d", err, len(scan.Entries))
+	}
+	openByID := map[string]bool{}
+	for _, ob := range red.Obligations {
+		openByID[ob.Opener.ID] = ob.Open()
+	}
+	if openByID[ownCurrent] {
+		t.Fatalf("landing reviewer's own bound request %s stayed open", ownCurrent)
+	}
+	if !openByID[ownOlder] {
+		t.Fatalf("older-head request %s was unexpectedly closed", ownOlder)
+	}
+	if !openByID[otherCurrent] {
+		t.Fatalf("other seat's request %s was closed by a third party", otherCurrent)
 	}
 }
 
