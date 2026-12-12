@@ -295,6 +295,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return pullResult{lead: lead, item: item, err: err}
 		})
 		for _, problem := range problems {
+			route, ok := noticeRoutes[problem.Kind]
+			if !ok {
+				return fmt.Errorf("floor problem has no notification route: %s", problem.Kind)
+			}
 			if plan.SuppressPRReadiness && (problem.Kind == ProblemPRReadyToMerge || problem.Kind == ProblemPRGreenNeedsApproval) {
 				canPrune = false
 				continue
@@ -308,18 +312,18 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if !stale && !activeProblemVisible(problem, seenActiveSilentSeat) {
 				continue
 			}
-			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
+			if route == routeIdleQueue && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check
 				// still reports other sessions' idle seats.
 				continue
 			}
-			if isSeatNotice(problem.Kind) && !plan.seatInRoutedSession(problem) {
+			if !route.acceptsSession(problem.Session, plan.Session) {
 				// Another lead's session owns this seat. The global floor check
 				// still reports it, but this notifier does not alert another
 				// session's lead.
 				continue
 			}
-			if problem.Kind == ProblemNewsOverdue && len(plan.newsOverdueRecipients(problem)) == 0 {
+			if route == routeNews && len(plan.newsOverdueRecipients(problem)) == 0 {
 				continue
 			}
 			if problem.Kind == ProblemSourceFailed {
@@ -327,7 +331,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				canPrune = false
 			}
 			pullable := false
-			if problem.Kind == ProblemIdleSeatReadyWork {
+			if route == routeIdleSeat {
 				if slices.Contains(plan.Recipients, problem.Handle) {
 					continue
 				}
@@ -355,12 +359,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 			}
-			if problem.Kind == ProblemPRUnreviewed {
+			if route == routeReview {
 				// Incomplete review evidence can withhold dispatch while the same
 				// head still needs its earlier reservation reconciled.
 				active["review_request/"+incident] = true
 			}
-			if pr := problem.review; pr != nil {
+			if pr := problem.review; route == routeReview && pr != nil {
 				if reviewer := plan.reviewRecipient(report.Model, pr.repo); reviewer != "" {
 					pair := plan.deliveredPair("review_request/"+incident, reviewer)
 					if err := plan.deliverReview(ctx, state, *pr, reviewer, pair, delivered, origins, now); err == nil {
@@ -375,11 +379,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			recipients, seatTargeted := plan.Recipients, false
 			directReview := false
-			switch problem.Kind {
-			case ProblemSeatAtLimit:
-				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
-				fallthrough
-			case ProblemSeatWaitsOnDialog, ProblemSeatStalled, ProblemNotWorked:
+			switch route {
+			case routeFloor, routeLocalFloor, routeIdleQueue:
+				// Use the configured recipients.
+			case routeFloorWithAffectedOwner:
+				if problem.Kind == ProblemSeatAtLimit {
+					problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
+				}
 				if problem.Kind == ProblemSeatWaitsOnDialog {
 					if st, found := stForProblem(report.Model, problem); found {
 						problem.noticeText = dialogInspectionNotice(problem.Text, st)
@@ -389,11 +395,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
-			case ProblemPRReviewRounds:
+			case routeFirstLead:
 				if len(plan.Recipients) > 0 {
 					recipients = plan.Recipients[:1]
 				}
-			case ProblemPRUnreviewed:
+			case routeReview:
 				directReview = true
 				if problem.Handle != "" {
 					recipients = plan.amqReviewRecipients(problem)
@@ -403,19 +409,19 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 						directReview = false
 					}
 				}
-			case ProblemPRCIFailed:
+			case routeBuilderCI:
 				// An external contributor's unmapped login is not a mailbox.
 				// The normal recipient check falls back to the configured lead.
 				if problem.Handle != "" {
 					recipients, seatTargeted = plan.readySeatRecipients(problem)
 				}
-			case ProblemReadyNotBegun, ProblemSeatSilentOnWork:
+			case routeReadySeat, routeSilentSeat:
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
-			case ProblemIdleSeatReadyWork:
+			case routeIdleSeat:
 				if pullable {
 					recipients, seatTargeted = []string{problem.Handle}, true
 				}
-			case ProblemMergedPRReviewOpen:
+			case routeRequester:
 				if !sourceComplete(report.Model, "github") {
 					canPrune = false
 					continue
@@ -424,7 +430,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if len(recipients) == 0 {
 					continue
 				}
-			case ProblemStackBaseMerged:
+			case routeStackBuilder:
 				if !sourceComplete(report.Model, "github") {
 					canPrune = false
 					continue
@@ -433,8 +439,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if len(recipients) == 0 {
 					continue
 				}
-			case ProblemCardUnblocked:
-				if !plan.seatInRoutedSession(problem) {
+			case routeUnblockedBuilder:
+				if problem.Session != "" && problem.Session != plan.Session {
 					continue
 				}
 				if !sourceComplete(report.Model, "beads") {
@@ -445,9 +451,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if len(recipients) == 0 {
 					continue
 				}
-			case ProblemNewsOverdue:
+			case routeNews:
 				recipients = plan.newsOverdueRecipients(problem)
-			case ProblemSeatWakeDead:
+			case routeFloorAndOwner:
 				// A dead wake cannot read a seat nudge: the notice belongs
 				// to the configured floor recipients (the owner/lead), and
 				// the owner is always included so the fleet never stays
@@ -456,6 +462,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
+			default:
+				return fmt.Errorf("invalid notification route for %s", problem.Kind)
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -463,7 +471,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					// First contact belongs to the seat; its age is not escalation evidence.
 				} else if sentAt.IsZero() || !now.Before(sentAt.Add(plan.Config.ReadyGrace)) {
 					recipients, seatTargeted = plan.Recipients, false
-					if problem.Kind == ProblemSeatSilentOnWork && !slices.Contains(recipients, reservedHuman) {
+					if route == routeSilentSeat && !slices.Contains(recipients, reservedHuman) {
 						recipients = append(slices.Clone(recipients), reservedHuman)
 					}
 				} else {
@@ -527,6 +535,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				problem, ok := st.waitingDialogProblem(now)
 				if !ok {
 					continue
+				}
+				if noticeRoutes[problem.Kind] != routeFloorWithAffectedOwner {
+					return fmt.Errorf("invalid owner reminder route for %s", problem.Kind)
 				}
 				problem.noticeText = dialogInspectionNotice(problem.Text, st)
 				incident := problem.Incident()
@@ -628,26 +639,6 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 		}
 	}
 	return false
-}
-
-func isSeatNotice(kind ProblemKind) bool {
-	switch kind {
-	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
-		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork,
-		ProblemSeatWakeDead, ProblemMergedPRReviewOpen:
-		return true
-	}
-	return false
-}
-
-func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
-	if problem.Kind == ProblemSeatWakeDead || problem.Kind == ProblemMergedPRReviewOpen {
-		// A base-session (empty) incident still belongs to the seats' own base
-		// root: every named observer would otherwise alert on it. Only the
-		// observer running without --session owns that delivery.
-		return problem.Session == plan.Session
-	}
-	return problem.Session == "" || problem.Session == plan.Session
 }
 
 // newsOverdueRecipients drops any recipient who is the request's local sender
