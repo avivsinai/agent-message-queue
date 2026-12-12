@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // DeliverToInbox writes a message using Maildir semantics (tmp -> new).
@@ -89,6 +91,11 @@ func DeliverToInboxes(root *DeliveryRoot, recipients []string, filename string, 
 	if err := root.VerifyBase(); err != nil {
 		return nil, err
 	}
+	release, guardErr := zapfence.Guard(root.Base())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	defer release()
 	// First-contact delivery: create every recipient's mailbox tree through
 	// mkdirAllSynced so every ancestor this call creates (agents/<h>, inbox)
 	// is fsynced, not just tmp and new below. A raw MkdirAll left those
@@ -182,6 +189,11 @@ func DeliverToExistingInbox(root *DeliveryRoot, agent, filename string, data []b
 	if err := root.VerifyBase(); err != nil {
 		return "", err
 	}
+	release, guardErr := zapfence.Guard(root.Base())
+	if guardErr != nil {
+		return "", guardErr
+	}
+	defer release()
 	if err := ValidateExistingMailboxLayout(root, agent); err != nil {
 		return "", err
 	}

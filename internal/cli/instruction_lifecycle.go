@@ -178,6 +178,13 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	// instruction promote/resolve/supersede writes lifecycle records: admit
+	// before any mutation.
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	if err := validateKnownHandlesDeliveryRoot(root, common.Strict, common.Me); err != nil {
 		return err
 	}

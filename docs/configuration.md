@@ -454,3 +454,30 @@ also checks the machine-file digest when that file exists. When a machine
 settings file exists but the running wake's applied record has no machine
 fields, the status is `unreported`. The wake records state in
 `.wake.settings.applied`, not a message-consumption receipt.
+
+## Zap gate and writer leases
+
+When an AMQ root is registered as a zap slot (`amq-zap slot add`), every
+AMQ command and companion that changes portable state must hold an
+admission or a writer lease before its first effect.
+
+**Admission** (one-shot commands): `zapgate.Admit` pre-reads the gate,
+takes `LOCK_SH` on `C/admission.lock`, and re-reads the gate under the
+lock. Unregistered roots pay one `meta/zap-binding` stat and return an
+unlocked handle. Multi-env admissions (`AdmitAll`) deduplicate by env
+and sort in ascending env-id order.
+
+**Writer leases** (long-running companions): `amq-bridge up/listen/sync`,
+`amq-remote serve`, `amq-acp host`, `amq swarm bridge`, and
+`amq-chatwatch run` each hold one lifetime `LOCK_SH` on
+`meta/zap-writers.lock` per served root. The companion checks the gate
+before and after taking the lease. After a self-upgrade re-exec (which
+releases the flock), the new image repeats both steps before its first
+effect.
+
+**Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
+After all leases are released, pause proceeds.
+
+**Known limit**: the gate does not prevent writes that bypass AMQ
+entirely (direct file edits, non-AMQ tools). The gate covers AMQ
+commands and companions only.

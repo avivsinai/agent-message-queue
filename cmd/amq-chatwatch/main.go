@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/chatwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 var version = "dev"
@@ -385,6 +386,12 @@ func executeRun(ctx context.Context, cc commandContext, stdout, stderr io.Writer
 	if err != nil {
 		return printError(stderr, fmt.Errorf("configure the reader first with amq-chatwatch configure: %w", err), 1)
 	}
+	// Writer lease: hold LOCK_SH on zap-writers.lock for the process lifetime.
+	lease, lerr := zapgate.AcquireWriterLease(cc.selected.BaseRoot)
+	if lerr != nil {
+		return printError(stderr, lerr, 6)
+	}
+	defer lease.Release()
 	err = runLoop(ctx, cc, cfg, stdout, stderr, noUpgrade)
 	if errors.Is(err, context.Canceled) {
 		return 0

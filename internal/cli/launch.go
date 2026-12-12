@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )
 
@@ -188,6 +189,17 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
 	request.DryRun = *dryRunFlag
+	// launch writes roster, trust, journal, and backend state: admit before
+	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
+	var admission *zapgate.Handle
+	if !*dryRunFlag && !*prepareFlag {
+		var err error
+		admission, err = admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
+	}
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {

@@ -81,6 +81,13 @@ func writeClaudeSeatStatus(stdin io.Reader) error {
 	if in.Event == "Stop" && in.AgentID != "" {
 		return nil
 	}
+	// Zap gate: a closed gate skips the presence update; the process keeps
+	// running and the next pass retries.
+	admission, aerr := admitZapGate(root)
+	if aerr != nil {
+		return nil
+	}
+	defer admission.Release()
 	switch in.Event {
 	case "SessionStart":
 		_, err = presence.SetHookActivity(root, me, "idle", in.SessionID, new(bool), true)

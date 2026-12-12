@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runSync(args []string) error {
@@ -31,6 +32,12 @@ func runSync(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
+	lease, err := zapgate.AcquireWriterLease(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	defer lease.Release()
 	if *all && *peerName != "" {
 		return usageError("--peer and --all cannot be combined")
 	}
@@ -94,6 +101,12 @@ func runListen(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
+	lease, err := zapgate.AcquireWriterLease(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	defer lease.Release()
 	if strings.TrimSpace(*peerName) == "" {
 		return usageError("--peer is required")
 	}

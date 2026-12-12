@@ -81,6 +81,13 @@ func runRead(args []string) error {
 		return UsageError("--id: %v", err)
 	}
 
+	// read claims new->cur and writes receipts: admit before any mutation.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+
 	path, box, err := findMessageDeliveryRoot(deliveryRoot, common.Me, filename, false)
 	if err != nil {
 		if errors.Is(err, errMessageNotFound) {

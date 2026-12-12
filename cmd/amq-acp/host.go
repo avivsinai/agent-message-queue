@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/acp"
 	"github.com/avivsinai/agent-message-queue/internal/acp/host"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // exitActionRequired is the repository's exit code for a refusal the
@@ -101,6 +102,14 @@ func runHost(args []string) int {
 		fmt.Fprintf(os.Stderr, "amq-acp host: %s: %v\n", acp.EnvMe, err)
 		return exitContextMismatch
 	}
+
+	// Writer lease: hold LOCK_SH on zap-writers.lock for the process lifetime.
+	lease, lerr := zapgate.AcquireWriterLease(root)
+	if lerr != nil {
+		fmt.Fprintln(os.Stderr, lerr)
+		return exitActionRequired
+	}
+	defer lease.Release()
 
 	// The host lock is taken before the agent starts; AgentExit is read
 	// only while Run serves, after the agent has started.
