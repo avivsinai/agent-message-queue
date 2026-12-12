@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -25,53 +24,65 @@ type LayoutCloseWorktree struct {
 type closeWorktreeCandidate struct {
 	project string
 	path    string
+	reason  string
 }
 
 type closeWorktreeAction struct {
 	entry   workspace.WorktreeAuditEntry
 	project string
-	argv    []string
 }
 
-func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult) {
+func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult, candidates []closeWorktreeCandidate, candidateErr error) {
 	if !req.RemoveWorktrees || r.Outcome != string(OutcomeClosed) && r.Outcome != string(OutcomeWouldClose) {
 		return
 	}
-	candidates, err := closeWorktreeCandidates(req.Root, r.Targets)
-	if err != nil {
-		r.WorktreeError = err.Error()
+	defer func() {
+		sort.Slice(r.Worktrees, func(i, j int) bool { return r.Worktrees[i].Path < r.Worktrees[j].Path })
+	}()
+	if candidateErr != nil {
+		r.WorktreeError = candidateErr.Error()
 		for _, candidate := range candidates {
-			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: candidate.path, Outcome: "kept", Reason: "ticket_unverified"})
+			reason := candidate.reason
+			if reason == "" {
+				reason = "ticket_unverified"
+			}
+			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: candidate.path, Outcome: "kept", Reason: reason})
 		}
 		return
 	}
-	auditFn := req.AuditWorktrees
-	if auditFn == nil {
-		auditFn = workspace.AuditWorktrees
-	}
-	projects := make(map[string][]string)
+	projects := make(map[string][]closeWorktreeCandidate)
 	for _, candidate := range candidates {
-		projects[candidate.project] = append(projects[candidate.project], candidate.path)
+		if candidate.reason != "" {
+			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: candidate.path, Outcome: "kept", Reason: candidate.reason})
+			continue
+		}
+		projects[candidate.project] = append(projects[candidate.project], candidate)
 	}
 	roots := make([]string, 0, len(projects))
 	for root := range projects {
 		roots = append(roots, root)
 	}
 	sort.Strings(roots)
+	auditFn := req.AuditWorktrees
+	if auditFn == nil {
+		auditFn = workspace.AuditWorktrees
+	}
 	audits := make(map[string]workspace.WorktreeAudit, len(roots))
 	var auditErrors []error
 	for _, root := range roots {
 		audit, auditErr := auditFn(context.Background(), root)
 		if auditErr != nil {
-			auditErrors = append(auditErrors, fmt.Errorf("audit worktrees in %s: %w", root, auditErr))
+			auditErrors = append(auditErrors, fmt.Errorf("audit worktrees in %q: %w", root, auditErr))
 			continue
 		}
 		audits[root] = audit
 	}
 	if len(auditErrors) > 0 {
 		r.WorktreeError = errors.Join(auditErrors...).Error()
-		for _, candidate := range candidates {
-			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: candidate.path, Outcome: "kept", Reason: "audit_failed"})
+		for _, root := range roots {
+			for _, candidate := range projects[root] {
+				r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: candidate.path, Outcome: "kept", Reason: "audit_failed"})
+			}
 		}
 		return
 	}
@@ -83,17 +94,13 @@ func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult) {
 		for _, entry := range audit.Worktrees {
 			entries[filepath.Clean(entry.Path)] = entry
 		}
-		for _, path := range projects[root] {
-			entry, ok := entries[filepath.Clean(path)]
+		for _, candidate := range projects[root] {
+			entry, ok := entries[filepath.Clean(candidate.path)]
 			if !ok {
-				r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: path, Outcome: "kept", Reason: "worktree_not_registered"})
+				r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: candidate.path, Outcome: "kept", Reason: "worktree_not_registered"})
 				continue
 			}
-			action := closeWorktreeAction{entry: entry, project: audit.RepoRoot}
-			if entry.Removable() {
-				action.argv = workspace.RemoveCommandArgv(audit.RepoRoot, entry.Path)
-			}
-			actions = append(actions, action)
+			actions = append(actions, closeWorktreeAction{entry: entry, project: audit.RepoRoot})
 		}
 	}
 	removeFn := req.RemoveWorktree
@@ -106,42 +113,148 @@ func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult) {
 			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: closeWorktreeKeepReason(entry)})
 			continue
 		}
-		if action.argv == nil {
-			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "remove_path_invalid"})
-			continue
-		}
 		if req.DryRun {
 			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "would_remove"})
 			continue
 		}
-		if err := removeFn(context.Background(), action.project, action.argv); err != nil {
+		reason, err := removeFn(context.Background(), action.project, entry)
+		if err != nil {
 			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "remove_failed: " + err.Error()})
+			continue
+		}
+		if reason != "" {
+			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: reason})
 			continue
 		}
 		r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "removed"})
 	}
-	sort.Slice(r.Worktrees, func(i, j int) bool { return r.Worktrees[i].Path < r.Worktrees[j].Path })
 }
 
-func closeWorktreeCandidates(root *fsq.DeliveryRoot, targets []LayoutCloseTarget) ([]closeWorktreeCandidate, error) {
-	seen := make(map[closeWorktreeCandidate]bool)
+func closeWorktreeCandidates(req LayoutCloseRequest, targets []LayoutCloseTarget) ([]closeWorktreeCandidate, error) {
+	project := ""
+	if req.ProjectRoot != "" {
+		var err error
+		project, _, err = canonicalDirectory(req.ProjectRoot)
+		if err != nil {
+			return nil, fmt.Errorf("resolve close project: %w", err)
+		}
+	}
+	seen := make(map[string]bool)
 	var candidates []closeWorktreeCandidate
 	for _, target := range targets {
-		ticket, err := LoadExecutionTicket(root, target.Handle)
+		ticket, err := LoadExecutionTicket(req.Root, target.Handle)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return candidates, fmt.Errorf("read execution ticket for %s: %w", target.Handle, err)
 		}
-		candidate := closeWorktreeCandidate{project: ticket.ProjectRoot, path: ticket.Cwd}
-		if candidate.project == "" || candidate.path == "" || seen[candidate] {
+		path := filepath.Clean(ticket.Cwd)
+		if ticket.ProjectRoot == "" || ticket.Cwd == "" || seen[path] {
 			continue
 		}
-		seen[candidate] = true
+		seen[path] = true
+		candidate := closeWorktreeCandidate{project: ticket.ProjectRoot, path: path}
+		if project == "" || filepath.Clean(ticket.ProjectRoot) != project {
+			candidate.reason = "ticket_project_mismatch"
+		}
 		candidates = append(candidates, candidate)
 	}
+	if len(candidates) == 0 {
+		return candidates, nil
+	}
+	used, err := otherSessionWorktreePaths(req)
+	if err != nil {
+		for i := range candidates {
+			if candidates[i].reason == "" {
+				candidates[i].reason = "other_session_unverified"
+			}
+		}
+		return candidates, err
+	}
+	for i := range candidates {
+		if candidates[i].reason == "" && used[candidates[i].path] {
+			candidates[i].reason = "used_by_other_session"
+		}
+	}
 	return candidates, nil
+}
+
+func otherSessionWorktreePaths(req LayoutCloseRequest) (map[string]bool, error) {
+	current, err := canonicalIdentity(req.Root.Base())
+	if err != nil {
+		return nil, err
+	}
+	listRoots := req.LaunchRoots
+	if listRoots == nil {
+		listRoots = RegisteredLaunchRoots
+	}
+	hints, err := listRoots()
+	if err != nil {
+		return nil, fmt.Errorf("list registered sessions: %w", err)
+	}
+	used := make(map[string]bool)
+	for _, hint := range hints {
+		if hint.Problem != "" {
+			return nil, fmt.Errorf("read registered session %s: %s", hint.Root, hint.Problem)
+		}
+		if hint.Root == current {
+			continue
+		}
+		paths, err := executionWorktreePaths(hint)
+		if err != nil {
+			return nil, err
+		}
+		for path := range paths {
+			used[path] = true
+		}
+	}
+	return used, nil
+}
+
+func executionWorktreePaths(hint LaunchRoot) (map[string]bool, error) {
+	identity, err := stableTreeIdentity(hint.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect registered session %s: %w", hint.Root, err)
+	}
+	if !fsq.SamePersistedTreeIdentity(hint.RootIdentity, identity) {
+		return nil, fmt.Errorf("registered session %s changed identity", hint.Root)
+	}
+	snapshot, err := fsq.SnapshotDeliveryRoot(hint.Root)
+	if err != nil {
+		return nil, err
+	}
+	root, err := fsq.OpenDeliveryRoot(hint.Root, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := root.ReadDir(executionDirectory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list execution tickets in %s: %w", hint.Root, err)
+	}
+	used := make(map[string]bool)
+	for _, entry := range entries {
+		handle, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok {
+			continue
+		}
+		if err := fsq.ValidateHandle(handle); err != nil {
+			return nil, fmt.Errorf("invalid execution ticket name %q in %s", entry.Name(), hint.Root)
+		}
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil {
+			return nil, fmt.Errorf("read execution ticket %s in %s: %w", handle, hint.Root, err)
+		}
+		used[filepath.Clean(ticket.Cwd)] = true
+	}
+	return used, nil
 }
 
 func closeWorktreeKeepReason(entry workspace.WorktreeAuditEntry) string {
@@ -168,18 +281,6 @@ func closeWorktreeKeepReason(entry workspace.WorktreeAuditEntry) string {
 	}
 }
 
-func runCloseWorktreeRemove(ctx context.Context, project string, argv []string) error {
-	if len(argv) == 0 {
-		return errors.New("empty worktree remove command")
-	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = project
-	output, err := cmd.CombinedOutput()
-	if err == nil {
-		return nil
-	}
-	if detail := strings.TrimSpace(string(output)); detail != "" {
-		return fmt.Errorf("%w: %s", err, detail)
-	}
-	return err
+func runCloseWorktreeRemove(ctx context.Context, project string, entry workspace.WorktreeAuditEntry) (string, error) {
+	return workspace.RemoveWorktree(ctx, project, entry)
 }

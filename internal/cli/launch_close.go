@@ -55,6 +55,13 @@ func runLaunchClose(args []string) error {
 	}
 	result := launch.NewLayoutCloseResult(*session, *dry)
 	result.RemoveWorktrees = *removeWorktrees
+	projectRoot := ""
+	if err == nil && *removeWorktrees {
+		projectRoot, err = os.Getwd()
+		if err == nil {
+			projectRoot, err = filepath.EvalSymlinks(projectRoot)
+		}
+	}
 	if err == nil {
 		var pinned *fsq.DeliveryRoot
 		pinned, err = openLaunchCloseSession(*session, *root)
@@ -66,7 +73,7 @@ func runLaunchClose(args []string) error {
 			}
 			result = launch.CloseLayout(launch.LayoutCloseRequest{
 				Root: pinned, Session: *session, Generation: *nonce, DryRun: *dry,
-				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees,
+				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees, ProjectRoot: projectRoot,
 				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
 			})
 		}

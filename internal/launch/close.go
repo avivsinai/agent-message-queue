@@ -48,8 +48,10 @@ type LayoutCloseRequest struct {
 	Stop                bool
 	Wait                time.Duration
 	RemoveWorktrees     bool
+	ProjectRoot         string
 	AuditWorktrees      func(context.Context, string) (workspace.WorktreeAudit, error)
-	RemoveWorktree      func(context.Context, string, []string) error
+	RemoveWorktree      func(context.Context, string, workspace.WorktreeAuditEntry) (string, error)
+	LaunchRoots         func() ([]LaunchRoot, error)
 	Backends            map[string]Backend
 	CheckRuntime        func(*fsq.DeliveryRoot, []LayoutCloseTarget) (handle, reason string, err error)
 	PlanStopSeats       func(StopSeatsRequest) (StopSeatPlan, string, string, error)
@@ -168,7 +170,9 @@ func checkCloseState(root, dir *fsq.DeliveryRoot, lease *Lease, expected binding
 func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	r = NewLayoutCloseResult(req.Session, req.DryRun)
 	r.RemoveWorktrees = req.RemoveWorktrees
-	defer func() { finishCloseWorktrees(req, &r) }()
+	var worktreeCandidates []closeWorktreeCandidate
+	var worktreeCandidateErr error
+	defer func() { finishCloseWorktrees(req, &r, worktreeCandidates, worktreeCandidateErr) }()
 	stopWait := req.Wait
 	if req.Stop {
 		if stopWait == 0 {
@@ -267,6 +271,9 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	if req.Generation != "" && req.Generation != binding.EffectiveGeneration() {
 		r.refuse("generation_mismatch", "Preview the current generation before closing.")
 		return
+	}
+	if req.RemoveWorktrees {
+		worktreeCandidates, worktreeCandidateErr = closeWorktreeCandidates(req, r.Targets)
 	}
 	backend := req.Backends[binding.Backend]
 	if backend == nil || binding.Backend == LauncherCommands || len(r.Targets) == 0 {

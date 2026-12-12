@@ -57,7 +57,7 @@ func TestCloseLayoutRemoveWorktreesRealGit(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
 	seedCloseWorktreeTicket(t, req, "claude", repo, safe)
 	seedCloseWorktreeTicket(t, req, "codex", repo, dirty)
-	req.RemoveWorktrees = true
+	enableCloseWorktrees(&req, repo)
 	got := CloseLayout(req)
 	if got.ExitCode != 0 || got.Outcome != "closed" {
 		t.Fatalf("close = %+v", got)
@@ -87,14 +87,14 @@ func TestCloseLayoutRemoveWorktreesDryRun(t *testing.T) {
 	}
 	seedCloseWorktreeTicket(t, req, "claude", project, path)
 	req.DryRun = true
-	req.RemoveWorktrees = true
+	enableCloseWorktrees(&req, project)
 	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
 		return workspace.WorktreeAudit{RepoRoot: project, Worktrees: []workspace.WorktreeAuditEntry{{Path: path, Merged: true}}}, nil
 	}
 	removeCalls := 0
-	req.RemoveWorktree = func(context.Context, string, []string) error {
+	req.RemoveWorktree = func(context.Context, string, workspace.WorktreeAuditEntry) (string, error) {
 		removeCalls++
-		return nil
+		return "", nil
 	}
 	got := CloseLayout(req)
 	if got.ExitCode != 0 || got.Outcome != "would_close" || removeCalls != 0 {
@@ -118,20 +118,19 @@ func TestCloseLayoutWorktreeFailureDoesNotStopCloseOrOtherRemovals(t *testing.T)
 	}
 	seedCloseWorktreeTicket(t, req, "claude", project, first)
 	seedCloseWorktreeTicket(t, req, "codex", project, second)
-	req.RemoveWorktrees = true
+	enableCloseWorktrees(&req, project)
 	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
 		return workspace.WorktreeAudit{RepoRoot: project, Worktrees: []workspace.WorktreeAuditEntry{
 			{Path: first, Merged: true}, {Path: second, Merged: true},
 		}}, nil
 	}
 	var removed []string
-	req.RemoveWorktree = func(_ context.Context, _ string, argv []string) error {
-		path := argv[len(argv)-1]
-		removed = append(removed, path)
-		if strings.Contains(path, "first") {
-			return errors.New("injected removal failure")
+	req.RemoveWorktree = func(_ context.Context, _ string, entry workspace.WorktreeAuditEntry) (string, error) {
+		removed = append(removed, entry.Path)
+		if strings.Contains(entry.Path, "first") {
+			return "", errors.New("injected removal failure")
 		}
-		return nil
+		return "", nil
 	}
 	got := CloseLayout(req)
 	if got.ExitCode != 0 || got.Outcome != "closed" || len(removed) != 2 {
@@ -149,14 +148,14 @@ func TestCloseLayoutWorktreeAuditFailureRemovesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedCloseWorktreeTicket(t, req, "claude", project, path)
-	req.RemoveWorktrees = true
+	enableCloseWorktrees(&req, project)
 	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
 		return workspace.WorktreeAudit{}, errors.New("injected audit failure")
 	}
 	removeCalls := 0
-	req.RemoveWorktree = func(context.Context, string, []string) error {
+	req.RemoveWorktree = func(context.Context, string, workspace.WorktreeAuditEntry) (string, error) {
 		removeCalls++
-		return nil
+		return "", nil
 	}
 	got := CloseLayout(req)
 	if got.ExitCode != 0 || removeCalls != 0 || !strings.Contains(got.WorktreeError, "injected audit failure") {
@@ -168,7 +167,7 @@ func TestCloseLayoutWorktreeAuditFailureRemovesNothing(t *testing.T) {
 func TestCloseLayoutRefusalSkipsWorktreeAudit(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
 	req.Generation = "different"
-	req.RemoveWorktrees = true
+	enableCloseWorktrees(&req, "")
 	auditCalls := 0
 	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
 		auditCalls++
@@ -202,6 +201,12 @@ func TestCloseWorktreeKeepReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+func enableCloseWorktrees(req *LayoutCloseRequest, project string) {
+	req.RemoveWorktrees = true
+	req.ProjectRoot = project
+	req.LaunchRoots = func() ([]LaunchRoot, error) { return nil, nil }
 }
 
 func closeWorktreeTempDir(t *testing.T) string {
