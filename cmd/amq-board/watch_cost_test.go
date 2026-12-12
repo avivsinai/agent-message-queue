@@ -23,8 +23,6 @@ import (
 func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-none"))
-	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-none"))
 	root := filepath.Join(home, ".agent-mail")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -50,12 +48,14 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 		t.Fatal(err)
 	}
 	store.ProjectID = initial.ProjectID
-	script := filepath.Join(home, "history-fixture")
-	body := "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"amq/thread-list/v1\",\"base_root\":\"" + root + "\",\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}'\n"
-	if err = os.WriteFile(script, []byte(body), 0o700); err != nil {
+	// Run the shared test binary as the history enumerator (TestMain prints the
+	// empty-history JSON) instead of writing a 0o700 script, which would race
+	// concurrent fork/exec in the parallel watch tests (ETXTBSY).
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	runner := execRunner{amqExe: script, amqEnv: []string{"HOME=" + home}, amqValidate: func(context.Context) error { return nil }}
+	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "claude-none"), "CODEX_HOME=" + filepath.Join(home, "codex-none"), historyFixtureEnv + "=" + root}, amqValidate: func(context.Context) error { return nil }}
 	env := board.Env{Dir: home, Now: time.Now, Run: runner, LookPath: func(string) (string, error) { return "", errors.New("not installed") }}
 	cfg := board.DefaultFileConfig()
 	cfg.SourceGitHub = false
@@ -241,9 +241,16 @@ func TestWatchKeepsMessageMetadataBetweenPasses(t *testing.T) {
 	if _, err := run.loadState(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m := run.held.Messages[msg.Key]
-	if m.Body != "" || m.Derived == nil || m.EvidenceHash != msg.EvidenceHash {
-		t.Fatal("watch must retain verified metadata and release the message body")
+	if len(run.held.Messages) != 0 {
+		t.Fatalf("watch retained %d full message envelopes in memory; want compact index only", len(run.held.Messages))
+	}
+	m, ok := run.held.HistoryMeta(msg.Key)
+	if !ok || m.Body != "" || m.Derived != nil || m.EvidenceHash != msg.EvidenceHash {
+		t.Fatalf("watch must retain compact verified metadata without body or derived summary: ok=%v msg=%+v", ok, m)
+	}
+	loaded, err := run.held.HistoryLoad(ctx, msg.Key)
+	if err != nil || loaded.Derived == nil || loaded.EvidenceHash != msg.EvidenceHash {
+		t.Fatalf("watch must reload verified envelope from evidence on demand: err=%v msg=%+v", err, loaded)
 	}
 }
 

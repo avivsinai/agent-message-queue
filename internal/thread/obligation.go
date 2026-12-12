@@ -154,13 +154,14 @@ type Reduction struct {
 	OutboundOpeners []RoutedOpener
 	Deferred        map[string]int // actions deferred for clock skew per sender session
 
-	roots    []ScanRoot
-	cutoff   time.Time
-	settled  func(id string) bool
-	records  map[string]*record
-	order    []*record
-	byThread map[string][]*Obligation
-	lookups  int
+	roots           []ScanRoot
+	cutoff          time.Time
+	settled         func(id string) bool
+	omitDiagnostics bool
+	records         map[string]*record
+	order           []*record
+	byThread        map[string][]*Obligation
+	lookups         int
 }
 
 // record is one message with its resolved sender, its direct parent, and
@@ -176,6 +177,7 @@ type record struct {
 	waiters    []*record   // messages whose acting waits for this lineage
 	unresolved *Unresolved // set when the lineage reaches no root
 	classified bool
+	visiting   bool
 }
 
 // ScanObligations reads the message headers under scanRoots, skipping
@@ -186,6 +188,32 @@ func ScanObligations(scanRoots []ScanRoot, cutoff time.Time, onError func(string
 		return ScanResult{}, nil, err
 	}
 	return scan, ReduceObligations(scanRoots, scan.Entries, cutoff, nil), nil
+}
+
+// ReduceObligationsOnly reduces entries identically to ReduceObligations with
+// nil roots, omitting diagnostic slices (Ambiguous, Unresolved, Skipped) that
+// callers consuming only Obligations discard.
+func ReduceObligationsOnly(entries []Entry, cutoff time.Time, settled func(id string) bool) []*Obligation {
+	red := &Reduction{
+		cutoff:          cutoff,
+		settled:         settled,
+		omitDiagnostics: true,
+		records:         make(map[string]*record, len(entries)),
+		order:           make([]*record, len(entries)),
+		byThread:        map[string][]*Obligation{},
+		Deferred:        map[string]int{},
+		Outbound:        map[string]int{},
+	}
+	pool := make([]record, len(entries))
+	for i := range entries {
+		rec := &pool[i]
+		rec.entry = &entries[i]
+		rec.sender = senderOf(&entries[i])
+		red.records[entries[i].ID] = rec
+		red.order[i] = rec
+	}
+	red.run()
+	return red.Obligations
 }
 
 // ReduceObligations applies the obligation rules to entries in one pass in
@@ -220,11 +248,17 @@ func ReduceObligations(roots []ScanRoot, entries []Entry, cutoff time.Time, sett
 		roots:           roots,
 		cutoff:          cutoff,
 		settled:         settled,
-		records:         map[string]*record{},
+		records:         make(map[string]*record, len(entries)),
+		order:           make([]*record, len(entries)),
 		byThread:        map[string][]*Obligation{},
 	}
+	pool := make([]record, len(entries))
 	for i := range entries {
-		red.order = append(red.order, red.add(&entries[i]))
+		rec := &pool[i]
+		rec.entry = &entries[i]
+		rec.sender = senderOf(&entries[i])
+		red.records[entries[i].ID] = rec
+		red.order[i] = rec
 	}
 	red.run()
 	return red
@@ -262,18 +296,22 @@ func (red *Reduction) run() {
 		}
 	}
 	for _, rec := range red.order {
-		red.classifyLineage(rec, map[*record]bool{})
+		red.classifyLineage(rec)
 	}
 
 	for _, rec := range red.order {
 		msg := rec.entry
 		if msg.RawTime.IsZero() {
-			red.Skipped = append(red.Skipped, Skipped{Path: msg.Occurrences[0].Path, Error: fmt.Sprintf("invalid created timestamp %q", msg.Created)})
+			if !red.omitDiagnostics {
+				red.Skipped = append(red.Skipped, Skipped{Path: msg.Occurrences[0].Path, Error: fmt.Sprintf("invalid created timestamp %q", msg.Created)})
+			}
 			continue
 		}
 		if rec.unresolved != nil {
 			// Unresolved lineage is reported and never becomes work.
-			red.Unresolved = append(red.Unresolved, *rec.unresolved)
+			if !red.omitDiagnostics {
+				red.Unresolved = append(red.Unresolved, *rec.unresolved)
+			}
 			continue
 		}
 		rec.opens = red.opensFor(rec)
@@ -335,7 +373,7 @@ func NewsAbout(request, msg *Entry) bool {
 // not reach a root: a parent that is missing, a parent whose created does
 // not parse, or a reference cycle. A message below an unresolved parent
 // inherits the root's missing ref and reason.
-func (red *Reduction) classifyLineage(rec *record, visiting map[*record]bool) *Unresolved {
+func (red *Reduction) classifyLineage(rec *record) *Unresolved {
 	if rec.classified || len(rec.entry.Refs) == 0 {
 		rec.classified = true
 		return rec.unresolved
@@ -349,14 +387,14 @@ func (red *Reduction) classifyLineage(rec *record, visiting map[*record]bool) *U
 		reason = "missing"
 	case rec.parent.entry.RawTime.IsZero():
 		reason = "skipped"
-	case visiting[rec.parent]:
+	case rec.parent.visiting:
 		reason = "cycle"
 	default:
-		visiting[rec] = true
-		if up := red.classifyLineage(rec.parent, visiting); up != nil {
+		rec.visiting = true
+		if up := red.classifyLineage(rec.parent); up != nil {
 			reason, missing = up.Reason, up.MissingRef
 		}
-		delete(visiting, rec)
+		rec.visiting = false
 	}
 	rec.classified = true
 	if reason != "" {
@@ -486,9 +524,11 @@ func (red *Reduction) opensFor(rec *record) []string {
 	p := rec.parent
 	continuation := p != nil && msg.Kind == defaultReplyKind(p.entry.Kind)
 	if continuation && !p.ready {
-		red.Ambiguous = append(red.Ambiguous, Ambiguous{
-			ID: msg.ID, Session: rec.sender.Session, From: msg.From, Reason: UnsettledParent, Candidates: []string{},
-		})
+		if !red.omitDiagnostics {
+			red.Ambiguous = append(red.Ambiguous, Ambiguous{
+				ID: msg.ID, Session: rec.sender.Session, From: msg.From, Reason: UnsettledParent, Candidates: []string{},
+			})
+		}
 		return nil
 	}
 	opens := []string{}
@@ -519,7 +559,8 @@ func (red *Reduction) continuesPair(rec *record, r Participant) bool {
 // its created time in its thread between the same two exact participants.
 func (red *Reduction) actWithoutRefs(rec *record) []*Obligation {
 	msg := rec.entry
-	recipients := []Participant{}
+	var recipientsBuf [4]Participant
+	recipients := recipientsBuf[:0]
 	unresolved := false
 	for _, handle := range msg.To {
 		if p, ok := recipientOf(rec, handle); ok {
@@ -527,6 +568,30 @@ func (red *Reduction) actWithoutRefs(rec *record) []*Obligation {
 		} else {
 			unresolved = true
 		}
+	}
+	if red.omitDiagnostics {
+		var only *Obligation
+		for _, ob := range red.byThread[msg.Thread] {
+			if ob.Closed || !ob.Opener.RawTime.Before(msg.RawTime) {
+				continue
+			}
+			owner, requester := red.roleOf(ob, rec.sender, false)
+			if !owner && !requester {
+				continue
+			}
+			if unresolved || slices.Contains(recipients, otherParty(ob, owner)) {
+				if unresolved || only != nil {
+					return nil
+				}
+				only = ob
+			}
+		}
+		if only == nil {
+			return nil
+		}
+		owner, _ := red.roleOf(only, rec.sender, false)
+		act(only, owner, rec)
+		return []*Obligation{only}
 	}
 	candidates := []*Obligation{}
 	for _, ob := range red.byThread[msg.Thread] {
@@ -549,9 +614,9 @@ func (red *Reduction) actWithoutRefs(rec *record) []*Obligation {
 		if unresolved {
 			reason = "recipient unresolved"
 		}
-		keys := []string{}
-		for _, ob := range candidates {
-			keys = append(keys, ob.Key)
+		keys := make([]string, len(candidates))
+		for i, ob := range candidates {
+			keys[i] = ob.Key
 		}
 		red.Ambiguous = append(red.Ambiguous, Ambiguous{
 			ID: msg.ID, Session: rec.sender.Session, From: msg.From, Reason: reason, Candidates: keys,
@@ -602,10 +667,10 @@ func (red *Reduction) open(rec *record) []*Obligation {
 	return opened
 }
 
-// reviewTaskRef returns the canonical ref carried by a review hand-off for
+// ReviewTaskRef returns the canonical ref carried by a review hand-off for
 // its root request, or its bead through context.task_ref. context.task_ref
 // alone must produce the same identity as the new bead hand-off.
-func reviewTaskRef(msg *Entry) (string, bool) {
+func ReviewTaskRef(msg *Entry) (string, bool) {
 	if ref, ok, err := format.ParseTaskRef(msg.Context); ok && err == nil {
 		return "bead:" + ref, true
 	}
@@ -627,7 +692,7 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 	if rec.entry.Kind != format.KindReviewRequest {
 		return
 	}
-	ref, ok := reviewTaskRef(rec.entry)
+	ref, ok := ReviewTaskRef(rec.entry)
 	if !ok {
 		return
 	}
@@ -635,7 +700,7 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 		if old.Closed || old.Opener.Kind != format.KindReviewRequest || !lessEntries(old.Opener, rec.entry) {
 			continue
 		}
-		if oldRef, found := reviewTaskRef(old.Opener); found && oldRef == ref {
+		if oldRef, found := ReviewTaskRef(old.Opener); found && oldRef == ref {
 			for _, replacement := range opened {
 				if replacement.Requester == old.Requester && replacement.Owner == old.Owner {
 					touch(old, rec.entry)
@@ -776,6 +841,18 @@ func recipientOf(rec *record, handle string) (Participant, bool) {
 		return Participant{Session: rec.sender.Session, Handle: handle}, true
 	}
 	return Participant{}, false
+}
+
+// VisitEntryDirectParties calls yield for each resolved (sender, recipient)
+// participant pair of e using the exact same routing rules ReduceObligations
+// uses for cross-thread news checks.
+func VisitEntryDirectParties(e *Entry, yield func(sender, recipient Participant)) {
+	rec := record{entry: e, sender: senderOf(e)}
+	for _, handle := range e.To {
+		if to, ok := recipientOf(&rec, handle); ok {
+			yield(rec.sender, to)
+		}
+	}
 }
 
 // OpensObligation reports whether a message of the kind with the labels

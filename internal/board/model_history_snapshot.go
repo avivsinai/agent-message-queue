@@ -433,7 +433,14 @@ func sameModelSize(a, b *string) bool {
 }
 
 func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEvent) {
-	review := modelReview{event: event, reviewer: s.ModelAt(event.seat, event.at)}
+	// A review recorded by the landing actor names the seat whose GO was
+	// verified; attribute the reviewer model and lead to that seat while the
+	// event keeps the sender's provenance.
+	reviewerSeat := event.seat
+	if event.reviewer != "" {
+		reviewerSeat.Handle = event.reviewer
+	}
+	review := modelReview{event: event, reviewer: s.ModelAt(reviewerSeat, event.at)}
 	if len(projection.deliveries) == 0 {
 		projection.markOrderUnknown("review_before_delivery")
 	} else {
@@ -455,7 +462,7 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 		if !seen {
 			if projection.task.FirstVerdict == nil {
 				projection.task.FirstVerdict = modelStringPointer(event.verdict)
-				projection.task.Lead = modelStringPointer(event.seat.Handle)
+				projection.task.Lead = modelStringPointer(reviewerSeat.Handle)
 				projection.task.leadRoot = event.root
 			}
 			projection.cycles[review.cycle] = event.verdict

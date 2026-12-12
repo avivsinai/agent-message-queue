@@ -3,6 +3,7 @@ package source
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,16 +14,18 @@ import (
 
 // DispatchPR is fresh evidence for a single pull request, including its merge commit.
 type DispatchPR struct {
-	Number              int
-	Linked              bool // The card reference or the current PR body links the item.
-	Repo, State, Commit string
-	Origin, Head, Base  string
-	MergedAt            time.Time
+	Number               int
+	Linked               bool // The card reference or the current PR body links the item.
+	Repo, State, Commit  string
+	Origin, Head, Base   string
+	MergedAt             time.Time
+	Additions, Deletions int
 }
 
 type dispatchPRRow struct {
 	Number                                         int
 	Body, State, HeadRefOid, BaseRefName, MergedAt string
+	Additions, Deletions                           int
 	MergeCommit                                    *struct{ OID string }
 }
 
@@ -57,7 +60,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	}
 	var multipleLinks bool
 	if bead && linked == 0 {
-		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,body"})
+		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,state,body"})
 		if err != nil {
 			return result, err
 		}
@@ -72,22 +75,21 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 			return result, fmt.Errorf("PR search is incomplete; resolve the card's external reference")
 		}
 		matches := make(map[int]bool)
+		ambiguous := false
 		for _, row := range candidates {
 			a, b := beadTrailer(row.Body)
 			if a != item && b != item {
 				continue
 			}
-			if b != "" {
-				return result, fmt.Errorf("ambiguous PR association for %s", item)
-			}
 			matches[row.Number] = true
 			linked = row.Number
+			ambiguous = ambiguous || b != ""
 		}
 		multipleLinks = len(matches) > 1
+		if ambiguous || multipleLinks && (!finish || !matches[requested] || requested == 0) {
+			return result, ambiguousPRError(item, candidates, matches, requested)
+		}
 		if multipleLinks {
-			if !finish || !matches[requested] || requested == 0 {
-				return result, fmt.Errorf("ambiguous PR association for %s", item)
-			}
 			linked = requested
 		}
 	}
@@ -100,7 +102,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if linked == 0 {
 		return result, nil
 	}
-	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt"})
+	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt,additions,deletions"})
 	if err != nil {
 		return result, err
 	}
@@ -120,7 +122,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if multipleLinks && trailer != item {
 		return result, fmt.Errorf("PR #%d no longer names %s", linked, item)
 	}
-	result = DispatchPR{Number: linked, Linked: cardLinked || trailer == item, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
+	result = DispatchPR{Number: linked, Linked: cardLinked || trailer == item, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName, Additions: row.Additions, Deletions: row.Deletions}
 	if row.State == "MERGED" {
 		if row.MergeCommit == nil || !format.IsValidCommitOID(row.MergeCommit.OID) {
 			return result, fmt.Errorf("missing merge commit for %s#%d", repo, linked)
@@ -133,4 +135,36 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 		result.MergedAt = mergedAt
 	}
 	return result, nil
+}
+
+func ambiguousPRError(item string, candidates []dispatchPRRow, matches map[int]bool, requested int) error {
+	states := make(map[int]string)
+	for _, row := range candidates {
+		if matches[row.Number] {
+			states[row.Number] = strings.ToLower(row.State)
+		}
+	}
+	numbers := make([]int, 0, len(states))
+	for number := range states {
+		numbers = append(numbers, number)
+	}
+	sort.Ints(numbers)
+	links := make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		state := states[number]
+		if state == "" {
+			state = "unknown"
+		}
+		links = append(links, fmt.Sprintf("#%d (%s)", number, state))
+	}
+	if requested == 0 && len(matches) == 1 {
+		for number := range matches {
+			requested = number
+		}
+	}
+	remedy := fmt.Sprintf("set the card's external reference to the PR to land: bd update %s --external-ref gh-<PR>", item)
+	if requested > 0 {
+		remedy = fmt.Sprintf("bd update %s --external-ref gh-%d", item, requested)
+	}
+	return fmt.Errorf("ambiguous PR association for %s: %s; %s", item, strings.Join(links, ", "), remedy)
 }

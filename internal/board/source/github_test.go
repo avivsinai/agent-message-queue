@@ -478,6 +478,20 @@ func TestGitHubQueryNamesTheHost(t *testing.T) {
 	}
 }
 
+// The retro joins a landed PR's CI by its reviewed head, so the merged-PR
+// query must fetch the head commit's check rollup, not just the merge commit.
+// Without it a merged PR yields no CommitChecks and the retro reports
+// repo_not_tracked (bead fynw).
+func TestGitHubQueryFetchesMergedPRHeadChecks(t *testing.T) {
+	argv := source.GitHubQueryArgv([]string{"octo-org/demo"})
+	query := argv[len(argv)-1]
+	merged := query[strings.Index(query, "merged: pullRequests"):]
+	merged = merged[:strings.Index(merged, "closed: issues")]
+	if !strings.Contains(merged, "statusCheckRollup") {
+		t.Fatalf("merged-PR query does not fetch the head check rollup:\n%s", merged)
+	}
+}
+
 // Codex review of PR #1200: the review-request search stopped at its first
 // 50 results; it pages up to five times and counts the rest.
 func TestGitHubReviewRequestsPageFiveTimes(t *testing.T) {

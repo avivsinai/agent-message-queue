@@ -29,6 +29,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	t.Run("settlement", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		first := p.send(t, "s1", "builder", "reviewer", "review_request", "p2p/builder__reviewer", "First session request")
 		p.send(t, "s2", "builder", "reviewer", "review_request", "p2p/builder__reviewer", "Wrong session request")
@@ -59,6 +60,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("answered question read", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		questionID := p.send(t, "s1", "lead", "user", "question", "publish", "Owner question")
 		raw := p.amq(t, "send", "--root", filepath.Join(p.base, "s1"), "--me", "user", "--to", "lead", "--kind", "answer", "--thread", "publish", "--refs", questionID, "--body", "Owner answer", "--json")
@@ -85,6 +87,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("owner withdrawal", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		id := p.send(t, "s1", "lead", "worker", "todo", "work", "Owner withdrawal")
 		p.send(t, "s2", "lead", "worker", "todo", "work", "Wrong session withdrawal")
@@ -114,6 +117,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("model error inspection", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		first := p.send(t, "s1", "lead", "worker", "todo", "work", "Inspect the parser")
 		update := p.send(t, "s1", "worker", "lead", "status", "work", "Parser is ready.")
@@ -162,6 +166,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("model swap does not inherit the target session", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		body := modelErrorNoticeBody("worker stopped", Model{BaseRoot: p.base}, Station{Session: "s1", Handle: "worker"})
 		_, rest, found := strings.Cut(body, "Model swap: ")
@@ -182,6 +187,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("named session message", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		action, ok := MessageAgent(p.base, "s1", "worker")
 		if !ok {
@@ -205,6 +211,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("named session inbox wake check", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		item := dialogOwnerItem(filepath.Join(p.base, "s1"), RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Dialog: &RosterDialog{State: "open", OpenedAt: requestNow.Add(-time.Hour).Format(time.RFC3339)}}}, requestNow, DefaultConfig())
 		if item == nil || item.Read == nil {
@@ -221,6 +228,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("model error hand back", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		for _, session := range []string{"s1", "s2"} {
 			p.amq(t, "dispatch", "assign", "bead-x", "--root", filepath.Join(p.base, session), "--me", "lead", "--to", "worker", "--tracker", "none", "--subject", "Move this work", "--body", "Work")
@@ -251,6 +259,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("named session answer action", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		opener := p.send(t, "s1", "lead", "user", "todo", "work", "Complete this in s1")
 		p.send(t, "s2", "lead", "user", "todo", "work", "Wrong session request")
@@ -282,6 +291,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("drain and wake check", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		p.send(t, "s1", "lead", "user", "todo", "owner-mail", "Owner session mail")
 		p.send(t, "s2", "lead", "user", "todo", "owner-mail", "Wrong session mail")
@@ -343,11 +353,9 @@ func newPublicExecProject(t *testing.T, exe string, sessions ...string) publicEx
 	t.Helper()
 	dir := t.TempDir()
 	base := filepath.Join(dir, ".agent-mail")
-	p := publicExecProject{dir: dir, base: base, binDir: t.TempDir()}
-	wrapper := "#!/bin/sh\nexec '" + strings.ReplaceAll(exe, "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(p.binDir, "amq"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// CI 48923585558: a concurrent fork could inherit a wrapper's open
+	// write descriptor and cause ETXTBSY. The shared amq is already built.
+	p := publicExecProject{dir: dir, base: base, binDir: filepath.Dir(exe)}
 	p.amq(t, "init", "--root", base, "--agents", "builder,lead,reviewer,user,worker")
 	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)

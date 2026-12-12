@@ -879,10 +879,10 @@ func TestOutboxOnlyActionCountsOnceAfterIdenticalReplay(t *testing.T) {
 func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	fixture, _ := newLifecycleRecord(t, "base record\n")
 	root := fixture.root
-	const total = 2500
+	const total = 8
 	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
 	for i := 0; i < total; i++ {
-		id := fmt.Sprintf("flood-%04d", i)
+		id := fmt.Sprintf("existing-%04d", i)
 		message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
 			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "routine",
 			Created: created, Kind: format.KindStatus}, Body: "unrelated\n"}
@@ -898,11 +898,14 @@ func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	coldStart := time.Now()
-	if _, err := scanInstructionHistory(root); err != nil {
-		t.Fatal(err)
+	// Any refresh that rereads an old name now fails on its invalid header.
+	// Only the one new name can be read successfully.
+	for i := 0; i < total; i++ {
+		name := fmt.Sprintf("existing-%04d.md", i)
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root.Base(), thread.HumanHandle), name), []byte("not a message\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cold := time.Since(coldStart)
 	extra := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "one-new-message",
 		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "routine",
 		Created: created, Kind: format.KindStatus}, Body: "new\n"}
@@ -913,16 +916,14 @@ func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), extra.Header.ID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lockedStart := time.Now()
 	if err := WithOwnerEvidenceLock(root, func() error {
 		return refreshInstructionHistory(root, &history)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	locked := time.Since(lockedStart)
-	t.Logf("cold scan = %v, locked incremental refresh = %v", cold, locked)
-	if limit := cold/2 + 250*time.Millisecond; locked > limit {
-		t.Fatalf("locked refresh rescanned the mailbox: locked=%v, limit=%v, cold=%v", locked, limit, cold)
+	newPath := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), extra.Header.ID+".md")
+	if !history.files[newPath] {
+		t.Fatalf("refresh did not read the new name %q", newPath)
 	}
 }
 

@@ -196,36 +196,52 @@ func retroDeliveryBestOfThree(t *testing.T, state Snapshot, since, now time.Time
 	return best, view
 }
 
-func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
-	small, smallCreated := retroDeliveryScaleSnapshot(t, 1000)
-	smallObservation := small.ModelObservations[0]
-	for i := 0; i < 1000; i++ {
-		smallObservation.At = smallCreated.Add(time.Duration(2*i) * time.Minute)
-		small.ModelObservations = append(small.ModelObservations, smallObservation)
-	}
-	smallElapsed, _ := retroDeliveryBestOfThree(t, small, smallCreated, smallCreated.Add(2010*time.Minute))
-	state, created := retroDeliveryScaleSnapshot(t, 10000)
+// retroDeliveryScaleSnapshot builds n delivered+reviewed tasks split across two
+// sessions; retroDeliveryScaleObservations appends n model observations.
+func retroDeliveryScaleObservations(state *Snapshot, created time.Time, n int) {
 	observation := state.ModelObservations[0]
-	for i := 0; i < 10000; i++ {
+	for i := 0; i < n; i++ {
 		observation.At = created.Add(time.Duration(2*i) * time.Minute)
 		state.ModelObservations = append(state.ModelObservations, observation)
 	}
+}
+
+func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
+	small, smallCreated := retroDeliveryScaleSnapshot(t, 1000)
+	retroDeliveryScaleObservations(&small, smallCreated, 1000)
+	smallNow := smallCreated.Add(2010 * time.Minute)
+	state, created := retroDeliveryScaleSnapshot(t, 10000)
+	retroDeliveryScaleObservations(&state, created, 10000)
 	period := time.Duration(20010) * time.Minute
 	now := created.Add(period)
 	if view := state.retroRange(created, now, time.Time{}, DefaultConfig()); view.Delivery != nil {
 		t.Fatal("fix-check retro range built unused delivery evidence")
 	}
+	// Deterministic linearity bound: allocations scale with input, not wall
+	// time. The wall-time ratio this replaced flaked on loaded CI runners
+	// (bead kmvs): best-of-3 of a ~15ms 1k read landed a lucky sample while the
+	// ~600ms 10k read was preempted, inflating the ratio past 30 even though
+	// the code is linear (5-run ratios 11-12 both at #2280 b8575f54 and at
+	// main). TotalAlloc is stable to <0.1% across runs and immune to CPU
+	// preemption, so the ratio cannot flake.
+	smallAlloc := measureAllocBytes(func() { small.Retro(smallCreated, smallNow, DefaultConfig()) })
+	alloc := measureAllocBytes(func() { state.Retro(created, now, DefaultConfig()) })
+	if smallAlloc == 0 {
+		smallAlloc = 1
+	}
+	// 10x input must stay near-linear. Observed ratio ~10.5 (1k~12.4MB,
+	// 10k~129MB); 20 leaves 2x headroom while still catching a superlinear
+	// regression (a quadratic path would allocate ~100x).
+	if ratio := float64(alloc) / float64(smallAlloc); ratio >= 20 {
+		t.Fatalf("retro allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallAlloc, alloc, ratio)
+	}
+	t.Logf("retro scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallAlloc, alloc, float64(alloc)/float64(smallAlloc))
+	// Keep a generous absolute wall-time sanity cap so a pathological slowdown
+	// is still caught, but without the noisy relative-ratio assertion.
 	elapsed, view := retroDeliveryBestOfThree(t, state, created, now)
 	if elapsed > 5*time.Second {
 		t.Fatalf("10k retro with 10k observations took %s", elapsed)
 	}
-	if smallElapsed == 0 {
-		smallElapsed = time.Nanosecond
-	}
-	if ratio := float64(elapsed) / float64(smallElapsed); ratio >= 30 {
-		t.Fatalf("retro scaling is not near-linear: 1k=%s 10k=%s ratio=%.1f", smallElapsed, elapsed, ratio)
-	}
-	t.Logf("retro scale: 1k=%s 10k=%s ratio=%.1f", smallElapsed, elapsed, float64(elapsed)/float64(smallElapsed))
 	if view.Delivery == nil {
 		t.Fatal("public retro lost delivery evidence")
 	}
@@ -263,6 +279,45 @@ func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
 	missing := index.lookup("octo-org/demo", newSHA)
 	if missing.ci != nil || !slices.Contains(missing.reasons, "ci_unavailable") {
 		t.Fatalf("new SHA without roots was not unavailable: %+v", missing)
+	}
+}
+
+// A landed delivery records the reviewed head and land target; CI runs on the
+// head, not the squash-merge commit, so the retro must join checks by head.
+func TestRetroDeliveryJoinsCIByReviewedHead(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA, headSHA := strings.Repeat("a", 40), strings.Repeat("f", 40)
+	context := modelHistoryDelivery("t-head-ci", mergeSHA, "S")
+	context["head"] = headSHA
+	context["repository"] = "octo-org/demo"
+	modelHistoryEvent(t, &state, created, "d-head-ci", "alpha", "codex-lead", "status", 30, context, "task:t-head-ci")
+	// CI is observed only on the reviewed head, never on the merge commit.
+	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{
+		{Repository: "octo-org/demo", SHA: headSHA, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}},
+	})
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-head-ci")
+	if row.CI == nil || row.CI.Verdict != "SUCCESS" {
+		t.Fatalf("delivery did not join CI by reviewed head: %+v", row)
+	}
+	if row.Repository == nil || *row.Repository != "octo-org/demo" {
+		t.Fatalf("delivery did not use the land target repository: %+v", row)
+	}
+}
+
+// A reviewed event emitted by the landing actor still attributes the review to
+// the seat whose GO the land verified.
+func TestRetroDeliveryReviewUsesRecordedReviewer(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-rev", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-rev", mergeSHA, "S"), "task:t-rev")
+	review := modelHistoryReview("t-rev", "pass", 1, false)
+	review["reviewer"] = "alpha-lead"
+	modelHistoryEvent(t, &state, created, "r-rev", "alpha", "codex-lead", "status", 31, review, "task:t-rev")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-rev")
+	if row.Review == nil || row.Review.Reviewer != "alpha-lead" {
+		t.Fatalf("review not attributed to the recorded reviewer: %+v", row)
 	}
 }
 
@@ -335,15 +390,28 @@ func TestRetroDeliveryLaterSessionDoesNotStealReview(t *testing.T) {
 
 func TestRetroDeliveryCopiedReviewSettlesOneDeliveryInStableOrder(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		copies []string
-	}{{name: "alpha first", copies: []string{"gamma", "alpha", "beta"}}, {name: "beta first", copies: []string{"beta", "gamma", "alpha"}}} {
+		name string
+		// reviewSHA binds the review to one exact merge. Empty keeps the legacy
+		// time/copy-order behavior (alpha wins); the beta SHA must select beta
+		// in either copy order.
+		reviewSHA string
+		copies    []string
+		wantBeta  bool
+	}{
+		{name: "legacy alpha first", copies: []string{"gamma", "alpha", "beta"}},
+		{name: "legacy beta first", copies: []string{"beta", "gamma", "alpha"}},
+		{name: "sha selects beta, alpha first", reviewSHA: strings.Repeat("b", 40), copies: []string{"gamma", "alpha", "beta"}, wantBeta: true},
+		{name: "sha selects beta, beta first", reviewSHA: strings.Repeat("b", 40), copies: []string{"beta", "gamma", "alpha"}, wantBeta: true},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			modelHistoryEvent(t, &state, created, "d-copy-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-copy", strings.Repeat("a", 40), "S"), "task:t-copy")
 			modelHistoryEvent(t, &state, created, "d-copy-beta", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-copy", strings.Repeat("b", 40), "M"), "task:t-copy")
 			modelHistoryEvent(t, &state, created, "r-copy", "gamma", "alpha-lead", "review_response", 32, modelHistoryReview("t-copy", "pass", 1, false), "task:t-copy")
 			review := state.Messages[state.BaseRoot+"#r-copy"]
+			if test.reviewSHA != "" {
+				review.Context["sha"] = test.reviewSHA
+			}
 			for _, session := range test.copies {
 				review.Copies = append(review.Copies, MessageCopy{Root: state.BaseRoot, Session: session})
 			}
@@ -356,8 +424,16 @@ func TestRetroDeliveryCopiedReviewSettlesOneDeliveryInStableOrder(t *testing.T) 
 					joined++
 				}
 			}
-			if joined != 1 || retroDeliveryRow(t, report, "d-copy-alpha").Review == nil || retroDeliveryRow(t, report, "d-copy-beta").Review != nil {
-				t.Fatalf("copied review join is not stable and singular: %+v", report.Rows)
+			alpha := retroDeliveryRow(t, report, "d-copy-alpha").Review
+			beta := retroDeliveryRow(t, report, "d-copy-beta").Review
+			if joined != 1 {
+				t.Fatalf("copied review joined %d deliveries, want exactly 1: %+v", joined, report.Rows)
+			}
+			if test.wantBeta && (alpha != nil || beta == nil) {
+				t.Fatalf("SHA-bound review did not select beta in copy order %v: alpha=%+v beta=%+v", test.copies, alpha, beta)
+			}
+			if !test.wantBeta && (alpha == nil || beta != nil) {
+				t.Fatalf("legacy copied review did not select alpha in copy order %v: alpha=%+v beta=%+v", test.copies, alpha, beta)
 			}
 		})
 	}
@@ -570,5 +646,56 @@ func TestRetroDeliveryRejectsCredentialedRepositoryEvidence(t *testing.T) {
 		if strings.Contains(string(data), private) {
 			t.Errorf("report leaked %q: %s", private, data)
 		}
+	}
+}
+
+// A land-recorded review binds to its delivery by merge SHA, so a review
+// recorded before its delivery (a retried partial send) still joins and the
+// retro does not report not_reviewed.
+func TestRetroDeliveryReviewBeforeDeliveryJoinsBySHA(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-order", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-order", mergeSHA, "S"), "task:t-order")
+	review := modelHistoryReview("t-order", "pass", 1, false)
+	review["reviewer"] = "alpha-lead"
+	review["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-order", "alpha", "codex-lead", "status", 29, review, "task:t-order")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-order")
+	if row.Review == nil || row.Review.Reviewer != "alpha-lead" {
+		t.Fatalf("review recorded before delivery did not join by SHA: %+v", row)
+	}
+}
+
+// A reviewer value that is not a valid handle is dropped, never attributed.
+func TestRetroDeliveryInvalidReviewerNotAttributed(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-bad-rev", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-bad-rev", mergeSHA, "S"), "task:t-bad-rev")
+	review := modelHistoryReview("t-bad-rev", "pass", 1, false)
+	review["reviewer"] = "Not A Valid Handle!"
+	review["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-bad-rev", "alpha", "codex-lead", "status", 29, review, "task:t-bad-rev")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-bad-rev")
+	if row.Review != nil && row.Review.Reviewer == "Not A Valid Handle!" {
+		t.Fatalf("invalid reviewer was attributed: %+v", row.Review)
+	}
+}
+
+// A review carrying a merge SHA that matches no delivery of the task must not
+// be attributed to any delivery; it never falls back to time ownership.
+func TestRetroDeliveryDifferentMerge(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-order", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-order", mergeSHA, "S"), "task:t-order")
+	review := modelHistoryReview("t-order", "pass", 1, false)
+	review["reviewer"] = "alpha-lead"
+	review["sha"] = strings.Repeat("b", 40)
+	modelHistoryEvent(t, &state, created, "r-order", "alpha", "codex-lead", "status", 31, review, "task:t-order")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-order")
+	if row.Review != nil {
+		t.Fatalf("different merge attributed: %+v", row.Review)
 	}
 }
