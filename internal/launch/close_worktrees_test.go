@@ -80,7 +80,7 @@ func TestCloseLayoutRemoveWorktreesRealGit(t *testing.T) {
 
 func TestCloseLayoutRemoveWorktreesDryRun(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
-	project := t.TempDir()
+	project := closeWorktreeTempDir(t)
 	path := filepath.Join(project, "seat")
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestCloseLayoutRemoveWorktreesDryRun(t *testing.T) {
 
 func TestCloseLayoutWorktreeFailureDoesNotStopCloseOrOtherRemovals(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
-	project := t.TempDir()
+	project := closeWorktreeTempDir(t)
 	first := filepath.Join(project, "first")
 	second := filepath.Join(project, "second")
 	for _, path := range []string{first, second} {
@@ -143,7 +143,7 @@ func TestCloseLayoutWorktreeFailureDoesNotStopCloseOrOtherRemovals(t *testing.T)
 
 func TestCloseLayoutWorktreeAuditFailureRemovesNothing(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
-	project := t.TempDir()
+	project := closeWorktreeTempDir(t)
 	path := filepath.Join(project, "seat")
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
@@ -187,6 +187,15 @@ func TestCloseWorktreeKeepReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+func closeWorktreeTempDir(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func seedCloseWorktreeTicket(t *testing.T, req LayoutCloseRequest, handle, project, cwd string) {
