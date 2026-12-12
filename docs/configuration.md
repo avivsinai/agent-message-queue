@@ -59,9 +59,9 @@ With consultants, tmux uses the main layout: the lead keeps 70% of the top row
 and all consultants share the remaining 30% equally. Coders share the row below.
 The one-consultant layout is unchanged. A detached tmux session uses the
 caller's terminal size. Before creating a pane, AMQ refuses a width that gives
-each consultant fewer than 10 columns after accounting for pane dividers. No
-other limit applies to the number of
-consultants. Other backends refuse this ratio layout rather than approximating
+each consultant fewer than 10 columns after accounting for pane dividers. Explicit
+`n` values range from `1` through `9999`. Allocation at the `9999` high-water
+mark refuses another identity. Other backends refuse this ratio layout rather than approximating
 it.
 
 ## Renamed harness executables

@@ -14,6 +14,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func mustNextConsultantN(t *testing.T, cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closes ...closeRecord) int {
+	t.Helper()
+	next, err := NextConsultantN(cfg, binding, journal, closes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
 func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
 	legacyBinding := &BindingRecord{Placement: PlacementPreview{Effective: Placement{Layout: PlacementLayoutMain, Consultant: true}}}
 	for _, test := range []struct {
@@ -23,6 +32,7 @@ func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
 		journal *LaunchJournal
 		closed  *closeRecord
 		want    int
+		wantErr string
 	}{
 		{name: "first", want: 1},
 		{name: "legacy declaration", cfg: ProjectConfig{Consultants: []ProjectConsultantConfig{{}}}, want: 2},
@@ -32,14 +42,22 @@ func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
 		{name: "journal above binding", binding: &BindingRecord{ConsultantHighWater: 2}, journal: &LaunchJournal{ConsultantHighWater: 3}, want: 4},
 		{name: "last close", closed: &closeRecord{ConsultantHighWater: 4}, want: 5},
 		{name: "proposed explicit above binding", cfg: ProjectConfig{Consultants: []ProjectConsultantConfig{{N: 7}}}, binding: &BindingRecord{ConsultantHighWater: 2}, want: 8},
+		{name: "exhausted", binding: &BindingRecord{ConsultantHighWater: consultantMaxN}, wantErr: "consultant identity space exhausted"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var closes []closeRecord
 			if test.closed != nil {
 				closes = append(closes, *test.closed)
 			}
-			if got := NextConsultantN(test.cfg, test.binding, test.journal, closes...); got != test.want {
-				t.Fatalf("NextConsultantN = %d, want %d", got, test.want)
+			got, err := NextConsultantN(test.cfg, test.binding, test.journal, closes...)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) || got != 0 {
+					t.Fatalf("NextConsultantN = %d, %v; want %s", got, err, test.wantErr)
+				}
+				return
+			}
+			if err != nil || got != test.want {
+				t.Fatalf("NextConsultantN = %d, %v; want %d", got, err, test.want)
 			}
 		})
 	}
@@ -75,7 +93,7 @@ func TestReconcileConsultantHighWaterSurvivesBindingCrash(t *testing.T) {
 	if binding.ConsultantHighWater != 2 || journal.ConsultantHighWater != 2 {
 		t.Fatalf("crash high-water: binding=%d journal=%d", binding.ConsultantHighWater, journal.ConsultantHighWater)
 	}
-	if next := NextConsultantN(cfg, &binding, &journal); next != 3 {
+	if next := mustNextConsultantN(t, cfg, &binding, &journal); next != 3 {
 		t.Fatalf("next n after crash = %d, want 3", next)
 	}
 
@@ -88,7 +106,7 @@ func TestReconcileConsultantHighWaterSurvivesBindingCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if binding.ConsultantHighWater != 2 || NextConsultantN(cfg, &binding, nil) != 3 {
+	if binding.ConsultantHighWater != 2 || mustNextConsultantN(t, cfg, &binding, nil) != 3 {
 		t.Fatalf("recovery lowered or reused identity: %#v", binding)
 	}
 	if _, err := LoadJournal(req.Root); !os.IsNotExist(err) {
@@ -144,7 +162,7 @@ func TestReconcileConsultantAddRemoveKeepsIdentity(t *testing.T) {
 	if binding.ConsultantHighWater != 2 || !reflect.DeepEqual(binding.Placement.Effective.ConsultantNs, []int{2}) {
 		t.Fatalf("removal consultant history = %#v", binding)
 	}
-	next := NextConsultantN(removed, &binding, nil)
+	next := mustNextConsultantN(t, removed, &binding, nil)
 	if next != 3 {
 		t.Fatalf("next consultant n = %d, want 3", next)
 	}
@@ -268,7 +286,7 @@ func TestReconcileConsultantHighWaterSurvivesClose(t *testing.T) {
 	if err != nil || closeHistory == nil || closeHistory.ConsultantHighWater != 3 {
 		t.Fatalf("close history = %#v, %v", closeHistory, err)
 	}
-	if next := NextConsultantN(config(1, 2), nil, nil, *closeHistory); next != 4 {
+	if next := mustNextConsultantN(t, config(1, 2), nil, nil, *closeHistory); next != 4 {
 		t.Fatalf("next n after close = %d, want 4", next)
 	}
 	// G2: retained mailboxes preserve the mark even if the close file is deleted.
@@ -280,7 +298,7 @@ func TestReconcileConsultantHighWaterSurvivesClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next := NextConsultantN(config(1, 2), &binding, nil); next != 4 {
+	if next := mustNextConsultantN(t, config(1, 2), &binding, nil); next != 4 {
 		t.Fatalf("next n after relaunch = %d, want 4", next)
 	}
 	req.Config = config(1, 2, 3)
@@ -632,7 +650,7 @@ func TestTotalLossMailboxRaisesHighWater(t *testing.T) {
 	if err != nil || mark != 4 {
 		t.Fatalf("total-loss high-water = %d, %v; want 4, nil", mark, err)
 	}
-	if next := NextConsultantN(cfg, nil, nil, mailbox); next != 5 {
+	if next := mustNextConsultantN(t, cfg, nil, nil, mailbox); next != 5 {
 		t.Fatalf("next n after total-loss mailbox history = %d, want 5", next)
 	}
 }
@@ -712,7 +730,7 @@ func TestConsultantMailboxSkipsUnsafeEntries(t *testing.T) {
 		t.Fatalf("unsafe mailbox entries changed history: %#v", mailbox)
 	}
 	cfg := ProjectConfig{Consultants: []ProjectConsultantConfig{{N: 3}}}
-	if next := NextConsultantN(cfg, nil, nil, mailbox); next != 4 {
+	if next := mustNextConsultantN(t, cfg, nil, nil, mailbox); next != 4 {
 		t.Fatalf("next n after unsafe mailbox entries = %d, want 4", next)
 	}
 }
