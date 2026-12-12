@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,7 +34,7 @@ var (
 	pageJS  = basePageJS + "\n" + teamJS
 )
 
-var pageTemplate = loadPageTemplate()
+var pageTemplate = sync.OnceValue(loadPageTemplate)
 
 func loadPageTemplate() *template.Template {
 	funcs := template.FuncMap{
@@ -102,7 +103,7 @@ func sha256Base64(s string) string {
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
 	m = publicPathModel(m)
-	return writePage(w, m, buildPage(m, regenerate), viewsForConfig(m.Config), pageTemplate)
+	return writePage(w, m, buildPage(m, regenerate), viewsForConfig(m.Config), pageTemplate())
 }
 
 // WriteLiveHTML renders the page `amq-board serve` serves: the same page,
@@ -120,7 +121,7 @@ func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice
 	p.Live, p.CSP = true, liveCSP
-	return writePage(w, m, p, viewsForConfig(m.Config), pageTemplate)
+	return writePage(w, m, p, viewsForConfig(m.Config), pageTemplate())
 }
 
 type pageData struct {

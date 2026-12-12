@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +364,82 @@ func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
 		if err != nil || afterJournal.HistoryPublish == nil || !afterJournal.HistoryPublish.At.Equal(beforeJournal.HistoryPublish.At) {
 			t.Fatalf("%s busy publish modified journal: got=%+v want=%+v", tc.name, afterJournal.HistoryPublish, beforeJournal.HistoryPublish)
 		}
+	}
+}
+
+// Regression test for agent-message-queue-2677: direct *usagecache.HistoryStore
+// publication exercises HashHistoryView, LoadIndexMeta, and SaveHistoryViewStream
+// across revision advances, unchanged skips, and corrupt-view recovery.
+func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
+	home := t.TempDir()
+	source := t.TempDir()
+	sessionPath := filepath.Join(source, "projects", "-work-repo", "session-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sessionPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line1 := `{"type":"assistant","timestamp":"2026-12-12T10:00:00Z","sessionId":"s1","cwd":"/work/repo","requestId":"req-1","message":{"id":"msg-1","model":"claude-opus-4-6","usage":{"input_tokens":1000,"output_tokens":200}}}` + "\n"
+	if err := os.WriteFile(sessionPath, []byte(line1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := usagecache.New(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	fx := edge.Effects{
+		Clock: func() time.Time { return at },
+		Command: func(context.Context, edge.Command) edge.CommandReply {
+			t.Fatal("history publication started a provider command")
+			return edge.CommandReply{}
+		},
+		Store:   root,
+		History: boardusage.NewHistoryDecoder(),
+	}
+	base, err := historyViewStore(fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	pub := &historyPublisher{}
+
+	// 1. Cold publish writes view.json via SaveHistoryViewStream.
+	if err := pub.publishHistoryView(context.Background(), cfg, fx, base); err != nil {
+		t.Fatal(err)
+	}
+	firstView, err := loadHistoryView(base)
+	if err != nil || firstView == nil || len(firstView.Merge.Buckets) != 1 || firstView.Merge.Buckets[0].Counts.In != 1000 {
+		t.Fatalf("first streamed view = %+v, %v", firstView, err)
+	}
+
+	// 2. Append a second turn (revision advances with verified on-disk view).
+	line2 := `{"type":"assistant","timestamp":"2026-12-12T10:05:00Z","sessionId":"s1","cwd":"/work/repo","requestId":"req-2","message":{"id":"msg-2","model":"claude-opus-4-6","usage":{"input_tokens":500,"output_tokens":100}}}` + "\n"
+	if err := os.WriteFile(sessionPath, []byte(line1+line2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(15 * time.Minute)
+	if err := pub.publishHistoryView(context.Background(), cfg, fx, base); err != nil {
+		t.Fatal(err)
+	}
+	secondView, err := loadHistoryView(base)
+	if err != nil || secondView == nil || len(secondView.Merge.Buckets) != 1 || secondView.Merge.Buckets[0].Counts.In != 1500 {
+		t.Fatalf("updated streamed view = %+v, %v", secondView, err)
+	}
+
+	// 3. Corrupt view.json on disk must still be detected by HashHistoryView mismatch and repaired.
+	viewPath := filepath.Join(home, "history-v1", "view.json")
+	if err := os.WriteFile(viewPath, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(15 * time.Minute)
+	if err := pub.publishHistoryView(context.Background(), cfg, fx, base); !errors.Is(err, edge.ErrCorrupt) {
+		t.Fatalf("corrupt view err = %v, want edge.ErrCorrupt", err)
+	}
+	repaired, err := loadHistoryView(base)
+	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1500 {
+		t.Fatalf("repaired streamed view = %+v, %v", repaired, err)
+	}
+	if !slices.Contains(repaired.ErrorCodes, "history_recovered") {
+		t.Fatalf("repaired view error codes = %v, want history_recovered", repaired.ErrorCodes)
 	}
 }

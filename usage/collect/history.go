@@ -59,6 +59,13 @@ type historyStats struct {
 	unindexed                        int
 }
 
+type historyByteCounter int
+
+func (c *historyByteCounter) Write(p []byte) (int, error) {
+	*c += historyByteCounter(len(p))
+	return len(p), nil
+}
+
 var errHistoryFull = errors.New("history index reached capacity")
 
 func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersistence, now time.Time) bool {
@@ -377,9 +384,34 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			return stats, err
 		}
 	}
-	known := maps.Clone(index.Files)
 	if index.Files == nil {
 		index.Files = map[string]edge.HistoryFile{}
+	}
+	type priorHistoryFile struct {
+		file    edge.HistoryFile
+		existed bool
+	}
+	var priorFiles map[string]priorHistoryFile
+	recordPrior := func(path string) {
+		if priorFiles == nil {
+			priorFiles = map[string]priorHistoryFile{}
+		}
+		if _, saved := priorFiles[path]; saved {
+			return
+		}
+		prev, existed := index.Files[path]
+		priorFiles[path] = priorHistoryFile{file: prev, existed: existed}
+	}
+	buildKnown := func() map[string]edge.HistoryFile {
+		known := maps.Clone(index.Files)
+		for path, prev := range priorFiles {
+			if prev.existed {
+				known[path] = prev.file
+			} else {
+				delete(known, path)
+			}
+		}
+		return known
 	}
 	if index.Full {
 		stats.full, stats.unindexed = index.Full, index.UnindexedFiles
@@ -392,7 +424,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	saveIndex := func() error {
 		fitFull := func(dirty bool, cause error) error {
 			var fullErr error
-			stats, fullErr = finishHistoryFull(&index, known, config, store, decoder, pass, files, dirty, stats)
+			stats, fullErr = finishHistoryFull(&index, buildKnown(), config, store, decoder, pass, files, dirty, stats)
 			if fullErr != nil {
 				if cause != nil {
 					return errors.Join(cause, fullErr)
@@ -401,11 +433,11 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			}
 			return errHistoryFull
 		}
-		encoded, err := json.Marshal(index)
-		if err != nil {
+		var encodedLen historyByteCounter
+		if err := json.NewEncoder(&encodedLen).Encode(index); err != nil {
 			return err
 		}
-		if len(encoded)+1 > historyHighWater {
+		if int(encodedLen) > historyHighWater {
 			return fitFull(true, nil)
 		}
 		err = store.SaveIndex(index)
@@ -436,6 +468,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		index.Recovery.Retry = index.Recovery.Retry || retry
 		for path, file := range records {
+			recordPrior(path)
 			index.Files[path] = file
 		}
 		if recoveryErr == nil && after == "" && !retry {
@@ -504,6 +537,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			if err := store.SetAsideRecord(path); err != nil {
 				return stats, err
 			}
+			recordPrior(path)
 			delete(index.Files, path)
 			index.Revision++
 			indexChanged = true
@@ -514,6 +548,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			continue
 		}
 		if !found {
+			recordPrior(path)
 			delete(index.Files, path)
 			index.Revision++
 			indexChanged = true
@@ -526,6 +561,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		if !file.Missing {
 			file.Missing = true
 		}
+		recordPrior(path)
 		index.Files[path] = file
 		indexChanged = true
 	}
@@ -550,6 +586,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		index.RetryRecovery = remaining || deferred > 0
 		for path, file := range recovered {
+			recordPrior(path)
 			index.Files[path] = file
 			index.Revision++
 			indexChanged = true
@@ -579,6 +616,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		if current := index.Files[file.path]; current.Missing {
 			current.Missing = false
+			recordPrior(file.path)
 			index.Files[file.path] = current
 			indexChanged = true
 		}
@@ -617,6 +655,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			stats.reused++
 		}
 		if updated != nil {
+			recordPrior(file.path)
 			index.Files[file.path] = *updated.record
 			index.Revision++
 			indexChanged = true
@@ -633,7 +672,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	writeIndex := indexChanged || index.Pending || index.More != priorMore
 	index.Pending = false
 	if index.Full {
-		stats, err = finishHistoryFull(&index, known, config, store, decoder, pass, files, indexChanged, stats)
+		stats, err = finishHistoryFull(&index, buildKnown(), config, store, decoder, pass, files, indexChanged, stats)
 		return stats, err
 	}
 	if writeIndex {

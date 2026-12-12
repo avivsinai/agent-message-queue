@@ -791,6 +791,12 @@ func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.
 }
 
 func (r *DeliveryRoot) writeAndSync(name string, data []byte, perm os.FileMode) (err error) {
+	return r.writeStreamAndSync(name, perm, func(w io.Writer) error {
+		return writeAll(w, data)
+	})
+}
+
+func (r *DeliveryRoot) writeStreamAndSync(name string, perm os.FileMode, write func(io.Writer) error) (err error) {
 	file, err := r.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
@@ -803,7 +809,24 @@ func (r *DeliveryRoot) writeAndSync(name string, data []byte, perm os.FileMode) 
 			_ = r.root.Remove(name)
 		}
 	}()
-	return writeAllAndSync(file, data)
+	if err = write(file); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+func writeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func (r *DeliveryRoot) cleanupTemp(name string, primary error) error {
@@ -818,6 +841,14 @@ func (r *DeliveryRoot) cleanupTemp(name string, primary error) error {
 
 // WriteFileAtomic writes a root-relative file through the pinned capability.
 func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm os.FileMode) (string, error) {
+	return r.WriteFileAtomicStream(dir, filename, perm, func(w io.Writer) error {
+		return writeAll(w, data)
+	})
+}
+
+// WriteFileAtomicStream streams a root-relative file through the pinned
+// capability, syncing and renaming it atomically only if write succeeds.
+func (r *DeliveryRoot) WriteFileAtomicStream(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
 	if err := r.VerifyBase(); err != nil {
 		return "", err
 	}
@@ -827,7 +858,7 @@ func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm o
 	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)
 	finalPath := filepath.Join(dir, filename)
-	if err := r.writeAndSync(tmpPath, data, perm); err != nil {
+	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
 		return "", err
 	}
 	if err := r.syncDir(dir); err != nil {

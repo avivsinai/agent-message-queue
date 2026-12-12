@@ -1,8 +1,10 @@
 package usage
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"time"
 
@@ -87,10 +89,29 @@ func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
 	return view, nil
 }
 
+// WriteHistoryView validates and streams a compact JSON view (with trailing newline) to w.
+func WriteHistoryView(w io.Writer, view HistoryViewSnapshot) error {
+	if err := ValidateHistoryView(view); err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(view)
+}
+
 // EncodeHistoryView validates a view before its atomic local write.
 func EncodeHistoryView(view HistoryViewSnapshot) ([]byte, error) {
 	if err := ValidateHistoryView(view); err != nil {
 		return nil, err
 	}
-	return json.Marshal(view)
+	var buf bytes.Buffer
+	if n := len(view.Merge.Buckets); n > 0 {
+		buf.Grow(n*460 + 1024)
+	}
+	if err := json.NewEncoder(&buf).Encode(view); err != nil {
+		return nil, err
+	}
+	raw := buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
+	return raw, nil
 }
