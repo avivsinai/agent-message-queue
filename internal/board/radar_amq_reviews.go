@@ -313,11 +313,10 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 // reviewer identity and verdict validation still use the complete messages.
 type watchReviewIndex struct {
 	parents   map[string]string
-	lineages  map[string]watchReviewLineage
+	requests  map[string]string
 	responses map[string]watchReviewRef
 }
 
-type watchReviewLineage struct{ pr, parent string }
 type watchReviewRef struct {
 	commit, parent, pr string
 }
@@ -337,32 +336,19 @@ func (x *watchReviewIndex) update(m Message) {
 		}
 		x.parents[m.Key] = strings.Clone(parentCommit)
 	}
-	lineageKey := m.Namespace + "\x00" + m.Thread
-	if m.Thread != "" {
-		if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
-			if x.lineages == nil {
-				x.lineages = make(map[string]watchReviewLineage)
-			}
-			lineage := x.lineages[lineageKey]
-			lineage.pr = strings.Clone(strings.ToLower(prRef))
-			x.lineages[lineageKey] = lineage
+	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit && m.Kind != format.KindReviewResponse {
+		if x.requests == nil {
+			x.requests = make(map[string]string)
 		}
-		if len(m.Refs) > 0 && m.Kind != format.KindReviewResponse {
-			if x.lineages == nil {
-				x.lineages = make(map[string]watchReviewLineage)
-			}
-			lineage := x.lineages[lineageKey]
-			lineage.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
-			x.lineages[lineageKey] = lineage
-		}
+		x.requests[m.Key] = strings.Clone(strings.ToLower(prRef))
 	}
 	delete(x.responses, m.Key)
 	if m.Kind != format.KindReviewResponse {
 		return
 	}
 	ref := watchReviewRef{commit: textCommit}
-	if lineage := x.lineages[lineageKey]; lineage.pr != "" {
-		ref.pr, ref.parent = lineage.pr, lineage.parent
+	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
+		ref.pr = strings.Clone(strings.ToLower(prRef))
 	}
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
@@ -394,7 +380,11 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 			}
 			index := &s.watch.reviews
 			for key, ref := range index.responses {
-				_, bound := prs[ref.pr]
+				pr := ref.pr
+				if pr == "" {
+					pr = index.requests[ref.parent]
+				}
+				_, bound := prs[pr]
 				if (matches(ref.commit) || matches(index.parents[ref.parent]) || bound) && !yield(key) {
 					return
 				}

@@ -660,7 +660,11 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	compact := s
 	compact.Messages = nil
 	compact.watch = newWatchIndex()
-	for _, message := range messages {
+	secondRequest := requestMessage("req-other-pr", format.KindReviewRequest, req.Thread, "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
+	secondRequest.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1966"}}
+	compact.watch.putMessage(messages[0])
+	compact.watch.putMessage(secondRequest)
+	for _, message := range messages[1:] {
 		compact.watch.putMessage(message)
 	}
 	var compactKeys []string
@@ -669,6 +673,17 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	}
 	if len(compactKeys) != 3 {
 		t.Fatalf("compact watch admitted %d historical review responses, want 3", len(compactKeys))
+	}
+	explicitResponse := messages[1]
+	explicitResponse.Key, explicitResponse.ID = "/base#resp-explicit", "resp-explicit"
+	explicitResponse.Context[format.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
+	compact.watch.putMessage(explicitResponse)
+	admitted := false
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+		admitted = admitted || key == explicitResponse.Key
+	}
+	if !admitted {
+		t.Fatal("compact watch lost an explicit response PR binding")
 	}
 	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	got := radarProblemsOf(t, ProblemPRReviewRounds, m)

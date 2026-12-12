@@ -537,6 +537,7 @@ func (x *watchIndex) dropRows(keys map[string]bool) {
 		delete(x.byKey, key)
 		delete(x.cold.rows, key)
 		delete(x.reviews.parents, key)
+		delete(x.reviews.requests, key)
 		delete(x.reviews.responses, key)
 		delete(x.fingerprints, n)
 		if n != last {
