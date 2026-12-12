@@ -295,6 +295,8 @@ func problemLabel(k ProblemKind) string {
 		return "Base merged"
 	case ProblemMergedPROpenBead:
 		return "Merged PR with open bead"
+	case ProblemMergedPRReviewOpen:
+		return "Merged review open"
 	case ProblemPRReadyToMerge:
 		return "PR ready to merge"
 	case ProblemPRGreenNeedsApproval:

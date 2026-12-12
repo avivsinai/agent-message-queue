@@ -2355,16 +2355,18 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	var open map[string]bool
 	var asks []Ask
 	var openWork []openWorkAsk
+	var mergedReviews []mergedReviewAsk
 	var obligations map[string][]*thread.Obligation
 	var answeredDoors map[string]bool
 	if checkOnly && obs != nil {
-		open, asks, openWork, answeredDoors = obs.projectAsksAndDoors(s, cfg.obligationCutoff(now))
+		open, asks, openWork, mergedReviews, answeredDoors = obs.projectAsksAndDoorsAt(s, cfg, now, cfg.obligationCutoff(now))
 	} else {
-		open, asks, openWork, obligations, answeredDoors = s.projectAsksAndDoors(cfg.obligationCutoff(now))
+		open, asks, openWork, mergedReviews, obligations, answeredDoors = s.projectAsksAndDoorsAt(cfg, now, cfg.obligationCutoff(now))
 	}
 	m.Asks = asks
 	m.obligations = obligations
 	m.openWork = openWork
+	m.mergedReviews = mergedReviews
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = answeredDoors
 	// One direct-reference reduction serves every recipient. The latest
@@ -2390,7 +2392,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	if !checkOnly {
 		m.Orders = s.standingOrders()
-		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection, obligations)
+		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations)
 
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {

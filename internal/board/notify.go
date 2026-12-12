@@ -368,6 +368,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if pullable {
 					recipients, seatTargeted = []string{problem.Handle}, true
 				}
+			case ProblemMergedPRReviewOpen:
+				if !sourceComplete(report.Model, "github") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.requesterRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
 			case ProblemStackBaseMerged:
 				if !sourceComplete(report.Model, "github") {
 					canPrune = false
@@ -575,17 +584,17 @@ func isSeatNotice(kind ProblemKind) bool {
 	switch kind {
 	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
 		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork,
-		ProblemSeatWakeDead:
+		ProblemSeatWakeDead, ProblemMergedPRReviewOpen:
 		return true
 	}
 	return false
 }
 
 func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
-	if problem.Kind == ProblemSeatWakeDead {
-		// A base-session (empty) wake incident still belongs to the seats'
-		// own base root: every named observer would otherwise alert on it.
-		// Only the observer running without --session owns that delivery.
+	if problem.Kind == ProblemSeatWakeDead || problem.Kind == ProblemMergedPRReviewOpen {
+		// A base-session (empty) incident still belongs to the seats' own base
+		// root: every named observer would otherwise alert on it. Only the
+		// observer running without --session owns that delivery.
 		return problem.Session == plan.Session
 	}
 	return problem.Session == "" || problem.Session == plan.Session
@@ -656,6 +665,20 @@ func prHeadNoticeRetained(incident string, openHeads map[string]bool, githubInco
 	default:
 		return false
 	}
+}
+
+// requesterRecipients delivers only to the local requester in the routed
+// session, never nudging the reviewer or escalating to the owner.
+func (plan NotifyPlan) requesterRecipients(problem Problem) []string {
+	if problem.Session != plan.Session || problem.Handle == "" || problem.Handle == plan.Sender {
+		return nil
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return nil
 }
 
 func (plan NotifyPlan) stackRecipients(problem Problem) []string {

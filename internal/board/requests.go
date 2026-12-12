@@ -603,7 +603,12 @@ func (s Snapshot) closedRequestBead(m Message) string {
 	return closed
 }
 
-func settledRequestReason(x requestIndex, r Request) string {
+func settledRequestReason(x requestIndex, r Request, mergedIdx mergedReviewIndex) (string, bool) {
+	if mergedPR, headBound, matched := mergedIdx.match(r.Message); matched {
+		return formatMergedReviewReason(mergedPR), true
+	} else if headBound {
+		return "", false
+	}
 	for _, binding := range r.Tasks {
 		if binding.State != StateDone {
 			continue
@@ -612,7 +617,7 @@ func settledRequestReason(x requestIndex, r Request) string {
 		if title == "" {
 			title = binding.TaskID
 		}
-		return title + " done"
+		return title + " done", false
 	}
 	for _, binding := range r.Tasks {
 		task, ok := x.s.Tasks[binding.TaskID]
@@ -621,14 +626,14 @@ func settledRequestReason(x requestIndex, r Request) string {
 		}
 		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
 			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
-				return alias + " done or merged"
+				return alias + " done or merged", false
 			}
 		}
 	}
 	if bead := x.s.closedRequestBead(r.Message); bead != "" {
-		return bead + " closed"
+		return bead + " closed", false
 	}
-	return ""
+	return "", false
 }
 
 func settledParticipants(rows []*thread.Obligation) []Participant {
@@ -649,6 +654,7 @@ type Settlement struct {
 	Root      string `json:"root"`
 	Session   string `json:"session,omitempty"`
 	OwedBy    string `json:"owed_by"`
+	Requester string `json:"requester,omitempty"`
 	Reason    string `json:"reason"`
 }
 
@@ -660,7 +666,7 @@ func SettledReplyBody() string { return settledRequestBody }
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
 // Every unresolved recipient is identified; the command exists only for one.
-func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settlement) {
+func settleCommand(obligations []*thread.Obligation, m Message, mergedReview bool) (string, *Settlement) {
 	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
 		return "", nil
 	}
@@ -674,26 +680,43 @@ func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settle
 			!slices.Contains(copy.Agents, ob.Owner.Handle) {
 			continue
 		}
+		requester := ""
+		if mergedReview && m.Kind == format.KindReviewRequest && len(m.To) == 1 && m.To[0] == ob.Owner.Handle {
+			requester = ob.Requester.Handle
+		}
 		argv := []string{"amq", "reply", "--id", ob.Opener.ID, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", settledRequestBody}
-		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
+		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle, Requester: requester}
 	}
 	return "", nil
 }
 
 func (s Snapshot) RequestView(now time.Time) RequestView {
-	return s.RequestViewCached(now, nil)
+	return s.RequestViewWithConfig(DefaultConfig(), now)
+}
+
+// RequestViewWithConfig projects requests with the caller's freshness and
+// obligation-age configuration.
+func (s Snapshot) RequestViewWithConfig(cfg Config, now time.Time) RequestView {
+	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
+	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations)
 }
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
-	open, _, _, obligations := s.projectAsks(DefaultConfig().obligationCutoff(now))
-	return s.requestViewWithMemo(now, open, memo, true, obligations)
+	cfg := DefaultConfig()
+	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
+	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations)
 }
 
 func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
+	return s.requestViewWithMemoConfig(DefaultConfig(), now, open, memo, digests, obligations)
+}
+
+func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
 	x := s.requestIndexFor(memo)
 	x.threads = map[string]*requestThread{}
 	x.encoded = map[string][]byte{}
+	mergedIdx := s.mergedReviewIndex(cfg, now)
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
@@ -704,12 +727,13 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
-		r.SettleReason = settledRequestReason(x, r)
+		var mergedReview bool
+		r.SettleReason, mergedReview = settledRequestReason(x, r, mergedIdx)
 		unresolved := olderRequestUnresolved(obligations[key])
 		if (r.Open || unresolved) && r.SettleReason != "" {
 			r.StaleResolved = true
 			r.SettleBy = settledParticipants(obligations[key])
-			r.SettleCommand, r.Settlement = settleCommand(obligations[key], r.Message)
+			r.SettleCommand, r.Settlement = settleCommand(obligations[key], r.Message, mergedReview)
 			if r.Settlement != nil {
 				r.Settlement.Reason = r.SettleReason
 			}
