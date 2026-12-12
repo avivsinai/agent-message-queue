@@ -169,6 +169,18 @@ retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
 
+Add `--remove-worktrees` to audit the exact working directories in the closed
+seats' execution tickets after the close and lease release succeed. A linked
+worktree is removed only when the audit proves it merged into origin's default
+branch, clean of modified and untracked files, unlocked, present, and
+error-free. The primary checkout and unmerged, unpushed, dirty, locked, or
+unrelated worktrees stay. Removal uses non-force `git worktree remove` with an
+exact argument vector, including for paths with spaces. A preview reports
+`would_remove` without removing anything. Apply reports `removed` or `kept`
+with a reason for each seat worktree. An audit or individual removal failure
+is reported and does not change the successful layout close; one failure does
+not prevent other eligible removals.
+
 The `amq/launch-close/v1` result gives the session, backend, generation,
 binding state, per-target outcomes and exit code. A feasible preview reports
 `would_close`. Apply reports `closed` after verifying terminal absence,
