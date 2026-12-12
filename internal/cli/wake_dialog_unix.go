@@ -73,9 +73,6 @@ type wakeDialogMarker struct {
 	Cwd       string `json:"cwd,omitempty"`
 	Tool      string `json:"tool,omitempty"`
 	ToolUseID string `json:"tool_use_id,omitempty"`
-	// PromptID carries a lowercase canonical RFC 4122 UUID shared between the
-	// wake dialog marker and the remote dialog request for the same prompt.
-	PromptID string `json:"prompt_id,omitempty"`
 	// TranscriptPath is the Claude Code session transcript the wake reads
 	// for proof that Esc or a deny closed the tool call's dialog.
 	TranscriptPath string `json:"transcript_path,omitempty"`
@@ -87,9 +84,12 @@ type wakeDialogMarker struct {
 	// dialog cannot outlive it, so a host proven gone closes the marker.
 	Host *launch.HolderIdentity `json:"host,omitempty"`
 	// TurnID is the Codex turn that asked, for diagnosis.
-	TurnID    string `json:"turn_id,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	OpenedAt  string `json:"opened_at"`
+	TurnID            string `json:"turn_id,omitempty"`
+	SessionID         string `json:"session_id,omitempty"`
+	OpenedAt          string `json:"opened_at"`
+	PID               int    `json:"pid,omitempty"`
+	SessionGeneration string `json:"session_generation,omitempty"`
+	PromptID          string `json:"prompt_id,omitempty"`
 	// Launch is the process amq coop exec execs into for a Codex Startup
 	// marker; only a prompt hook that descends from it releases the marker.
 	Launch *launch.HolderIdentity `json:"launch,omitempty"`

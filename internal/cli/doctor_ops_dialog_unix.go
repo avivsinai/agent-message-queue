@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
@@ -271,6 +272,11 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	case (identityHarness == harness.Claude || identityHarness == harness.Codex) && !guard && !sourceOn:
 		return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 	case identityHarness == harness.Pi:
+		// An exact live process and generation retain a long prompt beyond
+		// the delivery marker bound. This changes diagnosis, not the wake.
+		if wait, ok := retainedPiDialog(root, handle, now); ok {
+			return wait.report(dialogStateUnconfirmed, now)
+		}
 		// none needs the seat's dialog source ON: the wake's own read of
 		// the pi bridge heartbeat (readWakePiBridgeLiveness, fresh inside
 		// wakePiBridgeHeartbeatMaxAge). A pi seat without a live bridge is
@@ -332,6 +338,58 @@ func (w *dialogWait) report(state string, now time.Time) opsAgentDialog {
 	}
 	out.AgeSeconds = &age
 	return out
+}
+
+// retainedPiDialog carries a pi prompt past the wake's marker bound only
+// while its exact process, generation and live open-prompt count still
+// match. Stale or unreadable bridge evidence retains the existing none or
+// not_assessed classification; it never invents an open dialog.
+func retainedPiDialog(root, handle string, now time.Time) (dialogWait, bool) {
+	live := inspectWakePiBridgeLiveness(root, handle, now)
+	if live.State != piBridgeLivenessLive || live.OpenPrompts <= 0 {
+		return dialogWait{}, false
+	}
+	status, _ := inspectPiBridgeProcessAlive(piBridgeProcessID{PID: live.PID, ProcessStart: live.ProcessStart})
+	if status != piBridgeProcessAlive {
+		return dialogWait{}, false
+	}
+	agentDir, err := openExistingWakeAgentDir(root, handle)
+	if err != nil {
+		return dialogWait{}, false
+	}
+	defer func() { _ = agentDir.Close() }()
+	entries, err := readWakeDialogEntriesInDir(agentDir)
+	if err != nil {
+		return dialogWait{}, false
+	}
+	var oldest *dialogWait
+	for _, entry := range entries {
+		if entry.readErr != nil {
+			continue
+		}
+		var marker wakeDialogMarker
+		if json.Unmarshal(entry.raw, &marker) != nil {
+			continue
+		}
+		if dialogHarnessName(marker.Harness) != harness.Pi ||
+			(marker.Event != "ui_prompt" && marker.Event != "project_trust") ||
+			marker.PID != live.PID || marker.SessionGeneration == "" ||
+			marker.SessionGeneration != live.Generation {
+			continue
+		}
+		openedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(marker.OpenedAt))
+		if err != nil || openedAt.After(now) {
+			continue
+		}
+		wait := dialogWait{openedAt: openedAt, harness: harness.Pi, what: dialogName(marker.Kind), promptID: markerPromptID(marker)}
+		if oldest == nil || openedAt.Before(oldest.openedAt) {
+			oldest = &wait
+		}
+	}
+	if oldest == nil {
+		return dialogWait{}, false
+	}
+	return *oldest, true
 }
 
 // dialogRowNote is the dialog part of an agent's ops text row, only when a

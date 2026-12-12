@@ -311,6 +311,10 @@ file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
 
 
+Revision 12 publishes `open_prompts`, the number of extension prompts
+currently open. It identifies prompt markers for doctor diagnosis, not wake
+delivery.
+
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once when the
 bridge starts. If the command fails, the bridge omits the field and the wake
@@ -995,3 +999,16 @@ approvals, and terminal access are not part of the protocol; the adapter
 refuses a steer submit before it writes anything. A tool approval is a
 [dialog in Buzz](amq-remote-approvals.md); the guard's dialog is answered
 only at pi's terminal.
+
+## Bridge revision 12: prompt provenance
+
+Revision 12 adds `pid`, `session_generation` and `prompt_id` to each pi
+`.wake.dialog` prompt marker and publishes `open_prompts` in
+`bridge.liveness`. `doctor --ops` uses these facts with its existing process
+identity check to retain an aged prompt as `unconfirmed` while the same live
+generation still has an open prompt. A replacement generation, closed prompt,
+stale liveness or failed identity check gives no retained incident.
+
+The extension remains the only writer of its prompt marker. This changes no
+wake delivery, the 10-minute delivery hold, or the 15-minute prompt reminder
+bound.

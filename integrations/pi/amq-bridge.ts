@@ -32,7 +32,9 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // is busy, without touching the ordinary request path or b.inflight.
 // Revision 11 adds conditional shutdown: a generation- and deadline-bound
 // request stops an idle TUI with a clean editor and no extension prompt.
-export const BRIDGE_REVISION = 11;
+// Revision 12 adds process- and generation-bound prompt provenance and the
+// live open-prompt count used to retain long dialog incidents for diagnosis.
+export const BRIDGE_REVISION = 12;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
 const DOORBELL_BUSY_REVISION = 9;
@@ -853,12 +855,26 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// this process did not write is closed only by the serving pi.
 	let written = "";
 	const openMarker = (event: string, kind: string) => {
-		written = openWakeDialog(who(), event, kind);
+		written = openWakeDialog(who(), event, kind, bridge);
+		if (bridge && owns(bridge)) {
+			try {
+				writeLiveness(bridge, true);
+			} catch {
+				// The next successful prompt/heartbeat publishes the count.
+			}
+		}
 	};
 	const closeMarker = () => {
 		if (written) closeWakeDialog(who(), written);
 		else if (serving()) closeWakeDialog(who());
 		written = "";
+		if (bridge && owns(bridge)) {
+			try {
+				writeLiveness(bridge, true);
+			} catch {
+				// The next successful prompt/heartbeat publishes the count.
+			}
+		}
 	};
 	// The same prompt is shown in Buzz as a dialog with no options: pi
 	// exposes no way to answer a prompt from an extension (the prompt events
@@ -2159,6 +2175,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		// The wake holds in that state and retries after this becomes true.
 		urgent_steer: b.deliver ? undefined : URGENT_STEER_REVISION,
 		doorbell: b.ready,
+		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued
 				? { attempt: b.doorbell.queued.attempt, enqueued_at: new Date(b.doorbell.queued.queuedAt).toISOString() }
@@ -2554,7 +2571,7 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 // openWakeDialog installs the marker by an exclusive temp file and a rename,
 // without fsync: the marker is advisory, and the prompt is rendering. It
 // returns the bytes it installed, or "" when it installed none.
-function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string): string {
+function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string, owner: Bridge | null): string {
 	const dir = wakeAgentDir(id);
 	if (!dir) return "";
 	const marker = {
@@ -2563,6 +2580,9 @@ function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string
 		harness: "pi",
 		kind,
 		opened_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+		pid: process.pid,
+		session_generation: owner?.generation || undefined,
+		prompt_id: randomUUID(),
 	};
 	const temp = path.join(dir, `.wake.dialog.tmp.${process.pid}.${randomUUID()}`);
 	const text = `${JSON.stringify(marker)}\n`;

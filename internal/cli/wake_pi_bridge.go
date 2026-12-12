@@ -95,6 +95,7 @@ type wakePiBridgeLiveness struct {
 	Surface        string
 	Doorbell       bool
 	BridgeRevision int
+	OpenPrompts    int
 	State          wakePiBridgeLivenessState
 	Age            time.Duration
 	Detail         string
@@ -470,6 +471,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Surface           string          `json:"surface"`
 		Doorbell          bool            `json:"doorbell"`
 		BridgeRevision    int             `json:"bridge_revision"`
+		OpenPrompts       int             `json:"open_prompts"`
 		Upgrade           json.RawMessage `json:"upgrade"`
 		QueuedDoorbell    *struct {
 			Attempt    string `json:"attempt"`
@@ -486,6 +488,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Surface:        rec.Surface,
 		Doorbell:       rec.Doorbell,
 		BridgeRevision: rec.BridgeRevision,
+		OpenPrompts:    rec.OpenPrompts,
 		Age:            age,
 	}
 	if rec.Protocol != wakePiBridgeProtocol {
