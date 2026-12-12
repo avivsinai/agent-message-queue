@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -492,11 +493,15 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	cmd.WaitDelay = pipeCloseDelay
 	err := cmd.Run()
 	if stdout.over {
-		return nil, fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
+		err := fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
+		logPrivateCommandError(argv, err)
+		return nil, err
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("%s: %w", argv[0], ctxErr)
+			err := fmt.Errorf("%s: %w", argv[0], ctxErr)
+			logPrivateCommandError(argv, err)
+			return nil, err
 		}
 		// Structured JSON errors such as bd's no_beads_directory belong to
 		// stdout and may be the only stdout even when the command fails.
@@ -508,14 +513,22 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		lines := strings.Split(strings.TrimSpace(string(stderr.buf)), "\n")
 		if msg := strings.TrimSpace(lines[len(lines)-1]); msg != "" {
 			message := fmt.Errorf("%s: %s", argv[0], strings.TrimPrefix(msg, argv[0]+": "))
-			if argv[0] == "amq" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
+			logPrivateCommandError(argv, message)
+			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
 				return stdout.buf, exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
 			}
 			return stdout.buf, message
 		}
+		logPrivateCommandError(argv, err)
 		return stdout.buf, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	return stdout.buf, nil
+}
+
+// logPrivateCommandError writes to the sync or serve process's private log.
+// Public source details use board.PublicCommandDetail instead.
+func logPrivateCommandError(argv []string, err error) {
+	log.Printf("amq-board: %s failed: %q", argv[0], err.Error())
 }
 
 // RunStream streams stdout of one command up to maxOut bytes into consume

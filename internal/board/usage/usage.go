@@ -247,6 +247,9 @@ type Session struct {
 	promptsElsewhere bool
 }
 
+// SessionFormatUnknown is the public plan reason for unreadable native session formats.
+const SessionFormatUnknown = "limit unknown (session format is not verified)"
+
 // Limit is one account fact about what is left. It is never per worker.
 type Limit struct {
 	Kind     string     `json:"kind"` // "window" | "credits" | "cap" | "reached" | "unknown"

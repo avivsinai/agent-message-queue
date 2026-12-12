@@ -314,7 +314,7 @@ func TestPlanLimitsShowOnlyBlockingJournalFailures(t *testing.T) {
 			rep := usage.Report{Now: now, Accounts: []usage.Account{{Key: "codex:~/.codex", Harness: usage.Codex, Home: home}}}
 			shown := false
 			for _, l := range WithPlanLimits(rep, r, now).Accounts[0].Limits {
-				shown = shown || strings.Contains(l.Reason, "journal detail")
+				shown = shown || strings.Contains(l.Reason, "journal unreadable")
 			}
 			if shown != tc.shown {
 				t.Fatalf("journal failure shown = %v, want %v", shown, tc.shown)
