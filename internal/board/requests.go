@@ -268,6 +268,14 @@ func newRequestIndex(s Snapshot) requestIndex {
 			tasksByRef[task.Authority] = append(tasksByRef[task.Authority], id)
 			for _, alias := range task.Aliases {
 				tasksByRef[alias] = append(tasksByRef[alias], id)
+				// A beads alias is the fully-qualified beads:<namespace>:<item-id>.
+				// AMQ handoffs and dispatches carry the bare item id as task_ref,
+				// so index it too. Two beads stores holding the same item id both
+				// map here, which keeps the bare ref ambiguous rather than picking
+				// the wrong task.
+				if bare, ok := bareBeadItemID(alias); ok {
+					tasksByRef[bare] = append(tasksByRef[bare], id)
+				}
 			}
 		}
 	}
