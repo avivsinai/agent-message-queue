@@ -165,6 +165,21 @@ func TestCloseLayoutWorktreeAuditFailureRemovesNothing(t *testing.T) {
 	assertCloseWorktree(t, got, path, "kept", "audit_failed")
 }
 
+func TestCloseLayoutRefusalSkipsWorktreeAudit(t *testing.T) {
+	req := newVacantRexCloseRequest(t)
+	req.Generation = "different"
+	req.RemoveWorktrees = true
+	auditCalls := 0
+	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
+		auditCalls++
+		return workspace.WorktreeAudit{}, nil
+	}
+	got := CloseLayout(req)
+	if got.ExitCode != 6 || got.Reason != "generation_mismatch" || auditCalls != 0 {
+		t.Fatalf("refused close = %+v, audit calls = %d", got, auditCalls)
+	}
+}
+
 func TestCloseWorktreeKeepReason(t *testing.T) {
 	tests := []struct {
 		name  string
