@@ -156,10 +156,94 @@ raise SystemExit(1)
 PY
 )"
 
-# 3. Verify the paginated PR file list changes only trusted base release metadata.
+# 3. Make both pinned commits readable without mutating the caller checkout,
+#    then extract the trusted allowlist config and version-checker scripts from
+#    the pinned base_sha (never from the caller working tree or candidate head).
+git_source="$repo_root"
+need_head=0
+need_base=0
+git -C "$repo_root" cat-file -e "${head_sha}^{commit}" 2>/dev/null || need_head=1
+git -C "$repo_root" cat-file -e "${base_sha}^{commit}" 2>/dev/null || need_base=1
+
+if [[ "$need_head" -eq 1 || "$need_base" -eq 1 ]]; then
+  origin_url="$(git -C "$repo_root" remote get-url origin)"
+  common_dir="$(git -C "$repo_root" rev-parse --git-common-dir)"
+  case "$common_dir" in
+    /*) ;;
+    *) common_dir="${repo_root}/${common_dir}" ;;
+  esac
+  git init --bare --quiet "$scratch/git"
+  printf '%s/objects\n' "$common_dir" > "$scratch/git/objects/info/alternates"
+  if [[ "$need_head" -eq 1 ]]; then
+    git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "pull/${pr}/head"
+    fetched_sha="$(git -C "$scratch/git" rev-parse --verify 'FETCH_HEAD^{commit}')"
+    if [[ "$fetched_sha" != "$head_sha" ]]; then
+      echo "release-pr-check: FAIL PR #${pr} head moved during check (pinned ${head_sha}, fetched ${fetched_sha})" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$need_base" -eq 1 ]]; then
+    git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "refs/heads/main"
+    if ! git -C "$scratch/git" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+      echo "release-pr-check: FAIL base commit ${base_sha} not found on origin main" >&2
+      exit 1
+    fi
+  fi
+  git_source="$scratch/git"
+fi
+
+mkdir -p "$scratch/base"
+python3 - "$git_source" "$base_sha" "$scratch/base" <<'PY'
+import io, pathlib, subprocess, sys, tarfile
+
+git_source, base_sha, dest_root = sys.argv[1:4]
+trusted_paths = [
+    "release-please-config.json",
+    "scripts/check-release-version.sh",
+    "scripts/release_changelog_section.py",
+]
+allowed = set(trusted_paths)
+
+archive = subprocess.run(
+    ["git", "-C", git_source, "archive", "--format=tar", base_sha, "--", *trusted_paths],
+    check=True,
+    stdout=subprocess.PIPE,
+)
+
+dest = pathlib.Path(dest_root).resolve()
+extracted = set()
+with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tf:
+    for member in tf.getmembers():
+        if member.isdir():
+            continue
+        name = pathlib.PurePosixPath(member.name).as_posix()
+        if not member.isfile() or name not in allowed:
+            print(f"release-pr-check: FAIL unexpected base archive entry {member.name!r}", file=sys.stderr)
+            raise SystemExit(1)
+        target = (dest / name).resolve()
+        if dest not in target.parents:
+            print(f"release-pr-check: FAIL unsafe base archive path {member.name!r}", file=sys.stderr)
+            raise SystemExit(1)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        src = tf.extractfile(member)
+        assert src is not None
+        target.write_bytes(src.read())
+        extracted.add(name)
+
+missing = sorted(allowed - extracted)
+if missing:
+    print(
+        "release-pr-check: FAIL pinned base is missing trusted release files: " + ", ".join(missing),
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
+PY
+chmod 0700 "$scratch/base/scripts/check-release-version.sh"
+
+# 4. Verify the paginated PR file list changes only trusted base_sha release metadata.
 gh api --paginate --slurp "repos/${repository}/pulls/${pr}/files?per_page=100" > "$scratch/files.json"
 
-changed_count="$(python3 - "${repo_root}/release-please-config.json" "$scratch/pr.json" "$scratch/files.json" "$scratch/allowlist.json" "$scratch/pr-files.json" <<'PY'
+changed_count="$(python3 - "$scratch/base/release-please-config.json" "$scratch/pr.json" "$scratch/files.json" "$scratch/allowlist.json" "$scratch/pr-files.json" <<'PY'
 import json, pathlib, sys
 
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -236,42 +320,9 @@ print(len(files))
 PY
 )"
 
-# 4. Verify the pinned git diff (base...head), extract only allowlisted candidate
-#    files as data into a private scratch dir, and run the trusted base
+# 5. Verify the pinned git diff (base...head), extract only allowlisted candidate
+#    files as data into a private scratch dir, and run the trusted base_sha
 #    check-release-version.sh against them.
-git_source="$repo_root"
-need_head=0
-need_base=0
-git -C "$repo_root" cat-file -e "${head_sha}^{commit}" 2>/dev/null || need_head=1
-git -C "$repo_root" cat-file -e "${base_sha}^{commit}" 2>/dev/null || need_base=1
-
-if [[ "$need_head" -eq 1 || "$need_base" -eq 1 ]]; then
-  origin_url="$(git -C "$repo_root" remote get-url origin)"
-  common_dir="$(git -C "$repo_root" rev-parse --git-common-dir)"
-  case "$common_dir" in
-    /*) ;;
-    *) common_dir="${repo_root}/${common_dir}" ;;
-  esac
-  git init --bare --quiet "$scratch/git"
-  printf '%s/objects\n' "$common_dir" > "$scratch/git/objects/info/alternates"
-  if [[ "$need_head" -eq 1 ]]; then
-    git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "pull/${pr}/head"
-    fetched_sha="$(git -C "$scratch/git" rev-parse --verify 'FETCH_HEAD^{commit}')"
-    if [[ "$fetched_sha" != "$head_sha" ]]; then
-      echo "release-pr-check: FAIL PR #${pr} head moved during check (pinned ${head_sha}, fetched ${fetched_sha})" >&2
-      exit 1
-    fi
-  fi
-  if [[ "$need_base" -eq 1 ]]; then
-    git -C "$scratch/git" fetch --no-tags --quiet "$origin_url" "refs/heads/main"
-    if ! git -C "$scratch/git" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-      echo "release-pr-check: FAIL base commit ${base_sha} not found on origin main" >&2
-      exit 1
-    fi
-  fi
-  git_source="$scratch/git"
-fi
-
 mkdir -p "$scratch/candidate"
 python3 - "$git_source" "$base_sha" "$head_sha" "$scratch/allowlist.json" "$scratch/pr-files.json" "$scratch/candidate" <<'PY'
 import io, json, pathlib, subprocess, sys, tarfile
@@ -361,7 +412,7 @@ if missing:
     raise SystemExit(1)
 PY
 
-if ! (cd "$scratch/candidate" && "${script_dir}/check-release-version.sh" "$version" >"$scratch/version-check.out" 2>&1); then
+if ! (cd "$scratch/candidate" && "$scratch/base/scripts/check-release-version.sh" "$version" >"$scratch/version-check.out" 2>&1); then
   cat "$scratch/version-check.out" >&2
   echo "release-pr-check: FAIL release metadata check failed on pinned head ${head_sha} for ${version}" >&2
   exit 1

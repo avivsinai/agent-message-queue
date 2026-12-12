@@ -167,4 +167,99 @@ case "$err" in
   *) echo "unexpected extra-file error: $err" >&2; exit 1 ;;
 esac
 
+# Regression (PR #2377 review finding): when the caller checkout differs from
+# the pinned base_sha, allowlist config and checker scripts must come from
+# base_sha rather than the caller's working tree.
+base_narrow_work="$scratch/work-narrow"
+git clone -b main --quiet "$origin" "$base_narrow_work"
+git -C "$base_narrow_work" config user.name "Test"
+git -C "$base_narrow_work" config user.email "test@example.com"
+cat > "$base_narrow_work/release-please-config.json" <<'JSON'
+{
+  "packages": {
+    ".": {
+      "extra-files": [
+        {"type": "json", "path": ".claude-plugin/plugin.json", "jsonpath": "$.version"}
+      ]
+    }
+  }
+}
+JSON
+git -C "$base_narrow_work" commit -qam "narrow base allowlist"
+narrow_base_sha="$(git -C "$base_narrow_work" rev-parse HEAD)"
+git -C "$base_narrow_work" push --quiet origin HEAD:refs/heads/main
+
+# Restore the broader config and tamper with the caller's local checker script
+# in a newer local commit so only reading from pinned narrow_base_sha rejects it.
+cp "$work/release-please-config.json" "$base_narrow_work/release-please-config.json"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$base_narrow_work/scripts/check-release-version.sh"
+chmod +x "$base_narrow_work/scripts/check-release-version.sh"
+git -C "$base_narrow_work" commit -qam "caller checkout differs from pinned base"
+
+cat > "$scratch/runs-narrow.json" <<JSON
+[{"workflow_runs":[
+  {"id":12,"event":"push","head_branch":"main","head_sha":"${narrow_base_sha}","status":"completed","conclusion":"success","html_url":"https://example.test/runs/12"}
+]}]
+JSON
+
+if err="$(PATH="$scratch/bin:$PATH" FIXTURE_BASE="$narrow_base_sha" FIXTURE_HEAD="$head_sha" \
+  FIXTURE_CHANGED_FILES=4 FIXTURE_RUNS="$scratch/runs-narrow.json" FIXTURE_FILES="$scratch/files-ok.json" \
+  bash "$base_narrow_work/scripts/check-release-pr.sh" 42 1.1.0 2>&1)"; then
+  echo "expected pinned base_sha allowlist to reject file only allowlisted in caller checkout" >&2
+  exit 1
+fi
+case "$err" in
+  *"skills/amq-cli/SKILL.md"*"ordinary exact-head review"*) ;;
+  *) echo "unexpected base-drift error: $err" >&2; exit 1 ;;
+esac
+
+# Also prove the checker script comes from pinned base_sha, not the caller checkout:
+# with base_sha's real checker and a tampered no-op caller checker, a mismatched
+# version request must still fail.
+tampered_work="$scratch/work-tampered-checker"
+git clone -b main --quiet "$origin" "$tampered_work"
+git -C "$tampered_work" config user.name "Test"
+git -C "$tampered_work" config user.email "test@example.com"
+git -C "$tampered_work" checkout --quiet -B main "$base_sha"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$tampered_work/scripts/check-release-version.sh"
+chmod +x "$tampered_work/scripts/check-release-version.sh"
+git -C "$tampered_work" commit -qam "tampered caller checker"
+
+cat > "$scratch/bin/gh-badver" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  'repo view --json nameWithOwner --jq .nameWithOwner')
+    echo "example/amq"
+    ;;
+  'api repos/example/amq/pulls/42')
+    printf '{"number":42,"state":"open","draft":false,"title":"chore(release): v1.2.0","changed_files":4,"base":{"ref":"main","sha":"%s"},"head":{"sha":"%s"}}\n' "$FIXTURE_BASE" "$FIXTURE_HEAD"
+    ;;
+  "api --paginate --slurp repos/example/amq/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${FIXTURE_BASE}&per_page=100")
+    cat "$FIXTURE_RUNS"
+    ;;
+  'api --paginate --slurp repos/example/amq/pulls/42/files?per_page=100')
+    cat "$FIXTURE_FILES"
+    ;;
+  *)
+    echo "Unexpected gh invocation: $*" >&2
+    exit 1
+    ;;
+esac
+GH
+mkdir -p "$scratch/bin-badver"
+cp "$scratch/bin/gh-badver" "$scratch/bin-badver/gh"
+chmod +x "$scratch/bin-badver/gh"
+
+if err="$(PATH="$scratch/bin-badver:$PATH" FIXTURE_BASE="$base_sha" FIXTURE_HEAD="$head_sha" \
+  FIXTURE_RUNS="$scratch/runs.json" FIXTURE_FILES="$scratch/files-ok.json" \
+  bash "$tampered_work/scripts/check-release-pr.sh" 42 1.2.0 2>&1)"; then
+  echo "expected pinned base_sha checker to reject version mismatch despite tampered caller script" >&2
+  exit 1
+fi
+case "$err" in
+  *"release metadata version mismatch for 1.2.0"*) ;;
+  *) echo "unexpected checker-drift error: $err" >&2; exit 1 ;;
+esac
+
 echo "check-release-pr test ok"
