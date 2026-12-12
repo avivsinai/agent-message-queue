@@ -163,24 +163,30 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	// under the same lock even if the browser disconnects.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
-	var result board.AnswerResult
-	for i, current := range deliveries {
-		raw, err := runners[i].WithInput(strings.NewReader(current.body)).Run(sendCtx, env.Dir, current.argv)
-		var report struct {
+	raw, err := runners[0].WithInput(strings.NewReader(delivery.body)).Run(sendCtx, env.Dir, delivery.argv)
+	var report struct {
+		ID, Thread string
+		To         []string
+		InReplyTo  string `json:"in_reply_to"`
+		Outbox     struct{ Written bool }
+	}
+	if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != delivery.opener || report.Thread != delivery.thread || !slices.Equal(report.To, []string{delivery.recipient}) {
+		read, _ := board.ShowThread(delivery.root, delivery.session, delivery.thread)
+		return board.AnswerResult{CheckThread: read.Command}
+	}
+	for i, current := range deliveries[1:] {
+		raw, err := runners[i+1].WithInput(strings.NewReader(current.body)).Run(sendCtx, env.Dir, current.argv)
+		var noticeReport struct {
 			ID, Thread string
 			To         []string
-			InReplyTo  string `json:"in_reply_to"`
 			Outbox     struct{ Written bool }
 		}
-		if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != current.opener || report.Thread != current.thread || !slices.Equal(report.To, []string{current.recipient}) {
+		if err != nil || json.Unmarshal(raw, &noticeReport) != nil || noticeReport.ID == "" || !noticeReport.Outbox.Written || noticeReport.Thread != current.thread || !slices.Equal(noticeReport.To, []string{current.recipient}) {
 			read, _ := board.ShowThread(current.root, current.session, current.thread)
 			return board.AnswerResult{CheckThread: read.Command}
 		}
-		if i == 0 {
-			result = board.AnswerResult{ID: report.ID, Recipient: current.recipient}
-		}
 	}
-	return result
+	return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
 }
 
 // The browser selects an action and, for withdrawal or change, a published item. The
