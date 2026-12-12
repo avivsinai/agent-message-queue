@@ -1,8 +1,10 @@
 package launch
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 	"testing"
@@ -11,13 +13,20 @@ import (
 
 func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
-	failures := []string{"", "invalid_create_output", "first_mark", "stagger", "split", "invalid_pane", "consultant_mark", "resize", "inventory", "binding", "rename"}
+	failures := []string{"", "invalid_create_output", "first_mark", "stagger", "split", "invalid_pane", "consultant_mark", "resize", "inventory", "binding", "rename", "cleanup"}
 	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
 		for _, failure := range failures {
 			if target == PlacementTargetSession && failure == "rename" {
 				continue
 			}
 			t.Run(target+"/"+failure, func(t *testing.T) {
+				var privateLogs bytes.Buffer
+				if failure == "cleanup" {
+					previous, flags := log.Writer(), log.Flags()
+					log.SetOutput(&privateLogs)
+					log.SetFlags(0)
+					t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+				}
 				root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-1", "collab-2")
 				agents := make([]AgentPlan, 4)
 				for i, handle := range []string{"collab-lead", "collab-consultant-1", "collab-1", "collab-2"} {
@@ -29,6 +38,7 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 					agents[3].Handle = agents[0].Handle
 				}
 				backend := NewTmuxBackend("")
+				backend.attemptSuffix = func() (string, error) { return "attempt", nil }
 				backend.getenv = func(string) string { return "/private/tmux" }
 				backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
 				if failure == "stagger" {
@@ -39,6 +49,9 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 				backend.run = func(_ context.Context, args ...string) (string, error) {
 					calls = append(calls, append([]string(nil), args...))
 					joined := strings.Join(args, " ")
+					if failure == "cleanup" && (args[0] == "kill-session" || args[0] == "kill-window") {
+						return "", fmt.Errorf("injected cleanup failure")
+					}
 					if failure == "first_mark" && args[0] == "set-option" {
 						return "", fmt.Errorf("injected first mark failure")
 					}
@@ -77,7 +90,7 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 						if failure == "invalid_pane" {
 							return "bad", nil
 						}
-						if failure == "split" && splits == 2 {
+						if (failure == "split" || failure == "cleanup") && splits == 2 {
 							return "", fmt.Errorf("injected split failure")
 						}
 						return fmt.Sprintf("%%%d", splits+1), nil
@@ -102,9 +115,12 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 				} else {
 					created, err = backend.createNewWindowLayout(request, detect, preview)
 				}
-				cleanup, cleanupTarget := "kill-session", "amq-"
+				cleanup, cleanupTarget := "kill-session", "=amq-"
 				if target == PlacementTargetNewWindow {
-					cleanup, cleanupTarget = "kill-window", ":collab-lead-019c5a10-75d8-7eef-8db7-5ee77f70e7a5"
+					cleanup, cleanupTarget = "kill-window", "@1"
+					if failure == "invalid_create_output" {
+						cleanupTarget = ":=collab-lead-019c5a10-75d8-7eef-8db7-5ee77f70e7a5-attempt"
+					}
 				}
 				cleanupCalls := 0
 				for _, call := range calls {
@@ -137,6 +153,9 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 				}
 				if cleanupCalls != 1 {
 					t.Fatalf("cleanup calls = %d, want 1; calls=%v", cleanupCalls, calls)
+				}
+				if failure == "cleanup" && (!strings.Contains(privateLogs.String(), "tmux consultant cleanup") || !strings.Contains(privateLogs.String(), "injected cleanup failure")) {
+					t.Fatalf("failed cleanup was not logged with its target and cause: %q", privateLogs.String())
 				}
 			})
 		}
