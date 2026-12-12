@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -361,30 +363,59 @@ func boardNativeTmuxSocketPath(dir string) string {
 	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
 }
 
-// waitForWorkerProcessesExit blocks until no process still references the
-// fixture's queue root in its command line. The launched worker runs
+// waitForWorkerProcessesExit blocks until the worker and wake-helper processes
+// that reference the fixture's queue root have exited. The launched worker runs
 // `amq coop exec --root <root>` and spawns an `amq wake --root <root>` helper;
-// both write into the worker maildir during shutdown. The wait must outlast
-// the wake helper's exit timeout so TempDir removal cannot race a late write.
+// both write into the worker maildir during shutdown. The wait must outlast the
+// wake helper's exit timeout so TempDir removal cannot race a late write.
 func waitForWorkerProcessesExit(t *testing.T, rootDir string) {
 	t.Helper()
 	// wakeProcessExitTimeout is 5s; allow headroom for reaping.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		// pgrep -f matches the full command line; the root path is unique to
-		// this fixture, so a match is always a lingering worker/wake process.
-		// pgrep prints matching PIDs on stdout and exits 1 with empty output
-		// when nothing matches, so empty stdout means the writers are gone.
-		out, _ := exec.Command("pgrep", "-f", "--", rootDir).Output()
-		if len(strings.TrimSpace(string(out))) == 0 {
+		// pgrep -f matches the full command line against an ERE. QuoteMeta
+		// escapes the root path's regex metacharacters so the temporary
+		// directory name cannot over-match unrelated processes (pgrep -F is
+		// fixed-string only on GNU; on macOS -F means pidfile, so it is not
+		// portable). The root path is unique to this fixture, so any match is a
+		// lingering worker/wake writer.
+		pids := workerProcessPIDs(t, rootDir)
+		if len(pids) == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Logf("worker processes still reference %s after stop: %s", rootDir, out)
-			return
+			t.Fatalf("worker processes still reference %s after stop (pids: %v)", rootDir, pids)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// workerProcessPIDs returns the sorted PIDs of processes whose command line
+// references rootDir. pgrep exit 1 means no process matched and yields an empty
+// slice; any other failure is fatal so a real pgrep error is never mistaken for
+// the writers having exited.
+func workerProcessPIDs(t *testing.T, rootDir string) []int {
+	t.Helper()
+	out, err := exec.Command("pgrep", "-f", "--", regexp.QuoteMeta(rootDir)).Output()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		// Matched; parse the PIDs below.
+	case errors.As(err, &exitErr) && exitErr.ExitCode() == 1:
+		return nil
+	default:
+		t.Fatalf("pgrep for fixture queue root %s failed: %v (output %q)", rootDir, err, out)
+	}
+	var pids []int
+	for _, field := range strings.Fields(string(out)) {
+		pid, convErr := strconv.Atoi(field)
+		if convErr != nil {
+			t.Fatalf("unexpected pgrep pid %q for %s: %v", field, rootDir, convErr)
+		}
+		pids = append(pids, pid)
+	}
+	slices.Sort(pids)
+	return pids
 }
 
 func waitForWouldClose(t *testing.T, ctx context.Context, preview func(context.Context) (ownerLaunchCloseReport, error), diagnose func()) (ownerLaunchCloseReport, error) {
