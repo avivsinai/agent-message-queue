@@ -211,13 +211,9 @@ type pageFloorSession struct {
 	// the unnamed base-root group must never collide with a session called
 	// "base". A leading '-' is not a valid session name, so floor--base is
 	// reserved.
-	Anchor       string
-	Stations     []pageStation
-	LaunchState  string
-	CloseOutcome string
-	LeadHandle   string
-	CloseAction  *pageSessionAction
-	ResumeAction *pageSessionAction
+	Anchor   string
+	Stations []pageStation
+	sessionLaunchView
 }
 
 type pageStation struct {

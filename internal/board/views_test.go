@@ -44,7 +44,7 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 	if !ok {
 		t.Fatal("missing navigation end")
 	}
-	for _, name := range []string{"example", "inbox", "home", "flow", "floor", "cost", "models", "requests", "orders", "history", "sources", "next"} {
+	for _, name := range []string{"example", "inbox", "home", "flow", "cost", "models", "requests", "orders", "history", "sources", "next"} {
 		v, err := views.lookup(name)
 		if err != nil {
 			t.Fatal(err)
@@ -76,9 +76,15 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 			t.Fatalf("%s missing or out of order in main sections", name)
 		}
 	}
+	costNav := strings.Index(html, `data-view-link="cost"`)
+	floorNav := strings.Index(html, `data-view-link="floor"`)
+	secondaryNav := strings.Index(html, `<details class="secondary-nav`)
+	if costNav < 0 || floorNav <= costNav || secondaryNav < 0 || floorNav < secondaryNav {
+		t.Fatal("Floor must follow Cost under More in the navigation")
+	}
 	teamSpec, err := views.lookup("team")
 	if err != nil || teamSpec.nav != primaryNav {
-		t.Fatalf("Teams must stay beside Floor in the primary navigation: %+v, %v", teamSpec, err)
+		t.Fatalf("Teams must stay in the primary navigation: %+v, %v", teamSpec, err)
 	}
 	_, content, ok := strings.Cut(html, `<main id="content">`)
 	if !ok {
@@ -102,6 +108,23 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 	}
 	if !strings.Contains(html, `data-view="decisions"`) {
 		t.Fatal("Decisions missing from main sections")
+	}
+}
+
+func TestFloorLinkStaysUnderMoreAtDesktopAndPhoneWidths(t *testing.T) {
+	for _, width := range []string{"desktop", "390px"} {
+		t.Run(width, func(t *testing.T) {
+			model := Model{}
+			var page strings.Builder
+			if err := writePage(&page, model, buildPage(model, ""), boardViews, loadPageTemplate()); err != nil {
+				t.Fatal(err)
+			}
+			nav := page.String()
+			primary, secondary, ok := strings.Cut(nav, `<details class="secondary-nav`)
+			if !ok || strings.Contains(primary, `data-view-link="floor"`) || !strings.Contains(secondary, `data-view-link="floor"`) {
+				t.Fatalf("Floor link is not confined to More at %s", width)
+			}
+		})
 	}
 }
 

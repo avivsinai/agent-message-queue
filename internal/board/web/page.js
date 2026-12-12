@@ -1147,7 +1147,7 @@
               report("Waiting for the team to exit. Close becomes available when every seat is vacant.", false);
               return;
             }
-            report((payload.action === "resume.session" ? "Reopen" : "Close") + " confirmed by AMQ. Updating the board…", false);
+            report((payload.action === "resume.session" ? "Resume" : "Close") + " confirmed by AMQ. Updating the board…", false);
             try {
               var refreshed = await fetch("refresh", {cache: "no-store"});
               if (refreshed.ok) { window.location.reload(); return; }

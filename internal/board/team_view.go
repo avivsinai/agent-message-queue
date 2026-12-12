@@ -52,9 +52,6 @@ func (s Snapshot) fillTeam(m *Model) {
 			continue
 		}
 		record, hasRecord := records[group.Session]
-		if hasRecord && record.closed {
-			continue
-		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
 		agents := teamAgentFaces(teamSeats)
 		for i := range agents {
@@ -74,7 +71,11 @@ func (s Snapshot) fillTeam(m *Model) {
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if !record.unreadable && conversation.LeadCount == 1 {
+		managedLaunch := attachTeamLaunchState(&page, *m)
+		if hasRecord && record.closed && !managedLaunch {
+			continue
+		}
+		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]

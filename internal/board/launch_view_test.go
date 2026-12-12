@@ -94,7 +94,7 @@ func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 	}
 }
 
-func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
+func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	model := Model{
 		Stations: []Station{{Session: "live", Handle: "leader", Role: "lead"}},
 		LaunchSessions: []SessionInfo{
@@ -105,23 +105,36 @@ func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 		},
 		Conversations: []Conversation{{Session: "closed", Handle: "lead", ID: "saved-conversation", Source: "launch", State: "ready"}},
 	}
+	model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{
+		{Session: "vacant", ID: "team/vacant", Name: "vacant"},
+		{Session: "live", ID: "team/live", Name: "live"},
+		{Session: "closed", ID: "team/closed", Name: "closed"},
+		{Session: "reboot", ID: "team/reboot", Name: "reboot"},
+	}}
+	for i := range model.TeamPage.Sessions {
+		attachTeamLaunchState(&model.TeamPage.Sessions[i], model)
+	}
 	data := buildPage(model, "")
 	data.WriteToken = "owner-token"
 	var page strings.Builder
 	if err := writePage(&page, model, data, boardViews, loadPageTemplate()); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close<", "Ask the lead to close", "waiting for the team to exit", ">Reopen<", "The team is still running", "Ready to close", "Closed", "Ready to reopen after a restart"} {
+	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close team<", "Ask the lead to close team", "waiting for the team to exit", ">Resume team<", "The team is still running", "Ready to close", "Closed", "Ready to reopen after a restart"} {
 		if !strings.Contains(page.String(), want) {
-			t.Errorf("Floor does not contain %q", want)
+			t.Errorf("Team does not contain %q", want)
 		}
+	}
+	floor := page.String()[strings.Index(page.String(), `id="view-floor"`):strings.Index(page.String(), `id="view-team"`)]
+	if strings.Contains(floor, "session-launch") || strings.Contains(floor, "data-launch-start") {
+		t.Fatal("Floor kept a launch control after the actions moved to Team")
 	}
 	if strings.Contains(page.String(), "ZgotmplZ") {
 		t.Fatal("launch action payload was rejected by html/template")
 	}
 	for _, raw := range []string{"Action_required", "Would_close", "Already_closed", "Close Preview Unavailable"} {
 		if strings.Contains(page.String(), raw) {
-			t.Errorf("Floor exposes raw state wording %q", raw)
+			t.Errorf("Team exposes raw state wording %q", raw)
 		}
 	}
 	data.WriteToken = ""
@@ -131,7 +144,7 @@ func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	}
 	markup, _, _ := strings.Cut(page.String(), "<script")
 	if strings.Contains(markup, "Ask the lead to close") || strings.Contains(markup, "data-launch-start") {
-		t.Fatal("read-only Floor rendered owner action controls")
+		t.Fatal("read-only Team rendered owner action controls")
 	}
 }
 

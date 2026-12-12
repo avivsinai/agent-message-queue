@@ -36,19 +36,20 @@ type TeamViewPage struct {
 }
 
 type TeamSessionPage struct {
-	Session         string           `json:"session"`
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	Repo            string           `json:"repo,omitempty"`
-	Created         string           `json:"created,omitempty"`
-	RecordReadError bool             `json:"record_read_error,omitempty"`
-	QuestionErrors  []string         `json:"question_errors,omitempty"`
-	ThreadErrors    []string         `json:"thread_errors,omitempty"`
-	PresenceErrors  []string         `json:"presence_errors,omitempty"`
-	LeadSession     *teamAgentFace   `json:"-"`
-	Agents          []teamAgentFace  `json:"agents"`
-	Mission         *TeamQuote       `json:"mission,omitempty"`
-	Conversation    TeamConversation `json:"conversation"`
+	sessionLaunchView `json:"-"`
+	Session           string           `json:"session"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Repo              string           `json:"repo,omitempty"`
+	Created           string           `json:"created,omitempty"`
+	RecordReadError   bool             `json:"record_read_error,omitempty"`
+	QuestionErrors    []string         `json:"question_errors,omitempty"`
+	ThreadErrors      []string         `json:"thread_errors,omitempty"`
+	PresenceErrors    []string         `json:"presence_errors,omitempty"`
+	LeadSession       *teamAgentFace   `json:"-"`
+	Agents            []teamAgentFace  `json:"agents"`
+	Mission           *TeamQuote       `json:"mission,omitempty"`
+	Conversation      TeamConversation `json:"conversation"`
 	// The two recipient fields bind the existing send.handle action. They
 	// are present only for a named session with one declared lead.
 	OwnerSendSession string `json:"owner_send_session,omitempty"`

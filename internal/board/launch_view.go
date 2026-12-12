@@ -49,6 +49,14 @@ type pageSessionAction struct {
 	Enabled    bool
 }
 
+type sessionLaunchView struct {
+	LaunchState  string
+	CloseOutcome string
+	LeadHandle   string
+	CloseAction  *pageSessionAction
+	ResumeAction *pageSessionAction
+}
+
 func addLaunchSessions(f *pageFloor, m Model) {
 	publishedLeads := publishedLeadHandles(m)
 	bySession := map[string]int{}
@@ -63,11 +71,11 @@ func addLaunchSessions(f *pageFloor, m Model) {
 			i = len(f.Sessions) - 1
 			bySession[launch.Name] = i
 		}
-		applyLaunchState(&f.Sessions[i], launch, m.Conversations)
+		applyLaunchState(&f.Sessions[i].sessionLaunchView, launch, m.Conversations)
 	}
 }
 
-func applyLaunchState(page *pageFloorSession, launch SessionInfo, conversations []Conversation) {
+func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations []Conversation) {
 	if launch.Close != nil {
 		page.CloseOutcome = launch.Close.Outcome
 	}
@@ -104,6 +112,19 @@ func applyLaunchState(page *pageFloorSession, launch SessionInfo, conversations 
 		page.LaunchState = "Close state unknown: " + clean(reason)
 		page.CloseAction = &pageSessionAction{Session: launch.Name, Reason: "Launch state is unknown; no close action."}
 	}
+}
+
+// attachTeamLaunchState puts the existing launch preview on the team's own page.
+// The boolean lets a closed team remain visible only when its managed launch can resume.
+func attachTeamLaunchState(page *TeamSessionPage, model Model) bool {
+	page.LeadHandle = PublishedLeadHandle(model, page.Session)
+	for _, launch := range model.LaunchSessions {
+		if launch.Name == page.Session {
+			applyLaunchState(&page.sessionLaunchView, launch, model.Conversations)
+			return page.ResumeAction != nil
+		}
+	}
+	return false
 }
 
 func launchConversationsReady(launch SessionInfo, conversations []Conversation) bool {

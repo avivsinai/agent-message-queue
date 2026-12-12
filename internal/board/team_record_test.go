@@ -84,7 +84,7 @@ func setTeamRecordState(t *testing.T, root, session, state string) {
 	}
 }
 
-func TestTeamUsesSharedRecordsAndHidesClosedTeams(t *testing.T) {
+func TestTeamUsesSharedRecordsAndHidesClosedTeamsWithoutManagedResume(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "checkout")
 	const created = "2026-12-01T09:00:00Z"
@@ -101,7 +101,18 @@ func TestTeamUsesSharedRecordsAndHidesClosedTeams(t *testing.T) {
 	setTeamRecordState(t, root, "alpha", "closed")
 	(Snapshot{BaseRoot: root}).fillTeam(&model)
 	if len(model.TeamPage.Sessions) != 0 || model.TeamPage.RecordReadError {
-		t.Fatalf("closed team was projected: %+v", model.TeamPage)
+		t.Fatalf("closed team without managed resume was projected: %+v", model.TeamPage)
+	}
+	model.LaunchSessions = []SessionInfo{{Name: "alpha", Agents: []string{"builder"}, Close: &LaunchCloseState{Outcome: "action_required"}}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 0 {
+		t.Fatalf("closed team without a resumable launch was projected: %+v", model.TeamPage)
+	}
+	model.LaunchSessions = []SessionInfo{{Name: "alpha", Agents: []string{"builder"}, Close: &LaunchCloseState{Outcome: "already_closed"}}}
+	model.Conversations = []Conversation{{Session: "alpha", Handle: "builder", ID: "saved-builder", Source: "launch", State: "ready"}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].ResumeAction == nil || !model.TeamPage.Sessions[0].ResumeAction.Enabled {
+		t.Fatalf("closed managed team lost Resume: %+v", model.TeamPage)
 	}
 }
 
