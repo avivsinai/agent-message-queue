@@ -40,12 +40,16 @@ const (
 	cleanupPruneYield = 20 * time.Millisecond
 )
 
-func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) (selected []string, err error) {
+func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) ([]string, error) {
+	return pruneCapturesWithYield(root, now, dryRun, approved, func() { time.Sleep(cleanupPruneYield) })
+}
+
+func pruneCapturesWithYield(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool, yield func()) (selected []string, err error) {
 	if dryRun {
-		return pruneCapturesUnderCleanupLock(root, now, true, approved)
+		return pruneCapturesUnderCleanupLock(root, now, true, approved, yield)
 	}
 	err = withOwnerEvidenceCleanupLock(root, func() error {
-		selected, err = pruneCapturesUnderCleanupLock(root, now, false, approved)
+		selected, err = pruneCapturesUnderCleanupLock(root, now, false, approved, yield)
 		return err
 	})
 	ingestErr := withOwnerEvidenceCaptureLock(root, captureLockWait, func() error { return nil })
@@ -55,7 +59,7 @@ func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved 
 	return selected, err
 }
 
-func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) ([]string, error) {
+func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool, yield func()) ([]string, error) {
 	entries, err := root.ReadDir("agents")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -84,7 +88,7 @@ func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun
 			}
 			err := withOwnerEvidenceReadLock(root, captureLockWait, commit)
 			if time.Since(sliceStarted) >= cleanupPruneSlice {
-				time.Sleep(cleanupPruneYield)
+				yield()
 				sliceStarted = time.Time{}
 			}
 			return err

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,9 +132,13 @@ func TestCleanupYieldAdmitsWaitingCaptureLock(t *testing.T) {
 		return remove()
 	}
 	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	var yieldCalls atomic.Int32
 	cleanupDone := make(chan error, 1)
 	go func() {
-		_, err := PruneCaptures(root, input.ObservedAt, false)
+		_, err := pruneCapturesWithYield(root, input.ObservedAt, false, nil, func() {
+			yieldCalls.Add(1)
+			time.Sleep(200 * time.Millisecond)
+		})
 		cleanupDone <- err
 	}()
 	<-entered
@@ -148,6 +153,9 @@ func TestCleanupYieldAdmitsWaitingCaptureLock(t *testing.T) {
 	case err := <-acquired:
 		if err != nil {
 			t.Fatal(err)
+		}
+		if yieldCalls.Load() == 0 {
+			t.Fatal("capture acquired without the cleanup yield running")
 		}
 		if elapsed := time.Since(started); elapsed > 300*time.Millisecond {
 			t.Fatalf("waiting capture acquired after %v, beyond one cleanup slice and yield", elapsed)
