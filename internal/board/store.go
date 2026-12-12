@@ -1521,7 +1521,8 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// expires, commit runs, mergePublishedUsage returns next, and the next
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
+	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
@@ -1594,7 +1595,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			state.NotifierHandle = a.NotifierHandle
 		}
 		for _, nr := range a.Input.Results {
-			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.Items) > 0 {
+			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.NativeScopes) == 0 && len(nr.Result.Items) > 0 {
 				return errors.New("beads facts require a bound source store")
 			}
 		}
@@ -1845,18 +1846,26 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		} else {
 			state.observeWatchUpdates(time.Now().UTC())
 		}
+		var beadsResults int
+		beadsPassComplete := true
+		configuredBeadsNamespaces := map[string]bool{}
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
+				if nr.Name == "beads" {
+					beadsResults++
+					beadsPassComplete = false
+				}
 				continue
 			}
 			scopes := nr.Result.NativeScopes
 			if nr.Name == "beads" {
-				scopes = map[string]NativeScope{nr.Result.Namespace: {Complete: beadsComplete(nr.Result)}}
+				beadsResults++
+				scopes = beadsResultScopes(nr.Result)
 			}
 			present := map[string]bool{}
 			for _, it := range nr.Result.Items {
 				it.Source = nr.Name
-				if nr.Name == "beads" {
+				if nr.Name == "beads" && (it.Namespace == "" || len(nr.Result.NativeScopes) == 0) {
 					it.Namespace = nr.Result.Namespace
 				}
 				alias, ok := nativeAlias(nr.Name, it)
@@ -1920,6 +1929,31 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					state.Facts[alias] = fact
 				}
 			}
+			if nr.Name == "beads" {
+				if len(scopes) == 0 {
+					beadsPassComplete = false
+				}
+				for namespace, scope := range scopes {
+					if namespace == "" || !scope.Complete {
+						beadsPassComplete = false
+						continue
+					}
+					configuredBeadsNamespaces[namespace] = true
+				}
+			}
+		}
+		// When every configured beads tracker source in this pass completed,
+		// mark beads facts from any unconfigured namespace Missing so they
+		// become historical while preserving permanent task IDs.
+		if beadsResults > 0 && beadsPassComplete && len(configuredBeadsNamespaces) > 0 {
+			for alias, fact := range state.Facts {
+				if fact.Fact.Source != "beads" || configuredBeadsNamespaces[fact.Fact.Namespace] || fact.Missing {
+					continue
+				}
+				fact.Missing = true
+				state.ownTaskFacts()
+				state.Facts[alias] = fact
+			}
 		}
 		results := append([]NamedResult(nil), state.Input.Results...)
 		for i := range results {
@@ -1941,6 +1975,51 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		return state, errEvidenceBound
 	}
 	return state, err
+}
+
+func beadsResultScopes(r Result) map[string]NativeScope {
+	if len(r.NativeScopes) > 0 {
+		scopes := maps.Clone(r.NativeScopes)
+		if r.Namespace != "" {
+			if _, ok := scopes[r.Namespace]; !ok {
+				scopes[r.Namespace] = NativeScope{Complete: beadsComplete(r)}
+			}
+		}
+		return scopes
+	}
+	return map[string]NativeScope{r.Namespace: {Complete: beadsComplete(r)}}
+}
+
+// hasUnconfiguredBeadsNamespaces reports whether held still carries current
+// beads facts outside the complete beads namespaces configured for this pass.
+func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
+	var beadsResults int
+	configured := map[string]bool{}
+	for _, nr := range results {
+		if nr.Name != "beads" {
+			continue
+		}
+		beadsResults++
+		scopes := beadsResultScopes(nr.Result)
+		if len(scopes) == 0 {
+			return false
+		}
+		for namespace, scope := range scopes {
+			if namespace == "" || !scope.Complete {
+				return false
+			}
+			configured[namespace] = true
+		}
+	}
+	if beadsResults == 0 || len(configured) == 0 {
+		return false
+	}
+	for _, fact := range s.Facts {
+		if fact.Fact.Source == "beads" && !fact.Missing && !configured[fact.Fact.Namespace] {
+			return true
+		}
+	}
+	return false
 }
 
 // A carried watch row has no body in memory. Its verified hash proves body

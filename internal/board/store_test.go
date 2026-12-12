@@ -905,3 +905,237 @@ func TestEmptyJournalReadReusesDecodedBase(t *testing.T) {
 		}
 	}
 }
+
+// Regression for agent-message-queue-2arp: a complete beads pass marks beads
+// namespaces outside the board's configured tracker sources Missing (retaining
+// permanent task IDs as historical), keeps multi-project configured namespaces
+// active, excludes Missing beads from epic child counts, and raises no floor
+// alert for a closed bead whose stale-namespace copy stayed in_progress.
+func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	since := now.Add(-45 * time.Minute)
+	nsLive := "/repo/.beads/embeddeddolt"
+	nsCopy := "/scratch/copy/.beads/embeddeddolt"
+	nsOther := "/other-project/.beads/embeddeddolt"
+
+	epicRef, _ := Bead("demo-epic")
+	childRef, _ := Bead("demo-2677")
+	otherRef, _ := Bead("other-1")
+
+	makeBead := func(ref Ref, title string, state State, owner Owner, parent *Ref) Item {
+		it := Item{
+			Source:     "beads",
+			Ref:        ref,
+			Title:      title,
+			State:      state,
+			Owner:      owner,
+			Structural: true,
+			UpdatedAt:  since,
+			Reason:     Reason{Since: since},
+			Evidence:   []Evidence{{Field: "issue_type", Value: "task", At: since}},
+		}
+		if state == StateActive {
+			it.Evidence = append(it.Evidence, Evidence{Field: "status", Value: "in_progress", At: since})
+		}
+		if parent != nil {
+			it.Relations = []Relation{{Kind: RelationRelated, Basis: "parent-child", To: *parent}}
+		}
+		return it
+	}
+	idleOwner := Owner{Kind: OwnerAgent, Handle: "coder", Session: "session1"}
+	amqResult := NamedResult{
+		Name: "amq",
+		Result: Result{
+			Status:     StatusOK,
+			ObservedAt: now,
+			AMQ:        &AMQContext{Sessions: []SessionInfo{{Name: "session1", Path: filepath.Join(base, "session1")}}},
+			Roster:     []RosterEntry{{Session: "session1", Handle: "coder", ValidHandle: true}},
+		},
+	}
+
+	// 1. Seed a stale-copy namespace where demo-2677 is still in_progress on idle coder,
+	// plus a second legitimate project namespace nsOther.
+	if err := store.Commit(ctx, Acquisition{
+		ProjectID: initial.ProjectID,
+		Input: Input{
+			Now:    now,
+			Config: DefaultConfig(),
+			Results: []NamedResult{
+				amqResult,
+				{Name: "beads", Result: Result{
+					Status: StatusOK, ObservedAt: now.Add(-2 * time.Minute), Namespace: nsCopy,
+					Items: []Item{
+						makeBead(epicRef, "Epic", StateActive, Owner{}, nil),
+						makeBead(childRef, "Live memory fix", StateActive, idleOwner, &epicRef),
+					},
+				}},
+				{Name: "beads", Result: Result{
+					Status: StatusOK, ObservedAt: now.Add(-2 * time.Minute), Namespace: nsOther,
+					Items: []Item{makeBead(otherRef, "Other project task", StateOpenUnowned, Owner{}, nil)},
+				}},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. An incomplete/degraded pass for nsLive must NOT retire nsCopy or nsOther.
+	if err := store.Commit(ctx, Acquisition{
+		ProjectID: initial.ProjectID,
+		Input: Input{
+			Now:    now,
+			Config: DefaultConfig(),
+			Results: []NamedResult{
+				amqResult,
+				{Name: "beads", Result: Result{
+					Status: StatusDegraded, ObservedAt: now.Add(-time.Minute), Namespace: nsLive,
+					Coverage: Coverage{Unresolved: 1},
+					Items: []Item{
+						makeBead(epicRef, "Epic", StateActive, Owner{}, nil),
+						makeBead(childRef, "Live memory fix", StateDone, idleOwner, &epicRef),
+					},
+				}},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterIncomplete, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyAlias := "beads:" + nsCopy + ":demo-2677"
+	otherAlias := "beads:" + nsOther + ":other-1"
+	if afterIncomplete.Facts[copyAlias].Missing || afterIncomplete.Facts[otherAlias].Missing {
+		t.Fatalf("incomplete pass retired another namespace: copy=%v other=%v",
+			afterIncomplete.Facts[copyAlias].Missing, afterIncomplete.Facts[otherAlias].Missing)
+	}
+
+	// 3. A complete multi-project pass configured for BOTH nsLive and nsOther
+	// keeps both active, while marking unconfigured nsCopy Missing (permanent IDs kept).
+	completeAcq := Acquisition{
+		ProjectID: initial.ProjectID,
+		Input: Input{
+			Now:    now,
+			Config: DefaultConfig(),
+			Results: []NamedResult{
+				amqResult,
+				{Name: "beads", Result: Result{
+					Status: StatusOK, ObservedAt: now, Namespace: nsLive,
+					Items: []Item{
+						makeBead(epicRef, "Epic", StateActive, Owner{}, nil),
+						makeBead(childRef, "Live memory fix", StateDone, idleOwner, &epicRef),
+					},
+				}},
+				{Name: "beads", Result: Result{
+					Status: StatusOK, ObservedAt: now, Namespace: nsOther,
+					Items: []Item{makeBead(otherRef, "Other project task", StateOpenUnowned, Owner{}, nil)},
+				}},
+			},
+		},
+	}
+	if err := store.Commit(ctx, completeAcq); err != nil {
+		t.Fatal(err)
+	}
+	afterComplete, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterComplete.Facts[copyAlias].Missing {
+		t.Fatal("complete beads pass did not mark unconfigured stale namespace Missing")
+	}
+	if afterComplete.Facts[otherAlias].Missing {
+		t.Fatal("complete multi-project pass retired a second configured namespace")
+	}
+	if _, kept := afterComplete.Tasks[afterComplete.Aliases[copyAlias]]; !kept {
+		t.Fatal("permanent task ID for unconfigured namespace was pruned instead of retained as historical")
+	}
+	if got, total := afterComplete.CurrentTaskCount(), len(afterComplete.Tasks); got != 3 || total != 5 {
+		t.Fatalf("CurrentTaskCount=%d total=%d, want 3 current (2 live + 1 other) and 5 retained permanent IDs", got, total)
+	}
+
+	// 4. Verify projection: no ProblemNotWorked alert for closed demo-2677, and
+	// epic child count counts demo-2677 once (not twice).
+	model := afterComplete.ProjectCheck(DefaultConfig(), now, store.Freshness())
+	for i := range model.Stations {
+		if model.Stations[i].Handle == "coder" {
+			model.Stations[i].State = StationQuiet
+			model.Stations[i].LastActivity = since
+			model.Stations[i].WorkActivity = since
+			model.Stations[i].WorkMeasured = true
+		}
+	}
+	for _, col := range model.Columns {
+		for _, card := range col.Cards {
+			if card.Authority == copyAlias {
+				t.Fatalf("stale-namespace bead remained in current column %s: %+v", col.ID, card.ID)
+			}
+			for _, it := range card.Items {
+				if it.Ref == childRef && card.Epic != nil && card.Epic.Of != 1 {
+					t.Fatalf("epic child count included stale missing namespace: %+v", card.Epic)
+				}
+			}
+		}
+	}
+	for _, card := range model.Historical {
+		if card.Authority == "beads:"+nsLive+":demo-2677" && card.Epic != nil && card.Epic.Of != 1 {
+			t.Fatalf("closed live bead epic count = %+v, want Of=1 Done=1", card.Epic)
+		}
+	}
+	problems, err := CheckDispatch(model, DefaultConfig(), now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		if p.Kind == ProblemNotWorked && strings.Contains(p.Text, "Live memory fix") {
+			t.Fatalf("closed bead in stale namespace raised false floor alert: %+v", p)
+		}
+	}
+
+	// 5. Existing store whose FactsDigest already matches the current pass must
+	// still bypass the PublishPass quiet shortcut once to retire stale namespaces.
+	if err := store.update(ctx, func(state *Snapshot) error {
+		fact := state.Facts[copyAlias]
+		fact.Missing = false
+		state.Facts[copyAlias] = fact
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preUpgrade, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := store.PublishPass(ctx, completeAcq, preUpgrade, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reconciled.Facts[copyAlias].Missing {
+		t.Fatal("PublishPass quiet shortcut skipped retiring unconfigured namespace on unchanged digest")
+	}
+	quiet, err := store.PublishPass(ctx, completeAcq, reconciled, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quiet.Generation != reconciled.Generation {
+		t.Fatalf("second unchanged PublishPass published generation %d, want quiet %d", quiet.Generation, reconciled.Generation)
+	}
+}
