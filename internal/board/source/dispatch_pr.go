@@ -13,16 +13,18 @@ import (
 
 // DispatchPR is fresh evidence for a single pull request, including its merge commit.
 type DispatchPR struct {
-	Number              int
-	Linked              bool // The card reference or the current PR body links the item.
-	Repo, State, Commit string
-	Origin, Head, Base  string
-	MergedAt            time.Time
+	Number               int
+	Linked               bool // The card reference or the current PR body links the item.
+	Repo, State, Commit  string
+	Origin, Head, Base   string
+	MergedAt             time.Time
+	Additions, Deletions int
 }
 
 type dispatchPRRow struct {
 	Number                                         int
 	Body, State, HeadRefOid, BaseRefName, MergedAt string
+	Additions, Deletions                           int
 	MergeCommit                                    *struct{ OID string }
 }
 
@@ -100,7 +102,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if linked == 0 {
 		return result, nil
 	}
-	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt"})
+	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt,additions,deletions"})
 	if err != nil {
 		return result, err
 	}
@@ -120,7 +122,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if multipleLinks && trailer != item {
 		return result, fmt.Errorf("PR #%d no longer names %s", linked, item)
 	}
-	result = DispatchPR{Number: linked, Linked: cardLinked || trailer == item, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
+	result = DispatchPR{Number: linked, Linked: cardLinked || trailer == item, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName, Additions: row.Additions, Deletions: row.Deletions}
 	if row.State == "MERGED" {
 		if row.MergeCommit == nil || !format.IsValidCommitOID(row.MergeCommit.OID) {
 			return result, fmt.Errorf("missing merge commit for %s#%d", repo, linked)

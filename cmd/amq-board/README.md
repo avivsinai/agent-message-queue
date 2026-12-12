@@ -593,7 +593,12 @@ face names the last complete reading time instead of mixing the two reads.
 Accounts group under their provider. Current logins list first with their
 active harness home; after a login switch the retained account reads
 `inactive` with its reading age and reset detail. Each account prints its
-key for use under `usage.accounts` in `~/.amq/board.json`. A declared
+key for use under `usage.accounts` in `~/.amq/board.json`. Homes under the
+user's home print as `provider@~/relative`; other homes print as
+`provider@container:<opaque>`. The board falls back to the opaque alias when
+the home-relative form does not round-trip through settings. Both forms are
+accepted and declare the same account without publishing its absolute path.
+A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged
@@ -837,12 +842,29 @@ The board never edits the template.
   the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived. The notice includes the doorbell state and its measured age when available.
+- `seat_wake_dead`: a seat that holds open work or unread mail lost its wake
+  and shows no evidence inside `liveness_window`. One dead seat names its own
+  `amq --session <session> wake check --me <handle> --json` remedy; several
+  dead seats of one session aggregate into a single fleet-wide problem naming
+  every dark seat, so a simultaneous drop reads as a fleet event, not seat
+  churn. Sessions never aggregate together. A quiet seat with recent
+  evidence, a live wake, a parked doorbell, a fresh start, or an idle seat
+  with no work and no mail raises nothing. A seat already carrying a silence
+  or stall problem keeps that single notice with the wake-check remedy
+  appended: silence guidance alone never says the seat cannot drain until
+  its wake is restored. Model-error, limit and dialog seats keep their own
+  alert untouched. Detection only: the board never restarts a wake, and
+  `restart_capability=agent_safe` stays the wake layer's contract.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work. A recipient's latest direct status with label `blocked` or
+  as active work. The closed-bead link is the request's `context.task_ref`
+  or a full bead id mentioned in its subject, labels, or thread name,
+  verified against a fully-read Beads source; a reopened, unlinked, or
+  partially-covered request keeps normal silence detection. The Requests
+  view offers the `amq thread settle` remedy for the verified-closed row. A recipient's latest direct status with label `blocked` or
   `blocked-*` holds only that request's silence reminders; the request stays
   open and other notices continue. Later direct non-blocked status re-arms
   them. Each open request has its own incident and owner-only
@@ -935,6 +957,10 @@ owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
 When a prompt in the routed session has waited 15 minutes, the owner receives
 one notice for that prompt, including its recorded tool or prompt name when
 available. The configured `dialog_wait` still controls notices to the listed recipients.
+A `seat_wake_dead` incident goes to the listed recipients with the owner
+mailbox (`user`) always included: the dark seats cannot read mail with their
+wakes dead. One incident per affected handle set stays deduplicated while the
+same set stays dead; a seat returning or joining the drop re-notifies once.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
@@ -982,6 +1008,14 @@ submitted-review counts are both zero, unless a live AMQ seat holds an open
 review request for the linked PR. The handoff can name the PR directly, or
 the request can be attached to a task with a single open PR. The card shows
 the AMQ request separately from the GitHub approval decision.
+
+When the PR author and reviewer share one GitHub login, the reviewer may
+write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
+review body. An exact-head review with that attribution counts as review
+routing evidence, names the seat and its commit, and suppresses
+`pr_unreviewed`. An unattributed author comment does not count as a review.
+This convention never changes GitHub `reviewDecision`, approval or merge
+readiness; those still require GitHub's independent approval.
 
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):
@@ -1048,6 +1082,48 @@ join only within the decision's proved session root, including when one base
 root contains identical IDs from two sessions. A matching reviewed event and
 task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
+
+### Delivery outcomes
+
+Retro JSON includes a versioned `delivery` report. Its `since` and `until`
+bounds select deliveries by their delivered event in `[since, until)`; later
+CI and reviews remain attached to that delivery. Comparison embeds the same
+report in each covered `retro` view. Text names the delivery cohort and its
+row count without printing message evidence. Incomplete history prints
+`unknown (history_reason)` instead of a zero row count.
+
+Each row has the native task ID, delivery event ID, session and seat,
+repository label, canonical `owner/repo` when known, full SHA, size, delivery
+time, and reason codes. A review must have the same base namespace and an
+actual copy in the delivery's session root. Session names must also match
+when both records provide them. Equal `task:<id>` labels and `context.task`
+and a strictly later review timestamp are required. One copied review joins
+only one delivery: canonical scope first, then copies in root/session order.
+A later delivery starts a new review cohort. Identical claims at one
+timestamp, seat, and SHA count once; conflicting same-time SHAs or review
+verdicts stay unknown. Missing or malformed verdicts never become passes.
+Message bodies, native task namespaces, and checkout paths are not included.
+
+`ci` comes only from the published GitHub projection at the same canonical
+repository and full SHA. `SUCCESS`, `FAILURE`, `ERROR`, and `PENDING` remain
+distinct; GitHub `EXPECTED` maps to `PENDING`. `retries` counts extra runs of
+the same check by native run ID and start time. It is null when native IDs or
+the complete check set are unavailable. A failed GitHub read marks cached
+evidence `ci_stale`; a SHA absent from that failed read is `ci_unavailable`,
+not `sha_not_observed`. Other CI reasons include `repo_unavailable`,
+`repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`, `sha_not_observed`,
+`no_checks`, `checks_truncated`, `check_run_id_unavailable`, and
+`ambiguous_checks`.
+
+`review` contains the latest accepted verdict, round, reviewer, timestamp,
+and event IDs. Review reasons include `not_reviewed`, `ambiguous_review`,
+`ambiguous_delivery`, `task_link_unavailable`, and
+`task_namespace_unavailable`. Unknown CI or review objects are JSON null,
+never zero or passing values. Per-seat `ci` and `reviews` coverage objects
+contain `matched`, `total`, and a reason-to-count map. `history_covered`,
+`history_reason`, and each seat's `history_reason` expose incomplete or
+invalid retained history explicitly. This projection does not change the
+Models view or its `cost_per_accepted` rendering.
 
 ### Propose an owner review audit
 

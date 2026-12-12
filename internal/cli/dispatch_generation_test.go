@@ -26,7 +26,11 @@ func (c *generationCard) run(argv []string) ([]byte, error) {
 	case slices.Contains(argv, "where"):
 		return []byte(`{"path":"project/.beads"}`), nil
 	case slices.Contains(argv, "list"):
-		return json.Marshal([]map[string]string{{"id": "work-123", "status": c.status, "assignee": c.assignee}})
+		id := "work-123"
+		if at := slices.Index(argv, "--id"); at >= 0 {
+			id = argv[at+1]
+		}
+		return json.Marshal([]map[string]string{{"id": id, "status": c.status, "assignee": c.assignee}})
 	case argv[1] == "update":
 		if c.failUpdate {
 			return nil, fmt.Errorf("tracker update unavailable")

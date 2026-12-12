@@ -263,6 +263,8 @@ func problemLabel(k ProblemKind) string {
 		return "Model error"
 	case ProblemSeatStalled:
 		return "Stalled seat"
+	case ProblemSeatWakeDead:
+		return "Dead wake"
 	case ProblemSeatSilentOnWork:
 		return "Silent seat"
 	case ProblemSeatWaitsOnDialog:
