@@ -182,7 +182,6 @@ func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id
 	}
 	cols, err := b.settledGhosttyColumns(ctx, tty, 0)
 	if err != nil {
-		state.changed = true // the last accepted resize may already be visible
 		return state, err
 	}
 	if cols != previous {

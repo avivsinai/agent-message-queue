@@ -253,6 +253,8 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
 }
 
+const ghosttyEqualizeRefused = "ghostty equalize refused"
+
 func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) error {
 	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
 		return nil
@@ -274,7 +276,7 @@ func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) 
 	defer cancel()
 	call := append([]string{"main-layout"}, ids...)
 	if _, err := b.run(ctx, call...); err != nil {
-		if strings.Contains(err.Error(), "ghostty equalize refused") {
+		if strings.Contains(err.Error(), ghosttyEqualizeRefused) {
 			logf := b.logf
 			if logf == nil {
 				logf = log.Printf
@@ -824,7 +826,7 @@ on run argv
 		end repeat
 		set matches to terminals whose id is (item 1 of argv)
 		set accepted to perform action "equalize_splits" on (item 1 of matches)
-		if accepted is not true then error "ghostty equalize refused"
+		if accepted is not true then error "` + ghosttyEqualizeRefused + `"
 		return "ok"
 	end tell
 end run
