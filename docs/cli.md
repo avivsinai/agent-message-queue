@@ -301,7 +301,8 @@ Cross-session example:
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
 
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner writes require an unpinned owner terminal outside an agent session.
+The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -744,7 +745,7 @@ Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
@@ -787,8 +788,10 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -transfer-to string
+        New reviewer handle; required with --verdict transferred
   -verdict string
-        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
@@ -816,7 +819,7 @@ Use "amq dispatch <subcommand> --help" for details.
 ```text
 $ amq handoff --help
 Usage:
-  amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]
+  amq handoff --me <agent> (--id <request> | --bead <id>) [--to <reviewer>] --commit <sha> --body <text|@file> [options]
 
 Hand a candidate to a reviewer and tell the requester, in one command.
 The reviewer gets a review_request for the commit. The requester of --id gets a
@@ -824,7 +827,11 @@ status labelled handed-off that names the reviewer, the commit and the review re
 The request stays open: close it yourself when the reviewed candidate is ready.
 
 --id must be an open request that you owe. --bead records the task in
-context.task_ref without requiring a root requester. Every leg is routed
+context.task_ref without requiring a root requester. A handoff linked to a
+work item refuses with exit 6 after the item moves to another seat.
+When dispatch.reviewers is configured, an omitted --to selects an eligible
+seat by open review count. An explicit target outside that pool is a usage error.
+Every leg is routed
 and authorized before any writes; without a root todo there is no notice.
 If the reviewer has no live notifier, wait hook or recent activity, handoff warns
 and still delivers. Use --strict to refuse that delivery.
@@ -865,7 +872,7 @@ Options:
   -subject string
         Review request subject (default: Review: <original subject>)
   -to string
-        Reviewer handle (exactly one)
+        Reviewer handle (at most one; dispatch.reviewers may select it)
 ```
 
 ## amq dlq

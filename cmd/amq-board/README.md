@@ -1,8 +1,14 @@
 # amq-board
 
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
-reads sources; every view reads only the published snapshot. The board
-never claims a process is running or has stopped; state words name evidence.
+reads sources. Ordinary views read only the published snapshot. Model quality
+and the served Usage view also read the durable local history index, compact
+response records, and journal for exact cost. Exact response rows are limited
+to settled-task seats and exclusive work windows. Unknown boundaries retain the
+relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
+cost reads do not build buckets, and their cache is keyed by its seat/window filter. Read paths never scan transcripts or
+create history state. The board never claims a process is running or has
+stopped; state words name evidence.
 
 Throughout this guide, **fleet** means the agents working in one project,
 **seat** means one agent seat in that fleet, **role** is what a seat does
@@ -748,6 +754,22 @@ The window's coverage and the unmatched-message rate stay visible above the
 table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
 
+Task JSON carries these facts in `cost`; aggregate rows carry them in
+`cost_per_accepted`. Both have `status`, `usd`, `reason`, `priced_rows`,
+`accepted_rows`, and optional `cost_kind`. Aggregates add `covered_tasks` and
+`accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
+`no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
+`usage_history_incomplete`, `start_unknown`, `end_unknown`,
+`takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
+estimate`, and `mixed estimates and billed`. A mixed sum is labeled wherever
+it is displayed. An exact-cost read failure makes only cost unavailable; a
+valid published Usage history view remains available. Open work stays
+overlapping until a close proves it ended. A later assignment never proves
+abandonment, so later close evidence cannot change an earlier `ok` answer.
+An idle lead needs a mapped conversation on a harness the history reader
+supports. Other lead mappings report `lead_history_unavailable`, not `ok`.
+A self-addressed dispatch-land delivery is participant evidence, not a close.
+
 Task evidence joins only within its native session root and actual message
 copies. Equal task and message IDs in another session stay separate. Reviews
 and audits use the same scoped join. An audit also requires an exact SHA and
@@ -956,7 +978,12 @@ owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
 `seat_at_limit`, and `in_progress_not_worked` notices once per incident.
 When a prompt in the routed session has waited 15 minutes, the owner receives
 one notice for that prompt, including its recorded tool or prompt name when
-available. The configured `dialog_wait` still controls notices to the listed recipients.
+available. When an open, posted, remotely answerable dialog exists for that
+exact prompt, the owner's notice also offers a one-step answer: the Buzz
+channel name, the remote dialog id, and the exact answer hint, alongside the
+`--locate-seat` inspection command. Notices to the other listed recipients, and
+prompts without that explicit dialog linkage, keep `--locate-seat` only.
+The configured `dialog_wait` still controls notices to the listed recipients.
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
 wakes dead. One incident per affected handle set stays deduplicated while the
@@ -990,14 +1017,31 @@ The file holds the seat, the conversation and the retry/error times,
 not provider error text or message content.
 A crash between send and record may repeat one attempt.
 
-PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
+PR check, mergeable, and `reviewDecision` fields come from fetched GitHub
+data, not PR prose. AMQ review verdicts (GO, hold, changes-requested) supply
+the exact-head fleet approval and suppression described below; they are read
+from AMQ review messages, not from GitHub.
 `pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and
-head. Merge readiness needs the current head's GitHub `reviewDecision` to be
-APPROVED, a green rollup, MERGEABLE state, and linked work. A new head gets
+head. Merge readiness needs a green rollup, MERGEABLE state, and linked work,
+plus approval on the current head: either the GitHub `reviewDecision` is
+APPROVED or an exact-head AMQ GO approves it. A current-head AMQ hold or
+changes-requested verdict suppresses readiness until a later GO on that head.
+A new head gets
 a new incident; approval on old work is not reused. GitHub authors use one
 account for their own seats' PRs and reviews, so those usually show no
-recorded approval. Green work then gets `pr_green_needs_approval`, with the
-decision state and lead action, instead of claiming readiness.
+recorded approval. When there is no GitHub APPROVED and no exact-head AMQ GO,
+green work then gets `pr_green_needs_approval`, with the decision state and a
+request for the exact-head reviewer to assess approval before the authorized
+merger acts, instead of claiming readiness.
+
+Before delivering either readiness notice, the notifier makes one bounded
+`gh pr view` read and requires the PR still to be OPEN at that exact head.
+This prevents a delayed floor pass from turning a cached pre-merge card into
+a merge request after the PR merged or moved. A terminal, moved or unreadable
+head withholds the notice without consuming its deduplication entry. Repeated
+refusals on unchanged source evidence retry after one minute; a new source
+observation retries immediately. Quiet passes, already-delivered incidents,
+other floor notices and read-only checks do not make this extra read.
 
 Red CI names the failed check and its HTTPS URL. Its assigned bead agent is
 the builder, not the forge login. The builder gets the first notice, with
@@ -1009,13 +1053,20 @@ review request for the linked PR. The handoff can name the PR directly, or
 the request can be attached to a task with a single open PR. The card shows
 the AMQ request separately from the GitHub approval decision.
 
+`pr_review_rounds` alerts the configured lead after three or more
+changes-requested verdicts on one AMQ review thread. The incident key includes
+the review thread and round count, so a later round produces one new notice. A
+subsequent GO settles the alert. This is a request for a lead ruling or a fresh
+reviewer; it does not reassign work automatically.
+
 When the PR author and reviewer share one GitHub login, the reviewer may
 write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
 review body. An exact-head review with that attribution counts as review
 routing evidence, names the seat and its commit, and suppresses
 `pr_unreviewed`. An unattributed author comment does not count as a review.
-This convention never changes GitHub `reviewDecision`, approval or merge
-readiness; those still require GitHub's independent approval.
+This convention never changes GitHub `reviewDecision` or approval. It also
+does not by itself make a PR merge-ready: readiness still requires GitHub
+APPROVED or an exact-head AMQ GO, not a GitHub review-body comment.
 
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):
@@ -1082,6 +1133,60 @@ join only within the decision's proved session root, including when one base
 root contains identical IDs from two sessions. A matching reviewed event and
 task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
+
+### Delivery outcomes
+
+Retro JSON includes a versioned `delivery` report. Its `since` and `until`
+bounds select deliveries by their delivered event in `[since, until)`; later
+CI and reviews remain attached to that delivery. Comparison embeds the same
+report in each covered `retro` view. Text names the delivery cohort and its
+row count without printing message evidence. Incomplete history prints
+`unknown (history_reason)` instead of a zero row count.
+
+Each row has the native task ID, delivery event ID, session and seat,
+repository label, canonical `owner/repo` when known, full SHA, size, delivery
+time, and reason codes. A review must have the same base namespace and an
+actual copy in the delivery's session root. Session names must also match
+when both records provide them. Equal `task:<id>` labels and `context.task`
+and a strictly later review timestamp are required. One copied review joins
+only one delivery: canonical scope first, then copies in root/session order.
+A later delivery starts a new review cohort. Identical claims at one
+timestamp, seat, and SHA count once; conflicting same-time SHAs or review
+verdicts stay unknown. Missing or malformed verdicts never become passes.
+Message bodies, native task namespaces, and checkout paths are not included.
+
+`ci` comes only from the published GitHub projection at the same canonical
+repository and full SHA. `SUCCESS`, `FAILURE`, `ERROR`, and `PENDING` remain
+distinct; GitHub `EXPECTED` maps to `PENDING`. `retries` counts extra runs of
+the same check by native run ID and start time. It is null when native IDs or
+the complete check set are unavailable. A failed GitHub read marks cached
+evidence `ci_stale`; a SHA absent from that failed read is `ci_unavailable`,
+not `sha_not_observed`. Legacy deliveries without a recorded repository or an
+active seat declaration use `repo_not_declared`; a declaration outside its
+recorded team interval uses `repo_history_missing`. Team read failures remain
+distinct as `team_record_unavailable` and `team_record_unreadable`. Other CI
+reasons include `repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`,
+`sha_not_observed`, `no_checks`, `checks_truncated`, `check_run_id_unavailable`, and
+`ambiguous_checks`.
+
+`review` contains the latest accepted verdict, round, reviewer, timestamp,
+and event IDs. `reviewed_at` is when the review was recorded at land.
+`approved_at`, when known, is the actual final-GO approval time, which
+precedes the merge and the land-time record; it separates the approval-to-merge
+wait from the landing record. It is sourced from the real typed `review_verdict`
+GO message bound to the delivery's task, namespace, reviewer and exact pre-merge
+head — never from a self-reported field on the landing record, and never from
+delivery or merge time. It is null when that typed evidence is missing,
+conflicting, ambiguous, or after `reviewed_at`, and never zero or a passing
+value. Review reasons include
+`not_reviewed`, `ambiguous_review`,
+`ambiguous_delivery`, `task_link_unavailable`, and
+`task_namespace_unavailable`. Unknown CI or review objects are JSON null,
+never zero or passing values. Per-seat `ci` and `reviews` coverage objects
+contain `matched`, `total`, and a reason-to-count map. `history_covered`,
+`history_reason`, and each seat's `history_reason` expose incomplete or
+invalid retained history explicitly. This projection does not change the
+Models view or its `cost_per_accepted` rendering.
 
 ### Propose an owner review audit
 
@@ -1611,7 +1716,11 @@ publication directory is inspected by its parent watch. The base queue and
 published named sessions are watched. Overflow or a lost
 watch is logged and uses a sixty-second convergence fallback; it is never
 treated as proof that nothing changed. A slow complete acquisition runs after
-ten quiet minutes. An open page never requests a pass: sources with no local
+ten quiet minutes. On watch passes, the directory check skips only the history
+listing. Both the fast path and the ten-minute reconciliation reuse immutable
+envelopes after admission. An in-place edit to an admitted mailbox file is
+therefore not reread. An inbox rename or newly delivered message changes the
+directory and triggers the normal listing. An open page never requests a pass: sources with no local
 event can appear up to ten minutes older until its Refresh control is used.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.

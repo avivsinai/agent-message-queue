@@ -90,6 +90,11 @@ each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
 
+At startup, `amq-board sync --watch` sets a 56 MiB soft limit on memory
+managed by the Go runtime. Set `GOMEMLIMIT` in the watch process environment
+to choose a different limit. The runtime can exceed a soft limit to make
+progress on large inputs.
+
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.
 

@@ -376,7 +376,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if !planted {
 		t.Fatal("privacy fixture did not plant its private roster path")
 	}
-	tools := filepath.Join(home, "service-tools")
+	// A unique tools dir per run: the package TestMain shares one scratch HOME,
+	// so a home-relative service-tools would collide on a repeat run.
+	tools := t.TempDir()
 	if err := os.MkdirAll(tools, 0o700); err != nil {
 		t.Fatal(err)
 	}

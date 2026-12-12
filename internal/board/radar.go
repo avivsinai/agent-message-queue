@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // radarPR carries the already-synced forge facts. This layer never calls
@@ -31,6 +34,7 @@ type radarPR struct {
 	owner                              Owner
 	builder                            Owner
 	createdAt                          time.Time
+	closed                             bool
 	mergedAt                           time.Time
 	release                            string
 	releaseAt                          time.Time
@@ -42,6 +46,10 @@ type radarPR struct {
 	linkedWork                         bool
 	verdicts                           []ReviewVerdict
 	sharedLoginReviews                 map[string]string
+}
+
+func (pr radarPR) terminal() bool {
+	return pr.closed || !pr.mergedAt.IsZero()
 }
 
 // radarPRs uses both columns and unjoined forge cards. Related tokens name an
@@ -56,6 +64,9 @@ func radarPRs(m Model) []radarPR {
 	seen := map[string]int{}
 	for _, cards := range groups {
 		for _, c := range cards {
+			if c.Historical && !c.current {
+				continue
+			}
 			linkedWork := slices.ContainsFunc(c.Items, func(it Item) bool { return it.Source == "beads" || it.Source == "operator" })
 			builder := radarBuilder(c)
 			// A branch-name join may have assigned work without a bead
@@ -75,6 +86,21 @@ func radarPRs(m Model) []radarPR {
 				pr.verdicts = append([]ReviewVerdict(nil), c.ReviewVerdicts...)
 				key := fmt.Sprintf("%s#%d", pr.repo, pr.number)
 				if at, ok := seen[key]; ok {
+					// Terminal forge state is authoritative over a retained open
+					// card, regardless of projection order.
+					if pr.terminal() && !out[at].terminal() {
+						linkedWork := out[at].linkedWork || pr.linkedWork
+						builder := out[at].builder
+						if builder.Handle == "" {
+							builder = pr.builder
+						}
+						verdicts := append(out[at].verdicts, pr.verdicts...)
+						out[at] = pr
+						out[at].linkedWork = linkedWork
+						out[at].builder = builder
+						out[at].verdicts = verdicts
+						continue
+					}
 					out[at].linkedWork = out[at].linkedWork || pr.linkedWork
 					// The joined card, not its free-standing forge duplicate,
 					// carries the bead's assigned builder.
@@ -128,7 +154,7 @@ func radarFromItem(it Item) (radarPR, bool) {
 	if err != nil {
 		return radarPR{}, false
 	}
-	pr := radarPR{repo: strings.TrimPrefix(repo, "github.com/"), number: n, owner: it.Owner}
+	pr := radarPR{repo: strings.TrimPrefix(repo, "github.com/"), number: n, owner: it.Owner, closed: it.State == StateDone}
 	for _, e := range it.Evidence {
 		switch e.Field {
 		case "type":
@@ -247,9 +273,11 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 		}
 	}
 	byPR := map[string]bool{}
+	allByPR := map[string]bool{}
 	byMessage := map[string]bool{}
+	allByMessage := map[string]bool{}
 	for _, ask := range m.openWork {
-		if ask.Kind != "review_request" || !live[ask.Owner] || s.ActionCancelled[ask.Key] {
+		if ask.Kind != "review_request" || s.ActionCancelled[ask.Key] {
 			continue
 		}
 		msg := s.messageEnvelope(ask.Key)
@@ -258,16 +286,23 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 		}
 		if ref, explicit := parseHandoffPullRequestRef(msg.Context); explicit {
 			if ref != "" {
-				byPR[ref] = true
+				allByPR[ref] = true
+				if live[ask.Owner] {
+					byPR[ref] = true
+				}
 			}
 		} else {
-			byMessage[ask.Key] = true
+			allByMessage[ask.Key] = true
+			if live[ask.Owner] {
+				byMessage[ask.Key] = true
+			}
 		}
 	}
-	if len(byPR)+len(byMessage) == 0 {
+	if len(allByPR)+len(byPR)+len(byMessage)+len(allByMessage) == 0 {
 		return
 	}
 	m.requestedPRs = map[string]bool{}
+	m.openReviewPRs = allByPR
 	attach := func(cards []Card) {
 		for i := range cards {
 			c := &cards[i]
@@ -283,7 +318,13 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 			attached := len(refs) == 1 && slices.ContainsFunc(c.Attachments, func(a Attachment) bool {
 				return !a.Cancelled && byMessage[a.Message.Key]
 			})
+			openAttached := len(refs) == 1 && slices.ContainsFunc(c.Attachments, func(a Attachment) bool {
+				return !a.Cancelled && allByMessage[a.Message.Key]
+			})
 			for _, ref := range refs {
+				if allByPR[ref] || openAttached {
+					m.openReviewPRs[ref] = true
+				}
 				if byPR[ref] || attached {
 					m.requestedPRs[ref] = true
 					c.Facts = append(c.Facts, "Review requested (AMQ) for "+strings.TrimPrefix(ref, "github.com/"))
@@ -297,11 +338,39 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 	attach(m.Historical)
 }
 
+func withdrawnDispatchPR(ob *thread.Obligation) string {
+	if ob == nil || ob.Opener == nil || ob.ClosedBy == nil || ob.Opener.Kind != format.KindTodo || ob.ClosedBy.Kind != format.KindDecision ||
+		ob.Opener.FromProject != "" || ob.Opener.ReplyProject != "" || ob.Opener.ContextError != "" ||
+		ob.ClosedBy.FromProject != "" || ob.ClosedBy.ReplyProject != "" || ob.ClosedBy.ContextError != "" {
+		return ""
+	}
+	item, ok, err := format.ParseTaskRef(ob.Opener.Context)
+	if err != nil || !ok || ob.Opener.Thread != format.DispatchThreadID(item) || ob.ClosedBy.Thread != ob.Opener.Thread {
+		return ""
+	}
+	if ob.ClosedBy.From == ob.Owner.Handle && ob.Owner.Handle != ob.Requester.Handle && ob.ClosedBy.From != reservedHuman ||
+		!slices.Contains(ob.ClosedBy.Labels, "withdrawn") && !slices.Contains(ob.ClosedBy.Labels, thread.SettledThrough) {
+		return ""
+	}
+	outcome, _ := ob.ClosedBy.Context[format.DispatchFinish].(string)
+	if outcome != "withdrawn" && outcome != "wontfix" {
+		return ""
+	}
+	ref, _ := ob.ClosedBy.Context[format.DispatchPullRequest].(string)
+	repo, number, found := strings.Cut(ref, "#")
+	n, err := strconv.Atoi(number)
+	parts := strings.Split(repo, "/")
+	if !found || err != nil || n <= 0 || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	return strings.ToLower(fmt.Sprintf("%s#%d", repo, n))
+}
+
 func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 	var out []Problem
 	prs := radarPRs(m)
 	for _, pr := range prs {
-		if !pr.mergedAt.IsZero() || pr.draft || pr.head == "" {
+		if pr.terminal() || pr.draft || pr.head == "" {
 			continue
 		}
 		id := fmt.Sprintf("%s#%d", pr.repo, pr.number)
@@ -309,20 +378,23 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
 		amqRev := amqPRReviewFor(m, pr)
+		out = append(out, reviewRoundProblems(id, pr, m.reviewedPRs[strings.ToLower("github.com/"+id)].rounds)...)
 		// Attribution is display evidence unless a distinct builder seat is
 		// known: an unresolved builder (unjoined card or several agent
 		// owners) must never let a same-login review clear review.
 		sharedLoginReview := false
 		for seat, commit := range pr.sharedLoginReviews {
-			if !strings.EqualFold(commit, pr.head) || pr.builder.Handle == "" || pr.builder.Handle == seat {
+			if !format.CommitIDsEqual(commit, pr.head) || pr.builder.Handle == "" || pr.builder.Handle == seat {
 				continue
 			}
 			sharedLoginReview = true
 		}
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
-		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && !sharedLoginReview
+		openReview := m.openReviewPRs["github.com/"+id]
+		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !openReview && !fleetReview && !amqRev.reviewedHead && amqRev.priorHead == nil && !sharedLoginReview
+		unreviewedSuppressed := m.withdrawnPRs[strings.ToLower(id)]
 		switch {
-		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
+		case !unreviewedSuppressed && route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && !sharedLoginReview && (old || pr.previousReview != ""):
 			problem := Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("Lead: check review routing for %s at %s (%s): %s", id, pr.head, route, pr.url)}
@@ -331,7 +403,10 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 				problem.Text = fmt.Sprintf("Review required for %s at %s; designated reviewer %s: %s", id, pr.head, route, pr.url)
 			}
 			out = append(out, problem)
-		case initial:
+		case !unreviewedSuppressed && amqRev.priorHead != nil && !amqRev.reviewedHead && !openReview && !fleetReview && pr.reviewRequests == 0 && pr.submittedReviews == 0 && pr.reviewsComplete && !sharedLoginReview:
+			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key, Handle: amqRev.priorSeat.Handle, Session: amqRev.priorSeat.Session,
+				Text: fmt.Sprintf("PR #%d on %s has moved to head %.10s after your earlier AMQ review. Re-review the current head: %s", pr.number, pr.repo, pr.head, pr.url)})
+		case !unreviewedSuppressed && initial:
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("PR #%d on %s by %s has waited %s with no reviews. Lead: find a reviewer: %s", pr.number, pr.repo, personWords(pr.owner), age(now.Sub(pr.createdAt)), pr.url)})
 		}
@@ -374,9 +449,13 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			if amqRev.changesRequested() {
 				// Changes requested or hold over AMQ means the PR is waiting on
 				// the builder, not on the lead for approval.
-			} else if pr.decision == "APPROVED" {
+			} else if pr.decision == "APPROVED" || amqRev.goApproved() {
+				approval := "GitHub-approved"
+				if pr.decision != "APPROVED" {
+					approval = "AMQ-approved"
+				}
 				out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
-					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, pr.head, pr.url)})
+					Text: fmt.Sprintf("PR #%d on %s is green and %s on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, approval, pr.head, pr.url)})
 			} else {
 				out = append(out, Problem{Kind: ProblemPRGreenNeedsApproval, CardID: key,
 					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Exact-head reviewer: assess approval before the authorized merger acts: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
@@ -384,6 +463,33 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		}
 	}
 	out = append(out, radarUnblockedCards(m)...)
+	return out
+}
+
+func reviewRoundProblems(id string, pr radarPR, observations []amqReviewRound) []Problem {
+	byLineage := map[string][]amqReviewRound{}
+	for _, observation := range observations {
+		if observation.namespace == "" || observation.thread == "" {
+			continue
+		}
+		key := observation.namespace + "\x00" + observation.thread
+		byLineage[key] = append(byLineage[key], observation)
+	}
+	var out []Problem
+	for _, lineage := range byLineage {
+		latest, rounds, alert := latestReviewRound(lineage)
+		if !alert {
+			continue
+		}
+		out = append(out, Problem{
+			Kind: ProblemPRReviewRounds, Session: latest.namespace, Request: latest.thread,
+			CardID: "github.com/" + id, Rounds: rounds,
+			Text: fmt.Sprintf("Lead: rule or choose a fresh reviewer for %s after %d changes-requested rounds on one review thread: %s", id, rounds, pr.url),
+		})
+	}
+	slices.SortFunc(out, func(a, b Problem) int {
+		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Request, b.Request))
+	})
 	return out
 }
 

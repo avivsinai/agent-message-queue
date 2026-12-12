@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,6 +27,7 @@ type RemovableWorktree struct {
 }
 
 const privateWorktreeIDReason = "No copy command: the folder name is a private session ID. Run `git worktree list` in the project folder."
+const unsafeWorktreePathReason = "No copy command: the folder path cannot be represented exactly. Run `git worktree list` in the project folder."
 
 const maxLaunchRecordBytes = 1 << 20
 
@@ -64,14 +64,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 	}
 	removable := make([]RemovableWorktree, 0, len(candidates))
 	for _, entry := range candidates {
-		if hasControl(audit.RepoRoot) || hasControl(entry.Path) {
-			continue
-		}
 		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
-		if !ok && !worktreePathHasNativeID(canonicalWorktreePath(entry.Path)) {
-			log.Printf("amq-board: skipping one merged clean worktree: no safe removal command")
-			continue
-		}
 		item := RemovableWorktree{
 			Path:          entry.Path,
 			Commit:        entry.Commit,
@@ -79,7 +72,10 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 			RemoveCommand: removeCommand,
 		}
 		if !ok {
-			item.RemoveReason = privateWorktreeIDReason
+			item.RemoveReason = unsafeWorktreePathReason
+			if worktreePathHasNativeID(canonicalWorktreePath(entry.Path)) {
+				item.RemoveReason = privateWorktreeIDReason
+			}
 		}
 		if seat, ok := singleSeat(launchSeats[entry.Path]); ok {
 			item.Seat = seat
@@ -152,10 +148,10 @@ func labelRemovableWorktrees(worktrees []RemovableWorktree) {
 		if parent != "." && parent != string(filepath.Separator) && parent != base {
 			worktrees[i].Label = parent + "/" + base
 		}
-		counts[worktrees[i].Label]++
+		counts[strings.TrimSpace(worktrees[i].Label)]++
 	}
 	for i := range worktrees {
-		if counts[worktrees[i].Label] > 1 {
+		if counts[strings.TrimSpace(worktrees[i].Label)] > 1 {
 			sum := sha256.Sum256([]byte(filepath.Clean(worktrees[i].Path)))
 			worktrees[i].Label += " · " + hex.EncodeToString(sum[:4])
 		}
@@ -184,11 +180,10 @@ func addSeatMatch(matches map[string]map[string]struct{}, path, seat string) {
 }
 
 func canonicalWorktreePath(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" || !filepath.IsAbs(trimmed) {
+	if path == "" || !filepath.IsAbs(path) {
 		return ""
 	}
-	cleaned := filepath.Clean(trimmed)
+	cleaned := filepath.Clean(path)
 	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
 		return filepath.Clean(resolved)
 	}
@@ -216,7 +211,6 @@ func (s Snapshot) launchRoots(m *Model) []launchRootEntry {
 	seen := map[string]bool{}
 	var roots []launchRootEntry
 	add := func(session, root string) {
-		root = strings.TrimSpace(root)
 		if root == "" {
 			return
 		}
@@ -325,15 +319,14 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 	}
 	canonCache := make(map[string]string)
 	canonicalCached := func(raw string) string {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || !filepath.IsAbs(trimmed) {
+		if raw == "" || !filepath.IsAbs(raw) {
 			return ""
 		}
-		if canon, ok := canonCache[trimmed]; ok {
+		if canon, ok := canonCache[raw]; ok {
 			return canon
 		}
-		canon := canonicalWorktreePath(trimmed)
-		canonCache[trimmed] = canon
+		canon := canonicalWorktreePath(raw)
+		canonCache[raw] = canon
 		return canon
 	}
 	recordMatch := func(raw, seat string) {
@@ -365,8 +358,8 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 			continue
 		}
 		for line := range strings.SplitSeq(body, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if val, ok := strings.CutPrefix(trimmed, "worktree="); ok {
+			line = strings.TrimLeft(line, " \t")
+			if val, ok := strings.CutPrefix(line, "worktree="); ok {
 				recordMatch(val, seat)
 			}
 		}

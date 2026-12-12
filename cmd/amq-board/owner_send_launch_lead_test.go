@@ -71,6 +71,7 @@ func refreshFixtureLaunchSnapshot(t *testing.T, f *answerFixture) board.Snapshot
 }
 
 func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
+	t.Parallel()
 	// A named send requires a launcher-backed team as well as a unique lead.
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
@@ -102,6 +103,9 @@ func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
 	}
 }
 
+// agent-message-queue-7p57: full-package load delayed a completed history
+// command's pipe copy beyond exec.WaitDelay. This fixture spawns no descendants;
+// run its real CLI processes outside the parallel set, preserving the runner bound.
 func TestOwnerSendRequiresPublishedLeadThatMatchesLiveTeam(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
 	publishFixtureLaunchRole(t, f, "user", "lead")
@@ -131,6 +135,7 @@ func TestOwnerSendRequiresPublishedLeadThatMatchesLiveTeam(t *testing.T) {
 }
 
 func TestOwnerSendLeadDeclaredOnlyInNamedSession(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
 	base, session := roster.Read(f.store.BaseRoot), roster.Read(f.rootDir)

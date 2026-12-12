@@ -67,6 +67,11 @@ func runPresenceSet(args []string) error {
 	}
 	common.Me = me
 	root := resolveRoot(common.Root)
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 
 	// Validate handle against config.json
 	if err := validateKnownHandles(root, common.Strict, me); err != nil {

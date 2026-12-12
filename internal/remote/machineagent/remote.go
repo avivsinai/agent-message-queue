@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -123,6 +124,11 @@ func createExclusive(path string, raw []byte) (bool, error) {
 	return fsq.CreateNewFile(path, raw, 0o600)
 }
 
+// timestampLine is a marker's content: the time it was created.
+func timestampLine() []byte {
+	return []byte(time.Now().UTC().Format(time.RFC3339Nano) + "\n")
+}
+
 // readSmallRegular reads a small regular file, refusing a symlink leaf.
 func readSmallRegular(path string) ([]byte, error) {
 	return fsq.ReadRegularNoFollowBounded(path, 64*1024)
@@ -158,8 +164,9 @@ func mailboxPostFailureCause(result string) string {
 // cannot leave the state dir. Without an event id
 // it just posts; without a channel it posts nothing and records nothing.
 func (s *Agent) postOnce(eventID, kind string, record []byte, channel, text string) (result string) {
+	recorded := false // recordFinal logs the final posts it records
 	defer func() {
-		if strings.HasPrefix(result, "error: ") {
+		if !recorded && strings.HasPrefix(result, "error: ") {
 			fmt.Fprintf(os.Stderr, "machine agent: mailbox post event=%q kind=%q channel=%q cause=%s\n", eventID, kind, channel, mailboxPostFailureCause(result))
 		}
 	}()
@@ -174,6 +181,7 @@ func (s *Agent) postOnce(eventID, kind string, record []byte, channel, text stri
 		case !won:
 			return "duplicate: this event already posted its " + kind + " text"
 		}
+		recorded = true
 		return s.publishFinal(eventID, channel, text)
 	}
 	dir := s.eventDir()

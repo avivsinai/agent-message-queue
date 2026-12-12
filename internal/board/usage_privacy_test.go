@@ -20,6 +20,7 @@ import (
 )
 
 const fixtureNativeSessionID = "fixture-private-native-session-6388de17"
+const nativeModelRepositoryPath = "/fixture/native/model-task-repository"
 
 func fixtureNativeTranscriptPath() string {
 	return "/fixture/native/" + fixtureNativeSessionID + ".jsonl"
@@ -394,6 +395,54 @@ func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
 	if err != nil || len(requests) != 1 || requests[0].CheckThread == "" {
 		t.Fatalf("native saved model request: %+v, %v", requests, err)
 	}
+	snapshot.Input.Results = append(snapshot.Input.Results, nativeRetroDeliveryResult(snapshot.PublishedAt))
+	return snapshot
+}
+
+func nativeRetroDeliveryResult(at time.Time) NamedResult {
+	return NamedResult{Name: "github", Result: Result{
+		Status: StatusOK, RepositoryRoots: map[string]string{nativeModelRepositoryPath: "octo-org/privacy-demo"},
+		CommitChecks: []CommitChecks{{
+			Repository: "octo-org/privacy-demo", SHA: strings.Repeat("a", 40), Verdict: "PENDING", Truncated: true,
+			Runs: []CheckRun{{ID: 73421, Name: "fixture-native-check", Workflow: "fixture-native-workflow", App: "fixture-native-app", StartedAt: at.Add(-8 * time.Minute)}},
+		}},
+	}}
+}
+
+func retroDeliveryPrivacySnapshot(t *testing.T) Snapshot {
+	t.Helper()
+	snapshot := fixtureNativeSnapshot()
+	snapshot.BaseRoot = t.TempDir()
+	// Keep this face on one fully joined row. The shared model-history
+	// fixture exercises its separate unattributed delivery independently.
+	delete(snapshot.Messages, "history-unattributed-fixture")
+	initTeamRecordRoot(t, snapshot.BaseRoot)
+	record := team.Record{
+		Schema: 1, Name: "fixture-coop", Repo: nativeModelRepositoryPath, Session: "fixture-coop", State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("a", 64),
+		Lead:          team.Seat{Handle: "fixture-coop-lead", Program: "pi", Worktree: nativeModelRepositoryPath, Model: "fixture-model"},
+		CreatedUTC:    snapshot.PublishedAt.Add(-time.Hour).UTC().Format(time.RFC3339),
+	}
+	if err := team.EnsureRecord(snapshot.BaseRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Input.Results[0].Result.Roster[0].Handle = record.Lead.Handle
+	snapshot.Input.Results[0].Result.Roster[0].Role = "lead"
+	snapshot.Input.Results[0].Result.AMQ.Conversations[0].Handle = record.Lead.Handle
+	snapshot.ModelObservations[0].Handle = record.Lead.Handle
+	snapshot.Usage.SeatTurns[0].Handle = record.Lead.Handle
+	snapshot.Usage.Accounts[0].Workers[0].Handle = record.Lead.Handle
+	created := snapshot.PublishedAt.Add(-time.Hour)
+	message := snapshot.Messages["history-fixture"]
+	message.Namespace = "fixture-native-namespace"
+	message.Root = snapshot.BaseRoot
+	message.From = record.Lead.Handle
+	snapshot.Messages[message.Key] = message
+	modelHistoryEvent(t, &snapshot, created, "fixture-model-review", "fixture-coop", record.Lead.Handle, "review_response", 55, modelHistoryReview("privacy-model-task", "pass", 1, false), "task:privacy-model-task")
+	review := snapshot.Messages[snapshot.BaseRoot+"#fixture-model-review"]
+	review.Namespace = message.Namespace
+	snapshot.Messages[review.Key] = review
+	snapshot.Input.Results = append(snapshot.Input.Results, nativeRetroDeliveryResult(snapshot.PublishedAt))
 	return snapshot
 }
 
@@ -444,7 +493,7 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 		t.Fatalf("history privacy fixture lost unattributed diagnostics: models=%+v tasks=%+v", history.Report.Models, history.Tasks)
 	}
 	// The full repository path is approved only for task-detail JSON.
-	repo := "/fixture/native/model-task-repository"
+	repo := nativeModelRepositoryPath
 	history.Tasks[0].Repo = &repo
 	history.Report.QualityChange = &QualityChangeEvaluation{Change: QualityChange{MessageID: "change", Model: "model-a", Miss: "X1", Template: "templates/coder.md", Edit: "Require a failing test."}}
 	changed := markNativeStrings(reflect.ValueOf(history), "ModelHistory", marked).Interface().(ModelHistory)
@@ -453,6 +502,36 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 		var out strings.Builder
 		err := WriteModelsText(&out, Model{Models: &changed.Report})
 		return []byte(out.String()), err
+	}
+}
+
+func markNativeRetroDeliveryFace(t *testing.T, faces map[string]func() ([]byte, error), marked map[string]bool) {
+	t.Helper()
+	snapshot := retroDeliveryPrivacySnapshot(t)
+	report := snapshot.deliveryHistory(snapshot.PublishedAt.Add(-time.Hour), snapshot.PublishedAt, snapshot.PublishedAt)
+	if len(report.Rows) != 1 || report.Rows[0].CI == nil || report.Rows[0].Review == nil || len(report.Rows[0].Reasons) == 0 {
+		t.Fatalf("delivery privacy fixture is not fully populated: %+v", report)
+	}
+	changed := markNativeStrings(reflect.ValueOf(report), "RetroDelivery", marked).Interface().(RetroDeliveryReport)
+	faces["retro-delivery/json"] = func() ([]byte, error) { return json.Marshal(changed) }
+}
+
+func TestRetroDeliveryJSONExcludesNativeIDsAndRepositoryPaths(t *testing.T) {
+	snapshot := retroDeliveryPrivacySnapshot(t)
+	report := snapshot.deliveryHistory(snapshot.PublishedAt.Add(-time.Hour), snapshot.PublishedAt, snapshot.PublishedAt)
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{fixtureNativeSessionID, nativeModelRepositoryPath, snapshot.BaseRoot, "fixture-native-namespace", "fixture-native-check", "fixture-native-workflow", "73421"} {
+		if bytes.Contains(data, []byte(private)) {
+			t.Errorf("retro delivery JSON exposed private evidence %q: %s", private, data)
+		}
+	}
+	for _, public := range []string{"octo-org/privacy-demo", "model-task-repository", "privacy-model-task", "fixture-model-review", "checks_truncated"} {
+		if !bytes.Contains(data, []byte(public)) {
+			t.Errorf("retro delivery JSON omitted approved evidence %q: %s", public, data)
+		}
 	}
 }
 
@@ -488,6 +567,34 @@ func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
 		}
 		if !strings.Contains(body, face.want) {
 			t.Errorf("served %s did not render the Models face", face.path)
+		}
+	}
+}
+
+func TestPublicFacesExcludePlantedCISourceSecrets(t *testing.T) {
+	snapshot := fixtureNativeTeamSnapshot(t)
+	secret := "fixture-secret-token"
+	remote := "https://usr:" + secret + "@github.com/octo-org/demo"
+	home := "/fixture/planted-home"
+	snapshot.Input.Results = append(snapshot.Input.Results, NamedResult{Name: "github-planted", Result: Result{
+		Status: StatusOK,
+		RepositoryRoots: map[string]string{
+			home + "/work/repository": remote,
+			home + "/other":           "octo-org/demo",
+		},
+		CommitChecks: []CommitChecks{{Repository: remote, SHA: strings.Repeat("a", 40), Verdict: secret,
+			Runs: []CheckRun{{ID: 7, Name: "planted-check", Workflow: "planted-workflow", App: "planted-app", Context: secret}}}},
+	}})
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for _, private := range []string{secret, home, "planted-check", "planted-workflow", "planted-app"} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Errorf("%s exposed planted CI evidence %q", name, private)
+			}
 		}
 	}
 }

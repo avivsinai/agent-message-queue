@@ -46,7 +46,7 @@ func (r Request) historyEnabled() bool { return r.History.Enabled() }
 
 func logHistoryFailures(result usage.Result) {
 	for _, failure := range result.Failures {
-		log.Printf("usage history: %s: %s", failure.Value.Code, failure.Value.Detail)
+		log.Printf("usage history: %s", failure.Value.Code)
 	}
 }
 
@@ -57,6 +57,13 @@ type historyStats struct {
 	errors, unknown, skipped         int
 	tooLarge                         int
 	unindexed                        int
+}
+
+type historyByteCounter int
+
+func (c *historyByteCounter) Write(p []byte) (int, error) {
+	*c += historyByteCounter(len(p))
+	return len(p), nil
 }
 
 var errHistoryFull = errors.New("history index reached capacity")
@@ -118,11 +125,11 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if wall <= 0 {
 		wall = 15 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, wall)
+	wallCtx, cancel := context.WithTimeout(ctx, wall)
 	defer cancel()
 	attempt := usage.Attempt{ID: historyOperation + ":" + strconv.FormatInt(now.UnixNano(), 10),
 		Operation: historyOperation, Key: usage.Account{Provider: historyProvider, Home: historyHome},
-		ReservedAt: now, DeadlineAt: deadline(now, ctx), Interval: req.Interval}
+		ReservedAt: now, DeadlineAt: deadline(now, wallCtx), Interval: req.Interval}
 	journal, err := store.LoadJournal()
 	if err != nil {
 		return infraFailure(usage.FailJournal, errors.New("history journal unavailable"))
@@ -131,7 +138,10 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if err := store.SaveJournal(journal); err != nil {
 		return infraFailure(usage.FailReservation, errors.New("history attempt could not be reserved"))
 	}
-	stats, err := collectHistoryPass(ctx, req.History, store, fx.History, fx.Clock, deadline(now, ctx))
+	// The pass carries the parent context for hard cancellation only; the
+	// soft wall deadline is passed separately so an expiring deadline still
+	// allows bounded per-line progress while a hard cancel always stops.
+	stats, err := collectHistoryPass(ctx, req.History, store, fx.History, fx.Clock, deadline(now, wallCtx))
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		stats.more = true
 	}
@@ -233,6 +243,12 @@ type historyPass struct {
 	// afterScan is a named read-to-stat fault-injection seam.
 	// No production caller sets it.
 	afterScan func() error
+}
+
+// softExpired reports whether the soft wall deadline has passed, ignoring
+// context cancellation so a hard cancel stays distinguishable.
+func (p *historyPass) softExpired() bool {
+	return !p.deadline.IsZero() && !p.clock().Before(p.deadline)
 }
 
 func (p *historyPass) expired() bool {
@@ -368,9 +384,34 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			return stats, err
 		}
 	}
-	known := maps.Clone(index.Files)
 	if index.Files == nil {
 		index.Files = map[string]edge.HistoryFile{}
+	}
+	type priorHistoryFile struct {
+		file    edge.HistoryFile
+		existed bool
+	}
+	var priorFiles map[string]priorHistoryFile
+	recordPrior := func(path string) {
+		if priorFiles == nil {
+			priorFiles = map[string]priorHistoryFile{}
+		}
+		if _, saved := priorFiles[path]; saved {
+			return
+		}
+		prev, existed := index.Files[path]
+		priorFiles[path] = priorHistoryFile{file: prev, existed: existed}
+	}
+	buildKnown := func() map[string]edge.HistoryFile {
+		known := maps.Clone(index.Files)
+		for path, prev := range priorFiles {
+			if prev.existed {
+				known[path] = prev.file
+			} else {
+				delete(known, path)
+			}
+		}
+		return known
 	}
 	if index.Full {
 		stats.full, stats.unindexed = index.Full, index.UnindexedFiles
@@ -383,7 +424,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 	saveIndex := func() error {
 		fitFull := func(dirty bool, cause error) error {
 			var fullErr error
-			stats, fullErr = finishHistoryFull(&index, known, config, store, decoder, pass, files, dirty, stats)
+			stats, fullErr = finishHistoryFull(&index, buildKnown(), config, store, decoder, pass, files, dirty, stats)
 			if fullErr != nil {
 				if cause != nil {
 					return errors.Join(cause, fullErr)
@@ -392,11 +433,11 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			}
 			return errHistoryFull
 		}
-		encoded, err := json.Marshal(index)
-		if err != nil {
+		var encodedLen historyByteCounter
+		if err := edge.WriteHistoryIndex(&encodedLen, index); err != nil {
 			return err
 		}
-		if len(encoded)+1 > historyHighWater {
+		if int(encodedLen) > historyHighWater {
 			return fitFull(true, nil)
 		}
 		err = store.SaveIndex(index)
@@ -427,6 +468,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		index.Recovery.Retry = index.Recovery.Retry || retry
 		for path, file := range records {
+			recordPrior(path)
 			index.Files[path] = file
 		}
 		if recoveryErr == nil && after == "" && !retry {
@@ -468,6 +510,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		seen[file.path] = true
 	}
 	indexChanged := false
+	workRemains := false
 	for path, file := range index.Files {
 		if index.Full {
 			continue
@@ -494,6 +537,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			if err := store.SetAsideRecord(path); err != nil {
 				return stats, err
 			}
+			recordPrior(path)
 			delete(index.Files, path)
 			index.Revision++
 			indexChanged = true
@@ -504,6 +548,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			continue
 		}
 		if !found {
+			recordPrior(path)
 			delete(index.Files, path)
 			index.Revision++
 			indexChanged = true
@@ -516,6 +561,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		if !file.Missing {
 			file.Missing = true
 		}
+		recordPrior(path)
 		index.Files[path] = file
 		indexChanged = true
 	}
@@ -540,6 +586,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		index.RetryRecovery = remaining || deferred > 0
 		for path, file := range recovered {
+			recordPrior(path)
 			index.Files[path] = file
 			index.Revision++
 			indexChanged = true
@@ -569,15 +616,28 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		}
 		if current := index.Files[file.path]; current.Missing {
 			current.Missing = false
+			recordPrior(file.path)
 			index.Files[file.path] = current
 			indexChanged = true
 		}
-		if pass.spent() {
-			stats.more = true
-			break
+		current := index.Files[file.path]
+		// A file is settled only when the cached cursor proves it unchanged
+		// and fully read: valid cursor, source size and mtime still match,
+		// and the cursor reached EOF. Anything else — never indexed, a
+		// partial cursor, growth, truncation, or a stat error — is resumable
+		// and routed through the normal read/error path. One stat per file,
+		// single traversal, no nested backlog scan.
+		settled := historyFileSettled(file.path, current, decoder.Fingerprint(file.harness))
+		if pass.spent() && settled {
+			// Skip settled files directly under a spent budget so the
+			// guaranteed per-line progress reaches files with real work.
+			continue
+		}
+		if !settled {
+			workRemains = true
 		}
 		before, beforeSkipped := pass.bytes, pass.skipped
-		mode, updated, err := collectHistoryFile(file, index.Files[file.path], store, pass, decoder)
+		mode, updated, err := collectHistoryFile(file, current, store, pass, decoder)
 		stats.bytesRead += before - pass.bytes
 		if err != nil {
 			if errors.Is(err, errHistoryFull) {
@@ -595,6 +655,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			stats.reused++
 		}
 		if updated != nil {
+			recordPrior(file.path)
 			index.Files[file.path] = *updated.record
 			index.Revision++
 			indexChanged = true
@@ -602,12 +663,16 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			stats.skipped += updated.skipped - beforeSkipped
 		}
 	}
-	stats.more = stats.more || pass.spent()
+	// More is owed only when real work remains: a spent budget with every
+	// transcript settled means the scan has converged and More must settle.
+	if pass.spent() && workRemains {
+		stats.more = true
+	}
 	index.More = stats.more
 	writeIndex := indexChanged || index.Pending || index.More != priorMore
 	index.Pending = false
 	if index.Full {
-		stats, err = finishHistoryFull(&index, known, config, store, decoder, pass, files, indexChanged, stats)
+		stats, err = finishHistoryFull(&index, buildKnown(), config, store, decoder, pass, files, indexChanged, stats)
 		return stats, err
 	}
 	if writeIndex {
@@ -730,7 +795,16 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 	failures := 0
 	for _, harness := range []string{"claude", "pi"} {
 		for _, home := range config.Homes[harness] {
-			paths, incomplete := decoder.Paths(harness, home, pass.deadline.Sub(pass.clock()))
+			// Discovery gets its own bounded minimum budget even when the
+			// scan wall deadline has expired. Sharing the expired deadline
+			// made every pass stop during listing, save More, and re-run the
+			// same incomplete scan without ever indexing a file. A bounded
+			// listing budget lets each pass index a prefix and converge.
+			budget := pass.deadline.Sub(pass.clock())
+			if budget < historyDiscoveryBudget {
+				budget = historyDiscoveryBudget
+			}
+			paths, incomplete := decoder.Paths(harness, home, budget)
 			if incomplete {
 				failures++
 			}
@@ -744,6 +818,38 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 	}
 	slices.SortFunc(out, func(a, b historyPath) int { return strings.Compare(a.path, b.path) })
 	return out, failures
+}
+
+// historyDiscoveryBudget bounds each discovery listing independently of the
+// scan wall deadline, so an expired scan cannot livelock on re-listing.
+const historyDiscoveryBudget = 2 * time.Second
+
+// historyCursorUnchanged is the shared unchanged-cursor predicate: a valid
+// cursor with matching fingerprint, source size and mtime equal to the
+// cached values, and the cursor at a complete-line boundary — either the
+// offset consumed the whole file or the file was drained to EOF (which
+// retains a trailing unterminated fragment until it completes). Both
+// collectHistoryFile and the settled-file skip use it so they agree on
+// what "unchanged" means.
+func historyCursorUnchanged(current edge.HistoryFile, fingerprint string, size, mtimeNS int64) bool {
+	old := current.Cursor
+	return current.Fingerprint == fingerprint && !old.Invalid() &&
+		old.Size == size && old.MtimeNS == mtimeNS &&
+		(old.Offset == old.Size || current.AtEOF)
+}
+
+// historyFileSettled reports whether a transcript is provably unchanged, so
+// a spent budget can skip it without rescanning. It applies the shared
+// historyCursorUnchanged predicate against a fresh source-file stat. Any
+// change — growth, truncation, fingerprint mismatch, a cursor short of a
+// complete-line boundary, or a stat error — returns false so the file goes
+// through the normal read/error path.
+func historyFileSettled(path string, current edge.HistoryFile, fingerprint string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return historyCursorUnchanged(current, fingerprint, info.Size(), info.ModTime().UnixNano())
 }
 
 type historyFileUpdate struct {
@@ -763,7 +869,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 		return 2, nil, err
 	}
 	old := previousFile.Cursor
-	unchanged := previousFile.Fingerprint == fingerprint && !old.Invalid() && old.Size == info.Size() && old.MtimeNS == info.ModTime().UnixNano() && (old.Offset == old.Size || previousFile.AtEOF)
+	unchanged := historyCursorUnchanged(previousFile, fingerprint, info.Size(), info.ModTime().UnixNano())
 	var recordSize, recordMtime int64
 	if unchanged {
 		size, mtime, statErr := store.StatRecord(file.path)
@@ -887,7 +993,11 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	}
 	fold.record.File.Cursor.Size = end.offset + end.tail
 	fold.record.File.Cursor.MtimeNS = info.ModTime().UnixNano()
-	fold.record.File.AtEOF = end.drained
+	// The cursor is at EOF when it consumed the whole transcript, even if
+	// the scan loop stopped on the soft deadline before reading the EOF
+	// marker. Without this a deadline-stopped pass would never settle AtEOF
+	// and backlogRemains would keep the file resumable forever.
+	fold.record.File.AtEOF = end.drained || end.offset+end.tail >= latest.Size()
 	fold.record.File.Cursor.Offset, fold.record.File.Cursor.LastLine = end.offset, end.lastLine
 	fold.record.File.Cursor.Boundary = ""
 	if end.lastLine > 0 {
@@ -983,6 +1093,14 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 	for first || !pass.spent() {
 		line, n, complete, tooLong, err := historyReadLine(r, pass)
 		if err != nil && !errors.Is(err, io.EOF) {
+			// A soft wall-deadline stop after at least one complete line is a
+			// partial read, not a failure: return the advanced cursor so the
+			// next pass resumes. Only a stop before any complete line (or a
+			// hard error) propagates.
+			if errors.Is(err, context.DeadlineExceeded) && end.lastLine > 0 {
+				end.drained = false
+				return end, nil
+			}
 			return end, err
 		}
 		if errors.Is(err, io.EOF) {
@@ -1012,13 +1130,23 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 // next newline so the file cursor can advance and later rows can be read.
 func historyReadLine(r *bufio.Reader, pass *historyPass) (line []byte, n int64, complete, tooLong bool, err error) {
 	var out []byte
+	// The first line must advance even after the soft wall deadline: the
+	// scan guarantees one line of progress per file so repeated passes
+	// converge instead of re-running an empty scan forever. Context
+	// cancellation is unconditional and checked separately, including on
+	// the first chunk, so a canceled pass stops without consuming input.
+	first := true
 	for {
-		if pass.expired() {
-			if err := pass.ctx.Err(); err != nil {
-				return nil, n, false, tooLong, err
-			}
+		// The pass context carries hard cancellation only (the soft wall
+		// deadline is separate), so a canceled context always stops before
+		// consuming input, even when the soft deadline has also expired.
+		if err := pass.ctx.Err(); err != nil {
+			return nil, n, false, tooLong, err
+		}
+		if pass.softExpired() && !first {
 			return nil, n, false, tooLong, context.DeadlineExceeded
 		}
+		first = false
 		chunk, readErr := r.ReadSlice('\n')
 		pass.bytes -= int64(len(chunk))
 		n += int64(len(chunk))

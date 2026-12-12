@@ -14,6 +14,7 @@ import (
 // Fleet regression: an overflow after a partial publication must reopen the
 // validated set and reconcile immediately, then resume ordinary floor timing.
 func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	state.BaseRootID = "root-id"
 	s.run.held = state

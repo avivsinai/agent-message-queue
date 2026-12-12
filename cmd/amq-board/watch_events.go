@@ -632,7 +632,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		acquire := afterGap || !s.nextPass.After(now) || s.timing.ready(now)
 		if !acquire && !s.nextFloor.After(now) {
 			if s.floor != nil {
-				s.floor.pass(ctx, s.run.held, nil, false)
+				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
 			}
 			s.nextFloor = now.Add(watchFloorGap)
@@ -646,7 +646,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			switch {
 			case err == nil:
-				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 				lastErr = ""
 			case errors.Is(err, board.ErrProjectChanged):
 				s.report("%v", err)
@@ -745,12 +745,40 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	}
 }
 
+// historyCancellationOnly ignores only cancellation itself. A joined error
+// can also carry a real history recovery failure that the owner must see.
+func historyCancellationOnly(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := joined.Unwrap()
+		if len(parts) == 0 {
+			return errors.Is(err, context.Canceled)
+		}
+		for _, part := range parts {
+			if !historyCancellationOnly(part) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		cause := wrapped.Unwrap()
+		if cause == nil {
+			return errors.Is(err, context.Canceled)
+		}
+		return historyCancellationOnly(cause)
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
 	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
-				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && ctx.Err() == nil {
+				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && !historyCancellationOnly(err) {
 					scheduler.report("amq-board: history pass: %v\n", err)
 				}
 			}

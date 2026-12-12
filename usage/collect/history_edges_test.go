@@ -232,7 +232,7 @@ func TestHistoryCountsOversizedHeaderOnce(t *testing.T) {
 	req := collect.Request{Interval: time.Minute, Deadline: time.Second,
 		History: collect.History{Homes: map[string][]string{"claude": {home}}, Bytes: 64 << 20, Deadline: time.Second}}
 	collect.Run(context.Background(), req, fx)
-	if !strings.Contains(notices.String(), "usage history: malformed: 1 transcript rows exceed the line limit") {
+	if !strings.Contains(notices.String(), "usage history: malformed") || strings.Contains(notices.String(), "1 transcript rows exceed the line limit") {
 		t.Fatalf("oversized header notice = %q", notices.String())
 	}
 	history, _ := store.History()

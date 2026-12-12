@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"reflect"
 	"sync"
@@ -33,6 +34,7 @@ type serveSnapshot struct {
 
 	history              func() (edge.HistoryViewPersistence, error)
 	historyStore         edge.HistoryViewPersistence
+	modelCostMerger      *boardusage.HistoryMerger
 	historyChecked       bool
 	historyStamp         historyViewStamp
 	historyJournalStamp  historyViewStamp
@@ -121,8 +123,19 @@ func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err erro
 	}
 	if text := err.Error(); text != c.historyProblem {
 		c.historyProblem = text
-		logf("history view not reloaded: %v", err)
+		log.Printf("amq-board: history view reload: %q", err.Error())
+		logf("%s", board.PublicCommandDetail("history view not reloaded", err))
 	}
+}
+
+func logSnapshotProbe(logf func(string, ...any), err error) {
+	log.Printf("amq-board: snapshot generation probe: %q", err.Error())
+	logf("%s", board.PublicCommandDetail("snapshot generation not probed", err))
+}
+
+func logSnapshotEvidence(logf func(string, ...any), err error) {
+	log.Printf("amq-board: snapshot evidence: %q", err.Error())
+	logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", err))
 }
 
 func requestFromServe(cache *serveSnapshot) func(board.Model) error {
@@ -178,22 +191,34 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if probeErr != nil {
 			err = errors.Join(probeErr, err)
 		}
-		logf("snapshot not reloaded: %v", err)
+		log.Printf("amq-board: snapshot reload: %q", err.Error())
+		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
 		if errors.Is(err, board.ErrProjectChanged) {
 			stop()
 		}
 	} else if probeErr != nil {
-		logf("snapshot generation not probed: %v", probeErr)
+		logSnapshotProbe(logf, probeErr)
 		if errors.Is(probeErr, board.ErrProjectChanged) {
 			stop()
 		}
 	}
 	retained := state
 	state = state.ViewContext(ctx)
+	var modelCostErr error
+	if c.history != nil && cfg.Usage.Enabled {
+		store, _, err := c.currentHistoryView()
+		if err == nil {
+			state, c.modelCostMerger, err = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, c.modelCostMerger)
+		}
+		modelCostErr = err
+		if err != nil {
+			state = state.WithModelCostHistory(nil, true)
+		}
+	}
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
 	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
-		logf("snapshot evidence not revalidated: %v", evidenceErr)
+		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
 	}
 	if c.history != nil {
@@ -222,6 +247,11 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		} else if publication == nil {
 			publication = c.historyPublication
 		}
+		if modelCostErr != nil {
+			// Exact task cost is an optional projection. Its read failure must
+			// not discard a valid, independently published Usage history view.
+			logf("task cost history unavailable: %v", modelCostErr)
+		}
 		historyErr = errors.Join(historyErr, publicationErr)
 		c.historyUnavailable = historyErr != nil
 		model = applyHistoryView(model, snapshot, historyErr)
@@ -240,7 +270,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		// retain its error bytes once the publication recovers; force the
 		// next request to reload instead of serving the degraded page.
 		c.generation = 0
-		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
 		c.state, c.cfg = retained, cfg.Board
 		c.fresh = fresh

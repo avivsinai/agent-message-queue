@@ -15,6 +15,21 @@ const modelHistoryIssueLimit = 3
 // still filter delivered_at to select tasks and modelTaskSettled for metrics.
 // The caller supplies the clock. No native usage source is read again.
 func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
+	history, err := s.modelHistoryEvents(since, until)
+	if err != nil {
+		return history, err
+	}
+	tasks, findings, reviewCycles := s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered)
+	history.Tasks, history.Findings = tasks, findings
+	history.reviewCycles = reviewCycles
+	history.attachModelTaskCosts(s)
+	history.completeModelReport(history.events)
+	return history, nil
+}
+
+// modelHistoryEvents retains native event evidence and window coverage without
+// model attribution or quality projection. Delivery outcomes need only these facts.
+func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, error) {
 	history := ModelHistory{
 		Report: ModelsReport{
 			Schema: 1, Generated: until.UTC(), Models: []ModelQuality{},
@@ -64,6 +79,11 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		event, err := parseModelEvent(message)
 		if err != nil || !knownModelEventKind(event.kind) {
+			if delivery, ok := incompleteDeliveryEvent(message); ok && err != nil {
+				delivery.root = modelMessageRoot(message)
+				delivery.scopes = modelMessageScopes(message)
+				history.deliveryAttempts = append(history.deliveryAttempts, delivery)
+			}
 			if inWindow {
 				unmatched++
 			}
@@ -77,6 +97,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		event.namespace = message.Namespace
 		event.root = modelMessageRoot(message)
 		event.scopes = modelMessageScopes(message)
+		event.taskLink = exactTaskEvidence(message, event.task)
 		events = append(events, event)
 	}
 	if len(s.Messages) == 0 && baseline.IsZero() && s.modelHistorySourceComplete() {
@@ -105,10 +126,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		return a.task < b.task
 	})
-	tasks, findings, reviewCycles := s.projectModelEvents(events, history.Report.Window, covered)
-	history.Tasks, history.Findings = tasks, findings
-	history.reviewCycles = reviewCycles
-	history.completeModelReport(events)
+	history.events = events
 	return history, nil
 }
 
@@ -416,7 +434,14 @@ func sameModelSize(a, b *string) bool {
 }
 
 func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEvent) {
-	review := modelReview{event: event, reviewer: s.ModelAt(event.seat, event.at)}
+	// A review recorded by the landing actor names the seat whose GO was
+	// verified; attribute the reviewer model and lead to that seat while the
+	// event keeps the sender's provenance.
+	reviewerSeat := event.seat
+	if event.reviewer != "" {
+		reviewerSeat.Handle = event.reviewer
+	}
+	review := modelReview{event: event, reviewer: s.ModelAt(reviewerSeat, event.at)}
 	if len(projection.deliveries) == 0 {
 		projection.markOrderUnknown("review_before_delivery")
 	} else {
@@ -438,7 +463,7 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 		if !seen {
 			if projection.task.FirstVerdict == nil {
 				projection.task.FirstVerdict = modelStringPointer(event.verdict)
-				projection.task.Lead = modelStringPointer(event.seat.Handle)
+				projection.task.Lead = modelStringPointer(reviewerSeat.Handle)
 				projection.task.leadRoot = event.root
 			}
 			projection.cycles[review.cycle] = event.verdict
@@ -538,6 +563,15 @@ type modelQualityAggregate struct {
 	misses         map[string]*ModelMiss
 	missOrder      []string
 	seenFindings   map[string]bool
+	modelCost      modelCostAggregate
+}
+
+type modelCostAggregate struct {
+	USD                         float64
+	Reason, CostKind            string
+	AcceptedTasks, CoveredTasks int
+	AcceptedRows, PricedRows    int
+	HasUSD, Incomplete          bool
 }
 
 func aggregateModelQuality(history ModelHistory) []ModelQuality {
@@ -559,6 +593,15 @@ func aggregateModelQuality(history ModelHistory) []ModelQuality {
 			order = append(order, key)
 		}
 		group.addTask(task)
+	}
+	for _, task := range SettledModelTasks(history.Tasks, history.Report.Window) {
+		if !ModelAttributionUsable(task.Model, task.ModelStatus) {
+			continue
+		}
+		key := NormalizeModelID(task.Model) + "\x00" + task.Team
+		if group := groups[key]; group != nil {
+			group.addModelTaskCost(task)
+		}
 	}
 	for _, finding := range history.Findings {
 		if finding.ReviewedAt == nil || finding.Round <= 0 || !ModelAttributionUsable(finding.Model, finding.ModelStatus) {
@@ -661,8 +704,7 @@ func (group *modelQualityAggregate) finish() {
 		group.row.Tagged = append(group.row.Tagged, *group.misses[code])
 	}
 	sort.SliceStable(group.row.Tagged, func(i, j int) bool { return group.row.Tagged[i].Count > group.row.Tagged[j].Count })
-	// PR2 has no exact task-cost interval. Never treat missing cost as zero.
-	group.row.CostPerAccepted = ModelCost{Status: "unavailable"}
+	group.finishModelTaskCost()
 }
 
 func modelRateValue(count, total int) *float64 {

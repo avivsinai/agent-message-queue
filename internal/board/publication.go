@@ -90,34 +90,40 @@ func (s Store) pendingContent() (publicationContent, error) {
 
 // pendingAppend also computes the journal hash that a successful append will
 // publish, without reading the journal a second time.
-func (s Store) pendingAppend(record []byte) (content publicationContent, appended [sha256.Size]byte, err error) {
+func (s Store) pendingAppend(record *io.SectionReader) (content publicationContent, appended [sha256.Size]byte, err error) {
 	if err = s.checkPending(); err != nil {
 		return
 	}
 	for _, name := range []string{"snapshot.json", journalName} {
 		path := filepath.Join(s.Dir, name)
 		f, _, openErr := fsq.OpenRegularNoFollowBounded(path, snapshotLimit)
-		if name == journalName && os.IsNotExist(openErr) {
-			return content, sha256.Sum256(record), nil
-		}
-		if openErr != nil {
-			return content, appended, fmt.Errorf("board snapshot recovery required: %w", openErr)
-		}
 		h := sha256.New()
-		n, readErr := io.Copy(h, io.LimitReader(f, snapshotLimit+1))
-		_ = f.Close()
-		if readErr != nil {
-			return content, appended, fmt.Errorf("board snapshot recovery required: %w", readErr)
-		}
-		if n > snapshotLimit {
-			return content, appended, fmt.Errorf("board snapshot recovery required: %s exceeds size bound", path)
+		missing := name == journalName && os.IsNotExist(openErr)
+		if !missing {
+			if openErr != nil {
+				return content, appended, fmt.Errorf("board snapshot recovery required: %w", openErr)
+			}
+			n, readErr := io.Copy(h, io.LimitReader(f, snapshotLimit+1))
+			_ = f.Close()
+			if readErr != nil {
+				return content, appended, fmt.Errorf("board snapshot recovery required: %w", readErr)
+			}
+			if n > snapshotLimit {
+				return content, appended, fmt.Errorf("board snapshot recovery required: %s exceeds size bound", path)
+			}
 		}
 		if name == "snapshot.json" {
 			h.Sum(content.base[:0])
 			continue
 		}
-		h.Sum(content.journal[:0])
-		_, _ = h.Write(record)
+		if !missing {
+			h.Sum(content.journal[:0])
+		}
+		if record != nil {
+			if _, err = io.CopyN(h, io.NewSectionReader(record, 0, record.Size()), record.Size()); err != nil {
+				return
+			}
+		}
 		h.Sum(appended[:0])
 	}
 	return content, appended, nil

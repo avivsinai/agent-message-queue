@@ -62,7 +62,7 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 		if view.ID == "models" {
 			faces["models/html"] = func() ([]byte, error) {
 				var out strings.Builder
-				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate)
+				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate())
 				return []byte(out.String()), err
 			}
 		}
@@ -446,7 +446,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
 	}
-	markedSnapshot := changed.Interface().(Snapshot)
+	markedSnapshot := publicErrorSnapshot(changed.Interface().(Snapshot)) // simulate the Store load boundary
 	model := markedSnapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	// Start from a fully populated retained-history fixture. Plant a native
 	// session ID, then mark every source string before the public projection.
@@ -493,6 +493,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// the shared source above, just as its public report is a separate face.
 	modelHistorySnapshot := fixtureNativeTeamSnapshot(t)
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
+	markNativeRetroDeliveryFace(t, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
 		faces[name] = render
 	}

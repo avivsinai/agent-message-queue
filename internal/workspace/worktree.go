@@ -177,6 +177,13 @@ func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, mod
 	if err != nil {
 		return nil, err
 	}
+	return runWorktreeGitWithOverrides(ctx, projectRoot, mode, finishOnCancel, overrides, args...)
+}
+
+// runWorktreeGitWithOverrides runs git with caller-supplied filter overrides so
+// a multi-call operation (the worktree audit) reads the filter config once
+// instead of inside every invocation.
+func runWorktreeGitWithOverrides(ctx context.Context, projectRoot string, mode gitConfigMode, finishOnCancel bool, overrides []string, args ...string) ([]byte, error) {
 	argv := []string{"-C", projectRoot,
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
@@ -186,6 +193,22 @@ func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, mod
 	argv = append(argv, overrides...)
 	argv = append(argv, args...)
 	return runNativeWorktreeGit(ctx, projectRoot, mode, finishOnCancel, argv...)
+}
+
+// worktreeConfigExtensionEnabled reports whether extensions.worktreeConfig is
+// enabled for the repository. When it is, a linked worktree's config.worktree
+// can declare filter.<driver> commands the repo-root config query does not
+// see, so the audit must read each removable worktree's own overrides.
+func worktreeConfigExtensionEnabled(ctx context.Context, repoRoot string, overrides []string) (bool, error) {
+	raw, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides,
+		"config", "--includes", "--bool", "--get", "extensions.worktreeconfig")
+	if err != nil {
+		if gitExitOne(err) {
+			return false, nil
+		}
+		return false, worktreeError("worktree_identity_unreadable", "cannot inspect extensions.worktreeConfig: %v", err)
+	}
+	return strings.TrimSpace(string(raw)) == "true", nil
 }
 
 func worktreeFilterOverrides(ctx context.Context, projectRoot string) ([]string, error) {

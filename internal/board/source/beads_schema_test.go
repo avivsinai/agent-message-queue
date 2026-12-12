@@ -17,9 +17,14 @@ func TestBeadsSchemaMismatchNamesSingleMigratorRunbook(t *testing.T) {
 	if !result.ReadFailed {
 		t.Fatalf("schema mismatch is not a read failure: %+v", result)
 	}
-	for _, want := range []string{"schema version mismatch", "v66", "v74", "one designated seat", "COOP.md#tracker-schema-upgrade"} {
+	for _, want := range []string{"bd list failed", "if the tracker schema differs", "one designated seat", "COOP.md#tracker-schema-upgrade"} {
 		if !strings.Contains(result.Detail, want) {
 			t.Errorf("detail %q does not contain %q", result.Detail, want)
+		}
+	}
+	for _, private := range []string{"schema version mismatch", "v66", "v74"} {
+		if strings.Contains(result.Detail, private) {
+			t.Errorf("detail %q exposes raw command text %q", result.Detail, private)
 		}
 	}
 }
