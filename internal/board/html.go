@@ -183,6 +183,7 @@ func (p pageData) HasView(id string) bool {
 // identity and the attachable tasks. Message bodies and evidence stay in
 // --json and model.json, so the page size does not grow with history.
 type pageModel struct {
+	Newteam     NewTeamView       `json:"newteam"`
 	Dir         string            `json:"dir"`
 	GeneratedAt time.Time         `json:"generated_at"`
 	PublishedAt time.Time         `json:"published_at,omitempty"`
@@ -215,7 +216,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster)}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
