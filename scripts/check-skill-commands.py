@@ -8,6 +8,7 @@ import importlib.util
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,7 @@ GENERATOR_PATH = Path(__file__).with_name("generate-cli-docs.py")
 SPEC = importlib.util.spec_from_file_location("generate_cli_docs", GENERATOR_PATH)
 assert SPEC is not None and SPEC.loader is not None
 generator = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = generator
 SPEC.loader.exec_module(generator)
 
 BINARIES = {"amq", "amq-board"}
