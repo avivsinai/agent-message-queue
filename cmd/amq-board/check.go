@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 )
@@ -61,7 +62,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 		state, store, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
-			return exitGeneral
+			return exitcode.GetExitCode(err)
 		}
 		now := time.Now()
 		model := state.ProjectCheck(cfg.Board, now, fresh)
@@ -88,7 +89,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 	report, err := notifyFloor(ctx, *as, recipients)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board check:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	if !report.Evaluated {
 		for _, err := range []error{report.Err, report.NoticeErr} {
@@ -129,7 +130,7 @@ func floorNotice(ctx context.Context, store board.Store, env board.Env, session 
 	if err != nil {
 		return board.NotifyReport{Err: fmt.Errorf("resolve project dispatch lead: %w", err)}
 	}
-	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster)})
+	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster), PRHeadOpen: currentPRHeadOpen(env), RemoteOpenDialogs: floorRemoteOpenDialogs(env)})
 }
 
 // floorStep builds the watch loop's floor step. With no recipients it
@@ -138,7 +139,8 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 	if len(recipients) == 0 {
 		return nil
 	}
-	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) (board.NotifyReport, error) {
+	obligations := board.NewObligationState()
+	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap, includeReadiness bool) (board.NotifyReport, error) {
 		var published *board.Snapshot
 		if passErr == nil {
 			published = &state
@@ -152,7 +154,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env)}), nil
 	}, log: log}
 }
 
@@ -203,15 +205,65 @@ func floorPullWork(store board.Store, env board.Env, session string, roster []bo
 	}
 }
 
+// floorRemoteOpenDialogs queries amq-remote's bounded, read-only open-dialog
+// projection at notice time for owner-only dialog alerts. Any absence, error,
+// or non-running machine fails closed to the existing locate-seat fallback.
+func floorRemoteOpenDialogs(env board.Env) func(context.Context) ([]board.RemoteOpenDialog, error) {
+	return func(ctx context.Context) ([]board.RemoteOpenDialog, error) {
+		if env.Run == nil {
+			return nil, nil
+		}
+		callCtx, cancel := context.WithTimeout(ctx, board.SourceTimeout)
+		defer cancel()
+		const maxOpenDialogJSON = 256 << 10
+		raw, err := env.Run.RunLimited(callCtx, env.Dir, []string{"amq-remote", "dialogs", "--open", "--json"}, maxOpenDialogJSON)
+		if err != nil || len(raw) == 0 || len(raw) > maxOpenDialogJSON {
+			return nil, nil
+		}
+		var doc struct {
+			Schema    string `json:"schema"`
+			Machine   string `json:"machine"`
+			Truncated bool   `json:"truncated"`
+			Dialogs   []struct {
+				ID          string `json:"id"`
+				PromptID    string `json:"prompt_id"`
+				Root        string `json:"root"`
+				Handle      string `json:"handle"`
+				Tool        string `json:"tool"`
+				ChannelName string `json:"channel_name"`
+				AnswerHint  string `json:"answer_hint"`
+			} `json:"dialogs"`
+		}
+		if json.Unmarshal(raw, &doc) != nil || doc.Schema != "amq/remote-open-dialogs/v1" || doc.Machine != "running" || doc.Truncated {
+			return nil, nil
+		}
+		out := make([]board.RemoteOpenDialog, 0, len(doc.Dialogs))
+		for _, d := range doc.Dialogs {
+			out = append(out, board.RemoteOpenDialog{
+				ID:          d.ID,
+				PromptID:    d.PromptID,
+				Root:        d.Root,
+				Handle:      d.Handle,
+				Tool:        d.Tool,
+				ChannelName: d.ChannelName,
+				AnswerHint:  d.AnswerHint,
+			})
+		}
+		return out, nil
+	}
+}
+
 // heldFloorRoster derives the completed read's notice identities without
 // another command. A quiet floor starts no subprocess.
 func heldFloorRoster(state board.Snapshot, session, root string) (string, []board.RosterEntry, error) {
 	found := false
+	validSessions := map[string]bool{}
 	for _, result := range state.Input.Results {
 		if result.Name != "amq" || result.Result.AMQ == nil {
 			continue
 		}
 		for _, info := range result.Result.AMQ.Sessions {
+			validSessions[info.Name] = true
 			if info.Name == session && info.Path == root {
 				found = true
 			}
@@ -226,7 +278,7 @@ func heldFloorRoster(state board.Snapshot, session, root string) (string, []boar
 			continue
 		}
 		for _, seat := range result.Result.Roster {
-			if seat.Session == session {
+			if validSessions[seat.Session] {
 				roster = append(roster, seat)
 			}
 		}
@@ -239,13 +291,17 @@ func heldFloorRoster(state board.Snapshot, session, root string) (string, []boar
 // the watch loop; its state is separate from the pass error. Its log is the
 // watch loop's writer.
 type floorNotifier struct {
-	report func(context.Context, board.Snapshot, error, bool) (board.NotifyReport, error)
+	report func(context.Context, board.Snapshot, error, bool, bool) (board.NotifyReport, error)
 	log    io.Writer
 	last   string
 }
 
 func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) {
-	report, err := f.report(ctx, state, passErr, afterGap)
+	f.passWithReadiness(ctx, state, passErr, afterGap, true)
+}
+
+func (f *floorNotifier) passWithReadiness(ctx context.Context, state board.Snapshot, passErr error, afterGap, includeReadiness bool) {
+	report, err := f.report(ctx, state, passErr, afterGap, includeReadiness)
 	var text string
 	prefix := "amq-board: floor notification: "
 	switch {
@@ -278,9 +334,10 @@ func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr 
 
 func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.Problem, err error) int {
 	if asJSON && err == nil {
+		publicProblems := board.PublicProblems(problems)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: problems})
+		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: publicProblems})
 	} else if err == nil {
 		for _, p := range board.ActiveProblems(model, problems, now) {
 			_, err = fmt.Fprintf(os.Stdout, "%s: %s\n", p.Kind, p.Text)
@@ -297,4 +354,10 @@ func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.
 		return exitActionRequired
 	}
 	return 0
+}
+
+func currentPRHeadOpen(env board.Env) func(context.Context, string, int, string) bool {
+	return func(ctx context.Context, repo string, number int, head string) bool {
+		return board.ConfirmPRHeadOpen(ctx, env, repo, number, head)
+	}
 }

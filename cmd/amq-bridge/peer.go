@@ -14,17 +14,21 @@ import (
 
 func runPeer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("peer subcommand is required (add, list, remove, line)")
+		return fmt.Errorf("peer subcommand is required (add, list, show, remove, line, pair)")
 	}
 	switch args[0] {
 	case "add":
 		return runPeerAdd(args[1:])
 	case "list":
 		return runPeerList(args[1:])
+	case "show":
+		return runPeerShow(args[1:])
 	case "remove":
 		return runPeerRemove(args[1:])
 	case "line":
 		return runPeerLine(args[1:])
+	case "pair":
+		return runPeerPair(args[1:])
 	default:
 		return fmt.Errorf("unknown peer subcommand %q", args[0])
 	}
@@ -164,8 +168,63 @@ func runPeerList(args []string) error {
 		for _, handle := range peer.AllowIn() {
 			allow = append(allow, handle.String())
 		}
-		fmt.Printf("host=%s allow_in=%s\n", peer.Host().String(), strings.Join(allow, ","))
+		xPublic := peer.X25519Public()
+		// The trusted record is the signing half of the pin: list it next
+		// to the peer entry so a rerun can compare complete trust, not just
+		// the allow list and x25519. A peer file without its trusted record
+		// prints empty fields and never matches.
+		trusted, generation, err := bridge.LoadTrusted(*root, peer.Host().String())
+		if errors.Is(err, os.ErrNotExist) {
+			trusted, generation = nil, ""
+		} else if err != nil {
+			return err
+		}
+		fmt.Printf("host=%s allow_in=%s x25519=%s trusted=%x generation=%s\n", peer.Host().String(), strings.Join(allow, ","), hex.EncodeToString(xPublic[:]), trusted, generation)
 	}
+	return nil
+}
+
+// runPeerShow prints one host's complete stored pin state. Unlike peer
+// list, it sees both halves: a trusted record with no peer file (or the
+// reverse) reports partial=trusted or partial=peer and never a matchable
+// entry, so pairing cannot mistake a half pin for no pin. Read failures
+// other than a missing file propagate.
+func runPeerShow(args []string) error {
+	fs := flag.NewFlagSet("amq-bridge peer show", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	hostFlag := fs.String("host", "", "peer host to inspect")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if strings.TrimSpace(*root) == "" {
+		return fmt.Errorf("bridge root is required")
+	}
+	host, err := xferv3.ParseHost(*hostFlag)
+	if err != nil {
+		return err
+	}
+	state, err := loadPinState(*root, host)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		fmt.Println("host=none")
+		return nil
+	}
+	if state.partial {
+		fmt.Printf("host=%s partial=%s\n", host, state.keepHalf)
+		return nil
+	}
+	allow := make([]string, 0, len(state.peer.AllowIn()))
+	for _, handle := range state.peer.AllowIn() {
+		allow = append(allow, handle.String())
+	}
+	xPublic := state.peer.X25519Public()
+	fmt.Printf("host=%s allow_in=%s x25519=%s trusted=%x generation=%s\n", host, strings.Join(allow, ","), hex.EncodeToString(xPublic[:]), state.trusted, state.generation)
 	return nil
 }
 
@@ -216,7 +275,7 @@ func runPeerLine(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
-	hostID, err := bridge.LoadHostID(*root)
+	hostID, _, _, parsed, err := localPairingLine(*root)
 	if err != nil {
 		return err
 	}
@@ -224,20 +283,11 @@ func runPeerLine(args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := bridge.LoadIdentity(*root)
+	line, err := xferv3.FormatLine(host, parsed.Record, *ticket, parsed.X25519)
 	if err != nil {
 		return err
 	}
-	static, err := xferv3.StaticFromSeed(key.Private.Seed())
-	if err != nil {
-		return err
-	}
-	record := fmt.Sprintf("host=%s generation=%s public=%x", hostID, key.Generation, key.Public())
-	line, err := xferv3.FormatLine(host, record, *ticket, static.Public())
-	if err != nil {
-		return err
-	}
-	parsed, err := xferv3.ParseLine(line)
+	parsed, err = xferv3.ParseLine(line)
 	if err != nil {
 		return err
 	}

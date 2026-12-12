@@ -85,6 +85,7 @@ func (f projectRefreshFixture) published(t *testing.T) board.Snapshot {
 }
 
 func TestProjectMetadataRefreshesWithoutChangingCoreFacts(t *testing.T) {
+	t.Parallel()
 	f := newProjectRefreshFixture(t)
 	f.writeRecord(t, "First public title")
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -153,6 +154,7 @@ func TestProjectMetadataRefreshesWithoutChangingCoreFacts(t *testing.T) {
 }
 
 func TestWatchDirectoriesDiscoversOptionalProjectsSafely(t *testing.T) {
+	t.Parallel()
 	f := newProjectRefreshFixture(t)
 	f.makeDirectory(t)
 	state := board.Snapshot{BaseRoot: f.base}

@@ -1,0 +1,48 @@
+[
+  {
+    "Name": "codex-goals",
+    "Result": {
+      "Items": null,
+      "Roster": null,
+      "AMQ": null,
+      "Status": "degraded",
+      "Detail": "lstat /private/var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/TestPrintPre1645NativeSourceResults4279686705/001/private-user: no such file or directory",
+      "Coverage": {
+        "truncated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "ObservedAt": "2026-12-11T06:40:26.88321+02:00",
+      "Version": "goals_1.sqlite",
+      "BeadIDs": null,
+      "Feeds": [
+        "in_flight",
+        "blocked"
+      ]
+    }
+  },
+  {
+    "Name": "claude-tasks",
+    "Result": {
+      "Items": null,
+      "Roster": null,
+      "AMQ": null,
+      "Status": "degraded",
+      "Detail": "Claude home /var/folders/dk/2b90yf_s61l1vl51rbgbtdcxp89d43/T/TestPrintPre1645NativeSourceResults4279686705/001/private-user/.codex unavailable",
+      "Coverage": {
+        "scope": "filesystem task lists; storageV5 is not read",
+        "truncated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "ObservedAt": "2026-12-11T06:40:26.883374+02:00",
+      "Version": "Claude filesystem tasks",
+      "BeadIDs": null,
+      "Feeds": [
+        "unclaimed",
+        "in_flight",
+        "blocked"
+      ]
+    }
+  }
+]

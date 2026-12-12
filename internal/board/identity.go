@@ -124,6 +124,7 @@ func (s Snapshot) redirects() map[string]string {
 }
 func (s Snapshot) Catalogue() []TaskCatalogueEntry {
 	s = s.projectionSnapshot()
+	project := s.configuredProject()
 	ids := make([]string, 0, len(s.Tasks))
 	for id, task := range s.Tasks {
 		if task.RedirectTo == "" {
@@ -145,6 +146,14 @@ func (s Snapshot) Catalogue() []TaskCatalogueEntry {
 			}
 		}
 		sort.Strings(entry.CopiedIDs)
+		// The CLI publishes this catalogue without calling Snapshot.Project.
+		// Redact each built entry here so both callers get one public projection.
+		entry.Authority = opaqueContainerAlias(entry.Authority)
+		entry.Aliases = publicContainerAliases(entry.Aliases)
+		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors)
+		entry.Facts = publicContainerFacts(entry.Facts)
+		publicMessageCatalogue(&entry)
+		entry = publicCatalogueEntryPaths(project, entry)
 		result = append(result, entry)
 	}
 	return result
@@ -248,3 +257,22 @@ func (s Snapshot) validateIdentityRecords() error {
 
 // Redirects lists retained copied IDs and their direct canonical targets.
 func (s Snapshot) Redirects() map[string]string { return s.redirects() }
+
+// CurrentTaskCount returns the number of canonical tasks currently reported by
+// configured sources, excluding redirects, cancelled tasks, and tasks whose
+// source authority is marked Missing.
+func (s Snapshot) CurrentTaskCount() int {
+	count := 0
+	for _, task := range s.Tasks {
+		if task.RedirectTo != "" || task.Cancelled || task.SourceMissing {
+			continue
+		}
+		if task.Authority != "operator" {
+			if fact, ok := s.Facts[task.Authority]; ok && fact.Missing {
+				continue
+			}
+		}
+		count++
+	}
+	return count
+}

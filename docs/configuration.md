@@ -57,9 +57,10 @@ provisions every consultant mailbox on each idempotent rerun.
 With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
 the top row and all consultants share the remaining 30% equally. Coders share
 the row below. The one-consultant tmux layout is unchanged. A detached tmux
-session uses the caller's terminal size. Before creating a pane, tmux refuses
+session uses the caller's terminal size. Before creating a pane, AMQ refuses
 a width that gives each consultant fewer than 10 columns after accounting for
-pane dividers. No other limit applies to the number of consultants.
+pane dividers. Explicit `n` values range from `1` through `9999`. Allocation
+at the `9999` high-water mark refuses another identity.
 
 Ghostty equalizes the fresh window once, measures terminal columns, and then
 adjusts only the lead divider. After a failure that follows observed divider
@@ -132,12 +133,20 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. `amq-bridge up` re-reads each peer's dial `interval` and
-`timeout` before every exchange; its transport argv and `PATH` are fixed at
-start and require a restart. `amq-chatwatch run` reads subscriptions and configuration on
+each refresh. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+(`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
+still exists) and dials what it reads then: a new or changed record applies on
+the next attempt, a cleared record stops dialing, and a refused read dials
+nothing until the record is readable again. The dial tick runs only while at
+least one record is scheduled. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
+
+At startup, `amq-board sync --watch` sets a 56 MiB soft limit on memory
+managed by the Go runtime. Set `GOMEMLIMIT` in the watch process environment
+to choose a different limit. The runtime can exceed a soft limit to make
+progress on large inputs.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.

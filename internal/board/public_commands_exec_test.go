@@ -23,15 +23,101 @@ type publicExecProject struct {
 // These commands must execute correctly, not only parse. Each runs from a
 // subfolder with all parent routing variables poisoned.
 func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "amq-test")
-	if out, err := exec.Command("go", "build", "-o", exe, "../../cmd/amq").CombinedOutput(); err != nil {
-		t.Fatalf("build amq: %v\n%s", err, out)
-	}
+	exe := sharedExecBinary(t, "amq")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	// agent-message-queue-6zyj: keep the foreign cwd below the isolated HOME,
+	// away from project .amqrc files above the host's temporary directory.
+
+	t.Run("bead actions", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		p.binDir = t.TempDir()
+		if err := os.Symlink(exe, filepath.Join(p.binDir, "amq")); err != nil {
+			t.Fatal(err)
+		}
+		bd := "#!/bin/sh\nprintf 'pwd=%s\\nroot=%s\\nactor=%s\\nbeads_dir=%s\\nbeads_db=%s\\n' \"$PWD\" \"${AM_ROOT-}\" \"${AM_ME-}\" \"${BEADS_DIR-}\" \"${BEADS_DB-}\"\nprintf 'arg=%s\\n' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(p.binDir, "bd"), []byte(bd), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		known := map[string]string{"demo-r1": "open"}
+		sessionRoot := filepath.Join(p.base, "s1")
+		canonicalSessionRoot, err := filepath.EvalSymlinks(sessionRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalProject, err := filepath.EvalSymlinks(p.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		privateDB := filepath.Join(p.dir, "private\n\u0085", "grandparent", "beads.db")
+		item := Item{Ref: Ref{Kind: RefBead, ID: "demo-r1"}, Namespace: privateDB}
+		show, showOK := ShowBeadProject(sessionRoot, "s1", item, privateDB, known)
+		claim, claimOK := ClaimBeadProject(sessionRoot, "s1", item, privateDB, known)
+		if !showOK || !claimOK {
+			t.Fatal("project bead actions are unavailable")
+		}
+		actions := []struct {
+			name, wantArg string
+			action        Action
+		}{{name: "show", wantArg: "arg=show\n", action: show}, {name: "claim", wantArg: "arg=update\n", action: claim}}
+		for _, tc := range actions {
+			for _, value := range append([]string{tc.action.Command}, tc.action.Argv...) {
+				if strings.Contains(value, p.dir) || strings.Contains(value, privateDB) {
+					t.Fatalf("public bead action exposes its project or database: %+v", tc.action)
+				}
+			}
+		}
+		foreign := filepath.Join(home, "foreign")
+		rawConfig, err := json.Marshal(map[string]string{"root": p.base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amqrc"), rawConfig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		nested := filepath.Join(p.dir, "nested", "copy-location")
+		nestedBeads := filepath.Join(p.dir, "sub", ".beads")
+		for _, tc := range []struct{ name, dir string }{
+			{name: "hostile beads environment", dir: nested},
+			{name: "unrelated directory with global config", dir: foreign},
+			{name: "nested beads directory", dir: nestedBeads},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := os.MkdirAll(tc.dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, action := range actions {
+					out, err := p.runPrintedBeadAt(t, action.action.Command, tc.dir, "builder")
+					if err != nil {
+						t.Fatalf("%s failed: %v\n%s", action.name, err, out)
+					}
+					for _, want := range []string{"pwd=" + canonicalProject + "\n", "actor=builder\n", "beads_dir=\n", "beads_db=\n", action.wantArg} {
+						if !strings.Contains(string(out), want) {
+							t.Errorf("%s output lacks %q:\n%s", action.name, want, out)
+						}
+					}
+					if !strings.Contains(string(out), "root="+sessionRoot+"\n") && !strings.Contains(string(out), "root="+canonicalSessionRoot+"\n") {
+						t.Errorf("%s selected another queue:\n%s", action.name, out)
+					}
+				}
+			})
+		}
+		if out, err := p.runPrintedBeadAt(t, claim.Command, nested, ""); err == nil {
+			t.Fatalf("claim without AM_ME succeeded:\n%s", out)
+		}
+		seatClaim := claimCommandForSeat(Card{Actions: []Action{claim}}, "builder")
+		out, err := p.runPrintedBeadAt(t, seatClaim, foreign, "")
+		if err != nil || !strings.Contains(string(out), "actor=builder\n") || !strings.Contains(string(out), "pwd="+canonicalProject+"\n") || !strings.Contains(string(out), "arg=update\n") || strings.Contains(string(out), "arg=sh\n") {
+			t.Fatalf("seat claim lost its identity or arguments: %v\n%s", err, out)
+		}
+	})
 
 	t.Run("settlement", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		first := p.send(t, "s1", "builder", "reviewer", "review_request", "p2p/builder__reviewer", "First session request")
 		p.send(t, "s2", "builder", "reviewer", "review_request", "p2p/builder__reviewer", "Wrong session request")
@@ -62,6 +148,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("answered question read", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		questionID := p.send(t, "s1", "lead", "user", "question", "publish", "Owner question")
 		raw := p.amq(t, "send", "--root", filepath.Join(p.base, "s1"), "--me", "user", "--to", "lead", "--kind", "answer", "--thread", "publish", "--refs", questionID, "--body", "Owner answer", "--json")
@@ -88,6 +175,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("owner withdrawal", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		id := p.send(t, "s1", "lead", "worker", "todo", "work", "Owner withdrawal")
 		p.send(t, "s2", "lead", "worker", "todo", "work", "Wrong session withdrawal")
@@ -117,6 +205,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("model error inspection", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		first := p.send(t, "s1", "lead", "worker", "todo", "work", "Inspect the parser")
 		update := p.send(t, "s1", "worker", "lead", "status", "work", "Parser is ready.")
@@ -165,6 +254,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("model swap does not inherit the target session", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		body := modelErrorNoticeBody("worker stopped", Model{BaseRoot: p.base}, Station{Session: "s1", Handle: "worker"})
 		_, rest, found := strings.Cut(body, "Model swap: ")
@@ -185,6 +275,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("named session message", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		action, ok := MessageAgent(p.base, "s1", "worker")
 		if !ok {
@@ -208,6 +299,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("named session inbox wake check", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		item := dialogOwnerItem(filepath.Join(p.base, "s1"), RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Dialog: &RosterDialog{State: "open", OpenedAt: requestNow.Add(-time.Hour).Format(time.RFC3339)}}}, requestNow, DefaultConfig())
 		if item == nil || item.Read == nil {
@@ -224,6 +316,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("model error hand back", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		for _, session := range []string{"s1", "s2"} {
 			p.amq(t, "dispatch", "assign", "bead-x", "--root", filepath.Join(p.base, session), "--me", "lead", "--to", "worker", "--tracker", "none", "--subject", "Move this work", "--body", "Work")
@@ -254,6 +347,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("named session answer action", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		opener := p.send(t, "s1", "lead", "user", "todo", "work", "Complete this in s1")
 		p.send(t, "s2", "lead", "user", "todo", "work", "Wrong session request")
@@ -285,6 +379,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	})
 
 	t.Run("drain and wake check", func(t *testing.T) {
+		t.Parallel()
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		p.send(t, "s1", "lead", "user", "todo", "owner-mail", "Owner session mail")
 		p.send(t, "s2", "lead", "user", "todo", "owner-mail", "Wrong session mail")
@@ -346,11 +441,9 @@ func newPublicExecProject(t *testing.T, exe string, sessions ...string) publicEx
 	t.Helper()
 	dir := t.TempDir()
 	base := filepath.Join(dir, ".agent-mail")
-	p := publicExecProject{dir: dir, base: base, binDir: t.TempDir()}
-	wrapper := "#!/bin/sh\nexec '" + strings.ReplaceAll(exe, "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(p.binDir, "amq"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// CI 48923585558: a concurrent fork could inherit a wrapper's open
+	// write descriptor and cause ETXTBSY. The shared amq is already built.
+	p := publicExecProject{dir: dir, base: base, binDir: filepath.Dir(exe)}
 	p.amq(t, "init", "--root", base, "--agents", "builder,lead,reviewer,user,worker")
 	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -416,6 +509,27 @@ func (p publicExecProject) runPrintedAt(t *testing.T, command, dir, poisonSessio
 		"PATH=" + p.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + poison, "AM_ROOT=" + poison, "AM_BASE_ROOT=" + poison,
 		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
+	}
+	return cmd.CombinedOutput()
+}
+
+func (p publicExecProject) runPrintedBeadAt(t *testing.T, command, dir, seat string) ([]byte, error) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = dir
+	poison := filepath.Join(p.base, "s2")
+	cmd.Env = []string{
+		"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
+		"PATH=" + p.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + poison, "AM_ROOT=" + poison, "AM_BASE_ROOT=" + poison,
+		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
+		"BEADS_DIR=" + filepath.Join(p.dir, "other", ".beads"), "BEADS_DB=" + filepath.Join(p.dir, "other.db"),
+	}
+	if seat != "" {
+		cmd.Env = append(cmd.Env, "AM_ME="+seat)
 	}
 	return cmd.CombinedOutput()
 }

@@ -91,7 +91,7 @@ func decodeInotifyEvents(events map[int]bool, data []byte) error {
 			return errors.New("short directory inotify event name")
 		}
 		if mask&unix.IN_Q_OVERFLOW != 0 {
-			return errOverflow
+			return ErrOverflow
 		}
 		if mask&(inotifyChanges|inotifyLoss) != 0 {
 			events[key] = events[key] || mask&inotifyLoss != 0

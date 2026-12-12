@@ -144,15 +144,25 @@ func gitTopLevel(cwd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return canonicalDiagnosticPath(top), nil
+	return canonicalGitWorktreePath(top), nil
 }
 
 func listGitWorktrees(cwd string) ([]string, error) {
 	paths, err := workspace.List(cwd)
 	for i, path := range paths {
-		paths[i] = canonicalDiagnosticPath(path)
+		paths[i] = canonicalGitWorktreePath(path)
 	}
 	return paths, err
+}
+
+// Git path output is data, not user-typed root input. Clean it without the
+// route resolver's whitespace normalization so distinct worktrees stay distinct.
+func canonicalGitWorktreePath(path string) string {
+	path = filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return path
 }
 
 func pathWithin(parent, child string) bool {

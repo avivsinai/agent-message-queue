@@ -237,7 +237,7 @@ func TestLiveRoutesNeedTheToken(t *testing.T) {
 	if err = json.Unmarshal(data, &pane); err != nil {
 		t.Fatal(err)
 	}
-	if len(data) >= PaneJSONLimit || bytes.Contains(data, []byte("retained evidence")) || pane.CurrentTotal != 106 || pane.WaitingTotal != 101 || len(pane.Waiting) != 100 || pane.WaitingOmitted != 1 || len(pane.Sources) != 32 || pane.SourcesOmitted != 2 || pane.Dir != model.Dir || !pane.PublishedAt.Equal(model.PublishedAt) {
+	if len(data) >= PaneJSONLimit || bytes.Contains(data, []byte("retained evidence")) || pane.CurrentTotal != 106 || pane.WaitingTotal != 101 || len(pane.Waiting) != 100 || pane.WaitingOmitted != 1 || len(pane.Sources) != 32 || pane.SourcesOmitted != 2 || pane.Dir != projectLabel(model.Project, model.Dir) || pane.Project != projectLabel(model.Project, model.Dir) || !pane.PublishedAt.Equal(model.PublishedAt) {
 		t.Fatal("pane lost accurate counts, identity, freshness or display bounds")
 	}
 	if pane.Waiting[0].Command != exact || pane.Waiting[1].Command != "" || pane.Waiting[2].Command != "" || utf8.RuneCountInString(pane.Waiting[0].Title) > 160 || utf8.RuneCountInString(pane.Waiting[0].Reason) > 160 {

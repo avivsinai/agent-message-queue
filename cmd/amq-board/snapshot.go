@@ -7,10 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -87,15 +90,31 @@ func notifyRoster(ctx context.Context, env board.Env) ([]board.RosterEntry, erro
 	if err != nil {
 		return nil, err
 	}
+	baseRoot, err := filepath.EvalSymlinks(bc.BaseRoot)
+	if err != nil {
+		return nil, err
+	}
 	var roster []board.RosterEntry
 	for _, scope := range scopes {
-		if scope.Root != root && scope.Root != bc.Root {
+		scopeRoot, err := filepath.EvalSymlinks(scope.Root)
+		if err != nil {
+			return nil, err
+		}
+		local := scopeRoot == root
+		baseScope := scope.Scope == "base" && scope.Name == "" && scopeRoot == baseRoot
+		sessionScope := scope.Scope == "session" && scope.Name != "" && filepath.Dir(scopeRoot) == baseRoot
+		if !local && !baseScope && !sessionScope {
 			continue
 		}
 		for _, agent := range scope.Agents {
-			if fsq.ValidateHandle(agent.Handle) == nil {
-				roster = append(roster, board.RosterEntry{Session: bc.Session, Handle: agent.Handle, ValidHandle: true})
+			if fsq.ValidateHandle(agent.Handle) != nil {
+				continue
 			}
+			session := scope.Name
+			if local && scope.Scope != "base" {
+				session = bc.Session
+			}
+			roster = append(roster, board.RosterEntry{Session: session, Handle: agent.Handle, ValidHandle: true})
 		}
 	}
 	return roster, nil
@@ -116,6 +135,8 @@ func boardServeLog(stderr *os.File) io.Writer {
 	}
 	return loginservice.LogSink(path, stderr)
 }
+
+const watchMemoryLimit = 56 << 20 // Go runtime soft memory limit, in bytes.
 
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
@@ -158,6 +179,10 @@ func runSync(args []string) int {
 		if err := boardRunFromStore(version); err != nil {
 			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 		}
+		if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+			previous := debug.SetMemoryLimit(watchMemoryLimit)
+			defer debug.SetMemoryLimit(previous)
+		}
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -183,7 +208,12 @@ func runSync(args []string) int {
 			return exitGeneral
 		}
 	}
-	initial, err := store.ReadContext(ctx)
+	var initial board.Snapshot
+	if *watch {
+		initial, err = store.ReadWatchState(ctx, board.Snapshot{})
+	} else {
+		initial, err = store.ReadContext(ctx)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
@@ -199,7 +229,9 @@ func runSync(args []string) int {
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
 		sched := startEventScheduler(run, floor, logf, time.Now)
-		stateDir := boardStoreStateDir(initial.BaseRoot)
+		baseRoot := initial.BaseRoot
+		initial = board.Snapshot{}
+		stateDir := boardStoreStateDir(baseRoot)
 		ctrl := newBoardWatchController(stateDir, *noSelfUpgrade, logf)
 		sched.refresh = &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: logf, now: time.Now}
 		return sched.await(ctx)
@@ -241,8 +273,11 @@ type syncRun struct {
 	limits   *serveLimits
 	watch    bool
 	notifier string
+	history  source.WatchHistory
 	held     board.Snapshot
 	usage    boardusage.Reader
+	healthMu sync.Mutex
+	health   *board.NamedResult
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -258,7 +293,13 @@ func (r *syncRun) sourceOptions() sourceOptions {
 
 // loadState reuses the verified publication until the committed pair changes.
 func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
-	state, err := r.store.ReadPublication(ctx, r.held)
+	var state board.Snapshot
+	var err error
+	if r.watch {
+		state, err = r.store.ReadWatchState(ctx, r.held)
+	} else {
+		state, err = r.store.ReadPublication(ctx, r.held)
+	}
 	if err == nil {
 		r.held = state
 	}
@@ -277,6 +318,61 @@ func refreshHistory(ctx context.Context, env board.Env, store board.Store, state
 	acquisition.Messages, acquisition.Evidence = messages, evidence
 	acquisition.AnswerReceipts = answerReceipts
 	return acquisition
+}
+
+// verifyBeadCommandDatabase proves that the directory used by printed bead
+// commands resolves to the acquisition's database. A mismatch keeps the facts
+// but degrades their command authority; no private path enters the detail.
+func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot string, results []board.NamedResult, limit time.Duration) {
+	for i := range results {
+		result := &results[i].Result
+		if results[i].Name != "beads" || result.Status != board.StatusOK || result.Namespace == "" {
+			continue
+		}
+		cause := "database_mismatch"
+		if baseRoot == "" || !filepath.IsAbs(baseRoot) {
+			cause = "invalid_base_root"
+		} else if commandDatabase, err := beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot), limit); err != nil {
+			cause = "bd_info_failed"
+		} else if commandDatabase == result.Namespace {
+			continue
+		}
+		log.Printf("amq-board: beads command database check: %q", cause)
+		result.Status = board.StatusDegraded
+		result.ReadFailed = true
+		result.Detail = "beads command directory does not resolve to the acquired database"
+		result.Coverage.Unresolved++
+		result.Coverage.Detail = result.Detail
+	}
+}
+
+func beadCommandDatabaseAt(ctx context.Context, runner execRunner, dir string, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	raw, err := runner.runWithoutEnv(ctx, dir, []string{"bd", "--readonly", "--sandbox", "info", "--json"}, "BEADS_DIR", "BEADS_DB")
+	if err != nil {
+		return "", err
+	}
+	var info map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return "", err
+	}
+	rawPath, ok := info["database_path"]
+	if !ok {
+		return "", errors.New("database_path missing")
+	}
+	databasePath := ""
+	if err := json.Unmarshal(rawPath, &databasePath); err != nil {
+		return "", err
+	}
+	if databasePath == "" {
+		return "", errors.New("database_path missing")
+	}
+	path, err := filepath.Abs(databasePath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
 }
 
 // pass acquires and publishes one generation and returns the published state.
@@ -309,10 +405,24 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	projectID := state.ProjectID
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
-	acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	if r.watch {
+		h, m, e, receipts, observed := r.history.Read(ctx, env, store.BaseRoot, state.Pruned, state.Generation, state)
+		results := acquisition.Input.Results[:0]
+		for _, result := range acquisition.Input.Results {
+			if result.Name != "amq-history" {
+				results = append(results, result)
+			}
+		}
+		acquisition.Input.Results = append(results, board.NamedResult{Name: "amq-history", Result: h})
+		acquisition.Messages, acquisition.Evidence, acquisition.AnswerReceipts, acquisition.Observed = m, e, receipts, observed
+	} else {
+		acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	}
+	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
@@ -320,7 +430,11 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err = runner.amqValidate(ctx); err != nil {
 		return board.Snapshot{}, err
 	}
-	state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
+	if r.watch {
+		state, err = store.PublishWatchPass(ctx, acquisition, state, r.loader.Now)
+	} else {
+		state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
+	}
 	if state.Generation != 0 {
 		r.held = state
 		if err != nil {
@@ -350,7 +464,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 		switch {
 		case err == nil:
 			lastErr = ""
-			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 		case !watch || errors.Is(err, board.ErrProjectChanged):
 			_, _ = fmt.Fprintln(log, err)
 			return exitGeneral
@@ -374,11 +488,11 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "exact root#messageID from the published history")
+	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
-	home := flags.String("home", "", "canonical native home")
-	list := flags.String("list", "", "exact native task list ID")
-	bindingKey := flags.String("binding-key", "", "exact stored Claude list binding key for revocation")
+	home := flags.String("home", "", "canonical native home or opaque container reference")
+	list := flags.String("list", "", "exact native task list ID or opaque container reference")
+	bindingKey := flags.String("binding-key", "", "public or exact stored Claude list binding key for revocation")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -395,7 +509,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the exact root#messageID the card shows\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); a legacy root#id also works\n", kind)
 			return exitUsage
 		}
 	}
@@ -409,7 +523,7 @@ func runOwner(kind string, args []string) int {
 	store, err := resolveStore(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	switch kind {
 	case "catalogue":
@@ -454,12 +568,12 @@ func runOwner(kind string, args []string) int {
 		var key string
 		if kind == "unbind-claude-list" && *bindingKey != "" {
 			key = *bindingKey
-			err = store.UnbindClaudeListKey(ctx, key)
+			key, err = store.UnbindClaudeListKey(ctx, key)
 		} else {
 			key, err = store.BindClaudeList(ctx, *home, *list, kind == "unbind-claude-list")
 		}
 		if err == nil {
-			fmt.Println(key)
+			fmt.Println(board.PublicClaudeBindingKey(key))
 		}
 	default:
 		var id string

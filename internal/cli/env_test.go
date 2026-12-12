@@ -192,16 +192,11 @@ func TestResolveEnvConfigRelativeRootFromSubdir(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 
 	// Change to subdir (different from where .amqrc is)
-	if err := os.Chdir(subdir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(subdir)
 
 	rootVal, _, _, err := resolveEnvConfigWithSource("", "")
 	if err != nil {
@@ -222,18 +217,13 @@ func TestResolveEnvConfigFlagOverridesEnv(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	// Set env vars
 	_ = os.Setenv("AM_ROOT", "/env/root")
 	_ = os.Setenv("AM_ME", "envagent")
 	defer func() { _ = os.Unsetenv("AM_ROOT") }()
 	defer func() { _ = os.Unsetenv("AM_ME") }()
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 
 	// Flags should override both env and .amqrc
 	rootVal, _, meVal, err := resolveEnvConfigWithSource("/flag/root", "flagagent")
@@ -259,15 +249,10 @@ func TestRunEnvJSON(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 
 	result := runEnvJSONForTest(t)
 
@@ -314,15 +299,10 @@ func TestRunEnvJSONWithPeers(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 
 	result := runEnvJSONForTest(t, "--me", "claude")
 
@@ -366,9 +346,6 @@ func TestRunEnvJSONGlobalAmqrcNoProject(t *testing.T) {
 	// Use an unrelated cwd with no project .amqrc
 	cwd := t.TempDir()
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	oldHome := os.Getenv("HOME")
 	defer func() { _ = os.Setenv("HOME", oldHome) }()
 
@@ -377,9 +354,7 @@ func TestRunEnvJSONGlobalAmqrcNoProject(t *testing.T) {
 	_ = os.Unsetenv("AMQ_GLOBAL_ROOT")
 	_ = os.Setenv("HOME", fakeHome)
 
-	if err := os.Chdir(cwd); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(cwd)
 
 	result := runEnvJSONForTest(t)
 
@@ -406,16 +381,11 @@ func TestRunEnvJSONV1SessionFlag(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 	_ = os.Unsetenv("AMQ_GLOBAL_ROOT")
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 
 	result := runEnvJSONForTest(t, "--session", "feature-x", "--me", "codex")
 
@@ -471,17 +441,12 @@ func TestRunEnvExportSessionEmitsBaseRootAndPinNote(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	t.Setenv("AM_ROOT", "")
 	t.Setenv("AM_BASE_ROOT", "")
 	t.Setenv("AM_ME", "")
 	t.Setenv("AMQ_GLOBAL_ROOT", "")
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 	projectRoot, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
@@ -567,17 +532,12 @@ func TestRunEnvJSONV1AutoDetect(t *testing.T) {
 		t.Fatalf("mkdir .agent-mail: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	t.Setenv("HOME", fakeHome)
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 	_ = os.Unsetenv("AMQ_GLOBAL_ROOT")
 
-	if err := os.Chdir(cwd); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(cwd)
 
 	result := runEnvJSONForTest(t)
 
@@ -607,15 +567,10 @@ func TestRunEnvFish(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 
 	// Capture stdout
 	oldStdout := os.Stdout
@@ -653,15 +608,10 @@ func TestRunEnvWake(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	oldWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(oldWd) }()
-
 	_ = os.Unsetenv("AM_ROOT")
 	_ = os.Unsetenv("AM_ME")
 
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(root)
 
 	// Capture stdout
 	oldStdout := os.Stdout

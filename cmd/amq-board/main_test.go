@@ -19,9 +19,14 @@ import (
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
+
+// historyFixtureEnv carries the base_root for the empty-history enumerator the
+// watch fixture runs via the shared test binary (see TestMain).
+const historyFixtureEnv = "AMQ_BOARD_TEST_HISTORY_FIXTURE"
 
 // The CLI owns .amqrc resolution for both a quiet check and a notify pass;
 // Check stays pure and its default claim remedy remains backward-compatible.
@@ -72,7 +77,18 @@ var (
 	amqTestOnce sync.Once
 	amqTestExe  string
 	amqTestDir  string
+	// amqTestBuildEnv is the process environment captured before TestMain points
+	// HOME at the scratch dir, so the go build keeps the real Go caches.
+	amqTestBuildEnv []string
 )
+
+func amqBoardTestPackageDir() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		panic("amq-board test package source path unavailable")
+	}
+	return filepath.Dir(file)
+}
 
 func buildAMQTestBinary() {
 	amqTestOnce.Do(func() {
@@ -82,18 +98,37 @@ func buildAMQTestBinary() {
 			os.Exit(1)
 		}
 		amqTestDir = dir
-		exe := filepath.Join(dir, "amq.exe")
-		if out, err := exec.Command("go", "build", "-o", exe, "../amq").CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq for tests: %v: %s\n", err, out)
+		// Name the binary amq so PATH resolution finds it directly; parallel
+		// callers put filepath.Dir(amqTestExe) on PATH instead of writing a
+		// wrapper script, which races concurrent fork/exec (ETXTBSY).
+		name := "amq"
+		if runtime.GOOS == "windows" {
+			name = "amq.exe"
+		}
+		exe := filepath.Join(dir, name)
+		build := exec.Command("go", "build", "-o", exe, "../amq")
+		build.Dir = amqBoardTestPackageDir()
+		build.Env = amqTestBuildEnv
+		if out, err := build.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
 		}
 		amqTestExe = exe
 	})
 }
 
+// Owner-action tests start with the environment of a plain owner terminal.
+// Individual tests add a named harness marker when that is the case under test.
+func clearOwnerActionTestEnvironment() {
+	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+		_ = os.Unsetenv(name)
+	}
+}
+
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
+	clearOwnerActionTestEnvironment()
 	boardRunFromStore = func(string) error { return nil }
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
 		if notify := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); notify != "" && os.Args[1] == "reply" {
@@ -121,12 +156,42 @@ func TestMain(m *testing.M) {
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
 		os.Exit(0)
 	}
+	if root, ok := os.LookupEnv(historyFixtureEnv); ok {
+		// Empty-history fixture: a parallel test runs the shared binary as its
+		// history enumerator instead of writing a 0o700 script (ETXTBSY race).
+		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
+		os.Exit(0)
+	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
+	// Parallel tests cannot call t.Setenv, so the package isolates the homes
+	// once here: in-process sources read HOME, CLAUDE_CONFIG_DIR, and CODEX_HOME
+	// from the environment, and an un-isolated run would touch the caller's real
+	// files or flake on a live session. Child modes above re-exec before this
+	// point and keep the parent's environment. Tests that need a different home
+	// set their own with t.Setenv and stay serial.
+	scratchHome, err := os.MkdirTemp("", "amq-board-test-home")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "amq-board test scratch home: %v\n", err)
+		os.Exit(1)
+	}
+	amqTestBuildEnv = os.Environ()
+	for _, home := range []struct{ name, value string }{
+		{"HOME", scratchHome},
+		{"USERPROFILE", scratchHome},
+		{"CLAUDE_CONFIG_DIR", filepath.Join(scratchHome, "claude")},
+		{"CODEX_HOME", filepath.Join(scratchHome, "codex")},
+	} {
+		if err := os.Setenv(home.name, home.value); err != nil {
+			fmt.Fprintf(os.Stderr, "amq-board test home %s: %v\n", home.name, err)
+			os.Exit(1)
+		}
+	}
 	code := m.Run()
 	if amqTestDir != "" {
 		_ = os.RemoveAll(amqTestDir)
 	}
+	_ = os.RemoveAll(scratchHome)
 	os.Exit(code)
 }
 

@@ -61,8 +61,8 @@ func (h *consultantHistory) observe(placement PlacementPreview, highWater int) {
 // NextConsultantN allocates above every number known to the persistent binding,
 // an interrupted launch journal, and the proposed config. Launch never calls
 // this for an ordinary declaration; writers adding a consultant call it before
-// writing the new entry.
-func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closes ...closeRecord) int {
+// writing the new entry. It refuses when the shared numeric space is exhausted.
+func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closes ...closeRecord) (int, error) {
 	var closed *closeRecord
 	if len(closes) > 0 {
 		closed = &closes[0]
@@ -78,7 +78,10 @@ func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJ
 			history.highWater = 1
 		}
 	}
-	return history.highWater + 1
+	if history.highWater >= consultantMaxN {
+		return 0, fmt.Errorf("consultant identity space exhausted (maximum %d)", consultantMaxN)
+	}
+	return history.highWater + 1, nil
 }
 
 func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord, mailboxes ...closeRecord) (int, error) {
@@ -150,7 +153,7 @@ func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeR
 			continue
 		}
 		suffix := strings.TrimPrefix(name, prefix)
-		if suffix == "" || strings.HasPrefix(suffix, "0") {
+		if suffix == "" || strings.HasPrefix(suffix, "0") || strings.IndexFunc(suffix, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 			continue
 		}
 		n, err := strconv.Atoi(suffix)

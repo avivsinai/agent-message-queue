@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -25,7 +26,11 @@ func (c *generationCard) run(argv []string) ([]byte, error) {
 	case slices.Contains(argv, "where"):
 		return []byte(`{"path":"project/.beads"}`), nil
 	case slices.Contains(argv, "list"):
-		return json.Marshal([]map[string]string{{"id": "work-123", "status": c.status, "assignee": c.assignee}})
+		id := "work-123"
+		if at := slices.Index(argv, "--id"); at >= 0 {
+			id = argv[at+1]
+		}
+		return json.Marshal([]map[string]string{{"id": id, "status": c.status, "assignee": c.assignee}})
 	case argv[1] == "update":
 		if c.failUpdate {
 			return nil, fmt.Errorf("tracker update unavailable")
@@ -197,7 +202,7 @@ func TestDispatchFinishExpectedAssignmentAfterBuilderDone(t *testing.T) {
 		case argv[0] == "gh" && slices.Contains(argv, "list"):
 			return []byte("[]"), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}`), nil
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"},"mergedAt":%q}`, time.Now().UTC().Format(time.RFC3339))), nil
 		default:
 			return card.run(argv)
 		}

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"os"
 	"slices"
 	"sort"
 	"time"
@@ -306,13 +307,20 @@ func publicUsageView(view *UsageView) *UsageView {
 	}
 	for _, account := range view.Accounts {
 		outAccount := AccountUsage{
-			Key: account.Key, Harness: account.Harness, Limits: publicLimits(account.Limits),
+			Key: publicAccountUsageKey(account), Harness: account.Harness, Limits: publicLimits(account.Limits),
 			Other: publicUsages(account.Other), OtherSessions: account.OtherSessions,
 			Models: publicModelUsages(account.Models), Partial: account.Partial, Detail: account.Detail,
 			Kind: account.Kind, KindSource: account.KindSource, Plan: account.Plan, RemoteKey: account.RemoteKey,
 			Provider: account.Provider, Label: account.Label, Active: account.Active,
 			ActiveHomes: account.ActiveHomes, Unattributed: account.Unattributed,
 			Unlisted: account.Unlisted, Listed: account.Listed,
+		}
+		if account.ActiveHomes != nil {
+			outAccount.ActiveHomes = make([]string, len(account.ActiveHomes))
+			home, _ := os.UserHomeDir()
+			for i, path := range account.ActiveHomes {
+				outAccount.ActiveHomes[i] = teamCwd(path, home)
+			}
 		}
 		if account.Workers != nil {
 			outAccount.Workers = make([]WorkerUsage, 0, len(account.Workers))

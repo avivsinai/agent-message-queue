@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Schema names the JSON face.
@@ -15,9 +16,16 @@ const Schema = "amq/board/v3"
 // MarshalJSON publishes usage aggregates without the native session IDs
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
+	m = publicPathModel(m)
 	m.Usage = publicUsageView(m.Usage)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
+}
+
+// OwnerAuditSettings controls manual owner-audit proposals. Disabled is the default.
+type OwnerAuditSettings struct {
+	Enabled     bool
+	MaxFindings int
 }
 
 // Config holds the board's display settings.
@@ -46,6 +54,7 @@ type Config struct {
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
 	DialogWait time.Duration
+	OwnerAudit OwnerAuditSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
@@ -55,7 +64,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.
@@ -104,9 +113,17 @@ type Model struct {
 	Asks []Ask `json:"asks"`
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
-	openWork     []openWorkAsk
-	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
-	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
+	openWork []openWorkAsk
+	// mergedReviews records open local review_request obligations whose exact
+	// bound head merged onto the default branch; Check turns them into one
+	// settle line for the requester instead of reviewer nudges or withdrawals.
+	mergedReviews []mergedReviewAsk
+	// obligations is the retained reduction used by Requests and the folded
+	// older-obligation presentation. It never becomes current open work.
+	obligations   map[string][]*thread.Obligation
+	requestedPRs  map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
+	openReviewPRs map[string]bool        // Linked PR refs with an open, uncancelled AMQ review request.
+	reviewedPRs   map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -120,6 +137,7 @@ type Model struct {
 	// AnsweredDoors holds the task references an answered one-way question
 	// named; the door_without_go rule drops exactly these.
 	AnsweredDoors map[string]bool `json:"-"`
+	withdrawnPRs  map[string]bool
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way
@@ -137,9 +155,10 @@ type Model struct {
 	Projects    *ProjectSet `json:"projects,omitempty"`
 	GeneratedAt time.Time   `json:"generated_at"`
 	Version     string      `json:"version"`
-	Dir         string      `json:"dir"`
-	Project     string      `json:"project,omitempty"`
-	Sessions    []string    `json:"sessions"`
+	// Dir is private routing evidence. Public faces use projectLabel instead.
+	Dir      string   `json:"-"`
+	Project  string   `json:"project,omitempty"`
+	Sessions []string `json:"sessions"`
 	// LaunchSessions carries managed launch facts for team actions.
 	LaunchSessions []SessionInfo `json:"launch_sessions,omitempty"`
 	Sources        []SourceView  `json:"sources"`
@@ -205,13 +224,15 @@ type SourceView struct {
 	// ReadFailed says the read of this source failed in this pass (for
 	// several homes, at least one home read failed); its cards may be from
 	// an earlier pass or absent.
-	ReadFailed bool      `json:"read_failed,omitempty"`
-	HomeAbsent bool      `json:"home_absent,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Partial    bool      `json:"partial"`
-	Coverage   Coverage  `json:"coverage"`
-	ObservedAt time.Time `json:"observed_at"`
-	Version    string    `json:"version,omitempty"`
+	ReadFailed         bool      `json:"read_failed,omitempty"`
+	HomeAbsent         bool      `json:"home_absent,omitempty"`
+	Detail             string    `json:"detail,omitempty"`
+	Partial            bool      `json:"partial"`
+	Coverage           Coverage  `json:"coverage"`
+	ObservedAt         time.Time `json:"observed_at"`
+	Version            string    `json:"version,omitempty"`
+	unboundClaudeLists []ClaudeUnboundList
+	baseRoot           string
 }
 
 // ColumnView is one attention column.
@@ -350,10 +371,12 @@ type RosterAgent struct {
 	ReadySessionID string `json:"-"`
 }
 
-// MarshalJSON leaves private harness hook facts available in memory while
-// keeping the native session ID out of the public roster.
+// MarshalJSON keeps private harness hook facts and the launch working directory
+// available in memory without publishing them. Snapshot.Input keeps the
+// original roster for identity joins and later projections.
 func (a RosterAgent) MarshalJSON() ([]byte, error) {
 	a.HookActivity = publicHookActivity(a.HookActivity)
+	a.Cwd = ""
 	type publicRosterAgent RosterAgent
 	return json.Marshal(publicRosterAgent(a))
 }
@@ -419,7 +442,7 @@ func Build(in Input) Model {
 		r := nr.Result
 		m.Sources = append(m.Sources, SourceView{
 			Name: nr.Name, Feeds: r.Feeds, Status: r.Status, ReadFailed: r.ReadFailed, HomeAbsent: r.HomeAbsent, Detail: r.Detail, Partial: r.Coverage.Partial(),
-			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version,
+			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version, unboundClaudeLists: r.UnboundClaudeLists,
 		})
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {
@@ -431,6 +454,9 @@ func Build(in Input) Model {
 		}
 		for _, it := range r.Items {
 			it.Source = nr.Name
+			if nr.Name == "beads" {
+				it.Namespace = r.Namespace
+			}
 			items = append(items, it)
 		}
 	}
@@ -622,7 +648,12 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 		}
 	}
 	c.Summary = cardSummary(g.items)
-	c.Actions = cardActions(g.items, col, in.Known, sessionPaths, peers)
+	database, databaseOK := projectBeadDatabase(in.Results)
+	actions, actionProblem := cardActions(g.items, col, in.Known, sessionPaths, peers, database, databaseOK)
+	c.Actions = actions
+	if actionProblem != "" {
+		c.Marks = append(c.Marks, actionProblem)
+	}
 	return c
 }
 
@@ -651,8 +682,9 @@ func cardSummary(items []Item) string {
 // maxActions is the most copy commands a card offers.
 const maxActions = 3
 
-func cardActions(items []Item, col Column, known map[string]string, sessionPaths map[string]string, peers map[string]bool) []Action {
+func cardActions(items []Item, col Column, known map[string]string, sessionPaths map[string]string, peers map[string]bool, database string, databaseOK bool) ([]Action, string) {
 	out := []Action{}
+	actionProblem := ""
 	add := func(a Action, ok bool) {
 		if ok && len(out) < maxActions {
 			out = append(out, a)
@@ -683,12 +715,16 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		if it.Ref.Kind != RefBead {
 			continue
 		}
-		add(ShowBead(it.Ref.ID, known))
+		if !databaseOK || !validBeadDatabase(it, database) {
+			actionProblem = beadDatabaseActionRefused
+			continue
+		}
+		add(ShowBeadProject(sessionPaths[""], "", it, database, known))
 		if col == ColumnUnclaimed && it.State == StateOpenUnowned && (it.Owner.Kind == OwnerNone || it.Owner.Kind == "") {
-			add(ClaimBeadDB(it.Ref.ID, it.Namespace, known))
+			add(ClaimBeadProject(sessionPaths[""], "", it, database, known))
 		}
 	}
-	return out
+	return out, actionProblem
 }
 
 func sortCards(col Column, cards []Card) {

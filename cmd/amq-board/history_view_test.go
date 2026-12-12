@@ -164,6 +164,7 @@ func (f *historyViewHTTPTest) read(t *testing.T) (*boardusage.HistoryViewSnapsho
 }
 
 func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
+	t.Parallel()
 	var historyOpens atomic.Int32
 	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
 		historyOpens.Add(1)
@@ -232,6 +233,7 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 }
 
 func TestServeHistoryOpenRetriesAfterFailure(t *testing.T) {
+	t.Parallel()
 	opens := 0
 	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
 		opens++

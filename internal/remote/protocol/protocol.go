@@ -21,6 +21,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
 )
 
 // Schema identifiers. A document with any other value is refused.
@@ -1029,58 +1031,32 @@ func FormatTime(t time.Time) string {
 var commandKeyRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 func rejectDuplicateKeys(data []byte) error {
-	type frame struct {
-		object    bool
-		keys      map[string]struct{}
-		expectKey bool
-	}
 	dec := json.NewDecoder(bytes.NewReader(data))
-	var stack []*frame
+	policy := jsonkeys.JSONKeyPolicy{
+		ValidateKey: func(key string) error {
+			// encoding/json matches fields with Unicode case folding. Every
+			// command key is ASCII lowercase letters, digits and underscores.
+			if !commandKeyRe.MatchString(key) {
+				return Refuse(CodeInvalid, "key %q: command keys are [a-z0-9_]", key)
+			}
+			return nil
+		},
+		DuplicateKey: func(_ *jsonkeys.JSONKeyPath, key string) error { return Refuse(CodeInvalid, "duplicate key %q", key) },
+	}
 	for {
-		tok, err := dec.Token()
+		err := jsonkeys.WalkJSONKeys(dec, policy)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
+			var refusal *Refusal
+			if errors.As(err, &refusal) {
+				return err
+			}
+			if err.Error() == "unexpected end of JSON input" {
+				return nil
+			}
 			return Refuse(CodeInvalid, "malformed command: %v", err)
 		}
-		if d, ok := tok.(json.Delim); ok {
-			switch d {
-			case '{':
-				stack = append(stack, &frame{object: true, keys: map[string]struct{}{}, expectKey: true})
-			case '[':
-				stack = append(stack, &frame{})
-			case '}', ']':
-				stack = stack[:len(stack)-1]
-				if len(stack) > 0 && stack[len(stack)-1].object {
-					stack[len(stack)-1].expectKey = true
-				}
-			}
-			continue
-		}
-		if len(stack) == 0 {
-			continue
-		}
-		top := stack[len(stack)-1]
-		if !top.object {
-			continue
-		}
-		if top.expectKey {
-			key, _ := tok.(string)
-			if _, dup := top.keys[key]; dup {
-				return Refuse(CodeInvalid, "duplicate key %q", key)
-			}
-			// encoding/json matches a key to a field with Unicode case
-			// folding, so "OP", or "ſchema" (long s), would decode into op or
-			// schema, and with both spellings the last one wins. Every command
-			// key is ASCII lowercase letters, digits and underscores.
-			if !commandKeyRe.MatchString(key) {
-				return Refuse(CodeInvalid, "key %q: command keys are [a-z0-9_]", key)
-			}
-			top.keys[key] = struct{}{}
-			top.expectKey = false
-			continue
-		}
-		top.expectKey = true
 	}
 }

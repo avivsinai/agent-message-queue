@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 )
 
 func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
+	t.Parallel()
 	record := board.Message{
 		ID: "untitled", Key: "/base#untitled", Kind: format.KindDecision,
 		From: "lead", Created: "2026-11-01T12:00:00Z",
@@ -49,6 +51,7 @@ func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
 }
 
 func TestBoardModelsJSONPreservesReportSchema(t *testing.T) {
+	t.Parallel()
 	m := board.Model{Schema: board.Schema, Models: &board.ModelsReport{Schema: 1, Models: []board.ModelQuality{}}}
 	var out strings.Builder
 	if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "models", "", true); err != nil {
@@ -69,6 +72,7 @@ func TestBoardModelsJSONPreservesReportSchema(t *testing.T) {
 }
 
 func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	card := board.Card{ID: "pr-42", Title: "Fix startup", UpdatedAt: now}
 	m := board.Model{
@@ -187,6 +191,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 
 // x36b.13: the published bead and forge identities could not be reopened with --task.
 func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
+	t.Parallel()
 	bead, _ := board.Bead("agent-message-queue-m0ef")
 	forge, _ := board.GitHubRepoRef("avivsinai/agent-message-queue", 1664)
 	m := board.Model{Columns: []board.ColumnView{{Cards: []board.Card{{ID: "current", Aliases: []string{"tracker:42"}, Refs: []board.Ref{bead}}}}}, Forge: []board.Card{{ID: forge.String(), Refs: []board.Ref{forge}}},
@@ -215,6 +220,28 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("public bead alias", func(t *testing.T) {
+		root := t.TempDir()
+		rawAlias := "beads:" + filepath.Join(root, ".beads") + ":next-123"
+		m.Dir = root
+		m.Columns[0].Cards[0].Aliases = []string{rawAlias}
+		var out strings.Builder
+		if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", "beads:.beads:next-123", true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), root) || !strings.Contains(out.String(), `"id": "current"`) {
+			t.Fatalf("public alias result = %s", out.String())
+		}
+	})
+	t.Run("ambiguous public bead alias", func(t *testing.T) {
+		otherRoot := t.TempDir()
+		m.Historical = append(m.Historical, board.Card{ID: "other-bead", Aliases: []string{"beads:" + filepath.Join(otherRoot, ".beads") + ":next-123"}})
+		var out strings.Builder
+		err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", "beads:.beads:next-123", true)
+		if exitcode.GetExitCode(err) != exitcode.ExitUsage || out.Len() != 0 {
+			t.Fatalf("ambiguous public alias returned %q, %v", out.String(), err)
+		}
+	})
 	t.Run("ambiguous forge number", func(t *testing.T) {
 		other, _ := board.GitHubRepoRef("example/another", 1664)
 		m.Historical = append(m.Historical, board.Card{ID: "historical-pr", Refs: []board.Ref{other}})

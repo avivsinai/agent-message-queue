@@ -2,6 +2,8 @@ package board
 
 import (
 	"slices"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // SettledRequest is one tracker-resolved obligation and the caller's
@@ -55,6 +57,19 @@ func SettledRequests(view RequestView, me, session, callerRoot string, owedBy []
 		}
 		if mine && request.Settlement != nil && request.Settlement.Root != callerRoot {
 			mine = false
+		}
+		if !mine && request.Message.Kind == format.KindReviewRequest && request.Settlement != nil &&
+			request.Settlement.Requester != "" && request.Settlement.Requester == me &&
+			request.Settlement.Root == callerRoot &&
+			request.Message.FromProject == "" && request.Message.ReplyProject == "" &&
+			len(request.Message.To) == 1 && request.Message.To[0] == request.Settlement.OwedBy {
+			settlementSession := request.Settlement.Session
+			if len(request.Message.Copies) == 1 {
+				settlementSession = request.Message.Copies[0].Session
+			}
+			if settlementSession == session {
+				mine = true
+			}
 		}
 		var settlement *Settlement
 		reason := request.SettleReason

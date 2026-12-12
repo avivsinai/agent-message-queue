@@ -1,6 +1,6 @@
 module github.com/avivsinai/agent-message-queue
 
-go 1.26.11
+go 1.26.12
 
 require (
 	fiatjaf.com/nostr v0.0.0-20260916040958-27e395a0f6e7
@@ -12,7 +12,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/crypto v0.59.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 	golang.org/x/text v0.44.0
 )

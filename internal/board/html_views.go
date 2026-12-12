@@ -200,7 +200,7 @@ type pageProblem struct {
 }
 
 type pageRemovableWorktree struct {
-	Label, Seat, Command string
+	Label, Seat, Command, Reason string
 }
 
 type pageFloorSession struct {
@@ -433,6 +433,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			Label:   clean(wt.Label),
 			Seat:    clean(wt.Seat),
 			Command: clean(wt.RemoveCommand),
+			Reason:  clean(wt.RemoveReason),
 		})
 	}
 	for i := range f.Sessions {

@@ -69,6 +69,12 @@ files outside the worktree. A worktree with active or held work stays. No agent
 removes a worktree because a tool reports its branch as merged; ask the agent
 that added it.
 
+After a merge or close, run only `scripts/worktree.sh remove <name>` on the
+clean worktree you created. Never run `git branch -d`/`-D`: a leftover local
+branch costs nothing, and deleting one can trigger an approval prompt that
+stalls an unattended seat. Keep cleanup separate from release commands — do not
+chain worktree or branch removal with `scripts/release.sh`.
+
 Formatting and lint require the Go toolchain pinned in `go.mod` and the
 `golangci-lint` version pinned in the Makefile; other versions are refused.
 
@@ -199,7 +205,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Area | Commands |
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|promote\|resolve\|supersede]` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|answer\|promote\|resolve\|supersede]` |
 | Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
@@ -246,7 +252,11 @@ fails it, and why existing coverage misses it; add rows to existing tables
 rather than duplicating them. Do not add production flags, env vars, exports,
 or wrappers solely for tests (named fault-injection/crash-point seams are
 permitted only when no production code path sets or reads them). Verify every
-regression test fails on pre-fix code before shipping.
+regression test fails on pre-fix code before shipping. For that RED proof,
+extract the actual pre-fix revision — not `HEAD`, which may already include the
+fix — into a fresh private scratch directory, confirm the extraction succeeded,
+and copy in only the regression test delta. Do not overwrite the working tree
+in place to reach the pre-fix state.
 
 ## Security
 

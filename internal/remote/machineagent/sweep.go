@@ -3,6 +3,7 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 )
 
@@ -221,12 +223,14 @@ func (s *Agent) sweepLateReplies(now time.Time) {
 	l := &s.late
 	s.discoverClaims(now)
 	byRoot := map[string]map[string]*lateClaim{}
-	var resend []*lateClaim
+	var resend, confirm []*lateClaim
 	for _, eventID := range l.pendingIDs() {
 		c, keep := s.loadLateClaim(eventID, now)
 		switch {
 		case !keep:
 			l.drop(eventID)
+		case c != nil && c.uncertain != nil:
+			confirm = append(confirm, c)
 		case c != nil && c.unsentReply != "":
 			resend = append(resend, c)
 		case c != nil:
@@ -235,6 +239,11 @@ func (s *Agent) sweepLateReplies(now time.Time) {
 			}
 			byRoot[c.b.Root][c.claim.MessageID] = c
 		}
+	}
+	// A lookup only reads: it takes no post from the budget, and has the
+	// same bound of its own.
+	for _, c := range confirm[:min(len(confirm), lateReplyPosts)] {
+		s.confirmUncertain(c, now)
 	}
 	posts := 0
 	for _, c := range resend {
@@ -324,7 +333,7 @@ func (s *Agent) discoverClaims(now time.Time) {
 		if !ok || !e.Type().IsRegular() {
 			continue
 		}
-		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) <= lateReplyHorizon {
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) <= uncertainHorizon {
 			l.add(eventID)
 		}
 	}
@@ -343,14 +352,52 @@ type lateClaim struct {
 	// unsentReply is the reply id of an answer that is the event's outcome
 	// but was never posted (finalUnsent).
 	unsentReply string
+	// uncertain is a final post the relay did not confirm, to look up
+	// (confirmUncertain).
+	uncertain *uncertainPost
+}
+
+// errNotMailboxEvent is mailboxEvent's answer for an event that is not this
+// agent's mailbox turn.
+var errNotMailboxEvent = errors.New("not this agent's mailbox event")
+
+// mailboxEvent returns the binding and first-delivery claim of eventID. It
+// returns errNotMailboxEvent for an event with no claim, one that is not a
+// mailbox turn, or another agent's: another agent posts its own replies.
+// Any other error is a claim that cannot be read.
+func (s *Agent) mailboxEvent(eventID string) (b binding.Binding, claim mailboxClaim, err error) {
+	dir := s.eventDir()
+	rec, found, err := readClaim(filepath.Join(dir, eventID+".json"))
+	switch {
+	case err != nil:
+		return b, claim, err
+	case !found || !rec.Mailbox() || !s.ownsClaim(*rec):
+		return b, claim, errNotMailboxEvent
+	}
+	if err := rec.Valid(); err != nil {
+		return b, claim, fmt.Errorf("event claim: %w", err)
+	}
+	raw, err := readSmallRegular(filepath.Join(dir, eventID+".mailbox.json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &claim)
+	}
+	if err == nil && claim.MessageID == "" {
+		err = errors.New("no message id")
+	}
+	if err != nil {
+		return b, claim, fmt.Errorf("first-delivery claim: %w", err)
+	}
+	return rec.binding(), claim, nil
 }
 
 // loadLateClaim returns the event's claim when the sweep may post for it
 // now; keep is false when the event leaves the sweep for good.
 func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) {
 	c := lateClaim{eventID: eventID}
-	if out, ok := s.mailboxAnswered(eventID); ok {
-		if s.finalPostState(eventID) == finalPostSending {
+	out, answered := s.mailboxAnswered(eventID)
+	if answered {
+		switch s.finalPostState(eventID) {
+		case finalPostSending:
 			if _, logged := s.late.inDoubt[eventID]; !logged {
 				if s.late.inDoubt == nil {
 					s.late.inDoubt = map[string]struct{}{}
@@ -359,24 +406,30 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 				fmt.Fprintf(os.Stderr, "machine agent: final post of event %s is in doubt (sending, or crashed while sending); not retried\n", eventID)
 			}
 			return nil, false
+		case finalPostUncertain:
+			u, ok := s.unresolvedPost(eventID)
+			if !ok {
+				return nil, false
+			}
+			c.uncertain = &u
+		default:
+			if !s.finalUnsent(eventID, out) {
+				return nil, false
+			}
+			c.unsentReply = out.ReplyID
 		}
-		if !s.finalUnsent(eventID, out) {
-			return nil, false
-		}
-		c.unsentReply = out.ReplyID
 	}
-	dir := s.eventDir()
-	// Only this agent's own claim: another agent posts its own replies.
-	var rec eventClaim
-	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".json")); err != nil || json.Unmarshal(raw, &rec) != nil || rec.Valid() != nil || !rec.Mailbox() || !s.ownsClaim(rec) {
+	b, claim, err := s.mailboxEvent(eventID)
+	if err != nil {
 		return nil, false
 	}
-	c.b = rec.binding()
-	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".mailbox.json")); err != nil || json.Unmarshal(raw, &c.claim) != nil || c.claim.MessageID == "" {
-		return nil, false
-	}
+	c.b, c.claim = b, claim
 	created, err := time.Parse(time.RFC3339Nano, c.claim.Created)
-	if err != nil || now.Sub(created) > lateReplyHorizon {
+	limit := lateReplyHorizon
+	if c.uncertain != nil {
+		limit = uncertainHorizon
+	}
+	if err != nil || now.Sub(created) > limit {
 		return nil, false
 	}
 	c.created = created
@@ -384,7 +437,7 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 	if d, err := time.Parse(time.RFC3339Nano, c.claim.Deadline); err == nil {
 		turnEnds = d
 	}
-	if now.Before(turnEnds) && c.unsentReply == "" {
+	if now.Before(turnEnds) && !answered {
 		return nil, true // its turn can still be open
 	}
 	return &c, true
@@ -406,6 +459,8 @@ func (s *Agent) resendFinal(c *lateClaim) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
+	// The report delivers an AMQ message, so it runs after the post lock.
+	var report buzzop.Outcome
 	_ = s.withPostLock(c.eventID, func() error {
 		if out, ok := s.mailboxAnswered(c.eventID); !ok || !s.finalUnsent(c.eventID, out) {
 			return nil
@@ -424,7 +479,10 @@ func (s *Agent) resendFinal(c *lateClaim) {
 			}
 			return fsq.SyncDir(filepath.Dir(unsent))
 		}
-		s.recordFinal(c.eventID, result, err)
+		_, report = s.recordFinal(c.eventID, result, err)
 		return nil
 	})
+	if report != "" {
+		s.tellUnconfirmed(c.eventID, report, "")
+	}
 }

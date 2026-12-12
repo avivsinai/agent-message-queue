@@ -1,6 +1,10 @@
 package source
 
 import (
+	"bytes"
+	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,7 +16,7 @@ import (
 func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 	observed := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	data := []byte(`{"ops":{"agents":[
-		{"handle":"stuck","unread_count":0,"dialog":{"state":"open","opened_at":"2026-11-28T11:48:00Z","age_seconds":720,"harness":"claude","what":"Bash"}},
+		{"handle":"stuck","unread_count":0,"dialog":{"state":"open","opened_at":"2026-11-28T11:48:00Z","age_seconds":720,"harness":"claude","what":"Bash","prompt_id":"550e8400-e29b-41d4-a716-446655440000"}},
 		{"handle":"old","unread_count":0}
 	]}}`)
 	entries, _, err := parseDoctorOps("s1", data, observed)
@@ -23,7 +27,7 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 		t.Fatalf("entries = %+v, want 2", entries)
 	}
 	d := entries[0].Dialog
-	if d == nil || d.State != "open" || d.OpenedAt != "2026-11-28T11:48:00Z" || d.AgeSeconds != 720 || d.Harness != "claude" || d.What != "Bash" {
+	if d == nil || d.State != "open" || d.OpenedAt != "2026-11-28T11:48:00Z" || d.AgeSeconds != 720 || d.Harness != "claude" || d.What != "Bash" || d.PromptID != "550e8400-e29b-41d4-a716-446655440000" {
 		t.Fatalf("dialog = %+v, want the marker's own fields carried unchanged", d)
 	}
 	if entries[1].Dialog != nil {
@@ -44,10 +48,18 @@ func TestParseDoctorOpsReadsHookActivity(t *testing.T) {
 	}
 }
 
-func TestParseDoctorOpsPreservesQueueError(t *testing.T) {
-	_, _, err := parseDoctorOps("s1", []byte(`{"error":"queue permission denied"}`), time.Now())
-	if err == nil || err.Error() != "queue permission denied" {
-		t.Fatalf("error = %v, want the per-queue doctor error", err)
+func TestParseDoctorOpsRefusesQueueErrorText(t *testing.T) {
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	_, _, err := parseDoctorOps("s1", []byte(`{"error":"open /private/queue/agents: permission denied"}`), time.Now())
+	if !errors.Is(err, errDoctorReported) {
+		t.Fatalf("error = %v, want the fixed doctor error", err)
+	}
+	if !strings.Contains(logs.String(), "/private/queue/agents") {
+		t.Fatalf("private doctor log lost the raw cause: %q", logs.String())
 	}
 }
 

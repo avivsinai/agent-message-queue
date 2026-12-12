@@ -311,6 +311,10 @@ file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
 
 
+Revision 12 publishes `open_prompts`, the number of extension prompts
+currently open. It identifies prompt markers for doctor diagnosis, not wake
+delivery.
+
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once when the
 bridge starts. If the command fails, the bridge omits the field and the wake
@@ -779,6 +783,33 @@ retry. A new generation has its own namespace. The wake records the result
 once; an unreadable result remains pending and is never treated as success.
 The normal doorbell and the operator's manual drain remain available.
 
+## Bridge revision 11: conditional shutdown
+
+A revision-11 adapter can ask the extension to stop an idle pi TUI gracefully.
+The request uses the existing create-new `requests/<ref>.json` seam and has
+`kind: "shutdown"`, `ref`, `session_generation`, `not_after`, `created_at`,
+and `bridge_revision: 11`. It has no request text and receives no receipt.
+`not_after` is the absolute deadline of the close operation; a request that
+arrives after that deadline is refused `expired` and never calls shutdown.
+
+The extension checks the request shape, revision, exact session generation,
+and deadline, then refuses without calling `ctx.shutdown()` when the session
+is busy, the editor contains text, an extension prompt is open, or the mode is
+not the ordinary pi TUI. Its refusal event carries reason `busy`,
+`dirty_editor`, `dialog_open`, `generation`, `unsupported`, `invalid`, or
+`revision`. "No dialog open" covers only bridge-observable extension prompts
+(`ctx.ui` select/confirm/input/editor); built-in pi selectors hold no session
+work and are not refusal reasons.
+
+For an admitted request the extension rereads the request and rechecks every
+precondition, appends and fsyncs one `completed` event carrying
+`kind: "shutdown"` and the addressed `session_generation`, then calls
+`ctx.shutdown()` once. The terminal event is the adapter's stop evidence; a
+terminal append that fails is retried and shutdown does not execute. A missing or unreadable terminal record leaves
+the outcome unknown. The extension settles affected ordinary work using its
+session-shutdown rules, writes `live: false`, and stops its timers as pi exits.
+It never interrupts a turn, kills the process, or bypasses a refusal.
+
 ## Extension processing rules
 
 The extension polls `requests/` often enough that a receipt lands well inside
@@ -968,3 +999,24 @@ approvals, and terminal access are not part of the protocol; the adapter
 refuses a steer submit before it writes anything. A tool approval is a
 [dialog in Buzz](amq-remote-approvals.md); the guard's dialog is answered
 only at pi's terminal.
+
+## Bridge revision 12: prompt provenance
+
+Revision 12 adds `pid`, `session_generation` and `prompt_id` to each pi
+`.wake.dialog` prompt marker and publishes `open_prompts` in
+`bridge.liveness`. `doctor --ops` uses these facts with its existing process
+identity check to retain an aged prompt as `unconfirmed` while the same live
+generation still has an open prompt. A replacement generation, closed prompt,
+stale liveness or failed identity check gives no retained incident.
+
+The extension remains the only writer of its prompt marker. This changes no
+wake delivery, the 10-minute delivery hold, or the 15-minute prompt reminder
+bound.
+
+For non-terminal one-way-action gate approvals answered in Buzz (`openDialog`),
+the bridge shares one canonical UUID `prompt_id` between the remote dialog
+request and an advisory-only record under
+`extensions/pi-bridge/gate-dialogs/<prompt_id>.json` scoped to the live bridge
+process, generation, root, and handle. `doctor --ops` reads this record only
+when the live bridge process and generation match, and it never touches
+`.wake.dialog` or holds wake delivery.

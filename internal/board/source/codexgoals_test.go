@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,13 +122,14 @@ func TestCodexGoalsReadVersionedStore(t *testing.T) {
 			env := board.Env{Dir: project, Now: func() time.Time { return time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC) }, Run: runner}
 			got := (CodexGoals{}).Read(context.Background(), env)
 			if name == "unknown version" {
-				if got.Status != board.StatusDegraded || !strings.Contains(got.Detail, "not supported") || queries != 0 {
-					t.Fatalf("unknown version result: %+v", got)
+				want := "format goals_2.sqlite not supported"
+				if got.Status != board.StatusDegraded || got.Detail != want || queries != 0 {
+					t.Fatalf("unknown version result: %+v, want detail %q", got, want)
 				}
 				return
 			}
 			if name == "busy database" {
-				if got.Status != board.StatusDegraded || !strings.Contains(got.Detail, "database is locked") || len(got.Items) != 0 {
+				if got.Status != board.StatusDegraded || !strings.Contains(got.Detail, "could not be read") || len(got.Items) != 0 {
 					t.Fatalf("busy database result: %+v", got)
 				}
 				return
@@ -224,6 +226,25 @@ func TestCodexGoalSessionsSkipUnreadableRollout(t *testing.T) {
 	}
 }
 
+func TestCodexUnreadableGoalsDatabaseHasPublicReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file permissions")
+	}
+	home := t.TempDir()
+	db := filepath.Join(home, "goals_1.sqlite")
+	if err := os.WriteFile(db, []byte("goals"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(db, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(db, 0o600) })
+	result := (CodexGoals{Home: home}).Read(context.Background(), board.Env{Dir: t.TempDir(), Now: time.Now})
+	if result.Detail != "codex goals database is unreadable" || !result.ReadFailed || strings.Contains(result.Detail, home) {
+		t.Fatalf("unreadable database exposed its path or lost its fixed reason: %+v", result)
+	}
+}
+
 // A machine with no Codex home at all is a source that is not present, not
 // a failed read: check must not report `source_failed` for it. A permission
 // error on an existing home stays a failed read.
@@ -235,8 +256,8 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	if result.Status != board.StatusUnavailable || result.ReadFailed || !result.HomeAbsent {
 		t.Fatalf("absent home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
-	// The absence names the configured absolute path, not a symlink target.
-	if !strings.Contains(result.Detail, missing) {
+	// The absence names only the configured home's public label.
+	if result.Detail != "codex home is absent" || strings.Contains(result.Detail, missing) {
 		t.Fatalf("absence detail %q does not name the configured path %q", result.Detail, missing)
 	}
 	locked, err := filepath.EvalSymlinks(t.TempDir())
@@ -248,7 +269,7 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	result = (CodexGoals{Home: locked}).Read(context.Background(), env)
-	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent {
-		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v", result.Status, result.ReadFailed, result.HomeAbsent)
+	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent || strings.Contains(result.Detail, locked) {
+		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 }

@@ -18,6 +18,7 @@ import (
 type ReviewVerdict struct {
 	Verdict     string      `json:"verdict"`
 	Commit      string      `json:"commit"`
+	TransferTo  string      `json:"transfer_to,omitempty"`
 	PullRequest string      `json:"pull_request,omitempty"`
 	Seat        Participant `json:"seat"`
 	ResponseID  string      `json:"response_id"`
@@ -31,6 +32,18 @@ func shortCommitOID(oid string) string {
 		return oid[:10]
 	}
 	return oid
+}
+
+// commitIDIn reports whether commit exactly matches any full object id in
+// heads. Each comparison is a typed full-OID match, so a short or malformed
+// entry never counts as the head.
+func commitIDIn(heads []string, commit string) bool {
+	for _, h := range heads {
+		if format.CommitIDsEqual(h, commit) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveRecipientVerdict verifies whether a scoped recipient of a
@@ -55,13 +68,14 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 			continue
 		}
 		v, ok, err := format.ParseReviewVerdict(rm.Context)
-		if err != nil || !ok || v.Commit != openerCommit {
+		if err != nil || !ok || !format.CommitIDsEqual(v.Commit, openerCommit) {
 			continue
 		}
 		rt, _ := messageTime(rm)
 		cand := ReviewVerdict{
 			Verdict:    v.Verdict,
 			Commit:     v.Commit,
+			TransferTo: v.TransferTo,
 			Seat:       rec.participant(),
 			ResponseID: rm.ID,
 			OpenerID:   opener.ID,
@@ -222,13 +236,13 @@ func attachVerdictsToCard(c *Card, pool []boundVerdict) {
 		if item.prRef != "" {
 			v.PullRequest = item.prRef
 			head := prHeads[item.prRef]
-			v.Historical = head == "" || head != v.Commit
+			v.Historical = head == "" || !format.CommitIDsEqual(head, v.Commit)
 		} else {
 			switch {
 			case len(openHeads) > 0:
-				v.Historical = !slices.Contains(openHeads, v.Commit)
+				v.Historical = !commitIDIn(openHeads, v.Commit)
 			case len(allHeads) > 0:
-				v.Historical = !slices.Contains(allHeads, v.Commit)
+				v.Historical = !commitIDIn(allHeads, v.Commit)
 			default:
 				v.Historical = true
 			}
@@ -303,12 +317,20 @@ func formatCardVerdictFact(v ReviewVerdict) string {
 			prSuffix = fmt.Sprintf(" for PR #%s (%s)", num, slug)
 		}
 	}
-	return fmt.Sprintf("%s: %s by %s on %s%s (msg %s)", prefix, v.Verdict, participantLabel(v.Seat), shortCommitOID(v.Commit), prSuffix, v.ResponseID)
+	transferSuffix := ""
+	if v.TransferTo != "" {
+		transferSuffix = " to " + v.TransferTo
+	}
+	return fmt.Sprintf("%s: %s by %s%s on %s%s (msg %s)", prefix, v.Verdict, participantLabel(v.Seat), transferSuffix, shortCommitOID(v.Commit), prSuffix, v.ResponseID)
 }
 
 func formatRequestVerdictFact(v *ReviewVerdict) string {
 	if v == nil {
 		return "replied, verdict unspecified"
 	}
-	return fmt.Sprintf("reviewer verdict (AMQ): %s on %s (msg %s)", v.Verdict, shortCommitOID(v.Commit), v.ResponseID)
+	transferSuffix := ""
+	if v.TransferTo != "" {
+		transferSuffix = " to " + v.TransferTo
+	}
+	return fmt.Sprintf("reviewer verdict (AMQ): %s%s on %s (msg %s)", v.Verdict, transferSuffix, shortCommitOID(v.Commit), v.ResponseID)
 }

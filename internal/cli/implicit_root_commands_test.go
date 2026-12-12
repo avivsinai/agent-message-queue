@@ -19,22 +19,13 @@ func enterBrokenRootProject(t *testing.T) string {
 		t.Fatalf("write broken .amqrc: %v", err)
 	}
 
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	t.Setenv("HOME", fakeHome)
 	for _, key := range []string{envRoot, envBaseRoot, envSession, envGlobalRoot} {
 		t.Setenv(key, "")
 	}
 	resetAmqrcCache()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(projectDir)
 	return projectDir
 }
 
@@ -84,22 +75,13 @@ func TestInitExplicitRelativeRootCreatesQueueInCurrentDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	t.Setenv("HOME", fakeHome)
 	for _, key := range []string{envRoot, envBaseRoot, envSession, envGlobalRoot} {
 		t.Setenv(key, "")
 	}
 	resetAmqrcCache()
-	if err := os.Chdir(scratch); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(scratch)
 
 	if _, _, err := captureEnvOutput(t, func() error {
 		return runInit([]string{"--root", defaultCoopRoot, "--agents", "alpha,beta,gamma"})

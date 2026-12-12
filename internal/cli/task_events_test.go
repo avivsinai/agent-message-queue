@@ -162,7 +162,7 @@ func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
 }
 
 func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
-	t.Setenv(envMe, "")
+	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	for _, agent := range []string{"user", "lead"} {
 		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
@@ -184,7 +184,7 @@ func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
 }
 
 func TestReviewDispositionCLIRefusesAgentsAndOtherKinds(t *testing.T) {
-	t.Setenv(envMe, "")
+	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	for _, agent := range []string{"user", "lead"} {
 		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
@@ -221,9 +221,9 @@ func TestReviewDispositionCLIRefusesAgentsAndOtherKinds(t *testing.T) {
 }
 
 func TestReviewDispositionRequiresOwnerTerminalForSendAndReply(t *testing.T) {
-	for _, marker := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+	for _, marker := range ownerProofAgentMarkers() {
 		t.Run(marker, func(t *testing.T) {
-			t.Setenv(envMe, "")
+			setOptionalEnv(t, envMe, "", false)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
 			t.Setenv("CODEX_THREAD_ID", "")

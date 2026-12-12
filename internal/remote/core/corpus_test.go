@@ -52,12 +52,12 @@ func TestContractCorpus(t *testing.T) {
 	for _, f := range c.Fixtures {
 		f := f
 		if len(f.Boundaries) == 0 {
-			t.Run(f.ID, func(t *testing.T) { newHarness(t, &c, "").run(f) })
+			t.Run(f.ID, func(t *testing.T) { t.Parallel(); newHarness(t, &c, "").run(f) })
 			continue
 		}
 		for _, b := range f.Boundaries {
 			b := b
-			t.Run(f.ID+"/"+b, func(t *testing.T) { newHarness(t, &c, b).run(f) })
+			t.Run(f.ID+"/"+b, func(t *testing.T) { t.Parallel(); newHarness(t, &c, b).run(f) })
 		}
 	}
 }
