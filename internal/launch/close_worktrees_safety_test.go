@@ -205,41 +205,7 @@ func TestCloseLayoutKeepsWorktreeUsedByOtherSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			seedCloseWorktreeTicket(t, req, "claude", project, path)
-			other := newExecutionFixture(t)
-			ticket, err := NewExecutionTicket(ExecutionTicketRequest{
-				Handle: "claude", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
-				Provider: ClaudeProvider, ConversationID: testLaunchNonce,
-				ProjectRoot: project, SessionRoot: other.session, Cwd: otherCwd,
-				ProviderExecutable: other.provider, AMQExecutable: other.amq, TargetArgv: []string{other.provider},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			lease, err := AcquireLease(other.root, testLaunchNonce)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := lease.LockHandles("claude"); err != nil {
-				t.Fatal(err)
-			}
-			if err := WriteExecutionTicket(other.root, lease, ticket); err != nil {
-				t.Fatal(err)
-			}
-			if err := lease.Release(); err != nil {
-				t.Fatal(err)
-			}
-			rootIdentity, err := stableTreeIdentity(other.root.Base())
-			if err != nil {
-				t.Fatal(err)
-			}
-			projectIdentity, err := stableTreeIdentity(project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hint := LaunchRoot{
-				Session: "session", Project: project, Root: other.root.Base(),
-				ProjectIdentity: projectIdentity, RootIdentity: rootIdentity,
-			}
+			hint := otherSessionHint(t, project, otherCwd)
 			enableCloseWorktrees(&req, project)
 			req.LaunchRoots = func() ([]LaunchRoot, error) { return []LaunchRoot{hint}, nil }
 			auditCalls := 0
@@ -253,6 +219,69 @@ func TestCloseLayoutKeepsWorktreeUsedByOtherSession(t *testing.T) {
 				t.Fatalf("shared worktree reached audit %d times", auditCalls)
 			}
 		})
+	}
+}
+
+// Review F4: an alias path did not match the canonical audit path, so close
+// removed a worktree used by another session.
+func TestCloseLayoutKeepsSymlinkedOtherSessionWorktreeRealGit(t *testing.T) {
+	fixture := newCloseWorktreeGitFixture(t)
+	path := fixture.worktree(t, "seat")
+	alias := filepath.Join(fixture.tmp, "alias")
+	if err := os.Symlink(fixture.tmp, alias); err != nil {
+		t.Fatal(err)
+	}
+	hint := otherSessionHint(t, fixture.repo, filepath.Join(alias, "seat"))
+	req := newVacantRexCloseRequest(t)
+	seedCloseWorktreeTicket(t, req, "claude", fixture.repo, path)
+	enableCloseWorktrees(&req, fixture.repo)
+	req.LaunchRoots = func() ([]LaunchRoot, error) { return []LaunchRoot{hint}, nil }
+	got := CloseLayout(req)
+	assertCloseWorktree(t, got, path, "kept", "used_by_other_session")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("symlinked other-session worktree was removed: %v", err)
+	}
+}
+
+func otherSessionHint(t *testing.T, project, cwd string) LaunchRoot {
+	t.Helper()
+	other := newExecutionFixture(t)
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
+		Provider: ClaudeProvider, ConversationID: testLaunchNonce,
+		ProjectRoot: project, SessionRoot: other.session, Cwd: cwd,
+		ProviderExecutable: other.provider, AMQExecutable: other.amq, TargetArgv: []string{other.provider},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Old records can retain the path form supplied by the caller rather than
+	// the canonical form used by git worktree list.
+	ticket.Cwd = cwd
+	lease, err := AcquireLease(other.root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(other.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	rootIdentity, err := stableTreeIdentity(other.root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectIdentity, err := stableTreeIdentity(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return LaunchRoot{
+		Session: "session", Project: project, Root: other.root.Base(),
+		ProjectIdentity: projectIdentity, RootIdentity: rootIdentity,
 	}
 }
 

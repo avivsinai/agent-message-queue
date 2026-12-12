@@ -129,7 +129,12 @@ func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult, candidat
 			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "other_session_unverified"})
 			continue
 		}
-		if closeWorktreePathUsed(entry.Path, used) {
+		usedByOther, err := closeWorktreePathUsed(entry.Path, used)
+		if err != nil {
+			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "other_session_unverified"})
+			continue
+		}
+		if usedByOther {
 			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "used_by_other_session"})
 			continue
 		}
@@ -189,21 +194,43 @@ func closeWorktreeCandidates(req LayoutCloseRequest, targets []LayoutCloseTarget
 		return candidates, err
 	}
 	for i := range candidates {
-		if candidates[i].reason == "" && closeWorktreePathUsed(candidates[i].path, used) {
+		if candidates[i].reason != "" {
+			continue
+		}
+		usedByOther, err := closeWorktreePathUsed(candidates[i].path, used)
+		switch {
+		case err != nil:
+			candidates[i].reason = "other_session_unverified"
+		case usedByOther:
 			candidates[i].reason = "used_by_other_session"
 		}
 	}
 	return candidates, nil
 }
 
-func closeWorktreePathUsed(candidate string, used map[string]bool) bool {
+func closeWorktreePathUsed(candidate string, used map[string]bool) (bool, error) {
+	candidate = filepath.Clean(candidate)
+	canonicalCandidate, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return false, err
+	}
+	candidateForms := []string{candidate, canonicalCandidate}
 	for path := range used {
-		rel, err := filepath.Rel(candidate, path)
-		if err == nil && (rel == "." || filepath.IsLocal(rel)) {
-			return true
+		path = filepath.Clean(path)
+		pathForms := []string{path}
+		if canonical, err := filepath.EvalSymlinks(path); err == nil && canonical != path {
+			pathForms = append(pathForms, canonical)
+		}
+		for _, candidateForm := range candidateForms {
+			for _, pathForm := range pathForms {
+				rel, err := filepath.Rel(candidateForm, pathForm)
+				if err == nil && (rel == "." || filepath.IsLocal(rel)) {
+					return true, nil
+				}
+			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 func otherSessionWorktreePaths(req LayoutCloseRequest) (map[string]bool, error) {
