@@ -535,7 +535,7 @@ func (s *HistoryStore) VersionRecord(path string) (edge.HistoryRecordVersion, er
 	f := v.Fields()
 	version := edge.HistoryRecordVersion{Present: f.Exists, Versioned: stable}
 	if f.Exists {
-		if f.Mode == nil || *f.Mode&uint32(fs.ModeType) != 0 {
+		if f.Mode == nil || *f.Mode&0o170000 != 0o100000 {
 			return edge.HistoryRecordVersion{}, errors.New("history record is not a regular file")
 		}
 		version.Size, version.MtimeNS = *f.Size, *f.MtimeNanos
