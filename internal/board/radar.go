@@ -34,6 +34,7 @@ type radarPR struct {
 	owner                              Owner
 	builder                            Owner
 	createdAt                          time.Time
+	closed                             bool
 	mergedAt                           time.Time
 	release                            string
 	releaseAt                          time.Time
@@ -78,6 +79,21 @@ func radarPRs(m Model) []radarPR {
 				pr.verdicts = append([]ReviewVerdict(nil), c.ReviewVerdicts...)
 				key := fmt.Sprintf("%s#%d", pr.repo, pr.number)
 				if at, ok := seen[key]; ok {
+					// Terminal forge state is authoritative over a retained open
+					// card, regardless of projection order.
+					if pr.closed && !out[at].closed {
+						linkedWork := out[at].linkedWork || pr.linkedWork
+						builder := out[at].builder
+						if builder.Handle == "" {
+							builder = pr.builder
+						}
+						verdicts := append(out[at].verdicts, pr.verdicts...)
+						out[at] = pr
+						out[at].linkedWork = linkedWork
+						out[at].builder = builder
+						out[at].verdicts = verdicts
+						continue
+					}
 					out[at].linkedWork = out[at].linkedWork || pr.linkedWork
 					// The joined card, not its free-standing forge duplicate,
 					// carries the bead's assigned builder.
@@ -131,7 +147,7 @@ func radarFromItem(it Item) (radarPR, bool) {
 	if err != nil {
 		return radarPR{}, false
 	}
-	pr := radarPR{repo: strings.TrimPrefix(repo, "github.com/"), number: n, owner: it.Owner}
+	pr := radarPR{repo: strings.TrimPrefix(repo, "github.com/"), number: n, owner: it.Owner, closed: it.State == StateDone}
 	for _, e := range it.Evidence {
 		switch e.Field {
 		case "type":
@@ -347,7 +363,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 	var out []Problem
 	prs := radarPRs(m)
 	for _, pr := range prs {
-		if !pr.mergedAt.IsZero() || pr.draft || pr.head == "" {
+		if pr.closed || !pr.mergedAt.IsZero() || pr.draft || pr.head == "" {
 			continue
 		}
 		id := fmt.Sprintf("%s#%d", pr.repo, pr.number)
@@ -426,9 +442,13 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			if amqRev.changesRequested() {
 				// Changes requested or hold over AMQ means the PR is waiting on
 				// the builder, not on the lead for approval.
-			} else if pr.decision == "APPROVED" {
+			} else if pr.decision == "APPROVED" || amqRev.goApproved() {
+				approval := "GitHub-approved"
+				if pr.decision != "APPROVED" {
+					approval = "AMQ-approved"
+				}
 				out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
-					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, pr.head, pr.url)})
+					Text: fmt.Sprintf("PR #%d on %s is green and %s on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, approval, pr.head, pr.url)})
 			} else {
 				out = append(out, Problem{Kind: ProblemPRGreenNeedsApproval, CardID: key,
 					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Exact-head reviewer: assess approval before the authorized merger acts: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
