@@ -121,13 +121,19 @@ func TestBoardProjectsReviewerVerdictOnRequestsAndLinkedPRCards(t *testing.T) {
 		}) {
 		t.Fatalf("card facts = %v", card.Facts)
 	}
-	// 7yzl ruling: AMQ verdict never turns REVIEW_REQUIRED into forge APPROVED.
+	// AMQ GO establishes fleet readiness without changing forge reviewDecision.
 	problems, err := Check(m, DefaultConfig(), now)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	if !slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemPRGreenNeedsApproval }) {
-		t.Fatalf("check problems = %+v, want pr_green_needs_approval preserved", problems)
+	if slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemPRGreenNeedsApproval }) {
+		t.Fatalf("check problems = %+v, want no approval request after exact-head GO", problems)
+	}
+	if !slices.ContainsFunc(problems, func(p Problem) bool { return p.Kind == ProblemPRReadyToMerge }) {
+		t.Fatalf("check problems = %+v, want pr_ready_to_merge after exact-head GO", problems)
+	}
+	if got := evidenceValue(card.Items[1], "reviewDecision"); got != "REVIEW_REQUIRED" {
+		t.Fatalf("AMQ GO changed forge reviewDecision to %q", got)
 	}
 
 	// 2. Contradictory current evidence: dave reports changes_requested on commitA -> both shown.

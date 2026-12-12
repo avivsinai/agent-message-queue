@@ -42,8 +42,8 @@ const (
 	// ProblemReadyQueueLow: zero unassigned ready beads remain while at least
 	// one live seat sits idle with no active card or open todo.
 	ProblemReadyQueueLow ProblemKind = "ready_queue_low"
-	// ProblemPRReadyToMerge identifies one green and GitHub-approved current
-	// head. AMQ review messages never grant readiness.
+	// ProblemPRReadyToMerge identifies one green current head approved by
+	// GitHub or an exact-head AMQ GO. AMQ GO does not change GitHub reviewDecision.
 	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
 	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"

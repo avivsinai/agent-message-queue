@@ -124,6 +124,39 @@ func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
 	}
 }
 
+func TestMergedPullRequestDoesNotAlertFromStaleOpenCard(t *testing.T) {
+	head := "1234567890123456789012345678901234567890"
+	open := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+	merged := open
+	merged.Items = append([]Item(nil), open.Items...)
+	merged.Items[0].State = StateDone
+	merged.Items[0].Reason = Reason{Field: "mergedAt", Text: "merged", Since: radarNow.Add(-time.Minute)}
+	merged.Items[0].Evidence = append(append([]Evidence(nil), open.Items[0].Evidence...), Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)})
+	closed := open
+	closed.Items = append([]Item(nil), open.Items...)
+	closed.Items[0].State = StateDone
+	closed.Items[0].Reason = Reason{Field: "closedAt", Text: "closed", Since: radarNow.Add(-time.Minute)}
+	for _, row := range []struct {
+		name     string
+		terminal Card
+	}{
+		{name: "merged stale open first", terminal: merged},
+		{name: "merged terminal first", terminal: merged},
+		{name: "closed stale open first", terminal: closed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cards := []Card{open, row.terminal}
+			if row.name == "merged terminal first" {
+				cards[0], cards[1] = cards[1], cards[0]
+			}
+			m := Model{Columns: []ColumnView{{Cards: cards}}}
+			if got := radarProblems(m, DefaultConfig(), radarNow); len(got) != 0 {
+				t.Fatalf("terminal PR retained stale radar alert: %+v", got)
+			}
+		})
+	}
+}
+
 func TestPRReadyNoticeIsOnePerApprovedHead(t *testing.T) {
 	m := Model{Columns: []ColumnView{{Cards: []Card{radarCard("1234567890123456789012345678901234567890", "APPROVED", "SUCCESS")}}}}
 	got := radarProblemsOf(t, ProblemPRReadyToMerge, m)
@@ -530,8 +563,11 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
 		}
 		mCleared := buildSnapshot(headA, req, resp, respGo).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 1 {
-			t.Fatalf("later GO on same head did not clear hold: got=%+v", got)
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 0 {
+			t.Fatalf("later GO on same head did not clear approval request: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, mCleared); len(got) != 1 {
+			t.Fatalf("later GO on same head did not establish readiness: got=%+v", got)
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mCleared); len(got) != 0 {
 			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
@@ -603,8 +639,11 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
 		goProse.Body = "GO on " + headA + " - no blocking findings."
 		mGoProse := buildSnapshot(headA, req, goProse).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 1 {
-			t.Fatalf("explicit GO with prose blocked approval notice: got=%+v", got)
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 0 {
+			t.Fatalf("explicit GO with prose still requested approval: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, mGoProse); len(got) != 1 {
+			t.Fatalf("explicit GO with prose did not establish readiness: got=%+v", got)
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mGoProse); len(got) != 0 {
 			t.Fatalf("explicit GO with prose fired pr_unreviewed: got=%+v", got)
@@ -628,9 +667,12 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
 			t.Fatalf("AMQ review_response verdict still fired pr_unreviewed: %+v", got)
 		}
-		// 7yzl contract: AMQ GO still does not forge GitHub APPROVED.
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 {
-			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want 1 pr_green_needs_approval", got)
+		// AMQ GO establishes fleet readiness without changing GitHub reviewDecision.
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 0 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want no approval request", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, m); len(got) != 1 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want pr_ready_to_merge", got)
 		}
 
 		// Builder sending a self review_response must not suppress pr_unreviewed.
