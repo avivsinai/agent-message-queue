@@ -126,7 +126,7 @@ var boardOwnerIdentityEnvironment = []string{
 }
 
 func clearOwnerActionTestEnvironment() {
-	for _, name := range boardOwnerIdentityEnvironment {
+	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		_ = os.Unsetenv(name)
 	}
 }
@@ -167,6 +167,11 @@ func TestMain(m *testing.M) {
 		// history enumerator instead of writing a 0o700 script (ETXTBSY race).
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
+	}
+	// Child command modes above keep their forwarded route pins. The actual
+	// test runner starts without the caller's owner or project identity.
+	for _, name := range boardOwnerIdentityEnvironment {
+		_ = os.Unsetenv(name)
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
