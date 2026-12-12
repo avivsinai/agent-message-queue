@@ -474,9 +474,14 @@ test("an extension's own dialog takes the owner's Buzz answer", async () => {
 			{ n: 1, label: "Yes", value: "1" },
 			{ n: 2, label: "No", value: "2", deny: true },
 		]);
-		// The extension's terminal prompt posts no option-less copy beside it.
+		// The extension's terminal prompt posts no option-less copy beside it and
+		// shares the canonical UUID prompt_id (distinct from remote request id).
 		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Deploy?" });
 		assert.deepEqual(fs.readdirSync(path.join(store.dialogs, "requests")).filter((f) => f.endsWith(".json")), [file]);
+		const marker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.match(request.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(request.id, request.prompt_id);
+		assert.equal(marker.prompt_id, request.prompt_id);
 		fs.writeFileSync(path.join(store.dialogs, "answers", file), JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }), { flag: "wx" });
 		assert.deepEqual(await answer, { by: "buzz", index: 1 });
 		const resolved = JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8"));

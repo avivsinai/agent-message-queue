@@ -854,8 +854,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// those bytes, so another pi's marker that replaced it stays. A marker
 	// this process did not write is closed only by the serving pi.
 	let written = "";
+	let activePromptId = "";
+	let ownDialogPromptId = "";
 	const openMarker = (event: string, kind: string) => {
-		written = openWakeDialog(who(), event, kind, bridge);
+		const promptId = ownDialogs === 1 && ownDialogPromptId ? ownDialogPromptId : randomUUID();
+		written = openWakeDialog(who(), event, kind, bridge, promptId);
+		activePromptId = written ? promptId : "";
 		if (bridge && owns(bridge)) {
 			try {
 				writeLiveness(bridge, true);
@@ -868,6 +872,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (written) closeWakeDialog(who(), written);
 		else if (serving()) closeWakeDialog(who());
 		written = "";
+		activePromptId = "";
 		if (bridge && owns(bridge)) {
 			try {
 				writeLiveness(bridge, true);
@@ -1146,15 +1151,20 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// seam won that create.
 	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => {
 		let open: { dir: string; id: string; options: DialogOption[] } | null = null;
+		let promptId = "";
 		try {
 			if (d.signal?.aborted || d.options.length === 0 || !serving()) return Promise.resolve(undefined);
-			open = openOwnDialog(who(), d, bridge?.sessionId ?? "");
+			if (ownDialogs === 0) {
+				promptId = openPrompts === 1 && activePromptId ? activePromptId : randomUUID();
+			}
+			open = openOwnDialog(who(), d, bridge?.sessionId ?? "", promptId);
 		} catch (err) {
 			report(`amq-bridge: the Buzz dialog was not opened: ${String(err)}`);
 		}
 		if (!open) return Promise.resolve(undefined);
 		const { dir, id, options: opts } = open;
 		ownDialogs++;
+		if (ownDialogs === 1 && promptId) ownDialogPromptId = promptId;
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
 			let settled = false;
@@ -1166,6 +1176,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				if (timer) clearTimeout(timer);
 				d.signal?.removeEventListener("abort", onAbort);
 				ownDialogs--;
+				if (ownDialogPromptId === promptId) ownDialogPromptId = "";
 				resolve(answer);
 			};
 			// claim writes the resolution; a lost claim follows the winner.
@@ -2571,7 +2582,7 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 // openWakeDialog installs the marker by an exclusive temp file and a rename,
 // without fsync: the marker is advisory, and the prompt is rendering. It
 // returns the bytes it installed, or "" when it installed none.
-function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string, owner: Bridge | null): string {
+function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string, owner: Bridge | null, promptId = randomUUID()): string {
 	const dir = wakeAgentDir(id);
 	if (!dir) return "";
 	const marker = {
@@ -2582,7 +2593,7 @@ function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string
 		opened_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
 		pid: process.pid,
 		session_generation: owner?.generation || undefined,
-		prompt_id: randomUUID(),
+		prompt_id: promptId,
 	};
 	const temp = path.join(dir, `.wake.dialog.tmp.${process.pid}.${randomUUID()}`);
 	const text = `${JSON.stringify(marker)}\n`;
@@ -2726,7 +2737,7 @@ const MAX_DIALOG_TEXT = 64 * 1024;
 
 // openOwnDialog writes a request with d's options for the mailbox binding
 // that serves this pi. It returns null when no binding does.
-function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string): { dir: string; id: string; options: DialogOption[] } | null {
+function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string, promptId = ""): { dir: string; id: string; options: DialogOption[] } | null {
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
 	if (!name) return null;
@@ -2734,7 +2745,7 @@ function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session:
 	const id = `d-${randomUUID().replace(/-/g, "")}`;
 	const options: DialogOption[] = d.options.map((o, i) => ({ n: i + 1, label: o.label, value: String(i + 1), ...(o.deny ? { deny: true } : {}) }));
 	const text = truncateUtf8(d.body ? `${d.title}\n${d.body}` : d.title, MAX_DIALOG_TEXT);
-	const request = { id, harness: "pi", session, tool: "", text, options, opened_at: new Date().toISOString(), pid: process.pid };
+	const request = { id, ...(promptId ? { prompt_id: promptId } : {}), harness: "pi", session, tool: "", text, options, opened_at: new Date().toISOString(), pid: process.pid };
 	for (const sub of ["requests", "answers", "resolved"]) fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
 	const temp = writeTemp(path.join(dir, "requests"), JSON.stringify(request));
 	try {
