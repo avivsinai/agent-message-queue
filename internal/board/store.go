@@ -1489,6 +1489,34 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			known[id] = status
 		}
 		a.Input.Known = known
+		var previousRoster, nextRoster []RosterEntry
+		for _, old := range state.Input.Results {
+			if old.Name == "amq" {
+				previousRoster = old.Result.Roster
+				break
+			}
+		}
+		for i := range a.Input.Results {
+			if a.Input.Results[i].Name == "amq" {
+				nextRoster = a.Input.Results[i].Result.Roster
+				break
+			}
+		}
+		if lostDialogCandidate(previousRoster, nextRoster) {
+			delivered, deliveredErr := s.readDelivered()
+			if deliveredErr != nil {
+				return deliveredErr
+			}
+			confirmedAt := held.SourceObservedAt(s.Freshness())
+			mergedUsage := mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+			for i := range a.Input.Results {
+				if a.Input.Results[i].Name != "amq" {
+					continue
+				}
+				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+			}
+		}
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored
 		// one. mergePublishedUsage picks the published spend side,
@@ -2055,9 +2083,28 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.openWork = openWork
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = answeredDoors
+	// One direct-reference reduction serves every recipient. The latest
+	// nonclosing status controls the hold; its labels leave the request open.
+	index := newNoticeRequestIndex(s)
+	for i := range openWork {
+		msg := s.messageEnvelope(openWork[i].Key)
+		recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
+		recipient.DirectReplies = index.directReplies(msg, recipient.participant())
+		progress := index.resolveRecipientProgress(msg, recipient)
+		if progress != nil {
+			for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
+				rm := index.s.messageEnvelope(key)
+				if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
+					openWork[i].blocked = true
+					break
+				}
+			}
+		}
+	}
 	if !checkOnly {
 		m.Orders = s.standingOrders()
 		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection, obligations)
+
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 			for _, r := range list {
