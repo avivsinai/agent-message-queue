@@ -241,7 +241,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 	if len(inbox.Answered) > 0 && detail {
 		fmt.Fprintf(b, "\nAnswered · last 12h\n")
 		for _, it := range inbox.Answered {
-			if it.SettledInChat {
+			if it.settledInChat {
 				fmt.Fprintf(b, "  %s · settled in chat %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339))
 			} else {
 				fmt.Fprintf(b, "  %s · answered %s: %s\n", cleanTitle(it.Title), it.AnsweredAt.Format(time.RFC3339), clean(it.Answer))

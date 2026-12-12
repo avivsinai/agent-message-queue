@@ -31,7 +31,7 @@ func settledInChatItems(s Snapshot, obligations map[string][]*thread.Obligation,
 			}
 			it := AnsweredItem{
 				ID: question.Namespace + "#" + ob.ClosedBy.ID, Title: cleanTitle(question.Subject),
-				From: question.From, Answer: "settled in chat", AnsweredAt: ob.ClosedBy.RawTime.UTC(), SettledInChat: true,
+				From: question.From, Answer: "settled in chat", AnsweredAt: ob.ClosedBy.RawTime.UTC(), settledInChat: true,
 			}
 			if it.Title == "" {
 				it.Title = "Question settled in chat"

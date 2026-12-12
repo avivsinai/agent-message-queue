@@ -107,7 +107,7 @@ type AnsweredItem struct {
 	ReadBy        string    `json:"read_by,omitempty"`
 	ReadAt        time.Time `json:"read_at,omitzero"`
 	Read          *Action   `json:"read,omitempty"`
-	SettledInChat bool      `json:"settled_in_chat,omitempty"`
+	settledInChat bool
 }
 
 // OwnerMail is the owner's unread mail in one session. It is never an item.
