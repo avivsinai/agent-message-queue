@@ -26,6 +26,10 @@ create release branches, tags, or GitHub releases manually.
    `brew update && brew upgrade amq` reports the release and that
    `amq --version` prints that version; report the result. A Homebrew
    publication failure is a release failure.
+5. After publication and local upgrade, run `./scripts/verify-release.sh X.Y.Z`
+   for a read-only check of the GitHub tag, published release assets, Homebrew
+   stable version, installed `amq` and `amq-board` `--version`, and any live
+   `amq-board` watcher's running binary path and version.
 
 A push to `main` updates this repository's entry in the AvivSinai marketplace.
 
