@@ -1521,7 +1521,11 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// expires, commit runs, mergePublishedUsage returns next, and the next
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
-	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
+	heldMissing := map[string]bool{}
+	for alias, fact := range held.Facts {
+		heldMissing[alias] = fact.Missing
+	}
+	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results, heldMissing)
 	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
@@ -1846,6 +1850,10 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		} else {
 			state.observeWatchUpdates(time.Now().UTC())
 		}
+		previouslyMissing := map[string]bool{}
+		for alias, fact := range state.Facts {
+			previouslyMissing[alias] = fact.Missing
+		}
 		var beadsResults int
 		beadsPassComplete := true
 		configuredBeadsNamespaces := map[string]bool{}
@@ -1949,6 +1957,9 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 				state.ownTaskFacts()
 				state.Facts[alias] = fact
 			}
+			if dropped := state.dropUnprotectedUnconfiguredTasks(configuredBeadsNamespaces, previouslyMissing); dropped > 0 {
+				log.Printf("amq-board: dropped %d unprotected historical task(s) from unconfigured tracker namespace(s)", dropped)
+			}
 		}
 		results := append([]NamedResult(nil), state.Input.Results...)
 		for i := range results {
@@ -1972,9 +1983,93 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 	return state, err
 }
 
+// dropUnprotectedUnconfiguredTasks removes only rows whose every beads fact
+// was already historical before this pass. Any owner evidence, redirect, or
+// linked decision retains the complete identity.
+func (s *Snapshot) dropUnprotectedUnconfiguredTasks(configured, previouslyMissing map[string]bool) int {
+	redirectTarget, decisions := s.unconfiguredTaskProtection()
+	dropped := 0
+	for id, task := range s.Tasks {
+		if !s.droppableUnconfiguredTask(id, task, configured, previouslyMissing, redirectTarget, decisions) {
+			continue
+		}
+		if dropped == 0 {
+			s.ownTaskFacts()
+		}
+		for _, alias := range task.Aliases {
+			delete(s.Aliases, alias)
+			delete(s.Facts, alias)
+		}
+		for _, anchor := range task.AdmissionAnchors {
+			delete(s.Anchors, anchor)
+		}
+		delete(s.Tasks, id)
+		dropped++
+	}
+	return dropped
+}
+
+func (s Snapshot) unconfiguredTaskProtection() (map[string]bool, map[string]bool) {
+	redirectTarget := map[string]bool{}
+	decisions := map[string]bool{}
+	for key, cancelled := range s.ActionCancelled {
+		decisions[key] = decisions[key] || cancelled
+	}
+	for key, target := range s.Withdrawals {
+		decisions[key], decisions[target] = true, true
+	}
+	for key, dismissed := range s.Dismissed {
+		decisions[key] = decisions[key] || dismissed
+	}
+	for _, task := range s.Tasks {
+		if task.RedirectTo != "" {
+			redirectTarget[task.RedirectTo] = true
+		}
+	}
+	return redirectTarget, decisions
+}
+
+func (s Snapshot) droppableUnconfiguredTask(id string, task Task, configured, previouslyMissing, redirectTarget, decisions map[string]bool) bool {
+	return s.unconfiguredTaskEligible(task, configured, previouslyMissing) && task.RedirectTo == "" && !redirectTarget[id] && !taskHasOwnerDecision(task, decisions)
+}
+
+func (s Snapshot) unconfiguredTaskEligible(task Task, configured, previouslyMissing map[string]bool) bool {
+	if len(task.Aliases) == 0 || len(task.Attachments) > 0 || len(task.ModelAttachments) > 0 || task.Cancelled || task.Inferred || task.Authority == "operator" {
+		return false
+	}
+	anchors := make(map[string]bool, len(task.Aliases))
+	for _, alias := range task.Aliases {
+		anchors[alias] = true
+		fact, ok := s.Facts[alias]
+		if !ok || fact.Fact.Source != "beads" || configured[fact.Fact.Namespace] || !previouslyMissing[alias] {
+			return false
+		}
+	}
+	for _, anchor := range task.AdmissionAnchors {
+		if !anchors[anchor] {
+			return false
+		}
+	}
+	return true
+}
+
+func taskHasOwnerDecision(task Task, decisions map[string]bool) bool {
+	for _, key := range task.Attachments {
+		if decisions[key] {
+			return true
+		}
+	}
+	for _, binding := range task.ModelAttachments {
+		if decisions[binding.Unit.MessageKey] {
+			return true
+		}
+	}
+	return false
+}
+
 // hasUnconfiguredBeadsNamespaces reports whether held still carries current
 // beads facts outside the complete beads namespaces configured for this pass.
-func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
+func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult, previouslyMissing map[string]bool) bool {
 	var beadsResults int
 	configured := map[string]bool{}
 	for _, nr := range results {
@@ -1992,6 +2087,12 @@ func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
 	}
 	for _, fact := range s.Facts {
 		if fact.Fact.Source == "beads" && !fact.Missing && !configured[fact.Fact.Namespace] {
+			return true
+		}
+	}
+	redirectTarget, decisions := s.unconfiguredTaskProtection()
+	for id, task := range s.Tasks {
+		if s.droppableUnconfiguredTask(id, task, configured, previouslyMissing, redirectTarget, decisions) {
 			return true
 		}
 	}

@@ -1025,7 +1025,7 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterIncomplete.hasUnconfiguredBeadsNamespaces(incompleteAcq.Input.Results) {
+	if afterIncomplete.hasUnconfiguredBeadsNamespaces(incompleteAcq.Input.Results, map[string]bool{}) {
 		t.Fatal("incomplete degraded pass with NativeScopes bypassed PublishPass quiet shortcut")
 	}
 	copyAlias := "beads:" + nsCopy + ":demo-2677"
@@ -1072,10 +1072,10 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 		t.Fatal("complete multi-project pass retired a second configured namespace")
 	}
 	if _, kept := afterComplete.Tasks[afterComplete.Aliases[copyAlias]]; !kept {
-		t.Fatal("permanent task ID for unconfigured namespace was pruned instead of retained as historical")
+		t.Fatal("first complete pass dropped a newly historical task")
 	}
 	if got, total := afterComplete.CurrentTaskCount(), len(afterComplete.Tasks); got != 3 || total != 5 {
-		t.Fatalf("CurrentTaskCount=%d total=%d, want 3 current (2 live + 1 other) and 5 retained permanent IDs", got, total)
+		t.Fatalf("CurrentTaskCount=%d total=%d, want 3 current and 5 before the second complete pass", got, total)
 	}
 
 	// 4. Verify projection: no ProblemNotWorked alert for closed demo-2677, and
@@ -1137,11 +1137,113 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 	if !reconciled.Facts[copyAlias].Missing {
 		t.Fatal("PublishPass quiet shortcut skipped retiring unconfigured namespace on unchanged digest")
 	}
-	quiet, err := store.PublishPass(ctx, completeAcq, reconciled, func() time.Time { return now })
+	reconciledAgain, err := store.PublishPass(ctx, completeAcq, reconciled, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if quiet.Generation != reconciled.Generation {
-		t.Fatalf("second unchanged PublishPass published generation %d, want quiet %d", quiet.Generation, reconciled.Generation)
+	if _, ok := reconciledAgain.Tasks[reconciledAgain.Aliases[copyAlias]]; ok {
+		t.Fatal("second complete pass retained the unprotected historical task")
+	}
+	quiet, err := store.PublishPass(ctx, completeAcq, reconciledAgain, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quiet.Generation != reconciledAgain.Generation {
+		t.Fatalf("second unchanged PublishPass published generation %d, want quiet %d", quiet.Generation, reconciledAgain.Generation)
+	}
+}
+
+// CI review #2677: protection is all-or-nothing across the complete identity.
+func TestUnconfiguredTaskProtection(t *testing.T) {
+	const stale = "/2677-copy/.beads/embeddeddolt"
+	base := func() (Snapshot, Task, map[string]bool) {
+		ref, _ := Bead("agent-message-queue-demo")
+		alias := "beads:" + stale + ":agent-message-queue-demo"
+		task := Task{ID: "task", Authority: alias, Aliases: []string{alias}}
+		fact := AliasFact{Alias: alias, Fact: Item{Source: "beads", Namespace: stale, Ref: ref, State: StateDone}, Missing: true}
+		return Snapshot{Tasks: map[string]Task{task.ID: task}, Facts: map[string]AliasFact{alias: fact}}, task, map[string]bool{alias: true}
+	}
+	tests := []struct {
+		name     string
+		mutate   func(*Snapshot, *Task, map[string]bool)
+		eligible bool
+	}{
+		{name: "old historical beads row", eligible: true},
+		{name: "newly historical", mutate: func(_ *Snapshot, _ *Task, missing map[string]bool) {
+			for alias := range missing {
+				delete(missing, alias)
+			}
+		}},
+		{name: "configured namespace", mutate: func(state *Snapshot, task *Task, _ map[string]bool) {
+			fact := state.Facts[task.Authority]
+			fact.Fact.Namespace = "/live/.beads/embeddeddolt"
+			state.Facts[task.Authority] = fact
+		}},
+		{name: "attachment", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) { task.Attachments = []string{"evidence"} }},
+		{name: "model attachment", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) {
+			task.ModelAttachments = []ModelAttachment{{Unit: EvidenceUnit{MessageKey: "evidence"}}}
+		}},
+		{name: "cancelled", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) { task.Cancelled = true }},
+		{name: "operator", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) { task.Authority = "operator" }},
+		{name: "inferred", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) { task.Inferred = true }},
+		{name: "redirect source", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) { task.RedirectTo = "target" }},
+		{name: "redirect target", mutate: func(state *Snapshot, _ *Task, _ map[string]bool) {
+			state.Tasks["source"] = Task{ID: "source", RedirectTo: "task"}
+		}},
+		{name: "cancelled decision", mutate: func(state *Snapshot, task *Task, _ map[string]bool) {
+			task.Attachments = []string{"decision"}
+			state.ActionCancelled = map[string]bool{"decision": true}
+		}},
+		{name: "withdrawal decision", mutate: func(state *Snapshot, task *Task, _ map[string]bool) {
+			task.Attachments = []string{"decision"}
+			state.Withdrawals = map[string]string{"decision": "decision"}
+		}},
+		{name: "dismissed decision", mutate: func(state *Snapshot, task *Task, _ map[string]bool) {
+			task.Attachments = []string{"decision"}
+			state.Dismissed = map[string]bool{"decision": true}
+		}},
+		{name: "message admission anchor", mutate: func(_ *Snapshot, task *Task, _ map[string]bool) { task.AdmissionAnchors = []string{"message-key"} }},
+		{name: "other source alias", mutate: func(state *Snapshot, task *Task, missing map[string]bool) {
+			alias := "claude-tasks:list:task"
+			task.Aliases = append(task.Aliases, alias)
+			state.Facts[alias] = AliasFact{Alias: alias, Fact: Item{Source: "claude-tasks", Namespace: "list", Ref: Ref{Kind: "claude-task", ID: "task"}}}
+			missing[alias] = true
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state, task, missing := base()
+			if tc.mutate != nil {
+				tc.mutate(&state, &task, missing)
+			}
+			redirectTarget, decisions := state.unconfiguredTaskProtection()
+			configured := map[string]bool{"/live/.beads/embeddeddolt": true}
+			if got := state.droppableUnconfiguredTask(task.ID, task, configured, missing, redirectTarget, decisions); got != tc.eligible {
+				t.Fatalf("droppable=%v, want %v", got, tc.eligible)
+			}
+		})
+	}
+}
+
+// CI review #2677: deleting historical rows must not mutate a shared held snapshot.
+func TestUnconfiguredTaskDropCopiesSharedState(t *testing.T) {
+	const namespace = "/2677-copy/.beads/embeddeddolt"
+	ref, _ := Bead("agent-message-queue-demo")
+	alias := "beads:" + namespace + ":agent-message-queue-demo"
+	task := Task{ID: "task", Authority: alias, Aliases: []string{alias}}
+	fact := AliasFact{Alias: alias, Fact: Item{Source: "beads", Namespace: namespace, Ref: ref}, Missing: true}
+	held := Snapshot{Tasks: map[string]Task{task.ID: task}, Facts: map[string]AliasFact{alias: fact}, Aliases: map[string]string{alias: task.ID}, Anchors: map[string]string{alias: task.ID}, sharedTasks: true}
+	next := held
+	if dropped := next.dropUnprotectedUnconfiguredTasks(map[string]bool{"/live/.beads/embeddeddolt": true}, map[string]bool{alias: true}); dropped != 1 {
+		t.Fatalf("dropped=%d, want 1", dropped)
+	}
+	if _, ok := held.Tasks[task.ID]; !ok {
+		t.Fatal("attempted drop mutated held tasks")
+	}
+	if _, ok := held.Facts[alias]; !ok {
+		t.Fatal("attempted drop mutated held facts")
+	}
+	if _, ok := next.Tasks[task.ID]; ok {
+		t.Fatal("next snapshot retained dropped task")
 	}
 }
