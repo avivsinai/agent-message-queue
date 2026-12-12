@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -75,7 +76,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	// option label is not an exception. Separate owner actions have their flows.
 	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
 	// owner proof must resist a hostile same-user process, not just confusion.
-	if err := ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle, env.Run.(execRunner).amqEnv); err != nil {
+	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
 		return refuse("Restart the board from the service or an owner terminal")
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
@@ -128,6 +129,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if err != nil || route.Root != delivery.root || route.Session != delivery.session || route.Me != thread.HumanHandle {
 		return refuse("owner mailbox route changed")
 	}
+	runner := pinned.Run.(execRunner)
+	if err := ownerproof.GuardWrite(delivery.root, thread.HumanHandle, runner.amqEnv); err != nil {
+		return refuse("Restart the board from the service or an owner terminal")
+	}
 	switch q.Action {
 	case "answer":
 		if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, delivery.question); err != nil {
@@ -142,7 +147,6 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 			return refuse(err.Error())
 		}
 	}
-	runner := pinned.Run.(execRunner)
 	if err := runner.amqValidate(ctx); err != nil {
 		return refuse("owner mailbox identity changed")
 	}

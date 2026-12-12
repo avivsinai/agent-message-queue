@@ -131,6 +131,9 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 		}
 	}
 	for key, value := range pin {
+		if key == "AM_ME" && value == "" {
+			continue
+		}
 		runner.amqEnv = append(runner.amqEnv, key+"="+value)
 	}
 	pinned := env
