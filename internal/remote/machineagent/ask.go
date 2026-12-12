@@ -421,11 +421,42 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	return decision{kind: decidedAsk, ask: a}, true
 }
 
-func (a askReply) deliver() (string, error) {
+// closedForDelivery re-reads the obligation before publishing. The done
+// folder is only a cache: a settlement can land between askTick and a reply.
+func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 	if a.done {
+		return true, nil
+	}
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root}}, now.Add(-thread.DefaultObligationMaxAge), nil)
+	if err != nil {
+		return false, fmt.Errorf("read request state: %w", err)
+	}
+	found := false
+	for _, ob := range reduced.Obligations {
+		if ob.Opener.ID != a.id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) ||
+			ob.Requester != (thread.Participant{Handle: a.post.From}) {
+			continue
+		}
+		found = true
+		if ob.Open() {
+			return false, nil
+		}
+	}
+	if !found {
+		return false, fmt.Errorf("request %s has no obligation in its root", a.id)
+	}
+	return true, nil
+}
+
+func (a askReply) deliver() (string, error) {
+	now := time.Now()
+	closed, err := a.closedForDelivery(now)
+	if err != nil {
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	if closed {
 		return "This request was already closed; no answer delivered.", nil
 	}
-	now := time.Now()
 	id, err := format.NewMessageID(now)
 	if err == nil {
 		rec := a.post

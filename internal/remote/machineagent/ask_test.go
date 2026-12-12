@@ -125,6 +125,36 @@ func TestLateReplyToSettledAskIsNotDelivered(t *testing.T) {
 	}
 }
 
+func TestReplyBeforeAskTickSeesLiveSettlement(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	before := inboxPrompts(t, root)
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+	evt := f.ownerSignedAt(t, machineChanA, "raced the next scan", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if after := inboxPrompts(t, root); !slices.Equal(after, before) {
+		t.Fatalf("raced reply delivered mail: before %v, after %v", before, after)
+	}
+	if got := f.lastAgentPost(machineChanA); got != "This request was already closed; no answer delivered." {
+		t.Fatalf("acknowledgement = %q", got)
+	}
+}
+
+func TestAskDeliveryFailsClosedWithoutLiveRequestState(t *testing.T) {
+	a := askReply{post: askPost{Root: t.TempDir(), From: "alpha"}, id: "missing"}
+	text, err := a.deliver()
+	if err == nil || !strings.Contains(text, "Not delivered to alpha") {
+		t.Fatalf("delivery with unknown live state = %q, %v", text, err)
+	}
+}
+
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())
