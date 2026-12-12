@@ -84,22 +84,35 @@ else
   echo "handoff-check: no changed Go packages; skipping vet and tests"
 fi
 
+# A parallel test that itself mutates process-wide state (t.Setenv, the default
+# logger, the process environment) races with sibling parallel tests. Run this
+# cheap static check before the expensive vet/test/make phases. The file list
+# reuses the same checked, NUL-delimited Git enumerations as the package scan;
+# deleted files are skipped and paths are passed NUL-delimited on stdin, never
+# split or glob-expanded. The analyzer binary is built into a scratch dir that
+# is removed on every exit.
+echo "handoff-check: parallel tests do not mutate process-wide state"
+test_listing="$(mktemp ./.amq-handoff-tests.XXXXXX)"
+analyzer_scratch="$(mktemp -d "$HOME/.amq-pc.XXXXXX")"
+trap 'rm -f "$listing" "$test_listing" "$test_listing.filter"; rm -rf "$analyzer_scratch"' EXIT
+{
+  git diff --name-only --diff-filter=ACMR --no-renames -z "$base" -- '*_test.go' || fail "git diff of changed test files failed"
+  git ls-files --others --exclude-standard -z -- '*_test.go' || fail "git ls-files of untracked test files failed"
+} >"$test_listing"
+test_inputs=""
+while IFS= read -r -d '' path; do
+  # Skip paths removed since the merge base; only existing files parse.
+  [[ -f "$path" ]] || continue
+  printf '%s\0' "$path"
+  test_inputs=1
+done <"$test_listing" >"$test_listing.filter"
+if [[ -n "$test_inputs" ]]; then
+  go build -o "$analyzer_scratch/check-parallel-global" ./scripts/check-parallel-global || fail "could not build the parallel-state analyzer"
+  "$analyzer_scratch/check-parallel-global" -z <"$test_listing.filter" || fail "parallel tests mutate process-wide state (see lines above)"
+fi
+
 echo "handoff-check: make check"
 make check
-
-# A parallel test that itself mutates process-wide state (t.Setenv, the default
-# logger, the process environment) races with sibling parallel tests. Scan the
-# changed test files only; the safe parent-setenv / parallel-child-read pattern
-# is not flagged. Build the analyzer once into a scratch dir so a parallel
-# handoff-check never writes a script it then executes in place.
-echo "handoff-check: parallel tests do not mutate process-wide state"
-changed_tests="$( { git diff --name-only --diff-filter=ACMR --no-renames "$base" -- '*_test.go'; git ls-files --others --exclude-standard -- '*_test.go'; } )" || fail "git listing of changed test files failed"
-if [[ -n "$changed_tests" ]]; then
-  analyzer_bin="$(mktemp -d "$HOME/.amq-pc.XXXXXX")/check_parallel_global"
-  go build -o "$analyzer_bin" ./scripts/check_parallel_global.go || fail "could not build the parallel-state analyzer"
-  # shellcheck disable=SC2086
-  "$analyzer_bin" $changed_tests || fail "parallel tests mutate process-wide state (see lines above)"
-fi
 
 # Untracked Go files may demonstrate failures during vet, but they are not
 # part of the pushed tree and must never contribute to a passing certification.

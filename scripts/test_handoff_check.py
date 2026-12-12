@@ -128,8 +128,9 @@ def test_changed_packages_and_pushed_head() -> None:
 
 
 def test_parallel_global_analyzer() -> None:
-    # The analyzer flags a parallel test that itself mutates process-wide
-    # state, and spares the safe parent-setenv / parallel-child-read pattern.
+    # The analyzer flags a parallel scope that itself mutates process-wide
+    # state, and spares the safe parent-setenv / parallel-child-read pattern,
+    # an own-logger SetOutput, and a parallel scope with no mutation.
     with tempfile.TemporaryDirectory(prefix=".amq-parcheck-", dir=pathlib.Path.cwd()) as tmp:
         root = pathlib.Path(tmp)
         bad = root / "bad.go"
@@ -150,14 +151,44 @@ def test_parallel_global_analyzer() -> None:
             "\t})\n"
             "}\n"
         )
-        analyzer = root / "check_parallel_global"
-        run(root, "go", "build", "-o", str(analyzer), str(SCRIPT.with_name("check_parallel_global.go")))
+        # Receiver analysis: an own-logger SetOutput is not process-wide, but a
+        # t.Run closure that parallelizes and redirects the default logger is.
+        own_logger = root / "ownlogger.go"
+        own_logger.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\n"
+            "func TestOwnLogger(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tlog.New(os.Stderr, \"\", 0).SetOutput(io.Discard)\n"
+            "}\n"
+        )
+        closure_global = root / "closureglobal.go"
+        closure_global.write_text(
+            "package fixture\n\nimport (\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestClosureGlobal(t *testing.T) {\n"
+            "\tt.Run(\"child\", func(t *testing.T) {\n"
+            "\t\tt.Parallel()\n"
+            "\t\tlog.SetFlags(0)\n"
+            "\t})\n"
+            "}\n"
+        )
+        analyzer = root / "check-parallel-global"
+        run(root, "go", "build", "-o", str(analyzer), str(SCRIPT.with_name("check-parallel-global")))
         flagged = subprocess.run([str(analyzer), str(bad)], text=True, capture_output=True, check=False)
         assert flagged.returncode == 1
         assert "TestBad" in flagged.stdout
         clean = subprocess.run([str(analyzer), str(good)], text=True, capture_output=True, check=False)
         assert clean.returncode == 0, clean.stdout
         assert clean.stdout.strip() == ""
+        own = subprocess.run([str(analyzer), str(own_logger)], text=True, capture_output=True, check=False)
+        assert own.returncode == 0, own.stdout
+        closure = subprocess.run([str(analyzer), str(closure_global)], text=True, capture_output=True, check=False)
+        assert closure.returncode == 1
+        assert "log.SetFlags" in closure.stdout
+        # NUL-delimited stdin never splits or globs a path.
+        stdin_run = subprocess.run([str(analyzer), "-z"], input=str(bad) + "\0" + str(good) + "\0", text=True, capture_output=True, check=False)
+        assert stdin_run.returncode == 1
+        assert "TestBad" in stdin_run.stdout
+        assert "TestGoodParent" not in stdin_run.stdout
 
 
 if __name__ == "__main__":
