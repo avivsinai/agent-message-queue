@@ -1813,6 +1813,28 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
 		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
 		assert.match(request.text, /call-buzz/);
+		assert.match(request.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(request.id, request.prompt_id);
+		// Non-terminal actionGate writes advisory-only evidence under gate-dialogs/
+		// and never touches .wake.dialog (no wake hold).
+		const wakeMarker = path.join(h.root, "agents", "pi-seat", ".wake.dialog");
+		assert.equal(fs.existsSync(wakeMarker), false);
+		const gateFile = path.join(h.dir, "gate-dialogs", `${request.prompt_id}.json`);
+		const advisory = JSON.parse(fs.readFileSync(gateFile, "utf8"));
+		assert.equal(advisory.prompt_id, request.prompt_id);
+		assert.equal(advisory.dialog_id, request.id);
+		assert.equal(advisory.pid, process.pid);
+		assert.equal(advisory.session_generation, h.generation());
+		assert.equal(advisory.root, h.root);
+		assert.equal(advisory.handle, "pi-seat");
+		// Overlap with a real ui_prompt preserves .wake.dialog and leaves the
+		// still-open advisory gate file intact when ui_prompt ends.
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Theme" });
+		const uiMarker = JSON.parse(fs.readFileSync(wakeMarker, "utf8"));
+		assert.notEqual(uiMarker.prompt_id, request.prompt_id);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		assert.equal(fs.existsSync(wakeMarker), false);
+		assert.equal(fs.existsSync(gateFile), true);
 		assert.deepEqual(h.gate.calls[0].args, ["--no-update-check", "gate", "check", "--json", "--root", h.root, "--owner-channel", "buzz"]);
 		fs.writeFileSync(
 			path.join(store.dialogs, "answers", file),
@@ -1821,18 +1843,50 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		);
 		assert.deepEqual(await pending, { block: true, reason: "The owner did not approve this one-way action." });
 		assert.equal(JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8")).by, "buzz");
+		assert.equal(fs.existsSync(gateFile), false);
 
 		const approved = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-buzz-approved" });
 		await h.waitFor(() => fs.readdirSync(requests).filter((name) => name.endsWith(".json")).length === 2);
 		const [approvalFile] = fs.readdirSync(requests).filter((name) => name.endsWith(".json") && name !== file);
 		const approval = JSON.parse(fs.readFileSync(path.join(requests, approvalFile), "utf8"));
+		assert.match(approval.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(approval.prompt_id, request.prompt_id);
+		const approvalGateFile = path.join(h.dir, "gate-dialogs", `${approval.prompt_id}.json`);
+		assert.equal(fs.existsSync(approvalGateFile), true);
 		fs.writeFileSync(
 			path.join(store.dialogs, "answers", approvalFile),
 			JSON.stringify({ id: approval.id, option: 1, by: "buzz", at: new Date().toISOString() }),
 			{ flag: "wx" },
 		);
 		assert.equal(await approved, undefined);
+		assert.equal(fs.existsSync(approvalGateFile), false);
 		assert.equal(h.confirmations.length, 0);
+
+		// Abort cleans up its own advisory gate file without touching a real ui_prompt.
+		const aborted = new AbortController();
+		h.ctx.signal = aborted.signal;
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Keep me" });
+		const beforeMarker = fs.readFileSync(wakeMarker, "utf8");
+		const abortPending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-buzz-abort" });
+		const findAbortFile = () =>
+			fs.readdirSync(requests).find((name) => {
+				if (!name.endsWith(".json") || name === file || name === approvalFile) return false;
+				const rec = JSON.parse(fs.readFileSync(path.join(requests, name), "utf8"));
+				return typeof rec.text === "string" && rec.text.includes("call-buzz-abort");
+			});
+		await h.waitFor(() => Boolean(findAbortFile()));
+		const abortFile = findAbortFile()!;
+		const abortReq = JSON.parse(fs.readFileSync(path.join(requests, abortFile), "utf8"));
+		assert.match(abortReq.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		const abortGateFile = path.join(h.dir, "gate-dialogs", `${abortReq.prompt_id}.json`);
+		assert.equal(fs.existsSync(abortGateFile), true);
+		assert.equal(fs.readFileSync(wakeMarker, "utf8"), beforeMarker);
+		aborted.abort();
+		assert.deepEqual(await abortPending, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.equal(fs.existsSync(abortGateFile), false);
+		assert.equal(fs.readFileSync(wakeMarker, "utf8"), beforeMarker);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		h.ctx.signal = undefined;
 	} finally {
 		store.done();
 		await h.done();
@@ -1858,6 +1912,7 @@ test("one-way gate does not treat a binding without a dialog endpoint as approva
 		assert.deepEqual(result, { block: true, reason: "The owner did not approve this one-way action." });
 		assert.equal(h.confirmations.length, 0);
 		assert.equal(fs.existsSync(store.dialogs), false);
+		assert.equal(fs.existsSync(path.join(h.dir, "gate-dialogs")), false);
 		assert.equal(h.gate.calls.length, 1);
 		assert.ok(h.gate.calls[0].args.includes("--owner-channel"));
 	} finally {

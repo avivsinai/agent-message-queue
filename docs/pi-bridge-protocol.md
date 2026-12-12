@@ -1012,3 +1012,11 @@ stale liveness or failed identity check gives no retained incident.
 The extension remains the only writer of its prompt marker. This changes no
 wake delivery, the 10-minute delivery hold, or the 15-minute prompt reminder
 bound.
+
+For non-terminal one-way-action gate approvals answered in Buzz (`openDialog`),
+the bridge shares one canonical UUID `prompt_id` between the remote dialog
+request and an advisory-only record under
+`extensions/pi-bridge/gate-dialogs/<prompt_id>.json` scoped to the live bridge
+process, generation, root, and handle. `doctor --ops` reads this record only
+when the live bridge process and generation match, and it never touches
+`.wake.dialog` or holds wake delivery.
