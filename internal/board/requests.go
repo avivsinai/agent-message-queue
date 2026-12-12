@@ -268,7 +268,9 @@ func newRequestIndex(s Snapshot) requestIndex {
 	// project, so it is consulted only for local requests; a foreign request
 	// must never bind a local task through it. Two local beads stores holding
 	// the same item id both map here, which keeps the bare ref ambiguous rather
-	// than picking the wrong task.
+	// than picking the wrong task. A retired task (its beads facts are Missing,
+	// so SourceMissing is set) is historical, not a current binding target: it
+	// no longer holds the item id, so it must not make the bare ref ambiguous.
 	bareBeadRefs := make(map[string][]string)
 	for id, task := range s.Tasks {
 		if task.RedirectTo == "" {
@@ -277,6 +279,9 @@ func newRequestIndex(s Snapshot) requestIndex {
 			tasksByRef[task.Authority] = append(tasksByRef[task.Authority], id)
 			for _, alias := range task.Aliases {
 				tasksByRef[alias] = append(tasksByRef[alias], id)
+				if task.SourceMissing {
+					continue
+				}
 				if bare, ok := bareBeadItemID(alias); ok {
 					bareBeadRefs[bare] = append(bareBeadRefs[bare], id)
 				}
