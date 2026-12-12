@@ -270,9 +270,13 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 			if verdict.Commit != head {
 				continue
 			}
-			if verdict.Verdict == format.ReviewVerdictGo {
+			switch verdict.Verdict {
+			case format.ReviewVerdictGo:
 				verdicts[e.From] = approval{handoff: handoff, response: e}
-			} else {
+			case format.ReviewVerdictTransferred:
+				delete(verdicts, e.From)
+				continue
+			default:
 				verdicts[e.From] = approval{}
 			}
 			continue

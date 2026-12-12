@@ -2358,10 +2358,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	var mergedReviews []mergedReviewAsk
 	var obligations map[string][]*thread.Obligation
 	var answeredDoors map[string]bool
+	var withdrawnPRs map[string]bool
 	if checkOnly && obs != nil {
-		open, asks, openWork, mergedReviews, answeredDoors = obs.projectAsksAndDoorsAt(s, cfg, now, cfg.obligationCutoff(now))
+		open, asks, openWork, mergedReviews, answeredDoors, withdrawnPRs = obs.projectAsksAndDoorsAt(s, cfg, now, cfg.obligationCutoff(now))
 	} else {
-		open, asks, openWork, mergedReviews, obligations, answeredDoors = s.projectAsksAndDoorsAt(cfg, now, cfg.obligationCutoff(now))
+		open, asks, openWork, mergedReviews, obligations, answeredDoors, withdrawnPRs = s.projectAsksAndDoorsAt(cfg, now, cfg.obligationCutoff(now))
 	}
 	m.Asks = asks
 	m.obligations = obligations
@@ -2369,6 +2370,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.mergedReviews = mergedReviews
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = answeredDoors
+	m.withdrawnPRs = withdrawnPRs
 	// One direct-reference reduction serves every recipient. The latest
 	// nonclosing status controls the hold; its labels leave the request open.
 	// ObligationState already computes openWork[i].blocked per component.

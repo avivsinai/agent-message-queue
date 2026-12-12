@@ -137,7 +137,7 @@ type openWorkAsk struct {
 // every non-human open todo/review_request obligation (timed or untimed), and
 // the asks shown on the board (human obligations and timed agent obligations).
 func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation) {
-	open, asks, openWork, obligations, _ := s.projectAsksAndDoors(cutoff)
+	open, asks, openWork, obligations, _, _ := s.projectAsksAndDoors(cutoff)
 	return open, asks, openWork, obligations
 }
 
@@ -145,21 +145,25 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 // answered one-way-door questions. Reduction's cutoff only marks open
 // obligations expired and never changes Closed or ClosedBy, so answered doors
 // are collected from the same pass before dismissal filtering.
-func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool) {
-	open, asks, openWork, _, obligations, answeredDoors := s.projectAsksAndDoorsAt(DefaultConfig(), time.Time{}, cutoff)
-	return open, asks, openWork, obligations, answeredDoors
+func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool, map[string]bool) {
+	open, asks, openWork, _, obligations, answeredDoors, withdrawnPRs := s.projectAsksAndDoorsAt(DefaultConfig(), time.Time{}, cutoff)
+	return open, asks, openWork, obligations, answeredDoors, withdrawnPRs
 }
 
-func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string][]*thread.Obligation, map[string]bool) {
+func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string][]*thread.Obligation, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
 	mergedReviews := []mergedReviewAsk{}
 	answeredDoors := map[string]bool{}
+	withdrawnPRs := map[string]bool{}
 	mergedIdx := s.mergedReviewIndex(cfg, now)
 	for key, ob := range s.allObligations(cutoff) {
 		s.recordAnsweredDoor(answeredDoors, key, ob)
+		if ref := withdrawnDispatchPR(ob); ref != "" {
+			withdrawnPRs[ref] = true
+		}
 		if s.Dismissed[key] {
 			continue
 		}
@@ -231,7 +235,7 @@ func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[
 	sortOpenWork(openWork)
 	sortMergedReviews(mergedReviews)
 	sortAsks(asks)
-	return open, asks, openWork, mergedReviews, obligations, answeredDoors
+	return open, asks, openWork, mergedReviews, obligations, answeredDoors, withdrawnPRs
 }
 
 func sortMergedReviews(mergedReviews []mergedReviewAsk) {

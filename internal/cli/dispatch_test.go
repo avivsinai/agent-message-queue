@@ -381,10 +381,14 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 		name            string
 		args            []string
 		outcome, reason string
+		wantPR          string
+		open            bool
 	}{
-		{"explicit repair", []string{"--pr", "8"}, "gh-8", "Merged example/project#8 at " + oid},
-		{"requester disposition", []string{"--disposition", "done", "--reason", "Repair accepted"}, "done", "Repair accepted"},
-		{"automatic selection", nil, "", ""},
+		{"explicit repair", []string{"--pr", "8"}, "gh-8", "Merged example/project#8 at " + oid, "example/project#8", false},
+		{"requester disposition", []string{"--disposition", "done", "--reason", "Repair accepted"}, "done", "Repair accepted", "", false},
+		{"withdrawn linked PR", []string{"--disposition", "withdrawn", "--reason", "Work cancelled", "--pr", "8"}, "withdrawn", "Work cancelled", "example/project#8", true},
+		{"merged withdrawal refused", []string{"--disposition", "withdrawn", "--reason", "Work cancelled", "--pr", "8"}, "reject", "", "", false},
+		{"automatic selection", nil, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := initializedSendMailboxRoot(t, "lead", "seat")
@@ -396,7 +400,11 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 				case slices.Contains(argv, "list"):
 					return []byte(`[{"number":7,"body":"Bead: work-123"},{"number":8,"body":"Bead: work-123"}]`), nil
 				case slices.Contains(argv, "view") && (argv[3] == "7" || argv[3] == "8"):
-					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":%q}`, argv[3], oid, time.Now().UTC().Format(time.RFC3339))), nil
+					state := "MERGED"
+					if tc.open {
+						state = "OPEN"
+					}
+					return []byte(fmt.Sprintf(`{"number":%s,"state":%q,"body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":%q}`, argv[3], state, oid, time.Now().UTC().Format(time.RFC3339))), nil
 				default:
 					return nil, fmt.Errorf("unexpected command %v", argv)
 				}
@@ -406,6 +414,12 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 			var res dispatch.Result
 			if parseErr := json.Unmarshal([]byte(out), &res); parseErr != nil {
 				t.Fatal(parseErr)
+			}
+			if tc.outcome == "reject" {
+				if err == nil || !strings.Contains(err.Error(), "cannot withdraw merged PR") || res.BusCommitted {
+					t.Fatalf("merged withdrawal = %s, %v", out, err)
+				}
+				return
 			}
 			if tc.outcome == "" {
 				if err == nil || !strings.Contains(out, "ambiguous PR association") || res.BusCommitted {
@@ -422,6 +436,10 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 			}
 			if msg.Header.Context[format.DispatchFinish] != tc.outcome || msg.Header.Subject != tc.reason {
 				t.Fatalf("finish decision = %+v", msg.Header)
+			}
+			gotPR, _ := msg.Header.Context[format.DispatchPullRequest].(string)
+			if gotPR != tc.wantPR {
+				t.Fatalf("dispatch PR = %q, want %q", gotPR, tc.wantPR)
 			}
 		})
 	}

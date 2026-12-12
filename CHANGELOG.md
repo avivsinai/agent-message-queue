@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.257.0](https://github.com/avivsinai/agent-message-queue/compare/v0.256.0...v0.257.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **board:** fetch merged-PR head checks for the retro CI join ([#2289](https://github.com/avivsinai/agent-message-queue/issues/2289)) ([477d4a1](https://github.com/avivsinai/agent-message-queue/commit/477d4a1f42ae64fea16364c32e8be57abe38264d))
+* **dispatch:** explain ambiguous PR refusals ([#2292](https://github.com/avivsinai/agent-message-queue/issues/2292)) ([276aeae](https://github.com/avivsinai/agent-message-queue/commit/276aeae6b036067f0db52380a1f5592ca08d4b76))
+
+
+### Performance Improvements
+
+* **board:** avoid duplicate task and message data during watch updates ([#2293](https://github.com/avivsinai/agent-message-queue/issues/2293)) ([5448be5](https://github.com/avivsinai/agent-message-queue/commit/5448be51efd6a56bd740775f2871b4b187ed87ff))
+* **board:** incremental watch obligations, streaming history delta, and streaming retention ([#2265](https://github.com/avivsinai/agent-message-queue/issues/2265)) ([b78fd5b](https://github.com/avivsinai/agent-message-queue/commit/b78fd5bac3df1cc7238bd949367f71b31bed8311))
+
 ## [0.256.0](https://github.com/avivsinai/agent-message-queue/compare/v0.255.0...v0.256.0) (2026-12-12)
 
 

@@ -290,7 +290,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 
 	compareWithFull := func(t *testing.T, label string, s Snapshot, obs *ObligationState, hr HistoryReader, cutoff time.Time) {
 		t.Helper()
-		wantOpen, wantAsks, wantOpenWork, _, wantDoors := s.projectAsksAndDoors(cutoff)
+		wantOpen, wantAsks, wantOpenWork, _, wantDoors, _ := s.projectAsksAndDoors(cutoff)
 		// Compute wantOpenWork[i].blocked identically to projectSnapshot.
 		idx := newNoticeRequestIndex(s)
 		for i := range wantOpenWork {
@@ -307,7 +307,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 				}
 			}
 		}
-		gotOpen, gotAsks, gotOpenWork, gotDoors, err := obs.projectWithHistory(context.Background(), s, hr, cutoff)
+		gotOpen, gotAsks, gotOpenWork, gotDoors, _, err := obs.projectWithHistory(context.Background(), s, hr, cutoff)
 		if err != nil {
 			t.Fatalf("%s: projectWithHistory: %v", label, err)
 		}
@@ -361,7 +361,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 	compareWithFull(t, "quiet", s1, obs, hr, cutoff)
 	// Measure quiet projectWithHistory alone (excluding reference compare).
 	runtime.ReadMemStats(&before)
-	if _, _, _, _, err := obs.projectWithHistory(context.Background(), s1, hr, cutoff); err != nil {
+	if _, _, _, _, _, err := obs.projectWithHistory(context.Background(), s1, hr, cutoff); err != nil {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)
@@ -401,7 +401,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 	s2 := makeSnap(2, publicationIdentity{generation: 2, directory: base}, map[string]bool{})
 	hr2.loads.Store(0)
 	runtime.ReadMemStats(&before)
-	if _, _, _, _, err := obs.projectWithHistory(context.Background(), s2, hr2, cutoff); err != nil {
+	if _, _, _, _, _, err := obs.projectWithHistory(context.Background(), s2, hr2, cutoff); err != nil {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)
@@ -927,7 +927,7 @@ func TestObligationStateCutoffWideningCompactReader(t *testing.T) {
 	obs := NewObligationState()
 
 	// 1. Narrow cutoff (2 days): only newKey retained; expired oldKey/midKey dropped.
-	open1, _, work1, _, err := obs.projectWithHistory(context.Background(), snap, hr, now.Add(-2*24*time.Hour))
+	open1, _, work1, _, _, err := obs.projectWithHistory(context.Background(), snap, hr, now.Add(-2*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -943,7 +943,7 @@ func TestObligationStateCutoffWideningCompactReader(t *testing.T) {
 	}
 
 	// 2. Widen cutoff to 7 days: midKey must be recovered.
-	open2, _, work2, _, err := obs.projectWithHistory(context.Background(), snap, hr, now.Add(-7*24*time.Hour))
+	open2, _, work2, _, _, err := obs.projectWithHistory(context.Background(), snap, hr, now.Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -952,7 +952,7 @@ func TestObligationStateCutoffWideningCompactReader(t *testing.T) {
 	}
 
 	// 3. Widen cutoff to zero (all history): oldKey must also be recovered.
-	open3, _, work3, _, err := obs.projectWithHistory(context.Background(), snap, hr, time.Time{})
+	open3, _, work3, _, _, err := obs.projectWithHistory(context.Background(), snap, hr, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

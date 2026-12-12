@@ -137,6 +137,7 @@ type Model struct {
 	// AnsweredDoors holds the task references an answered one-way question
 	// named; the door_without_go rule drops exactly these.
 	AnsweredDoors map[string]bool `json:"-"`
+	withdrawnPRs  map[string]bool
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way

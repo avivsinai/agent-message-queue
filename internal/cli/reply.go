@@ -35,7 +35,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	notifyFlag := fs.String("notify", "", "Notification intent: wake or passive (default wake)")
 	priorityFlag := fs.String("priority", "", "Message priority: urgent, normal, low")
 	kindFlag := fs.String("kind", "", fmt.Sprintf("Message kind: %s (default: same as original; review_response for review_request, answer for question, status for todo)", format.ValidKindsList()))
-	verdictFlag := fs.String("verdict", "", "Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold")
+	verdictFlag := fs.String("verdict", "", "Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred")
+	transferToFlag := fs.String("transfer-to", "", "New reviewer handle; required with --verdict transferred")
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
 	waitForFlag := fs.String("wait-for", "", "Wait for receipt stage after reply (e.g., drained)")
@@ -143,13 +144,26 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 	verdictVisited := flagWasVisited(fs, "verdict")
 	verdict := strings.TrimSpace(*verdictFlag)
+	transferToVisited := flagWasVisited(fs, "transfer-to")
+	transferTo := strings.TrimSpace(*transferToFlag)
 	if verdictVisited {
 		if !format.IsValidReviewVerdict(verdict) {
-			return UsageError("--verdict must be one of: go, changes_requested, hold")
+			return UsageError("--verdict must be one of: go, changes_requested, hold, transferred")
 		}
 		if kind != "" && kind != format.KindReviewResponse {
 			return UsageError("--verdict requires --kind review_response")
 		}
+	}
+	if verdict == format.ReviewVerdictTransferred {
+		normalized, normalizeErr := normalizeHandle(transferTo)
+		if normalizeErr != nil || normalized != transferTo || transferTo == reservedHumanHandle {
+			return UsageError("--transfer-to must be a valid agent handle with --verdict transferred")
+		}
+		if transferTo == me {
+			return UsageError("--transfer-to must name a different reviewer")
+		}
+	} else if transferToVisited {
+		return UsageError("--transfer-to requires --verdict transferred")
 	}
 
 	// Pin the source tree before reading the original. Its contents determine
@@ -295,10 +309,14 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		if context == nil {
 			context = map[string]any{}
 		}
-		context[format.ReviewVerdictKey] = map[string]any{
+		reviewVerdict := map[string]any{
 			"verdict": verdict,
 			"commit":  commit,
 		}
+		if verdict == format.ReviewVerdictTransferred {
+			reviewVerdict["transfer_to"] = transferTo
+		}
+		context[format.ReviewVerdictKey] = reviewVerdict
 	}
 
 	deliveryFS := sourceFS
