@@ -326,9 +326,13 @@ func TestRetroDeliveryReviewUsesRecordedReviewer(t *testing.T) {
 func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	mergeSHA := strings.Repeat("b", 40)
-	modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, modelHistoryDelivery("t-go", mergeSHA, "S"), "task:t-go")
+	head := strings.Repeat("a", 40)
+	delivery := modelHistoryDelivery("t-go", mergeSHA, "S")
+	delivery["head"] = head // exact pre-merge head
+	modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, delivery, "task:t-go")
 	review := modelHistoryReview("t-go", "pass", 1, false)
 	review["reviewer"] = "codex-lead"
+	review["sha"] = mergeSHA // typed binding to the merge, not legacy prose
 	// Land record at minute 31; the actual final GO was 391 seconds earlier.
 	approvedAt := created.Add(31*time.Minute - 391*time.Second).UTC().Format(time.RFC3339Nano)
 	review["approved_at"] = approvedAt
@@ -350,6 +354,39 @@ func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
 	}
 	if row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt) != 391*time.Second {
 		t.Fatalf("approval-to-record gap = %v, want 391s", row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt))
+	}
+}
+
+// A later reviewer without typed GO proof displaces an earlier approval on the
+// same round and merge; the earlier approval time must not leak to the new
+// reviewer.
+func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("d", 40)
+	delivery := modelHistoryDelivery("t-bind", mergeSHA, "S")
+	delivery["head"] = strings.Repeat("e", 40)
+	modelHistoryEvent(t, &state, created, "d-bind", "alpha", "alpha-1", "status", 30, delivery, "task:t-bind")
+	// alpha-2 supplies a typed approval at minute 24.
+	r1 := modelHistoryReview("t-bind", "pass", 1, false)
+	r1["reviewer"] = "alpha-2"
+	r1["sha"] = mergeSHA
+	r1["approved_at"] = created.Add(24 * time.Minute).UTC().Format(time.RFC3339Nano)
+	modelHistoryEvent(t, &state, created, "r-bind-1", "alpha", "alpha-2", "status", 31, r1, "task:t-bind")
+	// alpha-3 records the same round/merge later without an approval.
+	r2 := modelHistoryReview("t-bind", "pass", 1, false)
+	r2["reviewer"] = "alpha-3"
+	r2["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-bind-2", "alpha", "alpha-3", "status", 32, r2, "task:t-bind")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-bind")
+	if row.Review == nil {
+		t.Fatalf("missing review: %+v", row)
+	}
+	if row.Review.Reviewer != "alpha-3" {
+		t.Fatalf("selected reviewer = %q, want alpha-3", row.Review.Reviewer)
+	}
+	if row.Review.ApprovedAt != nil {
+		t.Fatalf("alpha-2 approval leaked to alpha-3: %v", row.Review.ApprovedAt)
 	}
 }
 

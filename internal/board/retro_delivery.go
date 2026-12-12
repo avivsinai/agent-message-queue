@@ -141,6 +141,7 @@ type retroDeliveryReviewState struct {
 	ambiguous         bool
 	ambiguousDelivery bool
 	deliveredAt       time.Time
+	deliveryHead      string
 	latestRound       int
 	rounds            map[int]*retroDeliveryReviewRound
 }
@@ -317,10 +318,12 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				prior.joinable = joinable
 				prior.ambiguousDelivery = ambiguousDeliveries[key]
 				prior.deliveredAt = event.at
+				prior.deliveryHead = event.head
 			} else {
 				reviews[len(report.Rows)] = &retroDeliveryReviewState{
 					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
-					rounds: map[int]*retroDeliveryReviewRound{},
+					deliveryHead: event.head,
+					rounds:       map[int]*retroDeliveryReviewRound{},
 				}
 			}
 			report.Rows = append(report.Rows, row)
@@ -494,11 +497,16 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 			reviewer = event.reviewer
 		}
 		cycle.at, cycle.reviewer = event.at, reviewer
-	}
-	// The actual final-GO approval time travels on the land-recorded review,
-	// distinct from this land-time record. Keep the latest known value.
-	if !event.approvedAt.IsZero() {
-		cycle.approvedAt = event.approvedAt
+		// Bind the approval to this selected reviewer and its evidence. The
+		// actual final-GO time is accepted only from the same event that
+		// supplies the reviewer, and only with typed proof: the review carries
+		// its merge SHA (a typed binding, not legacy prose) and the delivery
+		// carries the exact pre-merge head. A later reviewer without that proof
+		// clears any earlier approval instead of inheriting it.
+		cycle.approvedAt = time.Time{}
+		if event.sha != "" && r.deliveryHead != "" && !event.approvedAt.IsZero() {
+			cycle.approvedAt = event.approvedAt
+		}
 	}
 	cycle.ids = append(cycle.ids, event.messageID)
 	if event.round > r.latestRound {
@@ -511,10 +519,10 @@ func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {
 	ids := append([]string(nil), cycle.ids...)
 	sort.Strings(ids)
 	var approvedAt *time.Time
-	// Surface the actual final-GO approval time only for a valid GO (pass),
-	// only when it is known and not after the land-time record. A zero or
-	// post-record value stays unknown (null); it is never negative and never
-	// substitutes delivery or merge time for the approval.
+	// Surface the actual final-GO approval time only for a valid typed GO
+	// (pass) bound to the selected reviewer, only when known and not after the
+	// land-time record. A zero or post-record value stays unknown (null); it is
+	// never negative and never substitutes delivery or merge time for approval.
 	if cycle.verdict == "pass" && !cycle.approvedAt.IsZero() && !cycle.approvedAt.After(cycle.at) {
 		at := cycle.approvedAt
 		approvedAt = &at
