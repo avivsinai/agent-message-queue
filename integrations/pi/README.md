@@ -118,6 +118,13 @@ when the session starts after the trust answer, when pi stops waiting on a
 prompt, and at every session shutdown. The guard runs only when this
 extension is loaded.
 
+The marker records the owning process, session generation and a prompt ID.
+Fresh `bridge.liveness` publishes `open_prompts`. `amq doctor --ops` retains
+an aged prompt as `unconfirmed` only when its process and generation match
+that live record and the count is positive. A closed prompt or replacement
+generation reads `none`. This diagnosis does not extend the wake's existing
+10-minute delivery hold or 15-minute prompt reminder bound.
+
 The bridge advertises its wake doorbell only after pi has an active model.
 Before that, the wake holds without typing and the bridge does not claim a
 doorbell. Model selection opens the exchange; a restored session uses the

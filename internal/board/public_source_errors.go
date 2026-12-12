@@ -46,7 +46,7 @@ var (
 			"gh not on PATH", "no github.com origin remote and no forges.github.repos",
 			"cache not written: response names no viewer", "GraphQL response unreadable", "GitHub GraphQL query failed",
 		},
-		"beads":          {"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "bd list output unreadable", "if the tracker schema differs, one designated seat must migrate and push the shared tracker", "every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"},
+		"beads":          {"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "beads command directory does not resolve to the acquired database", "bd list output unreadable", "if the tracker schema differs, one designated seat must migrate and push the shared tracker", "every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"},
 		"ext:":           {"provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported", "provider reported degraded status"},
 		"codex-goals":    nativeFixedSourceReasons,
 		"claude-tasks":   nativeFixedSourceReasons,

@@ -765,6 +765,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	}
 	snap := Snapshot{
 		Schema:      SnapshotSchema,
+		BaseRoot:    "/work/.agent-mail",
 		Generation:  1,
 		PublishedAt: now,
 		Input: Input{
@@ -775,7 +776,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 				{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: dbPath}},
 				{Name: "amq", Result: Result{
 					Status: StatusOK, ObservedAt: now,
-					AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}},
+					AMQ: &AMQContext{BaseRoot: "/work/.agent-mail", Sessions: []SessionInfo{{Name: "s1"}}},
 					Roster: []RosterEntry{{
 						Session: "s1", Handle: "builder", ValidHandle: true,
 						Counted: true, PresenceSource: "notifier_live",
@@ -802,9 +803,14 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	projected := snap.Project(DefaultConfig(), now, "test")
 	fields := nextViewFields(projected)
 	cards, _ := fields["cards"].([]viewCard)
-	wantNextCmd := `bd --actor "${AM_ME:?set AM_ME}" --db ` + dbPath + ` update demo-r1 --claim`
-	if len(cards) != 1 || len(cards[0].Actions) < 2 || cards[0].Actions[1].Command != wantNextCmd {
-		t.Fatalf("published next view cards = %+v, want claim %q", cards, wantNextCmd)
+	wantNextCmd := `bd --actor "${AM_ME:?set AM_ME}" update demo-r1 --claim`
+	if len(cards) != 1 || len(cards[0].Actions) < 2 || !strings.Contains(cards[0].Actions[1].Command, wantNextCmd) || !strings.Contains(cards[0].Actions[1].Command, `cd -P -- "${AM_BASE_ROOT:?}/.."`) {
+		t.Fatalf("published next view cards = %+v, want wrapped claim %q", cards, wantNextCmd)
+	}
+	for _, action := range cards[0].Actions {
+		if strings.Contains(action.Command, dbPath) || strings.Contains(strings.Join(action.Argv, "\x00"), dbPath) {
+			t.Fatalf("saved bead namespace reached a public action: %+v", action)
+		}
 	}
 
 	checkModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
@@ -812,9 +818,9 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSeatCmd := "bd --actor builder --db " + dbPath + " update demo-r1 --claim"
-	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || problems[0].CardID != "bead:demo-r1" || !strings.Contains(problems[0].Text, wantSeatCmd) {
-		t.Fatalf("published idle seat ready work = %+v, want %q", problems, wantSeatCmd)
+	wantSeatCmd := `bd --actor "${AM_ME:?set AM_ME}" update demo-r1 --claim`
+	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || problems[0].CardID != "bead:demo-r1" || !strings.Contains(problems[0].Text, wantSeatCmd) || !strings.Contains(problems[0].Text, "--me builder") || !strings.Contains(problems[0].Text, `cd -P -- "${AM_BASE_ROOT:?}/.."`) {
+		t.Fatalf("published idle seat ready work = %+v, want seat-bound %q", problems, wantSeatCmd)
 	}
 
 	// A local dispatch lead selects the coordinated work thread: neither a
@@ -978,11 +984,11 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		t.Fatalf("ready queue low = %+v", problems)
 	}
 
-	// Regression (qg6r round-2 review): a non-empty db path with control
-	// characters or a leading dash must refuse rather than weaken to ambient db.
-	for _, badDB := range []string{"/tmp/bad\ndb", "-weird"} {
-		if a, ok := ClaimBeadDB("demo-r1", badDB, map[string]string{"demo-r1": "open"}); ok {
-			t.Fatalf("ClaimBeadDB(%q) = %+v, want refused", badDB, a)
+	// A project route with a control character or invalid session yields no
+	// action. The private bead database path is never a command argument.
+	for _, route := range []struct{ root, session string }{{root: "/tmp/bad\nroot"}, {root: "/tmp/root", session: "-bad"}} {
+		if a, ok := ClaimBeadProject(route.root, route.session, Item{Ref: Ref{Kind: RefBead, ID: "demo-r1"}, Namespace: "/tmp/beads.db"}, "/tmp/beads.db", map[string]string{"demo-r1": "open"}); ok {
+			t.Fatalf("ClaimBeadProject(%q, %q) = %+v, want refused", route.root, route.session, a)
 		}
 	}
 }
@@ -1047,6 +1053,7 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 		}
 		return Snapshot{
 			Schema:      SnapshotSchema,
+			BaseRoot:    "/work/.agent-mail",
 			Generation:  1,
 			PublishedAt: now,
 			Messages:    map[string]Message{closedAsk.Key: closedAsk, openAsk.Key: openAsk},
@@ -1068,6 +1075,7 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 					{Name: "amq", Result: Result{
 						Status: StatusOK, ObservedAt: now,
 						AMQ: &AMQContext{
+							BaseRoot: "/work/.agent-mail",
 							Sessions: []SessionInfo{{Name: "s1", Path: root}},
 							Conversations: []Conversation{
 								{Session: "s1", Handle: "builder", Provider: usage.Pi, ID: "conv-1", State: "ready"},
