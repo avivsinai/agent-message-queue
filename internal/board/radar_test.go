@@ -757,6 +757,40 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		}
 	})
 
+	t.Run("plain GO with stale structured parent stays stale", func(t *testing.T) {
+		// No SHA in the reply at all: a structured parent handoff short-circuits
+		// prose, so the stale structured head is retained and the current head
+		// (named only in the quoted subject) is NOT promoted.
+		req := requestMessage("req-2088t", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
+		reply := requestMessage("resp-2088t", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: " + req.Subject
+		reply.Body = "GO"
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 {
+			t.Fatalf("plain GO inherited quoted current prose over stale structured handoff: got=%+v", got)
+		}
+		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+			t.Fatalf("plain GO promoted stale structured parent to current: %+v", reviewed)
+		}
+	})
+
+	t.Run("plain GO with current structured parent is reviewed without prose SHA", func(t *testing.T) {
+		// A structured parent handoff for the CURRENT head needs no SHA in prose:
+		// plain GO is reviewed against the structured head.
+		req := requestMessage("req-2088u", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088"
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headA}}
+		reply := requestMessage("resp-2088u", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: " + req.Subject
+		reply.Body = "GO"
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
+			t.Fatalf("plain GO lost current structured parent: got=%+v", got)
+		}
+	})
+
 	t.Run("AMQ review_response suppresses pr_unreviewed while builder self-reply does not", func(t *testing.T) {
 		req := requestMessage("req-2093", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
 		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headA}}

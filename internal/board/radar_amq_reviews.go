@@ -557,30 +557,28 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	if v, ok, err := format.ParseReviewVerdict(msg.Context); err == nil && ok {
 		return v.Verdict, v.Commit
 	}
-	// A structured parent handoff is authoritative for the head and is never
-	// overridden by an explicit prose token in the reply: a stale structured
-	// head must not be replaced by a current-head prose token. Only a reply
-	// that names no commit of its own falls back to the parent's prose.
-	structured := ""
+	line := firstNonEmptyLine(msg.Body, derived.Summary)
+	// A structured parent handoff is authoritative for the head and short-circuits
+	// prose extraction entirely: a valid structured verdict wins first, then a
+	// valid structured parent, and only an unbound reply resolves its head from
+	// prose. A stale structured parent stays stale (it is never overridden by
+	// current-head prose), and a current structured parent needs no SHA in prose.
 	if hasParent {
 		if c, ok, err := format.ParseHandoffCommit(parent.Context); err == nil && ok {
-			structured = c
+			commit = c
+			return finishAMQVerdict(msg, line, commit)
 		}
 	}
-	line := firstNonEmptyLine(msg.Body, derived.Summary)
-	// Classify the reply body line first: a full id is the head; an explicit but
-	// short/unresolved token is an unknown head that must not inherit anything;
-	// only an absent reference falls back to the (quoted) subject and then the
-	// parent prose. The quoted subject may itself carry a full head, so it is
-	// consulted only when the body names no commit.
-	replyExplicit := false
+	// Unbound reply: classify the reply body line first. A full id is the head;
+	// an explicit but short/unresolved token is an unknown head that must not
+	// inherit anything; only an absent reference falls back to the (quoted)
+	// subject and then the parent prose. The quoted subject may itself carry a
+	// full head, so it is consulted only when the body names no commit.
 	switch classifyCommitRef(line) {
 	case commitRefFull:
 		commit = extractCommitToken(line)
-		replyExplicit = true
 	case commitRefUnresolved:
 		commit = ""
-		replyExplicit = true
 	default: // absent from the body: consult the reply subject, then parent prose.
 		switch classifyCommitRef(msg.Subject) {
 		case commitRefFull:
@@ -593,14 +591,13 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 			}
 		}
 	}
-	// An explicit commit reference in the reply body never overrides a
-	// structured parent handoff: a stale structured head stays stale even when
-	// the reply prose names the current head. A reply that names no commit of
-	// its own (absent body, so only the quoted subject or parent prose applies)
-	// still resolves from prose.
-	if structured != "" && replyExplicit && commit != "" {
-		commit = structured
-	}
+	return finishAMQVerdict(msg, line, commit)
+}
+
+// finishAMQVerdict resolves the verdict label for a response whose commit head
+// has already been determined by extractAMQReviewVerdict.
+func finishAMQVerdict(msg Message, line, head string) (verdict, commit string) {
+	commit = head
 	for _, label := range msg.Labels {
 		switch strings.ToLower(strings.TrimSpace(label)) {
 		case format.ReviewVerdictChangesRequested, "changes-requested":
