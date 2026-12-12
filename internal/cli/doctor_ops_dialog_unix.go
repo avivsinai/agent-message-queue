@@ -5,11 +5,16 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // The dialog facts doctor --ops reports per agent, read through the same
@@ -137,6 +142,9 @@ type opsAgentDialog struct {
 	// What is the tool name, the pi prompt kind or the agy kind; empty
 	// when the marker names none.
 	What string `json:"what,omitempty"`
+	// PromptID is the waiting marker's lowercase canonical RFC 4122 UUID
+	// prompt_id, when present and valid.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // dialogAssessed says whether this harness's dialog state is measured at
@@ -177,7 +185,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		// whose fresh, capable live bridge proves the pi dialog source.
 		// This is the same live fact the pi none/not_assessed rule uses
 		// below, not an inference from the mere pi marker on another seat.
-		if _, ok := readWakePiBridgeLiveness(root, handle, now); ok {
+		if live := inspectWakePiBridgeLiveness(root, handle, now); live.State == piBridgeLivenessLive || live.FreshLiveProcess {
 			identityHarness = harness.Pi
 		} else {
 			return opsAgentDialog{State: dialogStateNotAssessed}
@@ -238,7 +246,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		} else if t, err := time.Parse(time.RFC3339, marker.OpenedAt); err == nil {
 			openedAt = t
 		}
-		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker)}
+		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker), promptID: markerPromptID(marker)}
 		if sum.harness == "" {
 			sum.harness = identityHarness
 		}
@@ -267,6 +275,21 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	case (identityHarness == harness.Claude || identityHarness == harness.Codex) && !guard && !sourceOn:
 		return opsAgentDialog{State: dialogStateNotAssessed, Harness: identityHarness}
 	case identityHarness == harness.Pi:
+		// An exact live process and generation retain a long prompt beyond
+		// the delivery marker bound. This changes diagnosis, not the wake.
+		if wait, ok := retainedPiDialog(root, handle, now); ok {
+			return wait.report(dialogStateUnconfirmed, now)
+		}
+		// Advisory-only evidence for a live non-terminal actionGate Buzz
+		// dialog under extensions/pi-bridge/gate-dialogs/. Never touches
+		// .wake.dialog and never triggers a wake delivery hold.
+		if wait, ok := advisoryPiGateDialog(root, handle, now); ok {
+			state := dialogStateOpen
+			if now.Sub(wait.openedAt) > wakeDialogQuietHold {
+				state = dialogStateUnconfirmed
+			}
+			return wait.report(state, now)
+		}
 		// none needs the seat's dialog source ON: the wake's own read of
 		// the pi bridge heartbeat (readWakePiBridgeLiveness, fresh inside
 		// wakePiBridgeHeartbeatMaxAge). A pi seat without a live bridge is
@@ -296,11 +319,21 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
 }
 
+// markerPromptID returns the waiting marker's validated lowercase RFC 4122
+// UUID prompt_id, or "".
+func markerPromptID(marker wakeDialogMarker) string {
+	if dialog.ValidPromptID(marker.PromptID) {
+		return marker.PromptID
+	}
+	return ""
+}
+
 // dialogWait is one waiting prompt marker.
 type dialogWait struct {
 	openedAt time.Time
 	harness  string
 	what     string
+	promptID string
 }
 
 // report renders the wait as the doctor dialog object.
@@ -310,6 +343,7 @@ func (w *dialogWait) report(state string, now time.Time) opsAgentDialog {
 		OpenedAt: w.openedAt.UTC().Format(time.RFC3339),
 		Harness:  w.harness,
 		What:     w.what,
+		PromptID: w.promptID,
 	}
 	age := now.Sub(w.openedAt).Seconds()
 	if age < 0 {
@@ -317,6 +351,156 @@ func (w *dialogWait) report(state string, now time.Time) opsAgentDialog {
 	}
 	out.AgeSeconds = &age
 	return out
+}
+
+// retainedPiDialog carries a pi prompt past the wake's marker bound only
+// while its exact process, generation and live open-prompt count still
+// match. Stale or unreadable bridge evidence retains the existing none or
+// not_assessed classification; it never invents an open dialog.
+func retainedPiDialog(root, handle string, now time.Time) (dialogWait, bool) {
+	live := inspectWakePiBridgeLiveness(root, handle, now)
+	if live.State != piBridgeLivenessLive || live.OpenPrompts <= 0 {
+		return dialogWait{}, false
+	}
+	status, _ := inspectPiBridgeProcessAlive(piBridgeProcessID{PID: live.PID, ProcessStart: live.ProcessStart})
+	if status != piBridgeProcessAlive {
+		return dialogWait{}, false
+	}
+	agentDir, err := openExistingWakeAgentDir(root, handle)
+	if err != nil {
+		return dialogWait{}, false
+	}
+	defer func() { _ = agentDir.Close() }()
+	entries, err := readWakeDialogEntriesInDir(agentDir)
+	if err != nil {
+		return dialogWait{}, false
+	}
+	var oldest *dialogWait
+	for _, entry := range entries {
+		if entry.readErr != nil {
+			continue
+		}
+		var marker wakeDialogMarker
+		if json.Unmarshal(entry.raw, &marker) != nil {
+			continue
+		}
+		if dialogHarnessName(marker.Harness) != harness.Pi ||
+			(marker.Event != "ui_prompt" && marker.Event != "project_trust") ||
+			marker.PID != live.PID || marker.SessionGeneration == "" ||
+			marker.SessionGeneration != live.Generation {
+			continue
+		}
+		openedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(marker.OpenedAt))
+		if err != nil || openedAt.After(now) {
+			continue
+		}
+		wait := dialogWait{openedAt: openedAt, harness: harness.Pi, what: dialogName(marker.Kind), promptID: markerPromptID(marker)}
+		if oldest == nil || openedAt.Before(oldest.openedAt) {
+			oldest = &wait
+		}
+	}
+	if oldest == nil {
+		return dialogWait{}, false
+	}
+	return *oldest, true
+}
+
+const (
+	piGateDialogsDir       = "gate-dialogs"
+	maxAdvisoryGateEntries = 64
+	maxAdvisoryGateBytes   = 16 * 1024
+)
+
+type piAdvisoryGateDialog struct {
+	Schema            int    `json:"schema"`
+	Harness           string `json:"harness"`
+	Kind              string `json:"kind"`
+	PromptID          string `json:"prompt_id"`
+	DialogID          string `json:"dialog_id"`
+	OpenedAt          string `json:"opened_at"`
+	PID               int    `json:"pid"`
+	ProcessStart      string `json:"process_start"`
+	SessionGeneration string `json:"session_generation"`
+	Root              string `json:"root"`
+	Handle            string `json:"handle"`
+}
+
+func canonicalAdvisoryPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
+}
+
+// advisoryPiGateDialog reads advisory-only gate-dialogs/<prompt_id>.json
+// records written by a live non-terminal pi actionGate invocation. Every record
+// must match the live bridge's exact process, generation, root, and handle.
+// This path is read by doctor --ops only and never holds wake delivery.
+func advisoryPiGateDialog(root, handle string, now time.Time) (dialogWait, bool) {
+	live := inspectWakePiBridgeLiveness(root, handle, now)
+	if !live.FreshLiveProcess {
+		return dialogWait{}, false
+	}
+	status, _ := inspectPiBridgeProcessAlive(piBridgeProcessID{PID: live.PID, ProcessStart: live.ProcessStart})
+	if status != piBridgeProcessAlive {
+		return dialogWait{}, false
+	}
+	dir := filepath.Join(fsq.AgentBase(root, handle), "extensions", "pi-bridge", piGateDialogsDir)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return dialogWait{}, false
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return dialogWait{}, false
+	}
+	names, _ := f.Readdirnames(maxAdvisoryGateEntries)
+	_ = f.Close()
+	wantRoot := canonicalAdvisoryPath(root)
+	var oldest *dialogWait
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, name), maxAdvisoryGateBytes)
+		if err != nil {
+			continue
+		}
+		var rec piAdvisoryGateDialog
+		if json.Unmarshal(raw, &rec) != nil {
+			continue
+		}
+		if rec.Schema != 1 || dialogHarnessName(rec.Harness) != harness.Pi ||
+			!dialog.ValidPromptID(rec.PromptID) || name != rec.PromptID+".json" ||
+			rec.PID != live.PID || rec.SessionGeneration == "" ||
+			rec.SessionGeneration != live.Generation ||
+			(live.ProcessStart != "" && rec.ProcessStart != live.ProcessStart) ||
+			rec.Handle != handle || canonicalAdvisoryPath(rec.Root) != wantRoot {
+			continue
+		}
+		var openedAt time.Time
+		if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.OpenedAt)); err == nil {
+			openedAt = t
+		} else if t, err := time.Parse(time.RFC3339, strings.TrimSpace(rec.OpenedAt)); err == nil {
+			openedAt = t
+		} else {
+			continue
+		}
+		if openedAt.After(now) {
+			continue
+		}
+		wait := dialogWait{openedAt: openedAt, harness: harness.Pi, what: dialogName(rec.Kind), promptID: rec.PromptID}
+		if oldest == nil || openedAt.Before(oldest.openedAt) {
+			oldest = &wait
+		}
+	}
+	if oldest == nil {
+		return dialogWait{}, false
+	}
+	return *oldest, true
 }
 
 // dialogRowNote is the dialog part of an agent's ops text row, only when a
