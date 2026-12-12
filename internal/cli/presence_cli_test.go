@@ -138,6 +138,7 @@ func TestPresenceFromHookHidesGenerationReplacedDuringCommit(t *testing.T) {
 }
 
 func TestRunPresenceSetUserListsAsHuman(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, reservedHumanHandle); err != nil {
 		t.Fatalf("EnsureAgentDirs(user): %v", err)
