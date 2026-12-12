@@ -97,7 +97,22 @@ process that sends the HTTP POST. Any local process that can read the served
 page can copy its write token and post as the serving owner. Start the board
 only in the intended owner terminal and keep its URL private. Browser identity
 refusals return HTTP 403 with a fixed public reason. Detailed root paths stay
-in CLI errors and logs, never in the page response.
+in CLI errors, never in the page response.
+## Verify an answer delivered to your seat
+
+Run `amq instruction answer <message-id> --json` from the recipient seat.
+The command uses its pinned queue and base. It checks the original
+`answer` in the owner's sent mailbox and matches it against the copy in the
+recipient's `inbox/new` or `inbox/cur`. The sender's recipient list and the
+delivery together distinguish seats that use the same handle in different
+sessions. An ID qualified with its source root selects that queue or base.
+A sibling-session or cross-project source is unavailable. An expired
+delivery copy leaves the destination unverified.
+
+The result gives the exact words, source-qualified ID, and provenance.
+An ordinary owner answer has `missing_provenance` for native terminal
+verification. Reading it leaves mail and receipts in place and returns
+`permission_to_execute: "not_granted"`.
 
 ## Promote and resolve
 

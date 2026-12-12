@@ -9,14 +9,16 @@ import (
 // harness session marker. This is a confused-agent guard, not a defense
 // against a process that can edit its environment or queue files.
 const (
-	ClaudeSessionEnv      = "CLAUDE_CODE_SESSION_ID"
-	ClaudeHostSessionEnv  = "CLAUDE_CODE_HOST_SESSION_ID"
-	ClaudeEnv             = "CLAUDECODE"
-	ClaudeChildSessionEnv = "CLAUDE_CODE_CHILD_SESSION"
-	AIAgentEnv            = "AI_AGENT"
-	CodexThreadEnv        = "CODEX_THREAD_ID"
-	PiSessionEnv          = "AMQ_PI_SESSION_ID"
-	ManagedSessionEnv     = "AMQ_MANAGED_SESSION"
+	ClaudeEnv            = "CLAUDECODE"
+	ClaudeSessionEnv     = "CLAUDE_CODE_SESSION_ID"
+	ClaudeHostSessionEnv = "CLAUDE_CODE_HOST_SESSION_ID"
+	CodexThreadEnv       = "CODEX_THREAD_ID"
+	// ManagedSessionEnv marks every managed co-op seat, independent of harness.
+	ManagedSessionEnv = "AMQ_MANAGED_SESSION"
+	// PiSessionEnv marks a managed Pi seat with its exact native session ID.
+	// Launch sets it after validating the committed environment; user config
+	// cannot declare or spoof it through an adapter overlay.
+	PiSessionEnv = "AMQ_PI_SESSION_ID"
 )
 
 func InAgentSession() bool {
@@ -41,7 +43,7 @@ func InAgentEnvironment(environment []string) bool {
 }
 
 func markedAgentEnvironment(getenv func(string) string) bool {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
+	for _, name := range []string{ClaudeEnv, ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
 		if strings.TrimSpace(getenv(name)) != "" {
 			return true
 		}

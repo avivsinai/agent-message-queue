@@ -28,6 +28,7 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 		{name: "set empty pin", env: []string{"AM_ME="}},
 		{name: "noncanonical pin", env: []string{"AM_ME= lead"}},
 		{name: "Claude marker", env: []string{"CLAUDE_CODE_SESSION_ID=agent-session"}},
+		{name: "Claude product marker", env: []string{"CLAUDECODE=1"}},
 		{name: "Codex marker", env: []string{"CODEX_THREAD_ID=agent-session"}},
 		{name: "Pi marker", env: []string{"AMQ_PI_SESSION_ID=agent-session"}},
 		{name: "owner pin in agent session", env: []string{"AM_ME=" + thread.HumanHandle, "CLAUDE_CODE_SESSION_ID=agent-session"}},
