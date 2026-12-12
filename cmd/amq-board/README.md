@@ -1114,6 +1114,12 @@ review request for the linked PR. The handoff can name the PR directly, or
 the request can be attached to a task with a single open PR. The card shows
 the AMQ request separately from the GitHub approval decision.
 
+`pr_review_rounds` alerts the configured lead after three or more
+changes-requested verdicts on one AMQ review thread. The incident key includes
+the review thread and round count, so a later round produces one new notice. A
+subsequent GO settles the alert. This is a request for a lead ruling or a fresh
+reviewer; it does not reassign work automatically.
+
 When the PR author and reviewer share one GitHub login, the reviewer may
 write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
 review body. An exact-head review with that attribution counts as review
@@ -1758,7 +1764,11 @@ publication directory is inspected by its parent watch. The base queue and
 published named sessions are watched. Overflow or a lost
 watch is logged and uses a sixty-second convergence fallback; it is never
 treated as proof that nothing changed. A slow complete acquisition runs after
-ten quiet minutes. An open page never requests a pass: sources with no local
+ten quiet minutes. On watch passes, the directory check skips only the history
+listing. Both the fast path and the ten-minute reconciliation reuse immutable
+envelopes after admission. An in-place edit to an admitted mailbox file is
+therefore not reread. An inbox rename or newly delivered message changes the
+directory and triggers the normal listing. An open page never requests a pass: sources with no local
 event can appear up to ten minutes older until its Refresh control is used.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.

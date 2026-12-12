@@ -16,6 +16,7 @@ import (
 // success publishes. The fleet's sync --watch stopped on one failed pass and
 // nothing noticed for 40 hours (field, 2026-11-23).
 func TestWatchLoopContinuesAfterFailedPassAndRecovers(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var log bytes.Buffer
@@ -62,6 +63,7 @@ func TestWatchLoopContinuesAfterFailedPassAndRecovers(t *testing.T) {
 // A replaced project ends the watch: the process is bound to a store that is
 // gone, so it exits once, with one line, and never runs the floor again.
 func TestWatchLoopEndsOnProjectChanged(t *testing.T) {
+	t.Parallel()
 	var log bytes.Buffer
 	passErr := board.ErrProjectChanged
 	floors := 0
@@ -83,6 +85,7 @@ func TestWatchLoopEndsOnProjectChanged(t *testing.T) {
 // One-shot sync keeps main's contract: a failing pass exits 1 with its line,
 // and a good pass exits 0.
 func TestOneShotSyncFailingAndGoodPass(t *testing.T) {
+	t.Parallel()
 	var log bytes.Buffer
 	passErr := errors.New("amq-board sync: acquisition failed")
 	code := watchLoop(context.Background(), false, func(context.Context) (board.Snapshot, error) {
@@ -115,6 +118,7 @@ func TestOneShotSyncFailingAndGoodPass(t *testing.T) {
 // floorStep with no recipients returns nil, and a watch loop with a nil
 // floor step runs its passes and waits without a floor notice.
 func TestFloorStepNilWithoutRecipientsAndWatchLoopProceeds(t *testing.T) {
+	t.Parallel()
 	if floorStep(&syncRun{}, "", nil, io.Discard) != nil {
 		t.Fatal("floorStep with no recipients = non-nil, want nil")
 	}
@@ -148,6 +152,7 @@ func TestFloorStepNilWithoutRecipientsAndWatchLoopProceeds(t *testing.T) {
 // one-shot deadline, so the source failed and recovered several times an hour
 // and each failure sent a floor notice.
 func TestWatchPassKeepsTheSourceDeadlineForGitHub(t *testing.T) {
+	t.Parallel()
 	watch := (&syncRun{watch: true, limits: &serveLimits{}}).sourceOptions()
 	if watch.githubTimeout != 0 {
 		t.Fatalf("watch GitHub timeout = %s, want the source deadline (zero)", watch.githubTimeout)

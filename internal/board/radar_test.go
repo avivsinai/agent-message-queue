@@ -60,6 +60,103 @@ func radarProblemsOf(t *testing.T, kind ProblemKind, m Model) []Problem {
 	return out
 }
 
+func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
+	withdrawn := radarCard("1234567890123456789012345678901234567890", "", "SUCCESS")
+	// PR #2256 kept alerting after its work was explicitly withdrawn.
+	withdrawn.ID = "pr-2256"
+	withdrawn.Items[0].Ref.ID = "github.com/demo/project#2256"
+	withdrawn.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/2256"
+	active := radarCard("abcdefabcdefabcdefabcdefabcdefabcdefabcd", "", "SUCCESS")
+	active.ID = "pr-1966"
+	active.Items[0].Ref.ID = "github.com/demo/project#1966"
+	active.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/1966"
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateDone}
+	withdrawn.Items[0].Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	opener := requestMessage("withdraw-dispatch", format.KindTodo, "work", "lead", []string{"builder"}, "s1", radarNow.Add(-2*time.Hour))
+	opener.Thread = format.DispatchThreadID("demo-task")
+	opener.Context = map[string]any{format.TaskRefKey: "demo-task"}
+	decision := Message{
+		Key: "/base#withdraw-decision", Namespace: "/base", Session: "s1", ID: "withdraw-decision",
+		Kind: format.KindDecision, From: "lead", To: []string{"builder"}, Thread: opener.Thread,
+		Refs: []string{opener.ID}, Labels: []string{"withdrawn"}, Created: radarNow.Add(-time.Hour).Format(time.RFC3339),
+		Context: map[string]any{
+			format.DispatchFinish:      "withdrawn",
+			format.DispatchPullRequest: "demo/project#2256",
+		},
+	}
+	s := requestSnapshot(opener, decision)
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead}}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: radarNow, Items: []Item{withdrawn.Items[0], active.Items[0]}}})
+	obs := NewObligationState()
+	for _, m := range []Model{
+		s.ProjectCheck(DefaultConfig(), radarNow, Freshness{}),
+		s.ProjectCheckWith(DefaultConfig(), radarNow, Freshness{}, obs),
+		s.ProjectCheckWith(DefaultConfig(), radarNow, Freshness{}, obs),
+	} {
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 || !strings.Contains(got[0].Text, "#1966") {
+			t.Fatalf("recorded withdrawal must suppress only PR #2256: %+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 || !strings.Contains(got[0].Text, "#2256") {
+			t.Fatalf("withdrawal must not suppress unrelated PR alerts: %+v", got)
+		}
+	}
+	foreign := decision
+	foreign.FromProject = "other"
+	m := requestSnapshot(opener, foreign).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("foreign-project decision spoofed a local dispatch withdrawal")
+	}
+	assignee := decision
+	assignee.From = "builder"
+	assignee.Labels = []string{"done", "withdrawn"}
+	m = requestSnapshot(opener, assignee).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("assignee decision spoofed a requester/owner withdrawal")
+	}
+	owner := opener
+	owner.From = reservedHuman
+	ownerDecision := decision
+	ownerDecision.From = reservedHuman
+	ownerDecision.Labels = []string{"settled-through"}
+	m = requestSnapshot(owner, ownerDecision).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if !m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("owner settled-through withdrawal lost its PR identity")
+	}
+}
+
+func TestMergedPullRequestDoesNotAlertFromStaleOpenCard(t *testing.T) {
+	head := "1234567890123456789012345678901234567890"
+	open := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+	merged := open
+	merged.Items = append([]Item(nil), open.Items...)
+	merged.Items[0].State = StateDone
+	merged.Items[0].Reason = Reason{Field: "mergedAt", Text: "merged", Since: radarNow.Add(-time.Minute)}
+	merged.Items[0].Evidence = append(append([]Evidence(nil), open.Items[0].Evidence...), Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)})
+	closed := open
+	closed.Items = append([]Item(nil), open.Items...)
+	closed.Items[0].State = StateDone
+	closed.Items[0].Reason = Reason{Field: "closedAt", Text: "closed", Since: radarNow.Add(-time.Minute)}
+	for _, row := range []struct {
+		name     string
+		terminal Card
+	}{
+		{name: "merged stale open first", terminal: merged},
+		{name: "merged terminal first", terminal: merged},
+		{name: "closed stale open first", terminal: closed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cards := []Card{open, row.terminal}
+			if row.name == "merged terminal first" {
+				cards[0], cards[1] = cards[1], cards[0]
+			}
+			m := Model{Columns: []ColumnView{{Cards: cards}}}
+			if got := radarProblems(m, DefaultConfig(), radarNow); len(got) != 0 {
+				t.Fatalf("terminal PR retained stale radar alert: %+v", got)
+			}
+		})
+	}
+}
+
 func TestPRReadyNoticeIsOnePerApprovedHead(t *testing.T) {
 	m := Model{Columns: []ColumnView{{Cards: []Card{radarCard("1234567890123456789012345678901234567890", "APPROVED", "SUCCESS")}}}}
 	got := radarProblemsOf(t, ProblemPRReadyToMerge, m)
@@ -466,8 +563,11 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
 		}
 		mCleared := buildSnapshot(headA, req, resp, respGo).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 1 {
-			t.Fatalf("later GO on same head did not clear hold: got=%+v", got)
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 0 {
+			t.Fatalf("later GO on same head did not clear approval request: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, mCleared); len(got) != 1 {
+			t.Fatalf("later GO on same head did not establish readiness: got=%+v", got)
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mCleared); len(got) != 0 {
 			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
@@ -489,13 +589,61 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("standalone progress note suppressed pr_unreviewed: got=%+v", got)
 		}
 
+		// agent-message-queue-ha67: a typed transfer retires only the sending
+		// seat's review; it is not evidence that anyone reviewed the head.
+		transfer := note
+		transfer.ID, transfer.Key = "resp-2088-transfer", "s1#resp-2088-transfer"
+		transfer.Body = "Transferred to agy"
+		transfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": headA, "transfer_to": "agy",
+		}}
+		mTransferOnly := buildSnapshot(headA, req, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mTransferOnly); len(got) != 1 {
+			t.Fatalf("standalone typed transfer suppressed pr_unreviewed: got=%+v", got)
+		}
+		for _, messages := range [][]Message{{req, resp, transfer}, {req, transfer, resp}} {
+			mTransferredHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mTransferredHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("transferred hold remained review evidence: %+v", reviewed)
+			}
+		}
+		shortHold := resp
+		shortHold.Body = "HOLD on " + headA[:12]
+		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
+			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
+			}
+		}
+		oldHeadTransfer := transfer
+		oldHeadTransfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",
+		}}
+		mOldHeadTransfer := buildSnapshot(headA, req, resp, oldHeadTransfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if reviewed := mOldHeadTransfer.reviewedPRs["github.com/demo/project#2088"]; !reviewed.reviewedHead {
+			t.Fatalf("old-head transfer retired current-head review: %+v", reviewed)
+		}
+		other := resp
+		other.ID, other.Key, other.From = "resp-2088-other", "s1#resp-2088-other", "agy"
+		other.Copies = []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer", "agy"}}}
+		mOtherReview := buildSnapshot(headA, req, other, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		otherReviewed := mOtherReview.reviewedPRs["github.com/demo/project#2088"]
+		if !otherReviewed.reviewedHead || otherReviewed.priorSeat.Handle != "agy" || len(otherReviewed.bySeat) != 1 {
+			t.Fatalf("transfer erased another reviewer's evidence: %+v", otherReviewed)
+		}
+
 		// Explicit leading GO takes precedence over explanatory prose like "no blocking findings".
 		goProse := resp
 		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
 		goProse.Body = "GO on " + headA + " - no blocking findings."
 		mGoProse := buildSnapshot(headA, req, goProse).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 1 {
-			t.Fatalf("explicit GO with prose blocked approval notice: got=%+v", got)
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 0 {
+			t.Fatalf("explicit GO with prose still requested approval: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, mGoProse); len(got) != 1 {
+			t.Fatalf("explicit GO with prose did not establish readiness: got=%+v", got)
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mGoProse); len(got) != 0 {
 			t.Fatalf("explicit GO with prose fired pr_unreviewed: got=%+v", got)
@@ -519,9 +667,12 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
 			t.Fatalf("AMQ review_response verdict still fired pr_unreviewed: %+v", got)
 		}
-		// 7yzl contract: AMQ GO still does not forge GitHub APPROVED.
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 {
-			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want 1 pr_green_needs_approval", got)
+		// AMQ GO establishes fleet readiness without changing GitHub reviewDecision.
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 0 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want no approval request", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, m); len(got) != 1 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want pr_ready_to_merge", got)
 		}
 
 		// Builder sending a self review_response must not suppress pr_unreviewed.
@@ -534,8 +685,126 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 	})
 }
 
+func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
+	now := radarNow
+	card := radarCard("4444444444444444444444444444444444444444", "CHANGES_REQUESTED", "SUCCESS")
+	req := requestMessage("req-rounds", format.KindReviewRequest, "review-rounds", "builder", []string{"reviewer"}, "s1", now.Add(-2*time.Hour))
+	req.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}}
+	messages := []Message{req}
+	for round := 1; round <= 3; round++ {
+		head := fmt.Sprintf("%040x", round)
+		resp := requestMessage(fmt.Sprintf("resp-round-%d", round), format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), req.ID)
+		resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": head}}
+		messages = append(messages, resp)
+	}
+	s := requestSnapshot(messages...)
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: card.Items}})
+	compact := s
+	compact.Messages = nil
+	compact.watch = newWatchIndex()
+	secondRequest := requestMessage("req-other-pr", format.KindReviewRequest, req.Thread, "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
+	secondRequest.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1966"}}
+	compact.watch.putMessage(messages[0])
+	compact.watch.putMessage(secondRequest)
+	for _, message := range messages[1:] {
+		compact.watch.putMessage(message)
+	}
+	var compactKeys []string
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+		compactKeys = append(compactKeys, key)
+	}
+	if len(compactKeys) != 3 {
+		t.Fatalf("compact watch admitted %d historical review responses, want 3", len(compactKeys))
+	}
+	explicitResponse := messages[1]
+	explicitResponse.Key, explicitResponse.ID = "/base#resp-explicit", "resp-explicit"
+	explicitResponse.Context[format.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
+	compact.watch.putMessage(explicitResponse)
+	admitted := false
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+		admitted = admitted || key == explicitResponse.Key
+	}
+	if !admitted {
+		t.Fatal("compact watch lost an explicit response PR binding")
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	got := radarProblemsOf(t, ProblemPRReviewRounds, m)
+	if len(got) != 1 || !strings.Contains(got[0].Text, "3 changes-requested rounds") || !strings.Contains(got[0].Text, "demo/project#1965") {
+		t.Fatalf("third changes-requested round = %+v", got)
+	}
+	if got[0].Handle != "" || got[0].Incident() != `["pr_review_rounds","/base","review-rounds","github.com/demo/project#1965","3"]` {
+		t.Fatalf("review-round incident = %+v / %q", got[0], got[0].Incident())
+	}
+	if again := radarProblemsOf(t, ProblemPRReviewRounds, m); len(again) != 1 || again[0].Incident() != got[0].Incident() {
+		t.Fatalf("unchanged round re-alerted: %+v", again)
+	}
+	progress := requestMessage("resp-round-progress", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
+	progress.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"commit": "0000000000000000000000000000000000000003"}}
+	s.Messages[progress.Key] = progress
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if got := radarProblemsOf(t, ProblemPRReviewRounds, m); len(got) != 1 {
+		t.Fatalf("untyped progress settled review-round alert: %+v", got)
+	}
+	m.PublishedAt = now
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Projected = func(Snapshot, time.Time) Model { return m }
+	plan.Now = func() time.Time { return now }
+	for pass := 0; pass < 2; pass++ {
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+			t.Fatalf("third-round pass %d: report=%+v calls=%+v", pass, report, runner.calls)
+		}
+	}
+	if call := runner.calls[0]; call.argv[5] != "lead" || !strings.Contains(call.body, "3 changes-requested rounds") || !strings.Contains(call.body, "demo/project#1965") {
+		t.Fatalf("lead review-round notice = %+v", call)
+	}
+
+	roundFour := requestMessage("resp-round-4", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
+	roundFour.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": "0000000000000000000000000000000000000004"}}
+	s.Messages[roundFour.Key] = roundFour
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	m.PublishedAt = now
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+		t.Fatalf("fourth round must notify once: report=%+v calls=%+v", report, runner.calls)
+	}
+
+	goResp := requestMessage("resp-round-go", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(6*time.Minute), req.ID)
+	goResp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": "0000000000000000000000000000000000000004"}}
+	s.Messages[goResp.Key] = goResp
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	m.PublishedAt = now
+	if got := radarProblemsOf(t, ProblemPRReviewRounds, m); len(got) != 0 {
+		t.Fatalf("GO did not settle review-round alert: %+v", got)
+	}
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+		t.Fatalf("GO must settle without another notice: report=%+v calls=%+v", report, runner.calls)
+	}
+}
+
 // agent-message-queue-vvzf: a replacement head returns to its AMQ reviewer;
 // it is not an unreviewed PR and the old verdict does not approve the new head.
+func TestAMQTransferRetiresEarlierHeadInEitherInputOrder(t *testing.T) {
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	seat := Participant{Session: "s1", Handle: "reviewer"}
+	hold := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictHold,
+		Historical: true, Created: radarNow.Add(-2 * time.Hour), ResponseID: "hold"}
+	transfer := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictTransferred,
+		TransferTo: "agy", Historical: true, Created: radarNow.Add(-time.Hour), ResponseID: "transfer"}
+	for _, verdicts := range [][]ReviewVerdict{{hold, transfer}, {transfer, hold}} {
+		card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+		card.ReviewVerdicts = verdicts
+		m := Model{Columns: []ColumnView{{Cards: []Card{card}}}}
+		got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+		if len(got) != 1 || got[0].Handle != "" || !strings.Contains(got[0].Text, "no reviews") {
+			t.Fatalf("transferred earlier-head verdict routed re-review: %+v", got)
+		}
+	}
+}
+
 func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
 	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
 	headB := "1234567890123456789012345678901234567890"

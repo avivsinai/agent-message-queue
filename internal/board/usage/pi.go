@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
@@ -271,7 +272,8 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			a.filePath = path
 		}
 		for _, c := range read.counts {
-			entries.add(path, c.id, c.ev, c.identity)
+			ev, identity := c.toEvent()
+			entries.add(path, c.id, ev, identity)
 		}
 		if len(read.prompts) > 0 {
 			s := sessions[read.id]
@@ -282,7 +284,8 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			s.prompts = append(s.prompts, read.prompts...)
 		}
 	}
-	for _, c := range entries.list {
+	for i := range entries.list {
+		c := &entries.list[i]
 		id := entries.owner(c)
 		s := sessions[id]
 		if s == nil {
@@ -296,7 +299,7 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), entries.attrs)
 	reason := piNoLimits
 	if unknown != "" {
-		reason = "limit unknown (" + unknown + ")"
+		reason = SessionFormatUnknown
 	}
 	acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: reason})
 }
@@ -316,7 +319,7 @@ type piEntry struct {
 type piEntries struct {
 	files map[string]*piFile
 	index map[piEntry]int
-	list  []*piCount
+	list  []piCount
 	attrs sessionAttributions
 }
 
@@ -329,24 +332,32 @@ type piFile struct {
 
 type piCount struct {
 	ev event
-	// first is the first file read that holds the entry; in holds them all.
+	// first is the first file read that holds the entry; in is allocated
+	// lazily only when a second distinct file carries the same entry.
 	first    string
 	in       map[string]bool
 	identity sessionIdentity
+	hasID    bool
 }
 
 func (e *piEntries) add(path, id string, ev event, identity sessionIdentity) {
 	if id == "" {
-		e.list = append(e.list, &piCount{ev: ev, first: path, identity: identity})
+		e.list = append(e.list, piCount{ev: ev, first: path, identity: identity})
 		return
 	}
 	k := piEntry{id, ev.at.UnixNano()}
 	if i, ok := e.index[k]; ok {
-		e.list[i].in[path] = true
+		c := &e.list[i]
+		if c.first != path {
+			if c.in == nil {
+				c.in = map[string]bool{c.first: true}
+			}
+			c.in[path] = true
+		}
 		return
 	}
 	e.index[k] = len(e.list)
-	e.list = append(e.list, &piCount{ev: ev, first: path, in: map[string]bool{path: true}, identity: identity})
+	e.list = append(e.list, piCount{ev: ev, first: path, identity: identity, hasID: true})
 }
 
 // owner is the session that wrote the entry, or "" while that is unknown.
@@ -355,10 +366,10 @@ func (e *piEntries) owner(c *piCount) string {
 	path := c.first
 	for hops := 0; hops < 64; hops++ {
 		f := e.files[path]
-		if c.in == nil || f.parent == "" {
+		if !c.hasID || f.parent == "" {
 			return f.id
 		}
-		if c.in[f.parent] {
+		if c.first == f.parent || c.in[f.parent] {
 			path = f.parent
 			continue
 		}
@@ -387,8 +398,44 @@ type piFileRead struct {
 
 type piFileCount struct {
 	id       string
-	ev       event
-	identity sessionIdentity
+	model    string
+	provider string
+	at       int64
+	counts   [5]int64
+	cost     float64
+	costKind uint8 // 0=none, 1=catalog estimate, 2=provider-billed
+}
+
+func (c piFileCount) toEvent() (event, sessionIdentity) {
+	counts := Counts{
+		In:           c.counts[0],
+		Out:          c.counts[1],
+		CacheRead:    c.counts[2],
+		CacheWrite:   c.counts[3],
+		CacheWrite1h: c.counts[4],
+	}
+	if c.costKind != 0 {
+		cost := c.cost
+		counts.Cost = &cost
+		if c.costKind == 2 {
+			counts.CostKind = "provider-billed"
+		} else {
+			counts.CostKind = "catalog estimate"
+		}
+	}
+	return event{
+		at:     time.Unix(0, c.at).UTC(),
+		model:  c.model,
+		Counts: counts,
+	}, sessionIdentity{provider: c.provider}
+}
+
+func (r piFileRead) cacheBytes() int64 {
+	n := int64(cap(r.counts))*int64(unsafe.Sizeof(piFileCount{})) + int64(cap(r.prompts))*int64(unsafe.Sizeof(prompt{}))
+	for _, c := range r.counts {
+		n += int64(len(c.id))
+	}
+	return n
 }
 
 func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount, bool) {
@@ -457,6 +504,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.finalModel = ""
 		read.completed = false
 	}
+	var intern stringInterner
 	before := b.bytes
 	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
 		if off+before-b.bytes == info.Size() {
@@ -485,7 +533,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 				Provider string
 			}
 			if json.Unmarshal(raw, &change) == nil && change.Type == "model_change" {
-				read.provider = change.Provider
+				read.provider = intern.intern(change.Provider)
 				return true
 			}
 		}
@@ -500,7 +548,22 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		if !ok {
 			return true
 		}
-		read.counts = append(read.counts, piFileCount{id: id, identity: c.identity, ev: c.ev})
+		fc := piFileCount{
+			id:       id,
+			model:    intern.intern(c.ev.model),
+			provider: intern.intern(c.identity.provider),
+			at:       c.ev.at.UnixNano(),
+			counts:   [5]int64{c.ev.In, c.ev.Out, c.ev.CacheRead, c.ev.CacheWrite, c.ev.CacheWrite1h},
+		}
+		if c.ev.Cost != nil {
+			fc.cost = *c.ev.Cost
+			if c.ev.CostKind == "provider-billed" {
+				fc.costKind = 2
+			} else {
+				fc.costKind = 1
+			}
+		}
+		read.counts = append(read.counts, fc)
 		data.window.include(c.ev.at)
 		return true
 	})
@@ -508,6 +571,8 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.modelError = ""
 		read.completed = false
 	}
+	read.counts = shrinkSlice(read.counts)
+	read.prompts = shrinkSlice(read.prompts)
 	file.complete = end.done
 	read.outcome = readIncomplete
 	if end.done {

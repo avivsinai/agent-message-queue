@@ -25,6 +25,7 @@ func mustReadHistoryFixture(t *testing.T) []byte {
 }
 
 func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
+	t.Parallel()
 	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
 		return store, nil
 	})

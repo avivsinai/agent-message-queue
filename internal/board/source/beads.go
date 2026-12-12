@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -55,7 +56,14 @@ func (Beads) Discover(env board.Env) (bool, string) {
 func (b Beads) Read(ctx context.Context, env board.Env) board.Result {
 	namespace, err := beadsNamespace(ctx, env)
 	if err != nil {
-		return board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), ReadFailed: true, Detail: "beads backend identity unavailable: " + err.Error(), Coverage: board.Coverage{Unresolved: 1}, Feeds: beadsFeeds}
+		prefix := "beads backend path unavailable"
+		switch {
+		case errors.Is(err, errBeadsBackendCommand):
+			prefix = "beads backend command failed"
+		case errors.Is(err, errBeadsIdentityUnreadable):
+			prefix = "beads backend identity unreadable"
+		}
+		return board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), ReadFailed: true, Detail: board.PublicCommandDetail(prefix, err), Coverage: board.Coverage{Unresolved: 1}, Feeds: beadsFeeds}
 	}
 	out, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "list", "--json", "--all", "--limit", "0"})
 	result := b.Build(out, err, env.Now())
@@ -74,19 +82,24 @@ func (b Beads) Read(ctx context.Context, env board.Env) board.Result {
 	return result
 }
 
+var (
+	errBeadsBackendCommand     = errors.New("beads backend command failed")
+	errBeadsIdentityUnreadable = errors.New("beads backend identity unreadable")
+)
+
 func beadsNamespace(ctx context.Context, env board.Env) (string, error) {
 	raw, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "info", "--json"})
 	if err != nil {
-		return "", err
+		return "", errors.Join(errBeadsBackendCommand, err)
 	}
 	var info struct {
 		DatabasePath string `json:"database_path"`
 	}
 	if err = json.Unmarshal(raw, &info); err != nil {
-		return "", err
+		return "", errors.Join(errBeadsIdentityUnreadable, err)
 	}
 	if info.DatabasePath == "" {
-		return "", fmt.Errorf("database_path missing")
+		return "", errBeadsIdentityUnreadable
 	}
 	path, err := filepath.Abs(info.DatabasePath)
 	if err != nil {
@@ -149,22 +162,20 @@ func parseBeadRows(data []byte) ([]beadRow, error) {
 	return rows, nil
 }
 
+const beadsSchemaRecoveryGuidance = "; if the tracker schema differs, one designated seat must migrate and push the shared tracker; every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"
+
 // Build maps one `bd list --json` output into a result. It is pure.
 func (b Beads) Build(out []byte, runErr error, now time.Time) board.Result {
 	res := board.Result{Status: board.StatusOK, ObservedAt: now, Feeds: beadsFeeds}
 	if runErr != nil {
 		res.ReadFailed = true
-		detail := errLine(runErr)
-		if strings.Contains(strings.ToLower(detail), "schema version mismatch") {
-			detail += "; one designated seat must migrate and push the shared tracker; every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"
-		}
-		res.Status, res.Detail = board.StatusDegraded, "bd list failed: "+detail
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("bd list failed", runErr)+beadsSchemaRecoveryGuidance
 		return res
 	}
 	rows, err := parseBeadRows(out)
 	if err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "bd list output unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "bd list output unreadable"
 		return res
 	}
 	humans := map[string]bool{reservedHuman: true}

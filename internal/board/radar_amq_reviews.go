@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,26 +33,90 @@ type amqPRReview struct {
 	bySeat       map[Participant]amqSeatVerdict
 	priorHead    *amqSeatVerdict
 	priorSeat    Participant
+	observations map[amqReviewKey]amqReviewObservation
+	rounds       []amqReviewRound
 }
 
-func (r *amqPRReview) recordVerdict(seat Participant, v amqSeatVerdict, current bool) {
-	if !format.IsValidReviewVerdict(v.verdict) {
+type amqReviewKey struct {
+	seat   Participant
+	commit string
+}
+
+type amqReviewObservation struct {
+	seat    Participant
+	verdict amqSeatVerdict
+	commit  string
+	current bool
+}
+
+type amqReviewRound struct {
+	namespace string
+	thread    string
+	verdict   amqSeatVerdict
+}
+
+// latestReviewRound settles a lineage on its newest recognized verdict. A
+// transfer is not a review outcome, so it cannot settle an outstanding round.
+func latestReviewRound(rounds []amqReviewRound) (amqReviewRound, int, bool) {
+	var latest amqReviewRound
+	count := 0
+	for _, round := range rounds {
+		if !format.IsValidReviewVerdict(round.verdict.verdict) || round.verdict.verdict == format.ReviewVerdictTransferred {
+			continue
+		}
+		if latest.verdict.responseID == "" || round.verdict.newerThan(latest.verdict) {
+			latest = round
+		}
+		if round.verdict.verdict == format.ReviewVerdictChangesRequested {
+			count++
+		}
+	}
+	return latest, count, latest.verdict.verdict == format.ReviewVerdictChangesRequested && count >= 3
+}
+
+// recordVerdict keeps the latest verdict for each seat and exact commit.
+func (r *amqPRReview) recordVerdict(observation amqReviewObservation) {
+	if !format.IsValidReviewVerdict(observation.verdict.verdict) {
 		return
 	}
-	if r.priorHead == nil || v.newerThan(*r.priorHead) {
-		r.priorHead = &v
-		r.priorSeat = seat
+	if r.observations == nil {
+		r.observations = map[amqReviewKey]amqReviewObservation{}
 	}
-	if !current {
-		return
+	key := amqReviewKey{seat: observation.seat, commit: observation.commit}
+	if prior, ok := r.observations[key]; !ok || observation.verdict.newerThan(prior.verdict) {
+		r.observations[key] = observation
 	}
-	r.reviewedHead = true
-	if r.bySeat == nil {
-		r.bySeat = map[Participant]amqSeatVerdict{}
+}
+
+// projectEvidence selects surviving non-transfer review evidence once, after
+// all same-commit verdicts have been reduced without input-order dependence.
+func (r *amqPRReview) projectEvidence() {
+	for _, latest := range r.observations {
+		if latest.verdict.verdict == format.ReviewVerdictTransferred {
+			continue
+		}
+		if latest.current {
+			if r.bySeat == nil {
+				r.bySeat = map[Participant]amqSeatVerdict{}
+			}
+			r.bySeat[latest.seat] = latest.verdict
+			r.reviewedHead = true
+		}
+		if r.priorHead == nil || latest.verdict.newerThan(*r.priorHead) {
+			prior := latest.verdict
+			r.priorHead = &prior
+			r.priorSeat = latest.seat
+		}
 	}
-	if prev, ok := r.bySeat[seat]; !ok || v.newerThan(prev) {
-		r.bySeat[seat] = v
+}
+
+func (r amqPRReview) goApproved() bool {
+	for _, v := range r.bySeat {
+		if v.verdict == format.ReviewVerdictGo {
+			return true
+		}
 	}
+	return false
 }
 
 func (r amqPRReview) changesRequested() bool {
@@ -67,14 +132,11 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 	id := strings.ToLower(fmt.Sprintf("github.com/%s#%d", pr.repo, pr.number))
 	out := amqPRReview{}
 	if stored, ok := m.reviewedPRs[id]; ok {
-		out.reviewedHead = stored.reviewedHead
-		out.priorHead = stored.priorHead
-		out.priorSeat = stored.priorSeat
-		if len(stored.bySeat) > 0 {
-			out.bySeat = make(map[Participant]amqSeatVerdict, len(stored.bySeat))
-			for seat, v := range stored.bySeat {
-				out.bySeat[seat] = v
+		for _, observation := range stored.observations {
+			if reviewCommitMatchesHead(observation.commit, pr.head) {
+				observation.commit = pr.head
 			}
+			out.recordVerdict(observation)
 		}
 	}
 	for _, v := range pr.verdicts {
@@ -88,8 +150,16 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 			continue
 		}
 		verdict := amqSeatVerdict{verdict: v.Verdict, created: v.Created, responseID: v.ResponseID}
-		out.recordVerdict(v.Seat, verdict, !v.Historical && strings.EqualFold(v.Commit, pr.head))
+		commit := v.Commit
+		if reviewCommitMatchesHead(commit, pr.head) {
+			commit = pr.head
+		}
+		out.recordVerdict(amqReviewObservation{
+			seat: v.Seat, verdict: verdict, commit: commit,
+			current: !v.Historical && reviewCommitMatchesHead(v.Commit, pr.head),
+		})
 	}
+	out.projectEvidence()
 	return out
 }
 
@@ -177,29 +247,38 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 
 	reviewed := map[string]amqPRReview{}
-	for key, raw := range s.Messages {
-		if raw.Kind != format.KindReviewResponse {
-			continue
-		}
+	for key := range s.reviewResponseKeys(byRef) {
 		msg := s.messageEnvelope(key)
+		if s.watch != nil && msg.ID == "" {
+			return
+		}
 		if msg.ContextError != "" || msg.From == "" || msg.FromProject != "" || msg.ReplyProject != "" || msg.ReplyTo != "" {
 			continue
 		}
 		var parent Message
 		hasParent := false
 		if len(msg.Refs) > 0 {
-			if pKey, ok := byMsgID[msgIDKey{ns: msg.Namespace, id: msg.Refs[len(msg.Refs)-1]}]; ok {
+			id := msg.Refs[len(msg.Refs)-1]
+			pKey, found := byMsgID[msgIDKey{ns: msg.Namespace, id: id}]
+			if s.watch != nil {
+				pKey = msg.Namespace + "#" + id
+				_, found = s.HistoryMeta(pKey)
+			}
+			if found {
 				parent = s.messageEnvelope(pKey)
+				if s.watch != nil && parent.ID == "" {
+					return
+				}
 				hasParent = parent.ID != "" && parent.ContextError == ""
 			}
 		}
 		if hasParent && parent.From == msg.From {
 			continue
 		}
-		derived := s.messageDerived(key)
+		derived := msg.derivedFields()
 		var parentDerived MessageDerived
 		if hasParent {
-			parentDerived = s.messageDerived(parent.Key)
+			parentDerived = parent.derivedFields()
 		}
 		targets := matchReviewResponsePRs(msg, derived, parent, hasParent, parentDerived, byRef, byNumber, byTask, byAttached)
 		if len(targets) == 0 {
@@ -218,12 +297,120 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			}
 			rec := reviewed[refID]
 			recorded := amqSeatVerdict{verdict: verdict, created: created, responseID: msg.ID}
-			rec.recordVerdict(seat, recorded, reviewCommitMatchesHead(commit, pr.head))
+			if reviewCommitMatchesHead(commit, pr.head) {
+				commit = pr.head
+			}
+			rec.recordVerdict(amqReviewObservation{
+				seat: seat, verdict: recorded, commit: commit,
+				current: reviewCommitMatchesHead(commit, pr.head),
+			})
+			rec.rounds = append(rec.rounds, amqReviewRound{namespace: msg.Namespace, thread: msg.Thread, verdict: recorded})
 			reviewed[refID] = rec
 		}
 	}
+	for refID, rec := range reviewed {
+		rec.projectEvidence()
+		reviewed[refID] = rec
+	}
 	if len(reviewed) > 0 {
 		m.reviewedPRs = reviewed
+	}
+}
+
+// Compact admission retains the PR lineage alongside short commit references
+// so older rounds remain available while the PR is open. Full message binding,
+// reviewer identity and verdict validation still use the complete messages.
+type watchReviewIndex struct {
+	parents   map[string]string
+	requests  map[string]string
+	responses map[string]watchReviewRef
+}
+
+type watchReviewRef struct {
+	commit, parent, pr string
+}
+
+func (x *watchReviewIndex) update(m Message) {
+	summary := m.derivedFields().Summary
+	textCommit := extractCommitToken(m.Subject, firstNonEmptyLine("", summary))
+	parentCommit, _, _ := format.ParseHandoffCommit(m.Context)
+	if parentCommit == "" {
+		parentCommit = textCommit
+	}
+	if parentCommit == "" {
+		delete(x.parents, m.Key)
+	} else {
+		if x.parents == nil {
+			x.parents = make(map[string]string)
+		}
+		x.parents[m.Key] = strings.Clone(parentCommit)
+	}
+	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit && m.Kind != format.KindReviewResponse {
+		if x.requests == nil {
+			x.requests = make(map[string]string)
+		}
+		x.requests[m.Key] = strings.Clone(strings.ToLower(prRef))
+	}
+	delete(x.responses, m.Key)
+	if m.Kind != format.KindReviewResponse {
+		return
+	}
+	ref := watchReviewRef{commit: textCommit}
+	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
+		ref.pr = strings.Clone(strings.ToLower(prRef))
+	}
+	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
+		ref.commit = v.Commit
+	}
+	if ref.parent == "" && len(m.Refs) > 0 {
+		ref.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
+	}
+	if ref.commit != "" || ref.parent != "" {
+		if x.responses == nil {
+			x.responses = make(map[string]watchReviewRef)
+		}
+		ref.commit = strings.Clone(ref.commit)
+		x.responses[m.Key] = ref
+	}
+}
+
+func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if s.watch != nil && len(s.Messages) == 0 && len(s.droppedMessages) == 0 {
+			matches := func(commit string) bool {
+				if commit != "" {
+					for _, pr := range prs {
+						if reviewCommitMatchesHead(commit, pr.head) {
+							return true
+						}
+					}
+				}
+				return false
+			}
+			index := &s.watch.reviews
+			for key, ref := range index.responses {
+				pr := ref.pr
+				if pr == "" {
+					pr = index.requests[ref.parent]
+				}
+				_, bound := prs[pr]
+				if (matches(ref.commit) || matches(index.parents[ref.parent]) || bound) && !yield(key) {
+					return
+				}
+			}
+			return
+		}
+		if s.watch != nil {
+			s.HistoryRange(func(m Message) bool {
+				return m.Kind != format.KindReviewResponse || yield(m.Key)
+			})
+			return
+		}
+		for key, raw := range s.Messages {
+			if raw.Kind == format.KindReviewResponse && !yield(key) {
+				return
+			}
+		}
 	}
 }
 

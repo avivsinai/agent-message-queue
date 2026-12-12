@@ -12,6 +12,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 )
 
+// CI 48943339231: keep the real CLI route checks serial after a parallel
+// standing-order write failed with a route-change refusal.
 func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 	for _, legacyRaw := range []bool{false, true} {
 		t.Run(map[bool]string{false: "public key", true: "legacy raw key"}[legacyRaw], func(t *testing.T) {

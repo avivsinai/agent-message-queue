@@ -24,6 +24,12 @@ type InputRunner interface {
 	WithInput(io.Reader) Runner
 }
 
+// StreamRunner streams stdout of one command up to maxOut bytes into consume
+// without buffering the full output in memory.
+type StreamRunner interface {
+	RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error
+}
+
 const (
 	dialogOwnerReminderInterval = time.Hour
 	dialogOwnerNoticeLimit      = 3
@@ -36,6 +42,9 @@ const (
 type NotifyPlan struct {
 	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
 	AfterServiceGap bool
+	// SuppressPRReadiness holds merge-readiness alerts while a queued source
+	// acquisition can change terminal PR state. Other floor checks still run.
+	SuppressPRReadiness bool
 	// DispatchNext is the command layer's fresh project dispatch.lead fact.
 	// It selects only the idle-seat remedy, not the availability of work.
 	DispatchNext bool
@@ -48,6 +57,7 @@ type NotifyPlan struct {
 	Store           Store
 	Config          Config
 	Published       *Snapshot
+	Obligations     *ObligationState
 	Now             func() time.Time
 	Projected       func(Snapshot, time.Time) Model
 }
@@ -129,7 +139,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		state, readErr := plan.Store.readPublication(readCtx, held, false)
+		var state Snapshot
+		var readErr error
+		if plan.Obligations != nil {
+			state, readErr = plan.Store.readWatchView(readCtx, held)
+		} else {
+			state, readErr = plan.Store.readPublication(readCtx, held, false)
+		}
 		report.State = state
 		if readErr == nil {
 			now := time.Now()
@@ -138,6 +154,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			if plan.Projected != nil {
 				report.Model = plan.Projected(state, now)
+			} else if plan.Obligations != nil {
+				report.Model = state.ProjectCheckWith(plan.Config, now, plan.Store.Freshness(), plan.Obligations)
 			} else {
 				report.Model = state.ProjectCheck(plan.Config, now, plan.Store.Freshness())
 			}
@@ -179,8 +197,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		if !stale {
-			for entry := range delivered {
-				problem, opened, ok := retainedDialogNotice(entry, plan.Session, report.Model)
+			for entry, deliveredAt := range delivered {
+				problem, opened, ok := retainedDialogNotice(entry, deliveredAt, plan.Session, report.Model)
 				if !ok {
 					continue
 				}
@@ -241,6 +259,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return pullResult{lead: lead, item: item, err: err}
 		})
 		for _, problem := range problems {
+			if plan.SuppressPRReadiness && (problem.Kind == ProblemPRReadyToMerge || problem.Kind == ProblemPRGreenNeedsApproval) {
+				canPrune = false
+				continue
+			}
 			if !stale && dormantProblem(report.Model, problem, now) {
 				// Dormancy suppresses delivery, not incident identity or ledger
 				// retention. Check keeps every obligation and its owner remedy.
@@ -331,6 +353,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
+			case ProblemPRReviewRounds:
+				if len(plan.Recipients) > 0 {
+					recipients = plan.Recipients[:1]
+				}
 			case ProblemPRUnreviewed:
 				directReview = true
 				if problem.Handle != "" {
@@ -352,6 +378,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			case ProblemIdleSeatReadyWork:
 				if pullable {
 					recipients, seatTargeted = []string{problem.Handle}, true
+				}
+			case ProblemMergedPRReviewOpen:
+				if !sourceComplete(report.Model, "github") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.requesterRecipients(problem)
+				if len(recipients) == 0 {
+					continue
 				}
 			case ProblemStackBaseMerged:
 				if !sourceComplete(report.Model, "github") {
@@ -392,6 +427,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					// First contact belongs to the seat; its age is not escalation evidence.
 				} else if sentAt.IsZero() || !now.Before(sentAt.Add(plan.Config.ReadyGrace)) {
 					recipients, seatTargeted = plan.Recipients, false
+					if problem.Kind == ProblemSeatSilentOnWork && !slices.Contains(recipients, reservedHuman) {
+						recipients = append(slices.Clone(recipients), reservedHuman)
+					}
 				} else {
 					recipients = nil
 				}
@@ -560,17 +598,17 @@ func isSeatNotice(kind ProblemKind) bool {
 	switch kind {
 	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
 		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork,
-		ProblemSeatWakeDead:
+		ProblemSeatWakeDead, ProblemMergedPRReviewOpen:
 		return true
 	}
 	return false
 }
 
 func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
-	if problem.Kind == ProblemSeatWakeDead {
-		// A base-session (empty) wake incident still belongs to the seats'
-		// own base root: every named observer would otherwise alert on it.
-		// Only the observer running without --session owns that delivery.
+	if problem.Kind == ProblemSeatWakeDead || problem.Kind == ProblemMergedPRReviewOpen {
+		// A base-session (empty) incident still belongs to the seats' own base
+		// root: every named observer would otherwise alert on it. Only the
+		// observer running without --session owns that delivery.
 		return problem.Session == plan.Session
 	}
 	return problem.Session == "" || problem.Session == plan.Session
@@ -619,7 +657,7 @@ func githubSourceIncomplete(m Model) bool {
 func openPRHeads(m Model) map[string]bool {
 	heads := map[string]bool{}
 	for _, pr := range radarPRs(m) {
-		if pr.mergedAt.IsZero() && pr.head != "" {
+		if !pr.terminal() && pr.head != "" {
 			heads[fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head)] = true
 		}
 	}
@@ -641,6 +679,20 @@ func prHeadNoticeRetained(incident string, openHeads map[string]bool, githubInco
 	default:
 		return false
 	}
+}
+
+// requesterRecipients delivers only to the local requester in the routed
+// session, never nudging the reviewer or escalating to the owner.
+func (plan NotifyPlan) requesterRecipients(problem Problem) []string {
+	if problem.Session != plan.Session || problem.Handle == "" || problem.Handle == plan.Sender {
+		return nil
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return nil
 }
 
 func (plan NotifyPlan) stackRecipients(problem Problem) []string {
