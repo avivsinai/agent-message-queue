@@ -182,6 +182,7 @@ func TestDestructiveGitCommandsAsk(t *testing.T) {
 		{"git clean -x", "clean_destructive"},
 		{"git clean -X", "clean_destructive"},
 		{"git clean -fX", "clean_destructive"},
+		{"git clean -f -X", "clean_destructive"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
