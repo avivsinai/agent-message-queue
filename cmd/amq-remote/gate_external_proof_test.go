@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
@@ -162,6 +163,41 @@ func TestClaudeGateExternalUnansweredRetryKeepsOneDialog(t *testing.T) {
 	dialogs, err := dialog.Requests(f.dir)
 	if err != nil || len(dialogs) != 1 || dialogs[0].ID != opened.ID {
 		t.Fatalf("unanswered dialogs = %+v, %v", dialogs, err)
+	}
+}
+
+func TestClaudeGateExternalMailboxRetryWaitsForNotice(t *testing.T) {
+	f := newExternalGateProofFixture(t)
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "worker")
+	if err := binding.WriteNamed(binding.Binding{Name: "gate-external-e2e", Carrier: binding.CarrierMailbox, Harness: "claude",
+		Root: root, Handle: "worker", HarnessSession: "gate-external-session"}); err != nil {
+		t.Fatal(err)
+	}
+	if decision, reason := f.call(t, "toolu_external_1", "gh pr merge 42", "PreToolUse"); decision != "deny" {
+		t.Fatalf("mailbox first call = %q, %q", decision, reason)
+	}
+	dialogs, err := dialog.Requests(f.dir)
+	if err != nil || len(dialogs) != 1 {
+		t.Fatalf("mailbox initial dialogs = %+v, %v", dialogs, err)
+	}
+	opened := dialogs[0]
+	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 42", "PreToolUse"); decision != "deny" || !strings.Contains(reason, "wait for the approval notice") {
+		t.Fatalf("mailbox retry = %q, %q", decision, reason)
+	}
+	dialogs, err = dialog.Requests(f.dir)
+	if err != nil || len(dialogs) != 1 || dialogs[0].ID != opened.ID {
+		t.Fatalf("mailbox dialogs = %+v, %v", dialogs, err)
 	}
 }
 

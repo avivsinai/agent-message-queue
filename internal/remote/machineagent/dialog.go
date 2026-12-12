@@ -987,9 +987,39 @@ func (s *Agent) notifyExternalAnswer(channel, dir, dialogID string) {
 		_ = deliver()
 		return
 	}
-	if err := lock.WithExclusiveFileLock(filepath.Join(dir, "answer-notice.lock"), deliver); err != nil {
-		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock: %v\n", err)
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock root: %v\n", err)
+		return
 	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock root: %v\n", err)
+		return
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenLockFile(".", "answer-notice.lock", 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock: %v\n", err)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	for {
+		held, err := lock.TryLock(file)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock: %v\n", err)
+			return
+		}
+		if held {
+			break
+		}
+		if s.dialogStopped() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+	_ = deliver()
 }
 
 func (s *Agent) notifyExternalAnswerLocked(channel, dir, dialogID string) {

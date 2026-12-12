@@ -367,3 +367,46 @@ func TestExternalAnswerNoticeConcurrentRetriesStayBounded(t *testing.T) {
 		t.Fatalf("notice state = %+v, sends = %d, %v", answer, len(keys), err)
 	}
 }
+
+func TestExternalAnswerNoticeRefusesSymlinkedLock(t *testing.T) {
+	f := standalone(t)
+	bound := binding.Binding{Name: "alpha", Carrier: binding.CarrierNative, Harness: "claude",
+		Root: t.TempDir(), Target: "claude:fixture", NativeSession: "native-session"}
+	if err := binding.WriteNamed(bound); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := dialog.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	req := externalDialogRequest(now)
+	if err := dialog.Open(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	won, err := dialog.WriteAnswer(dir, dialog.Answer{ID: req.ID, Option: 1, By: dialog.ByBuzz, At: now})
+	if err != nil || !won {
+		t.Fatalf("answer = %t, %v", won, err)
+	}
+	sender := &externalNoticePosts{posts: f.s.posts}
+	f.s.posts = sender
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "answer-notice.lock")); err != nil {
+		t.Fatal(err)
+	}
+	f.s.notifyExternalAnswer(machineChanA, dir, req.ID)
+	if keys := sender.sentKeys(); len(keys) != 0 {
+		t.Fatalf("symlinked lock allowed sends: %v", keys)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "unchanged" {
+		t.Fatalf("lock target changed: %q, %v", content, err)
+	}
+	_, _, answer, _, err := dialog.Lookup(dir, req.ID)
+	if err != nil || answer == nil || !answer.NoticePending || answer.NoticeAttempts != 0 {
+		t.Fatalf("symlinked lock changed notice state: %+v, %v", answer, err)
+	}
+}
