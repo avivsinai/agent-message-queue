@@ -346,6 +346,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
+			case ProblemPRReviewRounds:
+				if len(plan.Recipients) > 0 {
+					recipients = plan.Recipients[:1]
+				}
 			case ProblemPRUnreviewed:
 				directReview = true
 				if problem.Handle != "" {

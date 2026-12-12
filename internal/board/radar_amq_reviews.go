@@ -61,7 +61,7 @@ func latestReviewRound(rounds []amqReviewRound) (amqReviewRound, int, bool) {
 	var latest amqReviewRound
 	count := 0
 	for _, round := range rounds {
-		if round.verdict.verdict == format.ReviewVerdictTransferred {
+		if !format.IsValidReviewVerdict(round.verdict.verdict) || round.verdict.verdict == format.ReviewVerdictTransferred {
 			continue
 		}
 		if latest.verdict.responseID == "" || round.verdict.newerThan(latest.verdict) {
@@ -308,15 +308,19 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 }
 
-// A verdict can only contribute when the response or its last parent names
-// the current PR head. Keep those short commit references during admission.
-// PR binding, reviewer identity and verdict still use the complete messages.
+// Compact admission retains the PR lineage alongside short commit references
+// so older rounds remain available while the PR is open. Full message binding,
+// reviewer identity and verdict validation still use the complete messages.
 type watchReviewIndex struct {
 	parents   map[string]string
+	lineages  map[string]watchReviewLineage
 	responses map[string]watchReviewRef
 }
 
-type watchReviewRef struct{ commit, parent string }
+type watchReviewLineage struct{ pr, parent string }
+type watchReviewRef struct {
+	commit, parent, pr string
+}
 
 func (x *watchReviewIndex) update(m Message) {
 	summary := m.derivedFields().Summary
@@ -333,14 +337,37 @@ func (x *watchReviewIndex) update(m Message) {
 		}
 		x.parents[m.Key] = strings.Clone(parentCommit)
 	}
+	lineageKey := m.Namespace + "\x00" + m.Thread
+	if m.Thread != "" {
+		if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
+			if x.lineages == nil {
+				x.lineages = make(map[string]watchReviewLineage)
+			}
+			lineage := x.lineages[lineageKey]
+			lineage.pr = strings.Clone(strings.ToLower(prRef))
+			x.lineages[lineageKey] = lineage
+		}
+		if len(m.Refs) > 0 && m.Kind != format.KindReviewResponse {
+			if x.lineages == nil {
+				x.lineages = make(map[string]watchReviewLineage)
+			}
+			lineage := x.lineages[lineageKey]
+			lineage.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
+			x.lineages[lineageKey] = lineage
+		}
+	}
 	delete(x.responses, m.Key)
 	if m.Kind != format.KindReviewResponse {
 		return
 	}
 	ref := watchReviewRef{commit: textCommit}
+	if lineage := x.lineages[lineageKey]; lineage.pr != "" {
+		ref.pr, ref.parent = lineage.pr, lineage.parent
+	}
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
-	} else if len(m.Refs) > 0 {
+	}
+	if ref.parent == "" && len(m.Refs) > 0 {
 		ref.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
 	}
 	if ref.commit != "" || ref.parent != "" {
@@ -367,7 +394,8 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 			}
 			index := &s.watch.reviews
 			for key, ref := range index.responses {
-				if (matches(ref.commit) || matches(index.parents[ref.parent])) && !yield(key) {
+				_, bound := prs[ref.pr]
+				if (matches(ref.commit) || matches(index.parents[ref.parent]) || bound) && !yield(key) {
 					return
 				}
 			}

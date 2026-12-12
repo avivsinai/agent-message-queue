@@ -657,6 +657,19 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	}
 	s := requestSnapshot(messages...)
 	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: card.Items}})
+	compact := s
+	compact.Messages = nil
+	compact.watch = newWatchIndex()
+	for _, message := range messages {
+		compact.watch.putMessage(message)
+	}
+	var compactKeys []string
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+		compactKeys = append(compactKeys, key)
+	}
+	if len(compactKeys) != 3 {
+		t.Fatalf("compact watch admitted %d historical review responses, want 3", len(compactKeys))
+	}
 	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	got := radarProblemsOf(t, ProblemPRReviewRounds, m)
 	if len(got) != 1 || !strings.Contains(got[0].Text, "3 changes-requested rounds") || !strings.Contains(got[0].Text, "demo/project#1965") {
@@ -668,10 +681,16 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	if again := radarProblemsOf(t, ProblemPRReviewRounds, m); len(again) != 1 || again[0].Incident() != got[0].Incident() {
 		t.Fatalf("unchanged round re-alerted: %+v", again)
 	}
+	progress := requestMessage("resp-round-progress", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
+	progress.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"commit": "0000000000000000000000000000000000000003"}}
+	s.Messages[progress.Key] = progress
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if got := radarProblemsOf(t, ProblemPRReviewRounds, m); len(got) != 1 {
+		t.Fatalf("untyped progress settled review-round alert: %+v", got)
+	}
 	m.PublishedAt = now
 	store := noticeStore(t)
 	plan, runner := noticeTestPlan(t, store)
-	plan.Recipients = []string{"lead"}
 	plan.Projected = func(Snapshot, time.Time) Model { return m }
 	plan.Now = func() time.Time { return now }
 	for pass := 0; pass < 2; pass++ {
@@ -694,7 +713,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 		t.Fatalf("fourth round must notify once: report=%+v calls=%+v", report, runner.calls)
 	}
 
-	goResp := requestMessage("resp-round-go", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(5*time.Minute), req.ID)
+	goResp := requestMessage("resp-round-go", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(6*time.Minute), req.ID)
 	goResp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": "0000000000000000000000000000000000000004"}}
 	s.Messages[goResp.Key] = goResp
 	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
