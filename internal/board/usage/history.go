@@ -93,9 +93,20 @@ func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
 	return m.merge(prices, true)
 }
 
-// ErrHistoryBusy reports that another history collector or merger currently
-// holds the history store lock.
-var ErrHistoryBusy = errors.New("history store is busy")
+// MergeListPricesLocked runs MergeListPrices when the caller already holds
+// m.store.TryLock() for a serialized read/merge/publish cycle.
+func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, error) {
+	return m.mergeLocked(prices, true)
+}
+
+var (
+	// ErrHistoryBusy reports that another history collector or merger currently
+	// holds the history store lock.
+	ErrHistoryBusy = errors.New("history store is busy")
+	// ErrHistoryMergeLimit reports that duplicate candidates still exceeded the
+	// hard per-partition memory ceiling after reaching the maximum radix split.
+	ErrHistoryMergeLimit = errors.New("history merge duplicate candidate limit exceeded")
+)
 
 // HistoryPriceHash returns the stable digest of an effective price table.
 func HistoryPriceHash(prices Prices) (string, error) {
@@ -253,7 +264,10 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 			release()
 		}
 	}()
+	return m.mergeLocked(prices, listPrices)
+}
 
+func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerge, error) {
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
 		cached := m.buckets != nil && m.listPrices == listPrices
@@ -509,7 +523,9 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 					continue
 				}
 				for _, row := range record.Rows {
-					if !maybeDup.has(row.Hash) || row.Hash%part.mod != part.rem {
+					// Partition on the bijective splitmix64 of row.Hash so strided
+					// hash sequences (e.g. k*1024) distribute uniformly across splits.
+					if !maybeDup.has(row.Hash) || splitmix64(row.Hash)%part.mod != part.rem {
 						continue
 					}
 					previous, ok := partSelected[row.Hash]
@@ -519,7 +535,7 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 						}
 						continue
 					}
-					if len(partSelected) < historyMaxDupCandidates || part.mod >= historyMaxPartitionMod {
+					if len(partSelected) < historyMaxDupCandidates {
 						partSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
 					} else {
 						overflowed = true
@@ -532,6 +548,9 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 				return fmt.Errorf("history records changed during merge")
 			}
 			if overflowed {
+				if part.mod >= historyMaxPartitionMod {
+					return ErrHistoryMergeLimit
+				}
 				nextMod := part.mod * 4
 				if nextMod > historyMaxPartitionMod {
 					nextMod = historyMaxPartitionMod

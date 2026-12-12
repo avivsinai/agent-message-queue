@@ -97,9 +97,10 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 
 type countingHistoryStore struct {
 	edge.HistoryViewPersistence
-	recordLoads int
-	viewSaves   int
-	failSave    bool
+	recordLoads  int
+	viewSaves    int
+	journalSaves int
+	failSave     bool
 }
 
 func (s *countingHistoryStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
@@ -113,6 +114,11 @@ func (s *countingHistoryStore) SaveHistoryView(data []byte) error {
 		return errors.New("forced view write failure")
 	}
 	return s.HistoryViewPersistence.SaveHistoryView(data)
+}
+
+func (s *countingHistoryStore) SaveJournal(j edge.Journal) error {
+	s.journalSaves++
+	return s.HistoryViewPersistence.SaveJournal(j)
 }
 
 // Regression for agent-message-queue-2677: dropping retained HistoryBucket
@@ -273,5 +279,89 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	repaired, err = loadHistoryView(base)
 	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
 		t.Fatalf("missing view was not rebuilt accurately: %+v, %v", repaired, err)
+	}
+}
+
+// Regression for PR #2318 review finding 1: when another collector/publisher
+// holds the history lock, publishHistoryView (both cold and warm fast-path)
+// must fail closed with ErrHistoryBusy and leave view.json and journal untouched.
+func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := history.(edge.HistoryViewPersistence)
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	source := filepath.Join(home, "transcripts")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := &countingHistoryStore{HistoryViewPersistence: base}
+	fx := edge.Effects{
+		Clock: func() time.Time { return at },
+		Command: func(context.Context, edge.Command) edge.CommandReply {
+			t.Fatal("history publication started a provider command")
+			return edge.CommandReply{}
+		},
+		Store:   root,
+		History: boardusage.NewHistoryDecoder(),
+	}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+
+	// Seed a valid published view and journal first.
+	warm := &historyPublisher{}
+	if err := warm.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	beforeView, found, err := base.LoadHistoryView()
+	if err != nil || !found {
+		t.Fatalf("seeded view missing: found=%v err=%v", found, err)
+	}
+	beforeJournal, err := base.LoadJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release, locked, err := base.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("TryLock = %v, %v", locked, err)
+	}
+	defer release()
+
+	for _, tc := range []struct {
+		name string
+		pub  *historyPublisher
+	}{
+		{"cold", &historyPublisher{}},
+		{"warm", warm},
+	} {
+		store.recordLoads, store.viewSaves, store.journalSaves = 0, 0, 0
+		at = at.Add(time.Minute)
+		pubErr := tc.pub.publishHistoryView(context.Background(), cfg, fx, store)
+		if !errors.Is(pubErr, boardusage.ErrHistoryBusy) {
+			t.Fatalf("%s busy publish err = %v, want ErrHistoryBusy", tc.name, pubErr)
+		}
+		if store.viewSaves != 0 || store.journalSaves != 0 || store.recordLoads != 0 {
+			t.Fatalf("%s busy publish mutated store: loads=%d viewSaves=%d journalSaves=%d",
+				tc.name, store.recordLoads, store.viewSaves, store.journalSaves)
+		}
+		afterView, found, err := base.LoadHistoryView()
+		if err != nil || !found || string(afterView) != string(beforeView) {
+			t.Fatalf("%s busy publish modified view.json", tc.name)
+		}
+		afterJournal, err := base.LoadJournal()
+		if err != nil || afterJournal.HistoryPublish == nil || !afterJournal.HistoryPublish.At.Equal(beforeJournal.HistoryPublish.At) {
+			t.Fatalf("%s busy publish modified journal: got=%+v want=%+v", tc.name, afterJournal.HistoryPublish, beforeJournal.HistoryPublish)
+		}
 	}
 }

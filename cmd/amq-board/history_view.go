@@ -144,24 +144,42 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	req := limitsRequest(cfg, serveLimitsDeadline)
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
 	collect.Run(ctx, req, fx)
-	viewBytes, viewFound, viewReadErr := store.LoadHistoryView()
-	var existingRawHash [32]byte
-	if viewReadErr == nil && viewFound {
-		existingRawHash = sha256.Sum256(viewBytes)
-	}
-	verifiedOnDisk := viewReadErr == nil && viewFound && p.hasLast && existingRawHash == p.lastRawHash
 	if err := ctx.Err(); err != nil {
 		var previousErr error
+		viewBytes, viewFound, viewReadErr := store.LoadHistoryView()
 		if viewReadErr != nil {
 			previousErr = viewReadErr
-		} else if viewFound && !verifiedOnDisk {
+		} else if viewFound && (!p.hasLast || sha256.Sum256(viewBytes) != p.lastRawHash) {
 			if _, decodeErr := boardusage.DecodeHistoryView(viewBytes); decodeErr != nil {
 				previousErr = errors.New("history view is invalid")
 			}
 		}
 		return errors.Join(err, previousErr)
 	}
+
+	// Serialize the entire read/verify/merge/view-save/journal-update sequence
+	// under the history store lock so a concurrent collector or publisher cannot
+	// be overwritten with stale journal state or fallback view bytes.
+	release, locked, lockErr := store.TryLock()
+	if lockErr != nil {
+		return fmt.Errorf("history lock: %w", lockErr)
+	}
+	if !locked {
+		return boardusage.ErrHistoryBusy
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+
 	at := fx.Clock().UTC()
+	viewBytes, viewFound, viewReadErr := store.LoadHistoryView()
+	var existingRawHash [32]byte
+	if viewReadErr == nil && viewFound {
+		existingRawHash = sha256.Sum256(viewBytes)
+	}
+	verifiedOnDisk := viewReadErr == nil && viewFound && p.hasLast && existingRawHash == p.lastRawHash
 	journal, journalErr := store.LoadJournal()
 	priceHash, priceErr := boardusage.HistoryPriceHash(cfg.Prices)
 	index, indexErr := store.LoadIndex()
@@ -199,7 +217,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		// table, so avoid rescanning history-v1 records.
 		merge = previous.Merge
 	} else {
-		merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPrices(cfg.Prices)
+		merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
 	}
 
 	var pass *edge.HistoryPass

@@ -434,7 +434,9 @@ func TestHistoryMergeStreamingMatchesPartitionedAndBareOverflow(t *testing.T) {
 		Cost: &recorded, CostKind: 2,
 	})
 	for i := 0; i < dupCount; i++ {
-		h := uint64(100 + i)
+		// Use k*historyMaxPartitionMod strided hashes to verify splitmix64
+		// partitioning distributes aligned hashes without exceeding the hard cap.
+		h := uint64(i+1) * historyMaxPartitionMod
 		// Equal-time tie goes to greater path (/work/b.jsonl) on even i; newer time in /work/a.jsonl on odd i.
 		atA := start + int64(i)
 		atB := atA
@@ -449,7 +451,7 @@ func TestHistoryMergeStreamingMatchesPartitionedAndBareOverflow(t *testing.T) {
 		})
 	}
 	for i := 0; i < bareCount; i++ {
-		h := uint64(1_000_000 + i)
+		h := uint64(1<<40) + uint64(i)
 		recA.Rows = append(recA.Rows, usagecache.HistoryRow{
 			Hash: h, At: start + 50, Refs: [3]uint32{0, 1, 4}, Prompt: 5, Counts: [5]int64{5, 1, 0, 0, 0},
 		})
