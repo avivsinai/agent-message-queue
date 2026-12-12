@@ -3,9 +3,11 @@ package cli
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
@@ -75,6 +77,24 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		if size != "S" && size != "M" && size != "L" {
 			return fmt.Errorf("context.size: want S, M, or L")
 		}
+		if head, present := context["head"]; present {
+			headSHA, _ := head.(string)
+			if !format.IsValidCommitOID(headSHA) {
+				return fmt.Errorf("context.head: want a full lowercase hex commit id")
+			}
+		}
+		if pr, present := context["pr"]; present {
+			number, ok := pr.(float64)
+			if !ok || number < 1 || math.Trunc(number) != number {
+				return fmt.Errorf("context.pr: want a positive integer")
+			}
+		}
+		if repository, present := context["repository"]; present {
+			name, _ := repository.(string)
+			if !validDeliveryRepository(name) {
+				return fmt.Errorf("context.repository: want a canonical owner/repo name")
+			}
+		}
 	case "reviewed":
 		verdict, _ := context["verdict"].(string)
 		if verdict != "pass" && verdict != "fix" && verdict != "takeover" {
@@ -86,6 +106,12 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		}
 		if _, ok := context["false_done"].(bool); !ok {
 			return fmt.Errorf("context.false_done: want true or false")
+		}
+		if reviewer, present := context["reviewer"]; present {
+			handle, _ := reviewer.(string)
+			if fsq.ValidateHandle(handle) != nil {
+				return fmt.Errorf("context.reviewer: want a valid seat handle")
+			}
 		}
 		return validateTaskEventFindings(context)
 	case "audited":
@@ -102,6 +128,14 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 func validTaskEventID(id string) bool {
 	_, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: id})
 	return err == nil
+}
+
+var deliveryRepositoryRe = regexp.MustCompile(`^[a-z0-9_.-]+/[a-z0-9_.-]+$`)
+
+// validDeliveryRepository accepts only a canonical lowercase owner/repo name,
+// matching the board's repository normalization so the retro can join CI.
+func validDeliveryRepository(name string) bool {
+	return deliveryRepositoryRe.MatchString(name)
 }
 
 func checkTaskEventFields(path string, object map[string]any, fields ...string) error {

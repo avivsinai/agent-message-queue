@@ -284,7 +284,7 @@ func syncSharedPR(pr source.DispatchPR) error {
 func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.Duration, threadID string, msg dispatch.Message) (string, error) {
 	args := append([]string{}, step...)
 	args = append(args, "--to", msg.To, "--thread", threadID, "--subject", msg.Subject, "--kind", msg.Kind)
-	if msg.To == auth.me && msg.Context[format.DispatchPullRequester] != nil {
+	if msg.To == auth.me && (msg.Context[format.DispatchPullRequester] != nil || strings.HasPrefix(msg.Label, "task:")) {
 		args = append(args, "--allow-self")
 	}
 	if msg.Ref != "" {
