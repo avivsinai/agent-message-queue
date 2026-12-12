@@ -29,74 +29,59 @@ func (a amqSeatVerdict) newerThan(b amqSeatVerdict) bool {
 // an open pull request's current head SHA. AMQ verdicts keep their own
 // provenance and never forge GitHub merge approval.
 type amqPRReview struct {
-	reviewedHead  bool
-	bySeat        map[Participant]amqSeatVerdict
-	priorBySeat   map[Participant]amqSeatVerdict
-	currentBySeat map[Participant]amqSeatVerdict
-	transferred   map[Participant]bool
-	priorHead     *amqSeatVerdict
-	priorSeat     Participant
+	reviewedHead bool
+	bySeat       map[Participant]amqSeatVerdict
+	priorHead    *amqSeatVerdict
+	priorSeat    Participant
+	observations map[amqReviewKey]amqReviewObservation
 }
 
-func (r *amqPRReview) recordVerdict(seat Participant, v amqSeatVerdict, current, sameCommit bool) {
-	if !format.IsValidReviewVerdict(v.verdict) {
+type amqReviewKey struct {
+	seat   Participant
+	commit string
+}
+
+type amqReviewObservation struct {
+	seat    Participant
+	verdict amqSeatVerdict
+	commit  string
+	current bool
+}
+
+// recordVerdict reduces each seat's exact commit history before selecting
+// evidence. A transfer is neither a review nor a source of re-review routing.
+func (r *amqPRReview) recordVerdict(observation amqReviewObservation) {
+	if !format.IsValidReviewVerdict(observation.verdict.verdict) {
 		return
 	}
-	if r.priorBySeat == nil {
-		r.priorBySeat = map[Participant]amqSeatVerdict{}
+	if r.observations == nil {
+		r.observations = map[amqReviewKey]amqReviewObservation{}
 	}
-	if r.transferred == nil {
-		r.transferred = map[Participant]bool{}
+	key := amqReviewKey{seat: observation.seat, commit: observation.commit}
+	if prior, ok := r.observations[key]; ok && !observation.verdict.newerThan(prior.verdict) {
+		return
 	}
-	transferred := v.verdict == format.ReviewVerdictTransferred
-	if prev, ok := r.priorBySeat[seat]; !ok || v.newerThan(prev) {
-		r.priorBySeat[seat] = v
-	}
-	if sameCommit {
-		if r.currentBySeat == nil {
-			r.currentBySeat = map[Participant]amqSeatVerdict{}
+	r.observations[key] = observation
+	r.bySeat = nil
+	r.reviewedHead = false
+	r.priorHead = nil
+	r.priorSeat = Participant{}
+	for _, latest := range r.observations {
+		if latest.verdict.verdict == format.ReviewVerdictTransferred {
+			continue
 		}
-		if prev, ok := r.currentBySeat[seat]; !ok || v.newerThan(prev) {
-			r.currentBySeat[seat] = v
-			r.transferred[seat] = transferred
-		}
-	}
-	if r.transferred[seat] {
-		delete(r.bySeat, seat)
-		r.reviewedHead = len(r.bySeat) != 0
-	} else if prev, ok := r.bySeat[seat]; current && (!ok || v.newerThan(prev)) {
-		if r.bySeat == nil {
-			r.bySeat = map[Participant]amqSeatVerdict{}
-		}
-		r.bySeat[seat] = v
-	}
-	if transferred {
-		if r.priorSeat == seat {
-			r.priorHead = nil
-			r.priorSeat = Participant{}
-			for other, prior := range r.priorBySeat {
-				if other == seat || r.transferred[other] {
-					continue
-				}
-				if r.priorHead == nil || prior.newerThan(*r.priorHead) {
-					prior := prior
-					r.priorHead = &prior
-					r.priorSeat = other
-				}
+		if latest.current {
+			if r.bySeat == nil {
+				r.bySeat = map[Participant]amqSeatVerdict{}
 			}
+			r.bySeat[latest.seat] = latest.verdict
+			r.reviewedHead = true
 		}
-		return
-	}
-	if r.transferred[seat] {
-		return
-	}
-	if r.priorHead == nil || v.newerThan(*r.priorHead) {
-		prior := v
-		r.priorHead = &prior
-		r.priorSeat = seat
-	}
-	if current && !r.transferred[seat] {
-		r.reviewedHead = true
+		if r.priorHead == nil || latest.verdict.newerThan(*r.priorHead) {
+			prior := latest.verdict
+			r.priorHead = &prior
+			r.priorSeat = latest.seat
+		}
 	}
 }
 
@@ -113,32 +98,8 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 	id := strings.ToLower(fmt.Sprintf("github.com/%s#%d", pr.repo, pr.number))
 	out := amqPRReview{}
 	if stored, ok := m.reviewedPRs[id]; ok {
-		out.reviewedHead = stored.reviewedHead
-		out.priorHead = stored.priorHead
-		out.priorSeat = stored.priorSeat
-		if len(stored.currentBySeat) > 0 {
-			out.currentBySeat = make(map[Participant]amqSeatVerdict, len(stored.currentBySeat))
-			for seat, v := range stored.currentBySeat {
-				out.currentBySeat[seat] = v
-			}
-		}
-		if len(stored.priorBySeat) > 0 {
-			out.priorBySeat = make(map[Participant]amqSeatVerdict, len(stored.priorBySeat))
-			for seat, v := range stored.priorBySeat {
-				out.priorBySeat[seat] = v
-			}
-		}
-		if len(stored.transferred) > 0 {
-			out.transferred = make(map[Participant]bool, len(stored.transferred))
-			for seat, v := range stored.transferred {
-				out.transferred[seat] = v
-			}
-		}
-		if len(stored.bySeat) > 0 {
-			out.bySeat = make(map[Participant]amqSeatVerdict, len(stored.bySeat))
-			for seat, v := range stored.bySeat {
-				out.bySeat[seat] = v
-			}
+		for _, observation := range stored.observations {
+			out.recordVerdict(observation)
 		}
 	}
 	for _, v := range pr.verdicts {
@@ -152,7 +113,10 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 			continue
 		}
 		verdict := amqSeatVerdict{verdict: v.Verdict, created: v.Created, responseID: v.ResponseID}
-		out.recordVerdict(v.Seat, verdict, !v.Historical && strings.EqualFold(v.Commit, pr.head), v.Commit == pr.head)
+		out.recordVerdict(amqReviewObservation{
+			seat: v.Seat, verdict: verdict, commit: v.Commit,
+			current: !v.Historical && strings.EqualFold(v.Commit, pr.head),
+		})
 	}
 	return out
 }
@@ -291,7 +255,10 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			}
 			rec := reviewed[refID]
 			recorded := amqSeatVerdict{verdict: verdict, created: created, responseID: msg.ID}
-			rec.recordVerdict(seat, recorded, reviewCommitMatchesHead(commit, pr.head), commit == pr.head)
+			rec.recordVerdict(amqReviewObservation{
+				seat: seat, verdict: recorded, commit: commit,
+				current: reviewCommitMatchesHead(commit, pr.head),
+			})
 			reviewed[refID] = rec
 		}
 	}
