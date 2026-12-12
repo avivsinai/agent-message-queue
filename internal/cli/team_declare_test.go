@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 type teamDeclareFixture struct {
@@ -494,11 +495,14 @@ func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
 
 func teamDeclarePlainTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp(testRealHome, "team-declare-")
+	dir, err := os.MkdirTemp(testRealTempDir, "team-declare-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if top, err := workspace.TopLevel(dir); err == nil {
+		t.Fatalf("declaration temp directory is inside Git worktree %q", top)
+	}
 	return dir
 }
 
