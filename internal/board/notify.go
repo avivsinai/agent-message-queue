@@ -69,6 +69,13 @@ type NotifyPlan struct {
 	Projected         func(Snapshot, time.Time) Model
 }
 
+func (p NotifyPlan) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
 type NotifyReport struct {
 	State     Snapshot
 	Model     Model
@@ -155,10 +162,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		report.State = state
 		if readErr == nil {
-			now := time.Now()
-			if plan.Now != nil {
-				now = plan.Now()
-			}
+			now := plan.now()
 			if plan.Projected != nil {
 				report.Model = plan.Projected(state, now)
 			} else if plan.Obligations != nil {
@@ -197,10 +201,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		// as a pass reads cleanly. Genuine staleness (an absent, corrupt, or
 		// partly replaced snapshot) still reports board_stale.
 		readTimedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled)
-		now := time.Now()
-		if plan.Now != nil {
-			now = plan.Now()
-		}
+		now := plan.now()
 		// Reset the consecutive-timeout streak on a clean read.
 		if plan.Obligations != nil && readErr == nil {
 			plan.Obligations.readTimeoutSince = time.Time{}
@@ -283,10 +284,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
 			}
-			sentAt := time.Now()
-			if plan.Now != nil {
-				sentAt = plan.Now()
-			}
+			sentAt := plan.now()
 			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
 				if previous, old := delivered[pair]; old && !previous.IsZero() {
 					history := pair
@@ -740,7 +738,7 @@ func confirmReadinessHead(ctx context.Context, plan NotifyPlan, m Model, problem
 	// GeneratedAt is the projection clock, not source evidence: it advances
 	// even when a quiet pass reads identical source data.
 	observation := fmt.Sprintf("%d/%s", m.Generation, m.PublishedAt.UTC().Format(time.RFC3339Nano))
-	now := plan.Now()
+	now := plan.now()
 	previous, refused := plan.Obligations.readinessRefusals[problem.Incident()]
 	if refused && previous.observation == observation && now.Sub(previous.at) < readinessNegativeProbeInterval {
 		return false
