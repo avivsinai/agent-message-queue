@@ -47,6 +47,8 @@ func TestGitConfigFileWritesAsk(t *testing.T) {
 		{"Write", `.git\config.`},
 		{"Edit", ".git/config."},
 		{"Write", ".git/config::$DATA"},
+		{"Edit", ".gitconﬁg"},
+		{"Write", ".git/conﬁg"},
 	} {
 		t.Run(tc.tool+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path, "old_string": "remote", "new_string": "changed"})
@@ -82,6 +84,7 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 		{"Edit", ".claude/settings.json. "},
 		{"Write", ".claude./settings.json"},
 		{"Edit", ".codex/config.toml:stream"},
+		{"Write", ".codex/conﬁg.toml"},
 	} {
 		t.Run(tc.tool+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path})
@@ -95,12 +98,13 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 	}
 }
 
-func TestConfigPathNormalizationUsesUnicodeSimpleFold(t *testing.T) {
+func TestConfigPathNormalizationUsesUnicodeCaseFolding(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"ſ", "s"},
 		{"K", "k"},
 		{"k", "k"},
 		{"\u212a", "k"},
+		{"ﬁ", "fi"},
 	} {
 		if got := normalizeConfigPath(tc.input); got != tc.want {
 			t.Errorf("normalizeConfigPath(%q) = %q, want %q", tc.input, got, tc.want)

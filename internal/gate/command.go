@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/cases"
 )
 
 func classify(policy Policy, facts Facts) (match, error) {
@@ -727,6 +729,10 @@ func destructiveClean(args []string) bool {
 		if word == "--" {
 			break
 		}
+		if strings.HasPrefix(word, "--no-") {
+			dryRun = false
+			continue
+		}
 		if longOption(word, "--dry-run") {
 			dryRun = true
 			continue
@@ -1042,17 +1048,7 @@ func normalizeConfigPath(path string) string {
 		}
 		parts[index] = strings.TrimRight(part, ". ")
 	}
-	return strings.Map(foldConfigRune, strings.Join(parts, "/"))
-}
-
-func foldConfigRune(value rune) rune {
-	smallest := value
-	for folded := unicode.SimpleFold(value); folded != value; folded = unicode.SimpleFold(folded) {
-		if folded < smallest {
-			smallest = folded
-		}
-	}
-	return unicode.ToLower(smallest)
+	return cases.Fold().String(strings.Join(parts, "/"))
 }
 
 func gitConfigPath(path string) bool {
