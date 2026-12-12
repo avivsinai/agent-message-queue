@@ -18,7 +18,7 @@ var layerMembers = map[string]string{
 		internal/format internal/fsq internal/jsonkeys internal/lock internal/ownedfile internal/presence
 		internal/receipt internal/reviewaudit internal/roster internal/route internal/thread`,
 	"runtime": `
-		internal/acp internal/acp/acpwire internal/acp/host internal/agyidentity internal/bridge
+		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity

@@ -942,7 +942,7 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	// Once ReadyGrace passes with the seat still silent, escalate once to lead.
 	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 3 || r.calls[1].argv[5] != "lead" || r.calls[2].argv[5] != reservedHuman {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
 	if !strings.Contains(r.calls[1].body, "s1/builder holds open todo") {
@@ -954,14 +954,53 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	model.Stations = nil
 	model.Sources = []SourceView{{Name: "amq", ReadFailed: true}}
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSourceFailed || len(r.calls) != 3 {
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSourceFailed || len(r.calls) != 4 {
 		t.Fatalf("source failure pass: %+v, calls=%+v", report.Problems, r.calls)
 	}
 	model.Stations = []Station{st}
 	model.Sources = nil
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 4 {
 		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
+}
+
+// agent-message-queue-zdsr: stale unread work with no seat activity must
+// reach the owner when the harness marker expired before the floor saw it.
+func TestNotifySeatSilentOnWorkEscalatesToOwner(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 12, 6, 1, 0, 0, time.UTC)
+	model := Model{
+		Stations: []Station{{
+			Session: "s1", Handle: "builder", Counted: true, State: StationQuiet,
+			EvidenceAt: now.Add(-6 * time.Hour), WorkActivity: now.Add(-6 * time.Hour), WorkMeasured: true,
+			lastReadAt: now.Add(-6 * time.Hour), Wake: StationWake{Live: true},
+		}},
+		openWork: []openWorkAsk{{Key: "request", Kind: "todo", Subject: "stale unread work", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-6 * time.Hour)}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+		t.Fatalf("first nudge: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("escalation: err=%v notice=%v", report.Err, report.NoticeErr)
+	}
+	var recipients []string
+	for _, call := range runner.calls {
+		recipients = append(recipients, call.argv[5])
+	}
+	if !slices.Contains(recipients, reservedHuman) {
+		t.Fatalf("stale unread escalation recipients = %v, want owner", recipients)
 	}
 }
 
@@ -987,8 +1026,8 @@ func TestNotifySilentRequestMigratesLegacyIncidentWithRawKey(t *testing.T) {
 	plan.Projected = func(_ Snapshot, at time.Time) Model { return model }
 	plan.Now = func() time.Time { return now }
 	report := Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
-		t.Fatalf("legacy request replayed on upgrade: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 || runner.calls[0].argv[5] != reservedHuman {
+		t.Fatalf("legacy request did not add the owner once: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
 	delivered, err := store.readDelivered()
 	if err != nil {

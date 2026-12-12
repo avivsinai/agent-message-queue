@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func enableGateForTest(t *testing.T, home string) {
@@ -31,12 +33,47 @@ func enableGateForTest(t *testing.T, home string) {
 }
 
 func gatePayload(cwd, command string) string {
-	return `{"hook_event_name":"PreToolUse","session_id":"fixture-session","cwd":` + mustJSON(cwd) + `,"tool_name":"Bash","tool_input":{"command":` + mustJSON(command) + `}}`
+	return `{"hook_event_name":"PreToolUse","session_id":"fixture-session","permission_mode":"default","cwd":` + mustJSON(cwd) + `,"tool_use_id":"toolu_fixture","tool_name":"Bash","tool_input":{"command":` + mustJSON(command) + `}}`
+}
+
+func gatePayloadWithPermissionMode(cwd, command, mode string) string {
+	return strings.Replace(gatePayload(cwd, command), `"permission_mode":"default"`, `"permission_mode":`+mustJSON(mode), 1)
+}
+
+func gatePayloadWithoutPermissionMode(cwd, command string) string {
+	return strings.Replace(gatePayload(cwd, command), `"permission_mode":"default",`, "", 1)
 }
 
 func mustJSON(value string) string {
 	data, _ := json.Marshal(value)
 	return string(data)
+}
+
+func TestGateHookReasonRedactsCredentials(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "GH_TOKEN=fixture-dialog-secret gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "ask" || strings.Contains(reason, "fixture-dialog-secret") || !strings.Contains(reason, "GH_TOKEN=***") {
+		t.Fatalf("hook reason exposed credentials: %q", output.String())
+	}
+}
+
+func TestGateHookReasonRedactsBareToken(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	token := testenv.FakeToken("ghp_", 36)
+	command := "gh pr merge 42 --body " + token
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, command)), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if _, _, reason := gateResponse(t, output.String()); strings.Contains(reason, token) {
+		t.Fatalf("hook reason exposed a bare token: %q", reason)
+	}
 }
 
 func gateResponse(t *testing.T, output string) (event, decision, reason string) {
@@ -71,7 +108,7 @@ func gateDecisionsForTest(t *testing.T, home string) []map[string]string {
 	return records
 }
 
-func TestGateHookUsesClaudePromptAndRecordsDecision(t *testing.T) {
+func TestGateHookUsesClaudePromptWithoutOwnerDecision(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
 	var output bytes.Buffer
@@ -92,6 +129,10 @@ func TestGateHookUsesClaudePromptAndRecordsDecision(t *testing.T) {
 	}
 	if strings.Contains(string(data), "gh pr merge 42") || strings.Contains(string(data), cwd) {
 		t.Fatalf("decision log contains arguments or paths: %s", data)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].EvidenceChannel != "" || requests[0].DecidedAt != nil {
+		t.Fatalf("hook recorded an owner decision: %+v", requests)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // boundHookEnv binds the AMQ handle the hook's environment names and
@@ -90,6 +91,63 @@ func decisionOf(t *testing.T, out string) map[string]any {
 		t.Fatalf("hook output %q is not a PermissionRequest decision: %v", out, err)
 	}
 	return got.HookSpecificOutput.Decision
+}
+
+func TestDialogTextRedactsNonBashInput(t *testing.T) {
+	for _, test := range []struct {
+		name, tool, input string
+	}{
+		{name: "generic MCP environment credential", tool: "mcp__github__add_issue_comment", input: `{"body":"GH_TOKEN=fixture-face-secret","owner":"o"}`},
+		{name: "generic MCP URL credential", tool: "mcp__slack__send_message", input: `{"text":"see https://u:fixture-face-secret@host/x"}`},
+		{name: "web URL credentials", tool: "WebFetch", input: `{"url":"https://u:fixture-face-secret@host/x?access_token=fixture-query-secret&mode=full","prompt":"p"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text, _ := dialogText(test.tool, "/tmp", json.RawMessage(test.input))
+			if strings.Contains(text, "fixture-face-secret") || strings.Contains(text, "fixture-query-secret") {
+				t.Fatalf("dialog exposed a credential: %q", text)
+			}
+		})
+	}
+}
+
+func TestDialogTextRedactsBareAndStructuredSecrets(t *testing.T) {
+	githubToken := testenv.FakeToken("ghp_", 36)
+	slackToken := testenv.FakeToken("xoxb-", 12)
+	apiToken := testenv.FakeToken("sk-", 24)
+	urlSecret := testenv.FakeToken("", 7)
+	authorizationSecret := testenv.FakeToken("", 8)
+	jsonSecret := testenv.FakeToken("", 9)
+	fragmentSecret := testenv.FakeToken("", 10)
+	webhookSecret := testenv.FakeToken("", 11)
+	for _, test := range []struct {
+		name, tool, input, secret string
+	}{
+		{name: "nested environment", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"blocks":[{"text":{"text":"GH_TOKEN=%s"}}]}`, githubToken), secret: githubToken},
+		{name: "nested URL", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"meta":{"links":["https://u:%s@h/x"]}}`, urlSecret), secret: urlSecret},
+		{name: "nested authorization", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"req":{"headers":{"Authorization":"Bearer %s"}}}`, authorizationSecret), secret: authorizationSecret},
+		{name: "secret JSON key", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"auth":{"token":"%s"}}`, jsonSecret), secret: jsonSecret},
+		{name: "bare GitHub token", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"text":"use %s"}`, githubToken), secret: githubToken},
+		{name: "URL fragment", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/cb#access_token=%s&x=1","prompt":"p"}`, fragmentSecret), secret: fragmentSecret},
+		{name: "webhook path", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://hooks.slack.com/services/T000/B000/%s","prompt":"p"}`, webhookSecret), secret: webhookSecret},
+		{name: "prompt token", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/x","prompt":"token %s"}`, githubToken), secret: githubToken},
+		{name: "Slack token", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/x","prompt":"token %s"}`, slackToken), secret: slackToken},
+		{name: "API token", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/x","prompt":"key %s"}`, apiToken), secret: apiToken},
+		{name: "Bash bare token", tool: "Bash", input: fmt.Sprintf(`{"command":"gh pr merge 42 --body %s"}`, githubToken), secret: githubToken},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text, _ := dialogText(test.tool, "/tmp", json.RawMessage(test.input))
+			if test.secret == "" || strings.Contains(text, test.secret) {
+				t.Fatalf("dialog exposed a credential: %q", text)
+			}
+		})
+	}
+}
+
+func TestSessionScopeRedactsCommandCredentials(t *testing.T) {
+	label := sessionScope([]json.RawMessage{json.RawMessage(`{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"GH_TOKEN=fixture-dialog-secret gh pr merge 42"}]}`)})
+	if strings.Contains(label, "fixture-dialog-secret") || !strings.Contains(label, "GH_TOKEN=***") {
+		t.Fatalf("session label exposed credentials: %q", label)
+	}
 }
 
 func TestPermissionHookAppliesBuzzOption(t *testing.T) {
@@ -425,7 +483,7 @@ func TestToolWatchDoesNotTakeTheLateAskingMessageForAnAnswer(t *testing.T) {
 		}
 	}
 	write(earlier)
-	w := newToolWatch(func() (string, error) { return transcript, nil }, false, "Bash", json.RawMessage(`{"command":"make"}`))
+	w := newToolWatch(func() (string, error) { return transcript, nil }, false, "Bash", json.RawMessage(`{"command":"make"}`), "")
 	write(earlier + asking)
 	if w.answered() {
 		t.Fatal("the asking message itself was read as the terminal's answer")

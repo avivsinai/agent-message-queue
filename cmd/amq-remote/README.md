@@ -86,7 +86,14 @@ amq-remote pi bridge-path
 amq-remote statusline [--session ID] [--plain]
 ```
 
-The gate hook is an explicit owner opt-in. Enable its separate shared or root policy and use Claude's own terminal dialog, with optional Buzz mirroring; see [One-way action gate](../../docs/one-way-actions.md).
+The gate command is an explicit owner opt-in. It installs `PreToolUse`,
+`PostToolUse` and `PostToolUseFailure` together. Upgrade and repair restore all
+three entries in one atomic settings write. Uninstall removes only AMQ's marked
+entries. Enable the separate shared or root policy to use Claude's own terminal
+dialog, with optional Buzz mirroring. Approval and audit state are stored under
+`extensions/actiongate/state.json`; success spends approval and a proven
+started failure has a bounded retry. See [One-way action
+gate](../../docs/one-way-actions.md) for its exact lifecycle and limits.
 
 `serve` runs the endpoint in the foreground. `up` supervises `serve`: it
 respawns a crashed child with backoff and stops when the child exits 0. A
