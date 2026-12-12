@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runDial(args []string) error {
@@ -53,6 +54,11 @@ func runDial(args []string) error {
 		if err != nil {
 			return err
 		}
+		admission, gateErr := zapgate.Admit(*root)
+		if gateErr != nil {
+			return gateErr
+		}
+		defer admission.Release()
 		if _, err := bridge.SaveDialConfig(cfg); err != nil {
 			return err
 		}
@@ -66,6 +72,11 @@ func runDial(args []string) error {
 		fmt.Print(cfg.String())
 		return nil
 	case "clear":
+		admission, gateErr := zapgate.Admit(*root)
+		if gateErr != nil {
+			return gateErr
+		}
+		defer admission.Release()
 		return bridge.ClearDialConfig(*root, *peer)
 	default:
 		return usageError("dial needs set, show, or clear")

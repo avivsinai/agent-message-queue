@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // runTrust provisions a trusted source host on the destination root.
@@ -76,6 +77,11 @@ func runTrustAdd(args []string, stdin io.Reader) error {
 	if effectiveHost == "" {
 		return fmt.Errorf("--host is required: the record carries no host field")
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	if *replace {
 		err = bridge.ReplaceTrusted(*root, effectiveHost, pub, generation)
 	} else {

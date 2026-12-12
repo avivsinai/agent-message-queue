@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // DefaultHandle is the endpoint's mailbox handle in the root.
@@ -175,6 +176,11 @@ func New(root, me string, ep *core.Endpoint) (*Carrier, error) {
 	if err := fsq.ValidateHandle(me); err != nil {
 		return nil, protocol.Refuse(protocol.CodeInvalid, "endpoint handle: %v", err)
 	}
+	admission, gateErr := zapgate.Admit(root)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer admission.Release()
 	if err := fsq.EnsureAgentDirs(root, me); err != nil {
 		return nil, fmt.Errorf("prepare mailbox for %s: %w", me, err)
 	}
@@ -265,6 +271,11 @@ func (c *Carrier) ImportOnce() (int, error) {
 		return 0, err
 	}
 	defer func() { _ = root.Close() }()
+	admission, gateErr := zapgate.Admit(c.root)
+	if gateErr != nil {
+		return 0, gateErr
+	}
+	defer admission.Release()
 	err = c.flushOwedReceipts(root)
 	// The startup sweep runs BEFORE the new scan: otherwise the first tick
 	// sweeps the very entries it just claimed and answers them twice.
@@ -973,6 +984,19 @@ func (c *Carrier) Publish(snap protocol.Snapshot, origin map[string]string) erro
 // cross-project caller is answered in ITS root, resolved through the injected
 // router. The returned closer is never nil.
 func (c *Carrier) destination(own *fsq.DeliveryRoot, origin map[string]string) (*fsq.DeliveryRoot, string, func(), error) {
+	dest, to, closeDest, err := c.resolveDestination(own, origin)
+	if err != nil || to == "" {
+		return dest, to, closeDest, err
+	}
+	admission, err := zapgate.Admit(dest.Base())
+	if err != nil {
+		closeDest()
+		return nil, "", func() {}, &TransientRouteError{err}
+	}
+	return dest, to, func() { admission.Release(); closeDest() }, nil
+}
+
+func (c *Carrier) resolveDestination(own *fsq.DeliveryRoot, origin map[string]string) (*fsq.DeliveryRoot, string, func(), error) {
 	noop := func() {}
 	to := origin["from"]
 	project := strings.TrimSpace(origin["reply_project"])

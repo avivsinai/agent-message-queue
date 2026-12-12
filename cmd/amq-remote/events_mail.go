@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/linkio"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // EventLabel is the dedicated mark every event mail carries. Seats
@@ -164,6 +165,11 @@ func (s *EventsMailSink) deliverOne(ctx context.Context, addr eventRecipientAddr
 	if err != nil {
 		return fmt.Errorf("plan route: %w", err)
 	}
+	admission, gateErr := zapgate.Admit(plan.DeliveryRoot)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	identity, err := fsq.SnapshotDeliveryRoot(plan.DeliveryRoot)
 	if err != nil {
 		return fmt.Errorf("snapshot delivery root: %w", err)
