@@ -107,6 +107,17 @@ func TestGateCheckEmitsRedactedDisplayInput(t *testing.T) {
 	}
 }
 
+func TestGateCheckHomeFailureDoesNotChangeDecision(t *testing.T) {
+	t.Setenv("HOME", "")
+	var output bytes.Buffer
+	if err := runGateCheck([]string{"--root", t.TempDir(), "--json"}, strings.NewReader(gateCall(t.TempDir(), "Bash", map[string]string{"command": "make test"})), &output); err != nil {
+		t.Fatalf("home failure changed the decision: %v", err)
+	}
+	if !strings.Contains(output.String(), `"decision":"allow"`) {
+		t.Fatalf("output = %q, want allow", output.String())
+	}
+}
+
 func TestGateCheckFailsClosedOnInvalidPolicy(t *testing.T) {
 	nativeGatePolicy(t, "not JSON")
 	result := checkGateForTest(t, gateCall(t.TempDir(), "Read", map[string]string{"file_path": "/etc/hosts"}), "terminal")

@@ -146,9 +146,11 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 	defer cancel()
 	home, homeErr := os.UserHomeDir()
 	logDecision := func(result gate.Result) {
-		if homeErr == nil {
-			gatelog.Log(home, call.ToolName, result)
+		if homeErr != nil {
+			gatelog.Log("", call.ToolName, result)
+			return
 		}
+		gatelog.Log(home, call.ToolName, result)
 	}
 	policy, err := loadGatePolicy(*rootFlag, flagWasVisited(fs, "root"))
 	if err != nil {
