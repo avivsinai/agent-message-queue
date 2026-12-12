@@ -57,6 +57,21 @@ func Bead(id string) (Ref, bool) {
 	return Ref{Kind: RefBead, ID: id}, true
 }
 
+// bareBeadItemID returns the bare bead item id from a fully-qualified beads
+// alias of the form beads:<namespace>:<item-id>. The namespace is a path and
+// never contains a colon, so the item id is the trailing component. ok is false
+// for non-beads aliases and for a trailing component that is not a bead id.
+func bareBeadItemID(alias string) (string, bool) {
+	if !strings.HasPrefix(alias, "beads:") {
+		return "", false
+	}
+	bare := alias[strings.LastIndex(alias, ":")+1:]
+	if !beadShapeRe.MatchString(bare) {
+		return "", false
+	}
+	return bare, true
+}
+
 // ForgeItem builds forge:<host>/<owner>/<repo>#<n>. Pull requests and issues
 // share one number space per repository.
 func ForgeItem(host, owner, repo string, n int) (Ref, bool) {

@@ -433,7 +433,7 @@ func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
 // still matches; a ref naming two tasks, a second distinct GO response, or a
 // conflicting verdict on the same head all stay null.
 func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
-	for _, scenario := range []string{"alias", "sameTask", "attachmentOnly", "tasks", "duplicate", "conflict"} {
+	for _, scenario := range []string{"alias", "beadsAlias", "sameTask", "attachmentOnly", "tasks", "beadsCollision", "duplicate", "conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			mergeSHA := strings.Repeat("b", 40)
@@ -468,6 +468,11 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 			switch scenario {
 			case "alias":
 				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "beadsAlias":
+				// Production shape: the task's only alias is the fully-qualified
+				// beads identity, while the handoff carries the bare item id as
+				// task_ref. The bare id must still resolve to the one task.
+				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"beads:/work/.beads/embeddeddolt:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
 			case "sameTask":
 				// A context.task_ref binding plus an attachment to the SAME task
 				// must not disqualify the unique task.
@@ -478,6 +483,13 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 				state.Tasks = map[string]Task{"other": {ID: "other", Attachments: []string{"models#req-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
 			case "tasks":
 				state.Tasks["other"] = Task{ID: "other", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}
+			case "beadsCollision":
+				// Two beads stores both holding item id t-go: the bare ref maps to
+				// two tasks, so it stays ambiguous and must not approve.
+				state.Tasks = map[string]Task{
+					"task-a": {ID: "task-a", Aliases: []string{"beads:/work/one/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+				}
 			case "duplicate", "conflict":
 				q, r := state.Messages["models#req-go"], state.Messages["models#resp-go"]
 				q.Key, q.ID = "models#q2", "q2"
@@ -491,7 +503,7 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 			}
 			until := created.Add(90 * time.Minute)
 			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
-			if scenario == "alias" || scenario == "sameTask" {
+			if scenario == "alias" || scenario == "beadsAlias" || scenario == "sameTask" {
 				if row.Review == nil || row.Review.ApprovedAt == nil {
 					t.Fatalf("%s: unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", scenario, row.Review)
 				}
@@ -501,6 +513,27 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 				t.Fatalf("%s: ambiguous or conflicting evidence must stay null, got %v", scenario, row.Review.ApprovedAt)
 			}
 		})
+	}
+}
+
+// A bare task_ref names a task in the sender's own project. A request that
+// arrives from another project must not bind a local task through the bare
+// bead item id; only a local request resolves the bare ref against local
+// beads aliases.
+func TestRequestIndexBareBeadRefIsLocalOnly(t *testing.T) {
+	local := Message{Key: "ns#local", ID: "local", Namespace: "ns", Kind: "review_request", From: "builder", Context: map[string]any{"task_ref": "t-go"}}
+	foreign := Message{Key: "ns#foreign", ID: "foreign", Namespace: "ns", Kind: "review_request", From: "builder", FromProject: "other", Context: map[string]any{"task_ref": "t-go"}}
+	s := Snapshot{
+		Messages: map[string]Message{local.Key: local, foreign.Key: foreign},
+		Tasks:    map[string]Task{"task-local": {ID: "task-local", Aliases: []string{"beads:/work/local/.beads:t-go"}}},
+	}
+	x := newRequestIndex(s)
+	if got := x.tasks[foreign.Key]; len(got) > 0 {
+		t.Fatalf("foreign request bound a local task through the bare ref: %+v", got)
+	}
+	got := x.tasks[local.Key]
+	if len(got) != 1 || got[0].TaskID != "task-local" || got[0].Binding != "context.task_ref" {
+		t.Fatalf("local request did not resolve the bare bead ref to the local task: %+v", got)
 	}
 }
 
