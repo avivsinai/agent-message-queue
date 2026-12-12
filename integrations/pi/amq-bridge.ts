@@ -701,11 +701,15 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
 	pi.on("tool_call", async (event, ctx) => {
+		const invokingSession = session;
+		const invokingBridge = bridge;
+		const invokingIdentity = who();
 		if (arms.size > 0) {
 			const verdict = await gate(pi, event, ctx);
 			if (verdict) return verdict;
 		}
-		return actionGate(event, ctx, who(), openGateDialog);
+		const gateOwner: GateDialogOwner = { session: invokingSession, bridge: invokingBridge, identity: invokingIdentity };
+		return actionGate(event, ctx, invokingIdentity, (d) => openGateDialog(d, gateOwner));
 	});
 	pi.on("agent_settled", (_event, ctx) => settleArms(pi, ctx));
 	// pi emits input before the run that the input starts.
@@ -1154,21 +1158,34 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// wrote), the signal, or a resolution written elsewhere. The first create
 	// of resolved/<id>.json decides; an answer is returned only after this
 	// seam won that create.
-	const openDialogWithOptions = (d: AmqDialog, advisoryGate: boolean): Promise<AmqDialogAnswer | undefined> => {
+	type GateDialogOwner = {
+		session: { identity: AmqIdentity | undefined } | null;
+		bridge: Bridge | null;
+		identity: AmqIdentity | undefined;
+	};
+	const openDialogWithOptions = (d: AmqDialog, gateOwner?: GateDialogOwner): Promise<AmqDialogAnswer | undefined> => {
 		let open: { dir: string; id: string; options: DialogOption[]; openedAt: string } | null = null;
 		const promptId = validPromptId(d.promptId);
-		const owner = bridge;
+		const owner = gateOwner ? gateOwner.bridge : bridge;
 		try {
-			if (d.signal?.aborted || d.options.length === 0 || !serving()) return Promise.resolve(undefined);
-			if (advisoryGate && owner && !owns(owner)) return Promise.resolve(undefined);
-			open = openOwnDialog(who(), d, owner?.sessionId ?? "", promptId);
+			if (d.signal?.aborted || d.options.length === 0) return Promise.resolve(undefined);
+			const currentIdentity = who();
+			if (gateOwner && (
+				session !== gateOwner.session ||
+				bridge !== gateOwner.bridge ||
+				currentIdentity?.root !== gateOwner.identity?.root ||
+				currentIdentity?.handle !== gateOwner.identity?.handle
+			)) return Promise.resolve(undefined);
+			if (!serving()) return Promise.resolve(undefined);
+			if (gateOwner && owner && !owns(owner)) return Promise.resolve(undefined);
+			open = openOwnDialog(currentIdentity, d, owner?.sessionId ?? "", promptId);
 		} catch (err) {
 			report(`amq-bridge: the Buzz dialog was not opened: ${String(err)}`);
 		}
 		if (!open) return Promise.resolve(undefined);
 		const { dir, id, options: opts, openedAt } = open;
 		ownDialogs++;
-		if (advisoryGate && promptId) openAdvisoryGateDialog(owner, promptId, id, openedAt);
+		if (gateOwner && promptId) openAdvisoryGateDialog(owner, promptId, id, openedAt);
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
 			let settled = false;
@@ -1180,7 +1197,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				if (timer) clearTimeout(timer);
 				d.signal?.removeEventListener("abort", onAbort);
 				ownDialogs--;
-				if (advisoryGate && promptId) closeAdvisoryGateDialog(owner, promptId);
+				if (gateOwner && promptId) closeAdvisoryGateDialog(owner, promptId);
 				resolve(answer);
 			};
 			// claim writes the resolution; a lost claim follows the winner.
@@ -1220,8 +1237,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			timer.unref();
 		});
 	};
-	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d, false);
-	const openGateDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d, true);
+	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d);
+	const openGateDialog = (d: AmqDialog, gateOwner: GateDialogOwner): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d, gateOwner);
 	const report = (message: string) => (bridge ? notify(bridge.ctx, message) : console.error(message));
 	return { openDialog };
 }

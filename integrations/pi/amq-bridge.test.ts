@@ -18,6 +18,7 @@ type ActionGateFixture = {
 	calls: { args: string[]; options: Record<string, unknown>; body: string }[];
 	reply: unknown;
 	error?: Error;
+	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
 mock.method(childProcess, "execFile", (
@@ -34,7 +35,9 @@ mock.method(childProcess, "execFile", (
 			on() { return this; },
 			end(body: string) {
 				fixture.calls.push({ args: [...args], options, body });
-				queueMicrotask(() => callback(fixture.error ?? null, fixture.error ? "" : JSON.stringify(fixture.reply), ""));
+				const deliver = () => queueMicrotask(() => callback(fixture.error ?? null, fixture.error ? "" : JSON.stringify(fixture.reply), ""));
+				if (fixture.defer) void fixture.defer.then(deliver);
+				else deliver();
 			},
 		},
 	} as unknown as childProcess.ChildProcess;
@@ -1887,6 +1890,64 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		assert.equal(fs.readFileSync(wakeMarker, "utf8"), beforeMarker);
 		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		h.ctx.signal = undefined;
+	} finally {
+		store.done();
+		await h.done();
+	}
+});
+
+// PR #2356 review (codex-lead): session_start during a delayed actionGate ask
+// must fail closed without opening a request or advisory in the replacement
+// mailbox, while keeping the no-bridge public openDialog path intact.
+test("one-way gate fails closed when session_start replaces the bridge during a delayed ask", async () => {
+	let activeHandle = "pi-seat";
+	const h = harness((root) => ({ identity: () => ({ root, handle: activeHandle }) }));
+	const store = remoteStore(h.root);
+	const storeDir = path.dirname(path.dirname(store.dialogs));
+	const replacementDialogs = path.join(storeDir, "dialogs", "replacement-seat");
+	const replacementBridgeDir = path.join(h.root, "agents", "replacement-seat", "extensions", "pi-bridge");
+	try {
+		fs.writeFileSync(
+			path.join(storeDir, "bindings", "replacement-seat.json"),
+			JSON.stringify({ carrier: "mailbox", root: h.root, handle: "replacement-seat", bound_at: "2026-11-02T00:00:00Z" }),
+		);
+		// Public openDialog before session_start (no bridge yet) must keep working.
+		const publicPending = h.bridge!.openDialog({
+			title: "Pre-session?",
+			options: [{ label: "Allow" }, { label: "Deny", deny: true }],
+		});
+		const preSessionReqs = path.join(store.dialogs, "requests");
+		const [preFile] = fs.readdirSync(preSessionReqs).filter((name) => name.endsWith(".json"));
+		const preReq = JSON.parse(fs.readFileSync(path.join(preSessionReqs, preFile), "utf8"));
+		fs.writeFileSync(
+			path.join(store.dialogs, "answers", preFile),
+			JSON.stringify({ id: preReq.id, option: 1, by: "buzz", at: new Date().toISOString() }),
+			{ flag: "wx" },
+		);
+		assert.deepEqual(await publicPending, { by: "buzz", index: 0 });
+		assert.equal(fs.existsSync(path.join(h.dir, "gate-dialogs")), false);
+
+		writeRootGateConfig(h.root, {});
+		h.ctx.mode = "rpc";
+		h.ctx.hasUI = false;
+		await h.start();
+
+		let release!: () => void;
+		h.gate.defer = new Promise<void>((resolve) => { release = resolve; });
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval" };
+		const pending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-delayed-ask" });
+		await h.waitFor(() => h.gate.calls.length === 1);
+
+		// Displace the invoking session and bridge before the gate helper replies.
+		activeHandle = "replacement-seat";
+		await h.emit("session_start", {});
+		release();
+
+		assert.deepEqual(await pending, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.deepEqual(fs.readdirSync(preSessionReqs).filter((name) => name.endsWith(".json")), [preFile]);
+		assert.equal(fs.existsSync(replacementDialogs), false);
+		assert.equal(fs.existsSync(path.join(h.dir, "gate-dialogs")), false);
+		assert.equal(fs.existsSync(path.join(replacementBridgeDir, "gate-dialogs")), false);
 	} finally {
 		store.done();
 		await h.done();
