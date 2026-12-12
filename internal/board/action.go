@@ -28,6 +28,8 @@ type Action struct {
 	Argv    []string      `json:"argv"`
 	Command string        `json:"command"`
 	project bool
+	root    string
+	session string
 }
 
 const projectFolderHint = "Run from the project folder"
@@ -361,39 +363,70 @@ func OpenPR(ref Ref) (Action, bool) {
 	return newAction("open PR", "gh", "pr", "view", n, "--repo", repo, "--web"), true
 }
 
-// ShowBead builds `bd show` for an exact member of the bead vocabulary.
-func ShowBead(id string, known map[string]string) (Action, bool) {
+func validBeadDatabase(item Item, projectDatabase string) bool {
+	return item.Ref.Kind == RefBead && item.Namespace != "" && projectDatabase != "" && item.Namespace == projectDatabase
+}
+
+// projectBeadCommand runs bd from the verified project root with no ambient
+// database override. AM_BASE_ROOT is set and checked by wrapProjectCommand.
+func projectBeadCommand(sessionRoot, session, me, command string) string {
+	return wrapProjectCommand(sessionRoot, session, me, `(unset BEADS_DIR BEADS_DB; cd -P -- "${AM_BASE_ROOT:?}/.." && `+command+`)`)
+}
+
+// ShowBeadProject builds a read-only bead command only when the item belongs
+// to the database acquisition discovered for this project. bd rediscovers that
+// database from the verified project root; its private path is never printed.
+func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
+	id := item.Ref.ID
+	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
+		return Action{}, false
+	}
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
 		return Action{}, false
 	}
-	return newAction("show bead", "bd", "show", id), true
+	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
+	action := newProjectAction(sessionRoot, session, "", "show bead", argv...)
+	action.Command = projectBeadCommand(sessionRoot, session, "", Quote(argv))
+	return action, true
 }
 
-// ClaimBead builds the atomic, actor-bound claim command for an open, unowned bead.
-func ClaimBead(id string, known map[string]string) (Action, bool) {
-	return ClaimBeadDB(id, "", known)
-}
-
-// ClaimBeadDB builds the atomic, actor-bound claim command scoped to db when
-// db is non-empty. A supplied db that fails validation yields no action rather
-// than weakening to the ambient database.
-func ClaimBeadDB(id, db string, known map[string]string) (Action, bool) {
+// ClaimBeadProject builds an actor-bound claim only for the acquired project
+// database. The database path stays in private source identity.
+func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
+	id := item.Ref.ID
+	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
+		return Action{}, false
+	}
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
 		return Action{}, false
 	}
-	var suffix []string
-	if db != "" {
-		if hasControl(db) || strings.HasPrefix(db, "-") {
-			return Action{}, false
+	suffix := []string{"update", id, "--claim"}
+	argv := append([]string{"sh", "-c", seatClaimExec, "sh"}, suffix...)
+	command := "bd --actor " + seatActorLiteral + " " + Quote(suffix)
+	action := Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: projectBeadCommand(sessionRoot, session, "", command), project: true, root: sessionRoot, session: session}
+	return action, true
+}
+
+func validProjectRoute(sessionRoot, session string) bool {
+	return filepath.IsAbs(sessionRoot) && !hasControl(sessionRoot) && (session == "" || validHandle(session))
+}
+
+const beadDatabaseActionRefused = "bead database is not verified for this project"
+
+// projectBeadDatabase returns the one database acquisition discovered for the
+// project. Different bead sources are ambiguous and authorize no command.
+func projectBeadDatabase(results []NamedResult) (string, bool) {
+	database, found := "", false
+	for _, result := range results {
+		if result.Name != "beads" {
+			continue
 		}
-		suffix = append(suffix, "--db", db)
+		if result.Result.Status != StatusOK || result.Result.ReadFailed || found && result.Result.Namespace != database {
+			return "", false
+		}
+		database, found = result.Result.Namespace, true
 	}
-	suffix = append(suffix, "update", id, "--claim")
-	argv := make([]string, 0, 4+len(suffix))
-	argv = append(argv, "sh", "-c", seatClaimExec, "sh")
-	argv = append(argv, suffix...)
-	cmd := "bd --actor " + seatActorLiteral + " " + Quote(suffix)
-	return Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: cmd}, true
+	return database, found
 }
 
 // BindClaudeList builds an owner command for opaque home and list references.

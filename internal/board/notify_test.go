@@ -918,7 +918,9 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
-	claim, _ := ClaimBead("demo-r2", map[string]string{"demo-r2": "open"})
+	dbPath := "/tmp/demo-beads/beads.db"
+	item := Item{Ref: Ref{Kind: RefBead, ID: "demo-r2"}, Namespace: dbPath}
+	claim, _ := ClaimBeadProject(t.TempDir(), "", item, dbPath, map[string]string{"demo-r2": "open"})
 	card := Card{
 		ID:      "bead:demo-r2",
 		Title:   "Ship pull loop",
@@ -979,7 +981,8 @@ func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
 	dbPath := "/tmp/demo-beads/beads.db"
-	claim, _ := ClaimBeadDB("demo-r2", dbPath, map[string]string{"demo-r2": "open"})
+	item := Item{Ref: Ref{Kind: RefBead, ID: "demo-r2"}, Namespace: dbPath}
+	claim, _ := ClaimBeadProject(t.TempDir(), "", item, dbPath, map[string]string{"demo-r2": "open"})
 	card := Card{
 		ID:      "bead:demo-r2",
 		Title:   "Ship pull loop",

@@ -184,7 +184,10 @@ func TestPageClaritySurface(t *testing.T) {
 	}
 	input := Input{Now: now, Config: DefaultConfig(), Known: map[string]string{"demo-a1b": "in_progress", "task-epic": "in_progress"}}
 	inputs := []Item{item, {Ref: parent, Structural: true, Title: "a long parent title that is one line on the face", State: StateOpenUnowned}}
-	input.Results = []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Feeds: []Column{ColumnInFlight}, Items: inputs}}}
+	input.Results = []NamedResult{
+		{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: "/private/beads.db", Feeds: []Column{ColumnInFlight}, Items: inputs}},
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{BaseRoot: "/work/.agent-mail"}}},
+	}
 	model := Build(input)
 	var child *Card
 	for ci := range model.Columns {
@@ -200,8 +203,16 @@ func TestPageClaritySurface(t *testing.T) {
 	model.Flow = []StageView{{ID: child.Stage, Title: "Card", CardIDs: []string{child.ID}}}
 	html := renderClarityPage(t, model)
 	flow := html[before(html, `<section class="view view-flow"`):before(html, `<section class="view view-floor"`)]
-	if strings.Count(flow, `data-command="bd show demo-a1b"`) != 1 || strings.Count(flow, `update demo-a1b --claim`) != 0 {
-		t.Fatal("the real show command keeps one copy control in the sheet; no claim when already assigned")
+	shows := 0
+	for _, part := range strings.Split(flow, `data-command="`)[1:] {
+		command, _, _ := strings.Cut(part, `"`)
+		if strings.Contains(command, `bd --readonly --sandbox show demo-a1b`) {
+			shows++
+		}
+	}
+	claims := strings.Count(flow, `update demo-a1b --claim`)
+	if shows != 1 || claims != 0 {
+		t.Fatalf("show commands = %d, claims = %d; want one show and no claim", shows, claims)
 	}
 	if strings.Count(flow, "one real reason") != 1 || strings.Count(flow, "a long parent title that is one line on the face") != 2 {
 		t.Fatal("one face reason, plus one clamped face parent and its full sheet text, required")
