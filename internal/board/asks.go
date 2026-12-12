@@ -110,10 +110,12 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 // openWorkAsk records one open non-human todo or review_request obligation
 // (timed or untimed) for idle-seat and silence checks.
 type openWorkAsk struct {
-	root     string
-	inspect  string
-	progress *RequestProgress
-	blocked  bool
+	root          string
+	inspect       string
+	progress      *RequestProgress
+	progressKey   string
+	progressKnown bool
+	blocked       bool
 
 	Key       string
 	Kind      string
@@ -195,6 +197,12 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			}
 		}
 	}
+	sortOpenWork(openWork)
+	sortAsks(asks)
+	return open, asks, openWork, obligations, answeredDoors
+}
+
+func sortOpenWork(openWork []openWorkAsk) {
 	slices.SortFunc(openWork, func(a, b openWorkAsk) int {
 		if a.Opened.IsZero() != b.Opened.IsZero() {
 			if a.Opened.IsZero() {
@@ -210,6 +218,9 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
+}
+
+func sortAsks(asks []Ask) {
 	slices.SortFunc(asks, func(a, b Ask) int {
 		if a.Human != b.Human {
 			if a.Human {
@@ -232,7 +243,6 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks, openWork, obligations, answeredDoors
 }
 
 func replyTime(m Message) time.Time {
