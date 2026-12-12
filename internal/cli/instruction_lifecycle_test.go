@@ -151,6 +151,56 @@ func TestInstructionOwnerMutationRequiresIdentityAndPlainTerminal(t *testing.T) 
 	}
 }
 
+func TestInstructionOwnerProofUsesResolvedSessionRoot(t *testing.T) {
+	setup := func(t *testing.T) (string, string, string, instructionCLIInput) {
+		clearSendMailboxTestEnv(t)
+		base := t.TempDir()
+		configureSendTestRoot(t, base, thread.HumanHandle)
+		source := filepath.Join(base, "s1")
+		if err := fsq.EnsureRootDirs(source); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(base, "s2")
+		configureSendTestRoot(t, target, thread.HumanHandle)
+		input := writeInstructionCLICapture(t, target, "captured-resolved-root", "complete the resolved-root instruction\n", time.Now().UTC())
+		return base, source, target, input
+	}
+	t.Run("session pin refuses sibling", func(t *testing.T) {
+		base, source, target, input := setup(t)
+		pinSendSessionForTest(t, base, source, "s1")
+		t.Setenv(envMe, thread.HumanHandle)
+		before := snapshotTreeDigest(t, target)
+		stdout, _, err := captureEnvOutput(t, func() error {
+			return runInstruction([]string{"promote", input.EventID, "--session", "s2", "--json"})
+		})
+		if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "does not match AM_ROOT") {
+			t.Fatalf("sibling promotion error = %v (exit %d), stdout=%s", err, GetExitCode(err), stdout)
+		}
+		if after := snapshotTreeDigest(t, target); after != before {
+			t.Fatalf("sibling promotion changed the target: before=%s after=%s", before, after)
+		}
+	})
+	t.Run("base pin permits direct child", func(t *testing.T) {
+		base, _, target, input := setup(t)
+		setDoctorIdentityPin(t, base)
+		t.Setenv(envRoot, base)
+		t.Setenv(envMe, thread.HumanHandle)
+		stdout, stderr, err := captureEnvOutput(t, func() error {
+			return runInstruction([]string{"promote", input.EventID, "--session", "s2", "--json"})
+		})
+		if err != nil || stderr != "" {
+			t.Fatalf("direct-child promotion error = %v, stderr=%s", err, stderr)
+		}
+		var result instructionMutationResult
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.ActionID == "" {
+			t.Fatalf("direct-child promotion output = %s, err=%v", stdout, err)
+		}
+		if result.Record.Namespace != target {
+			t.Fatalf("promotion root = %q, want %q", result.Record.Namespace, target)
+		}
+	})
+}
+
 func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	root := t.TempDir()
