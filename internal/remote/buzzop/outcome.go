@@ -1,5 +1,7 @@
 package buzzop
 
+import "errors"
+
 // Outcome is what one Buzz write attempt proves about its effect.
 type Outcome string
 
@@ -21,6 +23,9 @@ const (
 // ReasonNoConnection is the Reason of an attempt made with no relay
 // connection: nothing was sent.
 const ReasonNoConnection = "no relay connection"
+
+// ErrNoConnection is the error of a call made with no relay connection.
+var ErrNoConnection = errors.New(ReasonNoConnection)
 
 // Result is the outcome of one Buzz write. EventID is the event the write
 // produced, when the transport named it. Reason is the transport's own words

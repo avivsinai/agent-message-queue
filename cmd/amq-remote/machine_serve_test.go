@@ -160,6 +160,42 @@ func (f *enrolledAgent) bind(t *testing.T, name string) string {
 // answerGroupState is a relay hook: asked for the group state of a channel
 // the agent created, the relay publishes it first, signed by its self key:
 // private, owned by the agent and administered by the owner.
+// ownerSays stores the owner's message text in channel at the relay and
+// returns its event id, "" when it cannot be signed. It runs inside relay
+// hooks, so it does not fail the test.
+func (f *enrolledAgent) ownerSays(channel, text string, at nostr.Timestamp) string {
+	m := nostr.Event{Kind: 9, Tags: nostr.Tags{{"h", channel}}, Content: text, CreatedAt: at}
+	if m.Sign(f.owner) != nil {
+		return ""
+	}
+	f.relay.Inject(m)
+	return m.ID.Hex()
+}
+
+// answerPrompt delivers the session's answer to prompt into the sender's
+// inbox, as `amq reply` does.
+func answerPrompt(t *testing.T, root string, prompt format.Message, body string) {
+	t.Helper()
+	now := time.Now()
+	id, _ := format.NewMessageID(now)
+	answer := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: "agent", To: []string{prompt.Header.From},
+		Thread: prompt.Header.Thread, Subject: "re", Created: now.UTC().Format(time.RFC3339Nano), Kind: format.KindAnswer,
+		Refs: []string{prompt.Header.ID}}, Body: body}
+	data, err := answer.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, _ := fsq.SnapshotDeliveryRoot(root)
+	dr, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dr.Close() }()
+	if _, err := fsq.DeliverToInboxes(dr, []string{prompt.Header.From}, id+".md", data); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *enrolledAgent) answerGroupState(filters []nostr.Filter) {
 	stored := f.relay.Events()
 	for _, filter := range filters {
@@ -235,14 +271,8 @@ func TestServeHandsTheOwnersChannelMessageToTheSession(t *testing.T) {
 		f.answerGroupState(filters)
 		for _, filter := range filters {
 			if hs := filter.Tags["h"]; len(hs) == 1 && published.CompareAndSwap(false, true) {
-				for _, m := range []nostr.Event{
-					{Kind: 9, Tags: nostr.Tags{{"h", hs[0]}}, Content: "and the release?", CreatedAt: at + 1},
-					{Kind: 9, Tags: nostr.Tags{{"h", hs[0]}}, Content: first, CreatedAt: at},
-				} {
-					if m.Sign(f.owner) == nil {
-						f.relay.Inject(m)
-					}
-				}
+				f.ownerSays(hs[0], "and the release?", at+1)
+				f.ownerSays(hs[0], first, at)
 			}
 		}
 	}
@@ -263,24 +293,7 @@ func TestServeHandsTheOwnersChannelMessageToTheSession(t *testing.T) {
 		t.Fatalf("prompt body %q; want the owner's older message", prompt.Body)
 	}
 
-	now := time.Now()
-	id, _ := format.NewMessageID(now)
-	answer := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: "agent", To: []string{prompt.Header.From},
-		Thread: prompt.Header.Thread, Subject: "re", Created: now.UTC().Format(time.RFC3339Nano), Kind: format.KindAnswer,
-		Refs: []string{prompt.Header.ID}}, Body: "green on main"}
-	data, err := answer.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, _ := fsq.SnapshotDeliveryRoot(root)
-	dr, err := fsq.OpenDeliveryRoot(root, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = dr.Close() }()
-	if _, err := fsq.DeliverToInboxes(dr, []string{prompt.Header.From}, id+".md", data); err != nil {
-		t.Fatal(err)
-	}
+	answerPrompt(t, root, prompt, "green on main")
 	await(t, ms, "the session's answer in the channel", func() bool {
 		return slices.ContainsFunc(f.relay.Events(), func(evt nostr.Event) bool {
 			return evt.Kind == 9 && evt.PubKey.Hex() == f.agent && evt.Content == "green on main"
