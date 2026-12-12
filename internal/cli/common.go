@@ -642,6 +642,7 @@ func readBody(bodyFlag string, allowEmpty bool) (string, error) {
 	if !allowEmpty && strings.TrimSpace(body) == "" {
 		return "", UsageError("empty body; pass --body \"text\", --body @file, pipe stdin, or --allow-empty to send a blank body")
 	}
+	warnAboutSecretBody(body)
 	return body, nil
 }
 
