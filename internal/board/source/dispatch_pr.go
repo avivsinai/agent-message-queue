@@ -60,7 +60,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	}
 	var multipleLinks bool
 	if bead && linked == 0 {
-		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,body"})
+		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,state,body"})
 		if err != nil {
 			return result, err
 		}
@@ -138,13 +138,25 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 }
 
 func ambiguousPRError(item string, candidates []dispatchPRRow, matches map[int]bool, requested int) error {
-	var links []string
+	states := make(map[int]string)
 	for _, row := range candidates {
 		if matches[row.Number] {
-			links = append(links, fmt.Sprintf("#%d (%s)", row.Number, strings.ToLower(row.State)))
+			states[row.Number] = strings.ToLower(row.State)
 		}
 	}
-	sort.Strings(links)
+	numbers := make([]int, 0, len(states))
+	for number := range states {
+		numbers = append(numbers, number)
+	}
+	sort.Ints(numbers)
+	links := make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		state := states[number]
+		if state == "" {
+			state = "unknown"
+		}
+		links = append(links, fmt.Sprintf("#%d (%s)", number, state))
+	}
 	if requested == 0 && len(matches) == 1 {
 		for number := range matches {
 			requested = number

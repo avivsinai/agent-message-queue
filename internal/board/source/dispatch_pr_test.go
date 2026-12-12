@@ -52,10 +52,11 @@ func TestReadDispatchPRReadsAndValidatesMergeTime(t *testing.T) {
 func TestReadDispatchPRRefusalNamesAmbiguousPRsAndRemedy(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		body string
+		rows string
+		want []string
 	}{
-		{name: "two matching PRs", body: "Bead: work-123"},
-		{name: "two trailers", body: "Bead: work-123\nBead: work-456"},
+		{name: "two matching PRs", rows: `[{"number":100,"state":"MERGED","body":"Bead: work-123"},{"number":100,"state":"MERGED","body":"Bead: work-123"},{"number":20,"state":"OPEN","body":"Bead: work-123"}]`, want: []string{"#20 (open)", "#100 (merged)"}},
+		{name: "two trailers", rows: `[{"number":2252,"body":"Bead: work-123\nBead: work-456"}]`, want: []string{"#2252 (unknown)"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			run := func(argv []string) ([]byte, error) {
@@ -64,19 +65,33 @@ func TestReadDispatchPRRefusalNamesAmbiguousPRsAndRemedy(t *testing.T) {
 					return []byte("https://github.com/example/project.git"), nil
 				case "gh":
 					if argv[1] == "pr" && argv[2] == "list" {
-						return []byte(fmt.Sprintf(`[{"number":2251,"state":"MERGED","body":%q},{"number":2252,"state":"OPEN","body":%q}]`, test.body, test.body)), nil
+						if argv[len(argv)-1] != "number,state,body" {
+							t.Fatalf("PR list fields = %q", argv[len(argv)-1])
+						}
+						return []byte(test.rows), nil
 					}
 				}
 				return nil, fmt.Errorf("unexpected command %v", argv)
 			}
-			_, err := ReadDispatchPR(run, "work-123", "", 2252, false)
+			requested := 0
+			if test.name == "two matching PRs" {
+				requested = 20
+			}
+			_, err := ReadDispatchPR(run, "work-123", "", requested, false)
 			if err == nil {
 				t.Fatal("ambiguous association was accepted")
 			}
-			for _, want := range []string{"#2251 (merged)", "#2252 (open)", "bd update work-123 --external-ref gh-2252"} {
+			remedy := "bd update work-123 --external-ref gh-2252"
+			if requested > 0 {
+				remedy = "bd update work-123 --external-ref gh-20"
+			}
+			for _, want := range append(test.want, remedy) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not contain %q", err, want)
 				}
+			}
+			if test.name == "two matching PRs" && !strings.Contains(err.Error(), "#20 (open), #100 (merged)") {
+				t.Errorf("PRs are not sorted and deduplicated: %q", err)
 			}
 		})
 	}
