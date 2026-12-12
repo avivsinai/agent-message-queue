@@ -44,6 +44,9 @@ func TestGitConfigFileWritesAsk(t *testing.T) {
 		{"Edit", "~/.config/git/config"},
 		{"Write", "/home/example/.gitconfig"},
 		{"Edit", "/home/example/.config/git/config"},
+		{"Write", `.git\config.`},
+		{"Edit", ".git/config."},
+		{"Write", ".git/config::$DATA"},
 	} {
 		t.Run(tc.tool+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path, "old_string": "remote", "new_string": "changed"})
@@ -70,6 +73,15 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 		{"Write", ".codex/config.toml"},
 		{"Edit", "/home/example/.codex/config.toml"},
 		{"Write", `C:\Users\example\.codex\config.toml`},
+		{"Edit", ".CLAUDE/Settings.JSON"},
+		{"Write", "~/.Codex/CONFIG.toml"},
+		{"Edit", "~/.claude/ſettings.json"},
+		{"Write", ".claude/settings.json."},
+		{"Edit", ".claude/settings.json::$DATA"},
+		{"Write", ".codex/config.toml."},
+		{"Edit", ".claude/settings.json. "},
+		{"Write", ".claude./settings.json"},
+		{"Edit", ".codex/config.toml:stream"},
 	} {
 		t.Run(tc.tool+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path})

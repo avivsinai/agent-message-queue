@@ -121,6 +121,8 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"gh pr review 42 --approve --body 'good'", "pr_approve"},
 		{"gh pr review 42 -b 'good' -a", "pr_approve"},
 		{"gh pr review 42 -ab 'good'", "pr_approve"},
+		{"glab mr -R o/r merge 1", "mr_merge"},
+		{"glab mr --repo=o/r merge 1", "mr_merge"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -155,17 +157,31 @@ func TestDestructiveGitCommandsAsk(t *testing.T) {
 		{"git worktree remove -f '/workspace/seat old'", "worktree_remove_force"},
 		{"git worktree remove -ff /workspace/seat-old", "worktree_remove_force"},
 		{"git worktree remove --force --force /workspace/seat-old", "worktree_remove_force"},
-		{"git clean -fd", "clean_force"},
-		{"git clean -df", "clean_force"},
-		{"git clean -f -d", "clean_force"},
-		{"git clean -d -f", "clean_force"},
-		{"git clean -fx", "clean_force"},
-		{"git clean -xf", "clean_force"},
-		{"git clean -f -x", "clean_force"},
-		{"git clean -x -f", "clean_force"},
-		{"git clean --force -d", "clean_force"},
-		{"git clean -fdx -- 'build dir'", "clean_force"},
-		{"git clean -xdf -- \"build dir\"", "clean_force"},
+		{"git worktree remove --f /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --fo /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --for /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --forc /workspace/seat-old", "worktree_remove_force"},
+		{"git clean -fd", "clean_destructive"},
+		{"git clean -df", "clean_destructive"},
+		{"git clean -f -d", "clean_destructive"},
+		{"git clean -d -f", "clean_destructive"},
+		{"git clean -fx", "clean_destructive"},
+		{"git clean -xf", "clean_destructive"},
+		{"git clean -f -x", "clean_destructive"},
+		{"git clean -x -f", "clean_destructive"},
+		{"git clean --force -d", "clean_destructive"},
+		{"git clean -fdx -- 'build dir'", "clean_destructive"},
+		{"git clean -xdf -- \"build dir\"", "clean_destructive"},
+		{"git clean --f -x", "clean_destructive"},
+		{"git clean --fo -d", "clean_destructive"},
+		{"git clean --for -d", "clean_destructive"},
+		{"git clean --forc -d", "clean_destructive"},
+		{"git clean -i -d", "clean_destructive"},
+		{"git clean --interactive -x", "clean_destructive"},
+		{"git clean -d", "clean_destructive"},
+		{"git clean -x", "clean_destructive"},
+		{"git clean -X", "clean_destructive"},
+		{"git clean -fX", "clean_destructive"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -176,17 +192,19 @@ func TestDestructiveGitCommandsAsk(t *testing.T) {
 	}
 }
 
-func TestNonForcedAndNonRecursiveGitCleanupKeepsOrdinaryHandling(t *testing.T) {
+func TestGitCleanupDryRunAndOrdinaryHandling(t *testing.T) {
 	for _, command := range []string{
 		"git worktree remove /workspace/seat-old",
 		"git worktree remove --no-force /workspace/seat-old",
 		"git worktree remove -- --force",
 		"git clean -f",
 		"git clean -f -- 'directory name'",
-		"git clean -d",
-		"git clean -x",
 		"git clean -nd",
-		"git clean -f -X",
+		"git clean -nfd",
+		"git clean -ndX",
+		"git clean --dry-run -fd",
+		"git clean --dry -x",
+		"git clean -n -x",
 		"git clean -f -e -d",
 		"git clean -fe-d",
 		"git clean -f --exclude -d",
