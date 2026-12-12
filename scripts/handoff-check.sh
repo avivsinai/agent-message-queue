@@ -14,6 +14,13 @@ entry_head="$(git rev-parse HEAD)" || fail "cannot resolve HEAD"
 git diff --quiet HEAD -- || fail "tracked changes differ from HEAD; commit and push the exact tree first"
 base="$(git merge-base HEAD origin/main)" || fail "cannot find the merge base with origin/main"
 
+git diff --name-only --diff-filter=ACM --no-renames -z "$base" HEAD -- '*.sh' '*.bash' >"$listing" ||
+  fail "git diff of changed shell scripts failed"
+if [[ -s "$listing" ]]; then
+  python3 "$(dirname "$0")/check_handoff_shell.py" <"$listing" ||
+    fail "unsafe shell commands (see lines above)"
+fi
+
 # Newline-delimited package list: Bash 3.2 treats an empty array as unbound
 # under set -u, so packages never live in an array. The inputs list remembers
 # untracked or ignored Go sources in selected packages for final certification.
