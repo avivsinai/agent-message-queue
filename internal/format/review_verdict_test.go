@@ -17,6 +17,13 @@ func TestParseReviewVerdictAndHandoffCommit(t *testing.T) {
 		}
 	}
 
+	transferred, ok, err := ParseReviewVerdict(map[string]any{
+		ReviewVerdictKey: map[string]any{"verdict": ReviewVerdictTransferred, "commit": sha1, "transfer_to": "agy"},
+	})
+	if err != nil || !ok || transferred.Verdict != ReviewVerdictTransferred || transferred.TransferTo != "agy" {
+		t.Fatalf("transferred verdict = %+v, ok=%v err=%v", transferred, ok, err)
+	}
+
 	if commit, ok, err := ParseHandoffCommit(map[string]any{
 		HandoffKey: map[string]any{"commit": sha1},
 	}); err != nil || !ok || commit != sha1 {
@@ -33,6 +40,9 @@ func TestParseReviewVerdictAndHandoffCommit(t *testing.T) {
 		{ReviewVerdictKey: map[string]any{"verdict": ReviewVerdictGo, "commit": "80ef0901"}},
 		{ReviewVerdictKey: map[string]any{"verdict": ReviewVerdictGo, "commit": sha1, "tree": sha1}},
 		{ReviewVerdictKey: map[string]any{"Verdict": ReviewVerdictGo, "commit": sha1}},
+		{ReviewVerdictKey: map[string]any{"verdict": ReviewVerdictTransferred, "commit": sha1}},
+		{ReviewVerdictKey: map[string]any{"verdict": ReviewVerdictTransferred, "commit": sha1, "transfer_to": "user"}},
+		{ReviewVerdictKey: map[string]any{"verdict": ReviewVerdictGo, "commit": sha1, "transfer_to": "agy"}},
 	} {
 		if _, _, err := ParseReviewVerdict(bad); err == nil {
 			t.Fatalf("expected error for invalid review_verdict %#v", bad)

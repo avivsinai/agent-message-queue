@@ -1,0 +1,285 @@
+package board
+
+import (
+	"os"
+	"testing"
+)
+
+// Gap map v11 #3: a newer live generation used to wait for another click.
+// The replacement must retain the reader's state without reloading the page.
+func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
+	data, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := `const vm = require("vm");
+const assert = require("assert");
+let stored = "", activeElement, modelElement, currentTime;
+let reloads = 0, poll;
+const scrolls = [], statuses = [], fetches = [];
+const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
+function element(properties = {}) {
+  return Object.assign({dataset:{}, hidden:false, textContent:"", value:"", classList:{add(){},remove(){},toggle(){}},
+    setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(){return false;}, getAttribute(){return null;},
+    addEventListener(){}, getClientRects(){return [1];}, focus(){activeElement = this;},
+    matches(){return false;}, closest(){return null;}, querySelector(){return null;}, querySelectorAll(){return [];}}, properties);
+}
+function search(view) {
+  return element({id:"flow-search", view, matches(s){return s === ".view-search";},
+    closest(s){return s === ".view" ? this.view : null;}});
+}
+function disclosure(view, id) {
+  const summary = element({view, closest(s){if (s === "summary") return this; if (s === ".view") return this.view; return null;}});
+  const node = element({id:id === undefined ? "record-details" : id, open:false, view, summary,
+    matches(s){return s === "details" || s === ".item-details" || s === "details.item-details";},
+    closest(s){return s === ".view" ? this.view : null;},
+    querySelector(s){if (s === "summary") return summary; if (s === "[data-dispatch-form]") return node.dispatch; return null;}});
+  node.dispatch = {dataset:{dispatchForm:"dispatch.assign",item:"item-1",session:"",expect:""},closest(s){return s === ".item-details" ? node : null;}};
+  summary.parentElement = node;
+  return node;
+}
+function focusedButton(view) {
+  return element({id:"card-action", view, closest(s){return s === ".view" ? this.view : null;}});
+}
+function sendForm(view, handle) {
+  const text = element({value:view.title + " default"});
+  const kind = element({value:"todo"});
+  return element({view, dataset:{ownerSend:"", session:"", handle}, text, kind,
+    querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
+}
+function inboxRow() {
+  const controls = element();
+  const result = element(), note = element();
+  return element({dataset:{question:"question-1"}, staleCalls:0,
+    querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; return null;},
+    querySelectorAll(){return [];}});
+}
+function launchRow(view) {
+  const result = element();
+  const start = element({addEventListener(type, fn){if (type === "click") row.launchBound++;}});
+  const row = element({view, dataset:{session:"session-1"}, launchBound:0,
+    querySelector(s){return s === ".session-launch-result" ? result : null;},
+    querySelectorAll(s){return s === "[data-launch-start]" ? [start] : [];}});
+  return row;
+}
+let currentViews = [];
+function view(title) {
+  let node;
+  node = element({id:"view-flow", dataset:{view:"flow", writeToken:title === "Old card" ? "old-token" : "new-token"}, title,
+    matches(s){return s === ".view";},
+    querySelector(s){if (s === ".view-search") return node.search; if (s === ".view:not([hidden])") return node; return null;},
+    querySelectorAll(s){
+      if (s === ".item-details") return [node.details, node.openDetails];
+      if (s === "[data-owner-send-form]") return [node.send, node.sameSend];
+      if (s === ".session-launch") return [node.launch];
+      if (s === ".item-details[open]") return node.openDetails.open ? [node.openDetails] : [];
+      return [];
+    },
+    replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
+  node.search = search(node);
+  node.details = disclosure(node, node.title === "Old card" ? "record-details" : "");
+  node.button = focusedButton(node);
+  node.send = sendForm(node, "reviewer");
+  node.openDetails = disclosure(node, "open-details");
+  node.openDetails.open = title === "Old card";
+  node.sameSend = sendForm(node, "same-reviewer");
+  node.launch = launchRow(node);
+  return node;
+}
+const oldView = view("Old card"), newView = view("New card"), thirdView = view("Third card");
+currentViews.push(oldView);
+
+oldView.send.text.value = "unsent owner draft";
+oldView.send.dataset.actionId = "A-01234567-abcdef012345";
+oldView.send.dataset.draft = "todo\nunsent owner draft";
+oldView.sameSend.text.value = "same target draft";
+oldView.sameSend.dataset.actionId = "A-01234567-abcdef012345";
+oldView.sameSend.dataset.draft = "todo\nsame target draft";
+newView.send.dataset.handle = "different-reviewer";
+const row = inboxRow();
+function inboxView(rows) {
+  let node;
+  node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
+    matches(s){return s === ".view";},
+    querySelectorAll(s){return s.includes("[data-question]") ? rows : [];},
+    replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
+  return node;
+}
+const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]), thirdInbox = inboxView([inboxRow()]);
+currentViews.push(inbox);
+newView.dataset.writeToken = "new-token";
+const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s === "[data-question], [data-overrule]") return currentViews[1].rows; return [];}});
+const nextContent = element({querySelector(){return null;}});
+const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
+const nextModel = {generation:2, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextDocument = {
+  body:{dataset:{defaultView:"flow"}}, documentElement:{},
+  querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
+  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : [thirdView, thirdInbox]) : [];},
+  getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
+};
+const document = {
+  body:{dataset:{defaultView:"flow"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
+  get activeElement(){return activeElement;}, set activeElement(node){activeElement = node;},
+  querySelector(s){
+    if (s === ".view:not([hidden]) .view-search") return currentViews[0].search;
+    if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
+    if (s === ".mast-gen time") return currentTime;
+    if (s === "[data-write-token]") return currentViews[0];
+    if (s === "#refresh" || s === "#sidebar-refresh") return refresh;
+    if (["#publication-warning", ".board-identity", ".header-freshness", "#site-nav", "#page-tools", ".sidebar-meta time"].includes(s)) return element({replaceWith(){}});
+    return null;
+  },
+  querySelectorAll(s){
+    if (s === ".view" || s === "main#content > section.view") return currentViews;
+    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]") return currentViews[1].rows;
+    if (s === ".view-search") return [currentViews[0].search];
+    if (s === "#refresh, #sidebar-refresh") return [refresh];
+    if (s === "#live-state, #sidebar-live-state") return [liveState];
+    if (s === ".item-details[open]") return [currentViews[0].details, currentViews[0].openDetails].filter(n => n.open);
+    if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
+    if (s === "[data-owner-send-form]") return [currentViews[0].send, currentViews[0].sameSend];
+    if (s === "[data-dispatch-form]") return [currentViews[0].details.dispatch];
+    if (s === ".session-launch") return [currentViews[0].launch];
+    return [];
+  },
+  getElementById(id){
+    if (id === "content") return currentContent;
+    if (id === "view-flow") return currentViews[0];
+    if (id === "view-inbox") return currentViews[1];
+    if (id === "flow-search" || id === "search-flow") return currentViews[0].search;
+    if (id === "card-action") return currentViews[0].button;
+    if (id === "record-details") return currentViews[0].details;
+    if (id === currentViews[0].openDetails.id) return currentViews[0].openDetails;
+    if (id === "card-action") return currentViews[0].button;
+    if (["model", "freshness-window", "board-tasks"].includes(id)) return modelElement;
+    return null;
+  },
+  addEventListener(){}
+};
+const refresh = element({addEventListener(type, fn){if (type === "click") poll = fn;}});
+const liveState = element({set textContent(value){statuses.push(value);}, get textContent(){return statuses[statuses.length - 1] || "";}});
+currentTime = element({dateTime:"2026-12-11T12:00:00Z", dataset:{confirmed:"2026-12-11T12:00:00Z"}, replaceWith(next){currentTime = next;}});
+modelElement = element({replaceWith(next){modelElement = next;}});
+const window = {
+  location:{hash:"#view-flow", reload(){reloads++;}},
+  sessionStorage:deniedStorage, localStorage:deniedStorage,
+  scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
+  scrollTo(x, y){scrolls.push([x, y]); this.scrollX = x; this.scrollY = y;},
+  setTimeout(){return 0;}, setInterval(fn, ms){if (ms === 15000) poll = fn; return 0;},
+  addEventListener(){},
+  matchMedia(){return {matches:false, addEventListener(){}};}
+};
+const context = {
+  document, window, console, Map, WeakMap, JSON, Date, Promise, Error, history:{},
+  root:{classList:{add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
+  navigator:{onLine:true, clipboard:null},
+  DOMParser:function(){this.parseFromString = function(){return nextDocument;};},
+  fetch(url){
+    fetches.push(url);
+    if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
+    if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
+    throw new Error("unexpected fetch " + url);
+  }
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+(async function(){
+  oldView.search.value = "needle";
+  activeElement = oldView.button;
+  assert.strictEqual(typeof poll, "function", "live poll was not registered");
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card");
+  assert.strictEqual(newView.search.value, "needle", "search was not restored");
+  assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
+  assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
+  newView.details.open = true;
+  activeElement = newView.details.summary;
+  nextModel.generation = 3;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(newView.details.open, true, "dispatch disclosure closed before replacement");
+  assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
+  assert.strictEqual(currentViews[0].details.open, true, "open dispatch disclosure was not restored");
+  assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
+  newView.details.dispatch.dataset.item = "different-item";
+  activeElement = newView.details.summary;
+  newView.openDetails.open = false;
+  newView.details.open = false;
+  currentViews[currentViews.indexOf(thirdView)] = newView;
+  nextModel.generation = 4;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.notStrictEqual(activeElement, thirdView.details.summary, "missing dispatch key focused an unrelated item");
+  assert.strictEqual(window.scrollY, 240, "pre-swap scroll was overwritten by selectView");
+  assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 240], "scroll was not restored");
+  assert.strictEqual(reloads, 0, "the update reloaded the page");
+  assert.strictEqual(newView.launch.launchBound, 1, "first replacement launch control was not bound");
+  assert.strictEqual(thirdView.launch.launchBound, 2, "second replacement launch control was not rebound");
+  assert.strictEqual(nextInbox.rows[0].staleCalls, 1, "first replacement inbox row was not restored");
+  assert.strictEqual(thirdInbox.rows[0].staleCalls, 2, "second replacement inbox row was not restored again");
+  assert.strictEqual(thirdView.sameSend.text.value, "same target draft", "owner draft was lost without storage");
+  assert.strictEqual(thirdView.sameSend.dataset.actionId, "A-01234567-abcdef012345", "exact owner retry ID was lost");
+  assert.strictEqual(thirdView.sameSend.dataset.draft, "todo\nsame target draft", "owner retry draft was lost");
+  assert.strictEqual(thirdView.send.dataset.actionId, undefined, "changed target inherited an old retry ID");
+  assert.strictEqual(thirdView.send.text.value, "Third card default", "changed target inherited an old draft");
+  assert.strictEqual(currentViews[0].dataset.writeToken, "new-token", "write token was not refreshed");
+  assert.deepStrictEqual(fetches, ["pane.json", "", "pane.json", "", "pane.json", ""], "the updates did not fetch the rendered generations");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
+`
+	runPageScript(t, harness, string(data))
+}
+
+// A replacement must not turn an indeterminate dispatch into a new action ID.
+// Only a form for the same action, item, session, and expected assignment is kept.
+func TestPageScriptReplacementRetainsExactDispatchAttempt(t *testing.T) {
+	block := pageScriptBlock(t, "  function applyFreshPage(page) {", "  function updateSnapshot(model)")
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+const brief = {value:"keep this brief"};
+const oldForm = {dataset:{dispatchForm:"dispatch.assign", item:"work-1", session:"", actionId:"A-01234567-abcdef012345", draft:"saved-signature"},
+  querySelector(selector){return selector === "[data-dispatch-brief]" ? brief : null;}};
+const nextForm = {dataset:{dispatchForm:"dispatch.assign", item:"work-1", session:""}, replaceWith(node){this.replacement = node;}};
+const oldView = {replaceWith(){}};
+const nextView = {querySelectorAll(selector){return selector === "[data-dispatch-form]" ? [nextForm] : [];}};
+const time = {dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}};
+const nextDocument = {
+  body:{dataset:{defaultView:"flow"}},
+  querySelector(selector){return selector === ".mast-gen time" ? time : null;},
+  getElementById(id){return id === "content" ? {querySelector(){return null;}} : {replaceWith(){}};}
+};
+const currentContent = {querySelector(){return null;}};
+const context = {
+  document:{
+    body:{dataset:{}},
+    querySelector(selector){return selector === ".mast-gen time" ? time : selector === "[data-write-token]" ? null : null;},
+    querySelectorAll(selector){
+      if (selector === "main#content > section.view") return [oldView];
+      if (selector === "[data-dispatch-form]") return [oldForm];
+      return [];
+    },
+    getElementById(id){return id === "content" ? currentContent : {replaceWith(){}};}
+  },
+  window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
+  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, tick(){}, stateError(){}, stateText(){},
+  dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
+  attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
+  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+context.applyFreshPage({document:nextDocument, model:{generation:2, catalogue:[]}, views:[nextView]});
+assert.strictEqual(nextForm.replacement, oldForm, "the exact live dispatch form was not retained");
+assert.strictEqual(oldForm.dataset.actionId, "A-01234567-abcdef012345");
+assert.strictEqual(oldForm.dataset.draft, "saved-signature");
+assert.strictEqual(brief.value, "keep this brief");
+nextForm.replacement = null;
+nextForm.dataset.expect = "changed-assignment";
+context.applyFreshPage({document:nextDocument, model:{generation:3, catalogue:[]}, views:[nextView]});
+assert.strictEqual(nextForm.replacement, null, "a changed assignment retained an obsolete retry form");
+`
+	runPageScript(t, harness, block)
+}

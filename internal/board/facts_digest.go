@@ -43,61 +43,298 @@ type factsDigestMessage struct {
 	Copies  []MessageCopy `json:"copies"`
 }
 
+type factsDigestHead struct {
+	Schema  string              `json:"schema"`
+	Results []factsDigestResult `json:"results"`
+	Known   map[string]string   `json:"known"`
+	Config  Config              `json:"config"`
+	Usage   *UsageView          `json:"usage,omitempty"`
+	UsageSt string              `json:"usage_state,omitempty"`
+}
+
+// ObservedHistory describes the observed message set of an incremental watch
+// pass without materializing a full []Message slice. Base holds the prior
+// published history, Delta holds newly added or copy-changed rows (overriding
+// Base on key collision), and Omitted names Base keys not observed in this
+// pass.
+type ObservedHistory struct {
+	Base    HistoryReader
+	Delta   []Message
+	Omitted map[string]bool
+}
+
 // DigestFacts returns the canonical digest of an acquisition: the identity
 // the commit's no-change check compares (W2). Two passes over the same
 // sources, with the same configuration, have the same digest no matter
 // how long apart they ran.
+//
+// It streams the exact JSON encoding of factsDigestInput directly into SHA-256
+// without copying the message slice or materializing the full JSON buffer.
+// When a.Observed is set, it streams directly from the incremental view.
 func DigestFacts(a Acquisition) string {
-	in := factsDigestInput{
+	return digestFacts(a, a.Observed)
+}
+
+// DigestFactsObserved computes the exact same SHA-256 digest as DigestFacts,
+// streaming messages from observed instead of a.Messages when observed is
+// non-nil.
+func DigestFactsObserved(a Acquisition, observed *ObservedHistory) string {
+	return digestFacts(a, observed)
+}
+
+func digestFacts(a Acquisition, observed *ObservedHistory) string {
+	head := factsDigestHead{
 		Schema:  "amq/board-facts-digest/v1",
 		Config:  a.Input.Config,
 		Known:   a.Input.Known,
-		Usage:   a.Usage,
+		Usage:   usageFacts(a.Usage),
 		UsageSt: a.UsageState,
+	}
+	results := append([]NamedResult(nil), a.Input.Results...)
+	sort.SliceStable(results, func(i, j int) bool { return results[i].Name < results[j].Name })
+	if len(results) > 0 {
+		head.Results = make([]factsDigestResult, 0, len(results))
+		for _, nr := range results {
+			r := nr.Result
+			// ObservedAt is when we looked, not what we saw. Watch freshness
+			// is the stamp, not this timestamp.
+			r.ObservedAt = time.Time{}
+			// A healthy native goal reader reports its database's internal
+			// freshness in Detail. That derived clock is not native-goal facts.
+			// A stopped source's explanation stays: it may change with status
+			// and configuration, and the replacement Summary must publish.
+			if nr.Name == "codex-goals" && r.Status == StatusOK {
+				r.Detail = ""
+			}
+			r.Items = canonicalItems(r.Items)
+			if nr.Name == "amq" {
+				r = canonicalAMQClocks(r)
+			}
+			head.Results = append(head.Results, factsDigestResult{Name: nr.Name, Result: r})
+		}
+	}
+
+	headBytes, err := json.Marshal(head)
+	if err != nil || len(headBytes) == 0 {
+		sum := sha256.Sum256(nil)
+		return hex.EncodeToString(sum[:])
+	}
+	var rcptBytes []byte
+	if len(a.AnswerReceipts) > 0 {
 		// Keys are the exact root#answer identities of the observed
 		// answers. A missing or changed drained receipt is a new fact.
-		AnswerReceipts: a.AnswerReceipts,
-	}
-	input := a.Input
-	// Now is the pass projection clock. Freshness, stale and Floor deadlines
-	// use the projection time or freshness stamp, never this publication.
-	input.Now = time.Time{}
-	results := append([]NamedResult(nil), input.Results...)
-	sort.SliceStable(results, func(i, j int) bool { return results[i].Name < results[j].Name })
-	for _, nr := range results {
-		r := nr.Result
-		// ObservedAt is when we looked, not what we saw. Watch freshness
-		// is the stamp, not this timestamp.
-		r.ObservedAt = time.Time{}
-		// A healthy native goal reader reports its database's internal
-		// freshness in Detail. That derived clock is not native-goal facts.
-		// A stopped source's explanation stays: it may change with status
-		// and configuration, and the replacement Summary must publish.
-		if nr.Name == "codex-goals" && r.Status == StatusOK {
-			r.Detail = ""
+		rcptBytes, err = json.Marshal(a.AnswerReceipts)
+		if err != nil {
+			sum := sha256.Sum256(nil)
+			return hex.EncodeToString(sum[:])
 		}
-		r.Items = canonicalItems(r.Items)
-		if nr.Name == "amq" {
-			r = canonicalAMQClocks(r)
-		}
-		in.Results = append(in.Results, factsDigestResult{Name: nr.Name, Result: r})
 	}
-	msgs := append([]Message(nil), a.Messages...)
-	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Key < msgs[j].Key })
-	for _, m := range msgs {
-		copies := append([]MessageCopy(nil), m.Copies...)
-		sort.SliceStable(copies, func(i, j int) bool {
-			if copies[i].Root != copies[j].Root {
-				return copies[i].Root < copies[j].Root
+
+	h := sha256.New()
+	// Strip the closing '}' so "messages" and optional "answer_receipts"
+	// stream into the exact same top-level JSON object as factsDigestInput.
+	_, _ = h.Write(headBytes[:len(headBytes)-1])
+
+	const flushThreshold = 32 << 10
+	buf := make([]byte, 0, flushThreshold+1024)
+	var scratchCopies []MessageCopy
+	if observed != nil {
+		delta := observed.Delta
+		var deltaOrder []int
+		if len(delta) > 1 {
+			sorted := true
+			for i := 1; i < len(delta); i++ {
+				if delta[i-1].Key > delta[i].Key {
+					sorted = false
+					break
+				}
 			}
-			return copies[i].Session < copies[j].Session
-		})
-		in.Msgs = append(in.Msgs, factsDigestMessage{Key: m.Key, Hash: m.EvidenceHash, Root: m.Root, Session: m.Session, Created: m.Created, Copies: copies})
+			if !sorted {
+				deltaOrder = make([]int, len(delta))
+				for i := range deltaOrder {
+					deltaOrder[i] = i
+				}
+				sort.SliceStable(deltaOrder, func(i, j int) bool {
+					return delta[deltaOrder[i]].Key < delta[deltaOrder[j]].Key
+				})
+			}
+		}
+		deltaAt := func(i int) *Message {
+			if deltaOrder != nil {
+				return &delta[deltaOrder[i]]
+			}
+			return &delta[i]
+		}
+		emitted := 0
+		emit := func(m *Message) {
+			if emitted == 0 {
+				buf = append(buf, `,"messages":[`...)
+			} else {
+				buf = append(buf, ',')
+			}
+			emitted++
+			buf = appendFactsDigestMessage(buf, m, &scratchCopies)
+			if len(buf) >= flushThreshold {
+				_, _ = h.Write(buf)
+				buf = buf[:0]
+			}
+		}
+		di := 0
+		if observed.Base != nil {
+			observed.Base.HistoryRange(func(bm Message) bool {
+				overridden := false
+				for di < len(delta) {
+					dm := deltaAt(di)
+					if dm.Key < bm.Key {
+						emit(dm)
+						di++
+						continue
+					}
+					if dm.Key == bm.Key {
+						emit(dm)
+						di++
+						overridden = true
+						continue
+					}
+					break
+				}
+				if !overridden && !observed.Omitted[bm.Key] {
+					emit(&bm)
+				}
+				return true
+			})
+		}
+		for di < len(delta) {
+			emit(deltaAt(di))
+			di++
+		}
+		if emitted == 0 {
+			buf = append(buf, `,"messages":null`...)
+		} else {
+			buf = append(buf, ']')
+		}
+	} else if len(a.Messages) == 0 {
+		buf = append(buf, `,"messages":null`...)
+	} else {
+		buf = append(buf, `,"messages":[`...)
+		sorted := true
+		for i := 1; i < len(a.Messages); i++ {
+			if a.Messages[i-1].Key > a.Messages[i].Key {
+				sorted = false
+				break
+			}
+		}
+		var order []int
+		if !sorted {
+			order = make([]int, len(a.Messages))
+			for i := range order {
+				order[i] = i
+			}
+			sort.SliceStable(order, func(i, j int) bool {
+				return a.Messages[order[i]].Key < a.Messages[order[j]].Key
+			})
+		}
+		for i := range a.Messages {
+			if i > 0 {
+				buf = append(buf, ',')
+			}
+			idx := i
+			if order != nil {
+				idx = order[i]
+			}
+			buf = appendFactsDigestMessage(buf, &a.Messages[idx], &scratchCopies)
+			if len(buf) >= flushThreshold {
+				_, _ = h.Write(buf)
+				buf = buf[:0]
+			}
+		}
+		buf = append(buf, ']')
 	}
-	in.Usage = usageFacts(in.Usage)
-	b, _ := json.Marshal(in)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	if len(rcptBytes) > 0 {
+		buf = append(buf, `,"answer_receipts":`...)
+		buf = append(buf, rcptBytes...)
+	}
+	buf = append(buf, '}')
+	_, _ = h.Write(buf)
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0]))
+}
+
+func appendFactsDigestMessage(dst []byte, m *Message, scratchCopies *[]MessageCopy) []byte {
+	dst = append(dst, `{"key":`...)
+	dst = appendJSONString(dst, m.Key)
+	dst = append(dst, `,"hash":`...)
+	dst = appendJSONString(dst, m.EvidenceHash)
+	dst = append(dst, `,"root":`...)
+	dst = appendJSONString(dst, m.Root)
+	dst = append(dst, `,"session":`...)
+	dst = appendJSONString(dst, m.Session)
+	dst = append(dst, `,"created":`...)
+	dst = appendJSONString(dst, m.Created)
+	if len(m.Copies) == 0 {
+		return append(dst, `,"copies":null}`...)
+	}
+	copies := m.Copies
+	if len(copies) > 1 {
+		sorted := true
+		for i := 1; i < len(copies); i++ {
+			if copies[i-1].Root > copies[i].Root || (copies[i-1].Root == copies[i].Root && copies[i-1].Session > copies[i].Session) {
+				sorted = false
+				break
+			}
+		}
+		if !sorted {
+			cp := append((*scratchCopies)[:0], copies...)
+			sort.SliceStable(cp, func(i, j int) bool {
+				if cp[i].Root != cp[j].Root {
+					return cp[i].Root < cp[j].Root
+				}
+				return cp[i].Session < cp[j].Session
+			})
+			*scratchCopies = cp
+			copies = cp
+		}
+	}
+	dst = append(dst, `,"copies":[`...)
+	for i := range copies {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, `{"root":`...)
+		dst = appendJSONString(dst, copies[i].Root)
+		dst = append(dst, `,"session":`...)
+		dst = appendJSONString(dst, copies[i].Session)
+		if copies[i].Agents == nil {
+			dst = append(dst, `,"agents":null}`...)
+		} else {
+			dst = append(dst, `,"agents":[`...)
+			for j, a := range copies[i].Agents {
+				if j > 0 {
+					dst = append(dst, ',')
+				}
+				dst = appendJSONString(dst, a)
+			}
+			dst = append(dst, `]}`...)
+		}
+	}
+	return append(dst, `]}`...)
+}
+
+// appendJSONString encodes s identically to encoding/json.Marshal. Plain
+// printable ASCII without HTML/escape characters is appended without allocating;
+// any control byte or non-ASCII rune delegates to json.Marshal for exact parity
+// across Go versions (including \b/\f, U+2028/U+2029, and invalid UTF-8).
+func appendJSONString(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 0x20 || b >= 0x80 || b == '\\' || b == '"' || b == '<' || b == '>' || b == '&' {
+			encoded, _ := json.Marshal(s)
+			return append(dst, encoded...)
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, s...)
+	return append(dst, '"')
 }
 
 // canonicalAMQClocks drops ages only when the source supplied the precise
@@ -143,15 +380,28 @@ func canonicalItems(items []Item) []Item {
 		return append([]Item(nil), items...)
 	}
 	type sortKey struct {
-		index   int
-		encoded []byte
+		index int
+		start int
+		end   int
 	}
 	keys := make([]sortKey, len(items))
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	arena := make([]byte, 0, len(items)*128)
 	for i := range items {
-		encoded, _ := json.Marshal(items[i])
-		keys[i] = sortKey{index: i, encoded: encoded}
+		buf.Reset()
+		_ = enc.Encode(items[i])
+		b := buf.Bytes()
+		if len(b) > 0 && b[len(b)-1] == '\n' {
+			b = b[:len(b)-1]
+		}
+		start := len(arena)
+		arena = append(arena, b...)
+		keys[i] = sortKey{index: i, start: start, end: len(arena)}
 	}
-	slices.SortStableFunc(keys, func(a, b sortKey) int { return bytes.Compare(a.encoded, b.encoded) })
+	slices.SortStableFunc(keys, func(a, b sortKey) int {
+		return bytes.Compare(arena[a.start:a.end], arena[b.start:b.end])
+	})
 	out := make([]Item, len(items))
 	for i, key := range keys {
 		out[i] = items[key.index]

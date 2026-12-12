@@ -35,7 +35,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	notifyFlag := fs.String("notify", "", "Notification intent: wake or passive (default wake)")
 	priorityFlag := fs.String("priority", "", "Message priority: urgent, normal, low")
 	kindFlag := fs.String("kind", "", fmt.Sprintf("Message kind: %s (default: same as original; review_response for review_request, answer for question, status for todo)", format.ValidKindsList()))
-	verdictFlag := fs.String("verdict", "", "Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold")
+	verdictFlag := fs.String("verdict", "", "Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred")
+	transferToFlag := fs.String("transfer-to", "", "New reviewer handle; required with --verdict transferred")
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
 	waitForFlag := fs.String("wait-for", "", "Wait for receipt stage after reply (e.g., drained)")
@@ -53,7 +54,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"Cross-session replies are routed via reply_to header.",
 		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
-		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
+		"Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.",
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
@@ -83,6 +84,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 	if err := guardPinnedSourceContext("reply", root, false, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	noteActingHandle(root, me)
 
@@ -126,7 +132,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateTaskEvent(context, labels); err != nil {
 		return UsageError("%v", err)
 	}
-	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
+	if err := validateOwnerReviewDisposition(context, kind, common.Me, root); err != nil {
 		return err
 	}
 	if err := validateDecisionContext(context); err != nil {
@@ -143,13 +149,26 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 	verdictVisited := flagWasVisited(fs, "verdict")
 	verdict := strings.TrimSpace(*verdictFlag)
+	transferToVisited := flagWasVisited(fs, "transfer-to")
+	transferTo := strings.TrimSpace(*transferToFlag)
 	if verdictVisited {
 		if !format.IsValidReviewVerdict(verdict) {
-			return UsageError("--verdict must be one of: go, changes_requested, hold")
+			return UsageError("--verdict must be one of: go, changes_requested, hold, transferred")
 		}
 		if kind != "" && kind != format.KindReviewResponse {
 			return UsageError("--verdict requires --kind review_response")
 		}
+	}
+	if verdict == format.ReviewVerdictTransferred {
+		normalized, normalizeErr := normalizeHandle(transferTo)
+		if normalizeErr != nil || normalized != transferTo || transferTo == reservedHumanHandle {
+			return UsageError("--transfer-to must be a valid agent handle with --verdict transferred")
+		}
+		if transferTo == me {
+			return UsageError("--transfer-to must name a different reviewer")
+		}
+	} else if transferToVisited {
+		return UsageError("--transfer-to requires --verdict transferred")
 	}
 
 	// Pin the source tree before reading the original. Its contents determine
@@ -295,10 +314,14 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		if context == nil {
 			context = map[string]any{}
 		}
-		context[format.ReviewVerdictKey] = map[string]any{
+		reviewVerdict := map[string]any{
 			"verdict": verdict,
 			"commit":  commit,
 		}
+		if verdict == format.ReviewVerdictTransferred {
+			reviewVerdict["transfer_to"] = transferTo
+		}
+		context[format.ReviewVerdictKey] = reviewVerdict
 	}
 
 	deliveryFS := sourceFS

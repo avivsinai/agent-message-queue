@@ -374,6 +374,9 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeAllowed, By: dialog.ByBuzz, At: at, Label: "Allow once"}
+	if _, err := dialog.RecordOwnerDecision(dir, res); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := dialog.Resolve(dir, res); err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +384,9 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 	s.pruneDialogs("alpha", dir, now)
 	if _, found, err := dialog.ReadResolved(dir, req.ID); err != nil || found {
 		t.Fatalf("resolution after pruning: found=%v err=%v", found, err)
+	}
+	if _, found, err := dialog.ReadOwnerDecision(dir, req.ID); err != nil || found {
+		t.Fatalf("decision after pruning: found=%v err=%v", found, err)
 	}
 	entries, err := dialog.History(req.OpenedAt)
 	want := dialog.HistoryEntry{ID: req.ID, Binding: "alpha", Harness: req.Harness, Tool: req.Tool,

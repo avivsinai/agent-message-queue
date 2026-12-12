@@ -567,3 +567,30 @@ func TestNativeConversationRejectsAnotherSeatPendingTicket(t *testing.T) {
 		t.Fatalf("pending owner ticket changed: %v", err)
 	}
 }
+
+func TestPiNativeAdoptionUsesExactSessionResume(t *testing.T) {
+	backend := &reconcileBackend{name: "pi-adoption-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	_, executable := testExecutable(t, PiProvider)
+	request.Config.Agents[0] = ProjectAgentConfig{Handle: "worker", Adapter: executable, Command: []string{executable}, ResumePolicy: ResumeEnabled, AdoptConversation: nativeID}
+	adapter := NewPiAdapter(executable)
+	adapter.probe = fakeCommandProbe{path: executable, outputs: map[string]string{
+		"--version": "1.2.0\n", "--help": "  --session-id <id>   Use exact project session ID, creating it if missing\n",
+	}}
+	request.Adapters = map[string]HarnessAdapter{executable: adapter}
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{PiProvider: inspector}
+
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("pi adoption = %#v, %v", result, err)
+	}
+	if inspector.calls != 2 {
+		t.Fatalf("pi source proof calls = %d, result=%+v", inspector.calls, result)
+	}
+	argv := result.Plan.Agents[0].Argv
+	if len(argv) < 2 || argv[len(argv)-2] != "--session-id" || argv[len(argv)-1] != nativeID || result.Plan.Agents[0].ConversationID != nativeID {
+		t.Fatalf("pi adoption resume argv = %v, conversation = %q", argv, result.Plan.Agents[0].ConversationID)
+	}
+}

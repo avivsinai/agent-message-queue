@@ -116,6 +116,10 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	}
 }
 
+// A host-qualified send with a local-only option must refuse with its own
+// text and must never reach amq-bridge. The bridge seams are stubbed to
+// fail the test if put is reached: the old test stubbed nothing, so it
+// passed whenever an installed amq-bridge refused with a non-zero exit.
 func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "alice")
 	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
@@ -124,28 +128,49 @@ func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "bridge", "host-id"), []byte("box\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, option := range [][]string{
-		{"--to", "mac/claude,alice"},
-		{"--to", "mac/claude,box/bob"},
-		{"--project", "peer"},
-		{"--session", "other"},
-		{"--wait-for", "drained"},
-		{"--follow-up", "1m"},
-		{"--news-within", "1m"},
+	oldExec, oldLook := execBridgePut, lookAmqBridge
+	execBridgePut = func(binary, sourceRoot, destination, sender string, data []byte) error {
+		t.Fatalf("refused send reached amq-bridge put: binary=%q dest=%q option=%s", binary, destination, data)
+		return nil
+	}
+	lookAmqBridge = func() (string, error) {
+		t.Fatal("refused send looked up amq-bridge")
+		return "", fmt.Errorf("unreachable")
+	}
+	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
+	for _, row := range []struct {
+		option []string
+		want   string
+	}{
+		{[]string{"--to", "mac/claude,alice"}, "a host recipient cannot be mixed with other recipients"},
+		{[]string{"--to", "mac/claude,box/bob"}, "a host recipient cannot be mixed with other recipients"},
+		{[]string{"--project", "peer"}, "--project is not supported for host recipient mac/claude"},
+		{[]string{"--session", "other"}, "--session is not supported for host recipient mac/claude"},
+		{[]string{"--wait-for", "drained"}, "--wait-for is not supported for host recipient mac/claude"},
+		{[]string{"--follow-up", "1m"}, "--follow-up is not supported for host recipient mac/claude"},
+		{[]string{"--news-within", "1m"}, "--news-within is not supported for host recipient mac/claude"},
 	} {
 		args := []string{"--root", root, "--me", "alice", "--body", "hello"}
-		if len(option) > 1 && option[0] == "--to" {
-			args = append(args, option...)
+		if row.option[0] == "--to" {
+			args = append(args, row.option...)
 		} else {
 			args = append(args, "--to", "mac/claude")
-			args = append(args, option...)
+			args = append(args, row.option...)
 		}
-		if err := runSend(args); GetExitCode(err) != ExitUsage {
-			t.Errorf("options %v: error = %v, want usage refusal", option, err)
+		err := runSend(args)
+		if GetExitCode(err) != ExitUsage {
+			t.Errorf("options %v: error = %v, want usage refusal", row.option, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), row.want) {
+			t.Errorf("options %v: error = %q, want it to contain %q", row.option, err, row.want)
 		}
 	}
 	if entries, err := os.ReadDir(fsq.AgentInboxNew(root, "alice")); err != nil || len(entries) != 0 {
 		t.Fatalf("refused sends wrote local inbox: entries=%v err=%v", entries, err)
+	}
+	if sent, err := os.ReadDir(fsq.AgentOutboxSent(root, "alice")); err == nil && len(sent) != 0 {
+		t.Fatalf("refused sends wrote outbox entries: %v", sent)
 	}
 }
 

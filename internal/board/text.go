@@ -309,6 +309,23 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 			fmt.Fprintf(b, "    read: %s\n", mail.Read.commandWithHint())
 		}
 	}
+	if older := inbox.Older; older != nil {
+		fmt.Fprintf(b, "\n  Open before the %s obligation window: %d · %d for you · %d for live agent seats · %d for off or dormant seats · %d for unknown seats\n", formatConfiguredDuration(older.Window), older.Total, len(older.Owner), older.Live, older.OffOrDormant, older.Unknown)
+		fmt.Fprintln(b, "    Not current waiting items, Floor alerts, or owed mail. Off or dormant does not claim retirement; unknown means station evidence is missing or unreadable.")
+		for _, it := range older.Owner {
+			fmt.Fprintf(b, "    %s · from %s · %s\n", cleanTitle(it.Title), clean(it.From), age(now.Sub(it.Since)))
+			for _, action := range it.Answer {
+				fmt.Fprintf(b, "      %s: %s\n", action.Label, action.Command)
+			}
+			if it.Read != nil {
+				fmt.Fprintf(b, "      read: %s\n", it.Read.Command)
+			}
+		}
+		for _, agent := range older.Agents {
+			state := strings.ReplaceAll(string(agent.State), "_", " ")
+			fmt.Fprintf(b, "    %s: %d · %s\n", participantLabel(agent.Participant), agent.Count, state)
+		}
+	}
 	if om := inbox.OldMail; om != nil {
 		fmt.Fprintf(b, "  mail older than the obligation age: %d unread in %d sessions, oldest %s\n", om.Unread, om.Sessions, age(seconds(om.OldestAgeSeconds)))
 	}
@@ -326,10 +343,7 @@ func writeHeader(b *strings.Builder, m Model, counts []string, overview bool, no
 		b.WriteString(StalenessText(m) + "\n")
 	}
 
-	project := m.Project
-	if project == "" {
-		project = m.Dir
-	}
+	project := projectLabel(m.Project, m.Dir)
 	if health := HealthLine(m, m.GeneratedAt); health != "" {
 		if overview {
 			counts = append([]string{health}, counts...)
@@ -442,6 +456,7 @@ func WriteText(w io.Writer, m Model) error {
 // reader adds a display-only publication warning. The model and selected
 // views have no such warning.
 func WriteTextWithNotice(w io.Writer, m Model, notice string) error {
+	m = publicPathModel(m)
 	columns := 0
 	if file, ok := w.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
 		columns, _, _ = term.GetSize(int(file.Fd()))
@@ -733,7 +748,11 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 			if s := clean(wt.Seat); s != "" {
 				seat = "added by " + s
 			}
-			fmt.Fprintf(b, "    %s · %s · %s (%s)\n", clean(wt.Label), seat, clean(wt.RemoveCommand), projectFolderHint)
+			if wt.RemoveCommand != "" {
+				fmt.Fprintf(b, "    %s · %s · %s (%s)\n", clean(wt.Label), seat, clean(wt.RemoveCommand), projectFolderHint)
+			} else {
+				fmt.Fprintf(b, "    %s · %s · %s\n", clean(wt.Label), seat, clean(wt.RemoveReason))
+			}
 		}
 	}
 }
@@ -1083,18 +1102,27 @@ func cleanTitle(s string) string {
 // including newlines and escape sequences, become "?", so source text can
 // neither move the cursor nor forge a line such as a command.
 func clean(s string) string {
-	if !hasControl(s) {
+	if !hasDisplayControl(s) {
 		return s
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if isControl(r) {
+		if isDisplayControl(r) {
 			b.WriteByte('?')
 			continue
 		}
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+func hasDisplayControl(s string) bool {
+	for _, r := range s {
+		if isDisplayControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
@@ -1140,16 +1168,30 @@ const (
 // SentenceLimit runes.
 func Sentence(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = mdComment.ReplaceAllString(text, "")
-	text = mdHeading.ReplaceAllString(text, "")
-	text = mdRefLine.ReplaceAllString(text, "")
-	text = mdLink.ReplaceAllString(text, "$1")
-	text = mdCode.ReplaceAllStringFunc(text, func(c string) string { return strings.ReplaceAll(c, ";", codeSemicolon) })
-	text = mdQuote.ReplaceAllString(text, "")
-	text = mdMark.Replace(text)
+	// Evidence verification summarizes every body. Skip full-body rewrites
+	// when their required delimiters are absent at that step.
+	if strings.Contains(text, "<!--") {
+		text = mdComment.ReplaceAllString(text, "")
+	}
+	if strings.ContainsRune(text, '#') {
+		text = mdHeading.ReplaceAllString(text, "")
+		text = mdRefLine.ReplaceAllString(text, "")
+	}
+	if strings.Contains(text, "](") {
+		text = mdLink.ReplaceAllString(text, "$1")
+	}
+	if strings.ContainsRune(text, '`') && strings.ContainsRune(text, ';') {
+		text = mdCode.ReplaceAllStringFunc(text, func(c string) string { return strings.ReplaceAll(c, ";", codeSemicolon) })
+	}
+	if strings.ContainsRune(text, '>') {
+		text = mdQuote.ReplaceAllString(text, "")
+	}
+	if strings.ContainsAny(text, "`*") || strings.Contains(text, "__") {
+		text = mdMark.Replace(text)
+	}
 	var para []string
 	labelled := false
-	for _, p := range strings.Split(strings.TrimSpace(text), "\n\n") {
+	for p := range strings.SplitSeq(strings.TrimSpace(text), "\n\n") {
 		// A label alone on its paragraph introduces the next one.
 		p = strings.TrimSpace(p)
 		bare := strings.TrimSpace(sentLabel.ReplaceAllString(p, ""))
@@ -1255,6 +1297,7 @@ func WriteViewText(w io.Writer, m Model, view string) error {
 
 // WriteText renders a selected view with its publication header.
 func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
+	m = publicPathModel(m)
 	var b strings.Builder
 	counts := make([]string, 0, len(m.Columns))
 	for _, c := range m.Columns {
@@ -1277,6 +1320,7 @@ func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
 
 // WriteCardText prints the full text view's fact sheet for one task.
 func WriteCardText(w io.Writer, m Model, c Card, redirectedFrom string) error {
+	c = PublicCard(m, c)
 	var b strings.Builder
 	if m.Stale {
 		b.WriteString(StalenessText(m) + "\n")

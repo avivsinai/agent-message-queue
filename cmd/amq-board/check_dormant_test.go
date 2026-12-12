@@ -62,9 +62,18 @@ func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 	if len(document.Problems) != 2 {
 		t.Fatalf("JSON drill-down = %+v", document.Problems)
 	}
-	for _, problem := range document.Problems {
+	for i, problem := range document.Problems {
 		if !strings.Contains(problem.Text, "amq thread settle --me user") {
 			t.Fatalf("owner remedy missing from JSON: %+v", problem)
 		}
+		if problem.Request != board.PublicMessageKey(problems[i].Request) || problem.Request == problems[i].Request {
+			t.Fatalf("JSON request did not use the public key: %+v", problem)
+		}
+		if problems[i].Request == "" || strings.Contains(problem.Request, "/base#") {
+			t.Fatalf("private request was mutated or published: %+v", problems[i])
+		}
+	}
+	if strings.Contains(raw, "/base#old") {
+		t.Fatal("check JSON published a raw message key")
 	}
 }

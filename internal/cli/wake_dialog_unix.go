@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"golang.org/x/sys/unix"
 )
 
@@ -82,9 +83,12 @@ type wakeDialogMarker struct {
 	// dialog cannot outlive it, so a host proven gone closes the marker.
 	Host *launch.HolderIdentity `json:"host,omitempty"`
 	// TurnID is the Codex turn that asked, for diagnosis.
-	TurnID    string `json:"turn_id,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	OpenedAt  string `json:"opened_at"`
+	TurnID            string `json:"turn_id,omitempty"`
+	SessionID         string `json:"session_id,omitempty"`
+	OpenedAt          string `json:"opened_at"`
+	PID               int    `json:"pid,omitempty"`
+	SessionGeneration string `json:"session_generation,omitempty"`
+	PromptID          string `json:"prompt_id,omitempty"`
 	// Launch is the process amq coop exec execs into for a Codex Startup
 	// marker; only a prompt hook that descends from it releases the marker.
 	Launch *launch.HolderIdentity `json:"launch,omitempty"`
@@ -440,11 +444,16 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 // a PostToolUse of a call Claude Code allowed without asking, with the same
 // tool and input, would close a dialog that still shows.
 func writeWakeDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput) error {
+	var promptID string
+	if in.Event == "PermissionRequest" {
+		promptID = dialog.ClaudePromptID(in.SessionID, in.AgentID, in.Tool, in.ToolUseID)
+	}
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema:              1,
 		Event:               in.Event,
 		Tool:                in.Tool,
 		ToolUseID:           in.ToolUseID,
+		PromptID:            promptID,
 		TranscriptPath:      in.TranscriptPath,
 		AgentID:             in.AgentID,
 		AgentTranscriptPath: in.AgentTranscriptPath,

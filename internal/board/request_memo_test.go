@@ -2,9 +2,62 @@ package board
 
 import (
 	"reflect"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
+
+func TestConcurrentRequestMemoProjectionKeepsPrivateRequests(t *testing.T) {
+	original := requestMessage("original", "todo", "old", "lead", []string{"worker"}, "s1", requestNow.Add(-2*time.Hour))
+	successor := requestMessage("successor", "todo", "new", "lead", []string{"other"}, "s1", requestNow.Add(-time.Hour))
+	settle := requestMessage("marker", "decision", "old", "lead", []string{"worker"}, "s1", requestNow, original.ID)
+	settle.Labels = []string{"settled-through"}
+	settle.Notify = format.NotifyPassive
+	settle.Context = map[string]any{"superseded_by": successor.ID, "settlement_reason": "work moved"}
+	reply := requestMessage("reply", "status", "old", "worker", []string{"lead"}, "s1", requestNow, original.ID)
+	state := requestSnapshot(original, successor, settle, reply)
+	state.Generation = 1
+	memo := NewRequestMemo()
+	const projections = 16
+	models := make([]Model, projections)
+	var wg sync.WaitGroup
+	for i := range projections {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			models[i] = state.ProjectFreshCached(DefaultConfig(), requestNow, "test", Freshness{}, memo)
+		}()
+	}
+	wg.Wait()
+	cached := memo.requests[original.Key]
+	if len(cached.Recipients) != 1 || len(cached.Recipients[0].DirectReplies) != 1 || cached.Recipients[0].DirectReplies[0] != reply.Key {
+		t.Fatalf("concurrent projection changed the memo's private request: %+v", cached)
+	}
+	for _, model := range models {
+		for _, request := range model.Requests.Recent {
+			if request.Message.ID != original.ID {
+				continue
+			}
+			if request.ReplacedBy == nil || request.ReplacedBy.ID != successor.ID || request.Recipients[0].DirectReplies[0] != publicMessageKey(reply.Key) {
+				t.Fatalf("public request projection = %+v", request)
+			}
+		}
+	}
+}
+
+func TestPublicMessageRequestClonesReplacedBy(t *testing.T) {
+	original := Request{ReplacedBy: &RequestRef{ID: "/base#successor"}}
+	projected := original
+	publicMessageRequest(&projected)
+	if original.ReplacedBy.ID != "/base#successor" {
+		t.Fatal("public projection changed the shared replacement")
+	}
+	if projected.ReplacedBy == original.ReplacedBy || projected.ReplacedBy.ID != publicMessageKey("/base#successor") {
+		t.Fatalf("replacement was not cloned: %+v", projected.ReplacedBy)
+	}
+}
 
 func TestRequestDigestMemoOncePerGenerationAndKey(t *testing.T) {
 	memo := NewRequestMemo()

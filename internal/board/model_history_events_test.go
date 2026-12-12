@@ -42,6 +42,13 @@ func TestParseModelEventsPreservesTypedEvidence(t *testing.T) {
 	}
 }
 
+func TestExactTaskEvidenceRejectsConflictingTaskLabel(t *testing.T) {
+	message := Message{Labels: []string{"task:t-one", "task:t-two"}, Context: map[string]any{"task": "t-one"}}
+	if exactTaskEvidence(message, "t-one") {
+		t.Fatal("conflicting second task label established exact evidence")
+	}
+}
+
 func TestParseModelEventLegacyFallbackAndExplicitReferences(t *testing.T) {
 	sha := "0123456789abcdef0123456789abcdef01234567"
 	legacy, err := parseModelEvent(Message{

@@ -9,7 +9,24 @@ import (
 // The publisher that writes Derived also verifies and restores optional
 // envelope fields. Older references can have timers or notify only in evidence.
 func (s Snapshot) messageEnvelope(key string) Message {
-	m := s.Messages[key]
+	m, ok := s.Messages[key]
+	if !ok && s.watch != nil {
+		ctx := context.Background()
+		if s.evidence != nil {
+			ctx = s.evidence.ctx
+		}
+		m, err := s.HistoryLoad(ctx, key)
+		if err != nil {
+			if s.evidence != nil && s.evidence.err == nil {
+				s.evidence.err = err
+			}
+			return Message{}
+		}
+		// Project the same bodyless row and saved summary as a retained
+		// full publication. Text reads open their own verified evidence.
+		m.Body = ""
+		return m
+	}
 	if s.evidence != nil && m.Derived == nil {
 		return s.verifiedMessage(key)
 	}
@@ -17,7 +34,10 @@ func (s Snapshot) messageEnvelope(key string) Message {
 }
 
 func (s Snapshot) messageDerived(key string) MessageDerived {
-	m := s.messageEnvelope(key)
+	return s.messageEnvelope(key).derivedFields()
+}
+
+func (m Message) derivedFields() MessageDerived {
 	if m.Derived != nil {
 		return *m.Derived
 	}
@@ -30,7 +50,12 @@ func (s Snapshot) messageSummary(key string) string { return s.messageDerived(ke
 // evidence results and deadline belong to this request.
 func (s Snapshot) ViewContext(ctx context.Context) Snapshot {
 	if s.evidence != nil {
+		publicKeys := s.evidence.publicKeys
+		if publicKeys == nil {
+			publicKeys = publicMessageKeyIndex(s.Messages)
+		}
 		s.evidence = newMessageSource(ctx, s.evidence.store)
+		s.evidence.publicKeys = publicKeys
 	}
 	return s
 }

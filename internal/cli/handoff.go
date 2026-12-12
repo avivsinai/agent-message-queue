@@ -87,7 +87,7 @@ func runHandoff(args []string) error {
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Id of the open request you owe (or use --bead)")
 	beadFlag := fs.String("bead", "", "Self-claimed bead id, without a root AMQ request")
-	toFlag := fs.String("to", "", "Reviewer handle (exactly one)")
+	toFlag := fs.String("to", "", "Reviewer handle (at most one; dispatch.reviewers may select it)")
 	commitFlag := fs.String("commit", "", "Full commit id of the candidate (40 or 64 lowercase hex characters)")
 	bodyFlag := fs.String("body", "", "Body string, @file, or - / empty to read stdin")
 	subjectFlag := fs.String("subject", "", "Review request subject (default: Review: <original subject>)")
@@ -97,14 +97,18 @@ func runHandoff(args []string) error {
 	newsWithinFlag := fs.Duration("news-within", 0, "One notice if the reviewer sends no reply about the review request within this time (e.g. 20m)")
 	reminderNotifyFlag := fs.String("reminder-notify", "", "Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)")
 
-	usage := usageWithFlags(fs, "amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]",
+	usage := usageWithFlags(fs, "amq handoff --me <agent> (--id <request> | --bead <id>) [--to <reviewer>] --commit <sha> --body <text|@file> [options]",
 		"Hand a candidate to a reviewer and tell the requester, in one command.",
 		"The reviewer gets a review_request for the commit. The requester of --id gets a",
 		"status labelled handed-off that names the reviewer, the commit and the review request.",
 		"The request stays open: close it yourself when the reviewed candidate is ready.",
 		"",
 		"--id must be an open request that you owe. --bead records the task in",
-		"context.task_ref without requiring a root requester. Every leg is routed",
+		"context.task_ref without requiring a root requester. A handoff linked to a",
+		"work item refuses with exit 6 after the item moves to another seat.",
+		"When dispatch.reviewers is configured, an omitted --to selects an eligible",
+		"seat by open review count. An explicit target outside that pool is a usage error.",
+		"Every leg is routed",
 		"and authorized before any writes; without a root todo there is no notice.",
 		"If the reviewer has no live notifier, wait hook or recent activity, handoff warns",
 		"and still delivers. Use --strict to refuse that delivery.",
@@ -142,7 +146,10 @@ func runHandoff(args []string) error {
 	} else {
 		return UsageError("one of --id or --bead is required")
 	}
-	reviewers, err := splitRecipients(strings.TrimSpace(*toFlag))
+	var reviewers []string
+	if strings.TrimSpace(*toFlag) != "" {
+		reviewers, err = splitRecipients(strings.TrimSpace(*toFlag))
+	}
 	if err != nil {
 		if _, ok := err.(*ExitCodeError); ok {
 			return err
@@ -150,8 +157,8 @@ func runHandoff(args []string) error {
 		return UsageError("--to: %v", err)
 	}
 	reviewers = dedupeStrings(reviewers)
-	if len(reviewers) != 1 {
-		return UsageError("--to takes exactly one reviewer (got %d)", len(reviewers))
+	if len(reviewers) > 1 {
+		return UsageError("--to takes at most one reviewer (got %d)", len(reviewers))
 	}
 	commit := strings.TrimSpace(*commitFlag)
 	if !format.IsValidCommitOID(commit) {
@@ -183,6 +190,24 @@ func runHandoff(args []string) error {
 	}
 	mine := thread.Participant{Session: scanRoot.Session, Handle: me}
 	ob, err := findOwedRequest(scan.Entries, red.Obligations, request, mine)
+	if err != nil && request != "" {
+		for _, candidate := range red.Obligations {
+			if candidate.Opener.ID != request || candidate.Owner != mine || !candidate.Closed {
+				continue
+			}
+			item, ok, parseErr := format.ParseTaskRef(candidate.Opener.Context)
+			if parseErr != nil || !ok {
+				continue
+			}
+			history, collectErr := thread.CollectAll([]thread.ScanRoot{scanRoot}, time.Time{}, nil, nil)
+			if collectErr != nil {
+				return collectErr
+			}
+			if assignmentErr := checkHandoffAssignment(scanRoot, history.Entries, me, item); assignmentErr != nil {
+				return assignmentErr
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -200,8 +225,11 @@ func runHandoff(args []string) error {
 	}
 	session := strings.TrimSpace(*sessionFlag)
 	project := strings.TrimSpace(*projectFlag)
-	reviewer := thread.Participant{Project: project, Session: session, Handle: reviewers[0]}
-	if reviewer.Session == "" {
+	reviewer := thread.Participant{Project: project, Session: session}
+	if len(reviewers) == 1 {
+		reviewer.Handle = reviewers[0]
+	}
+	if reviewer.Session == "" && reviewer.Handle != "" {
 		reviewer.Session = mine.Session
 	}
 	if reviewer == mine {
@@ -214,6 +242,56 @@ func runHandoff(args []string) error {
 	if ob != nil {
 		request = ob.Opener.ID
 	}
+	assignmentItem := bead
+	if assignmentItem == "" && ob != nil {
+		assignmentItem, _, _ = format.ParseTaskRef(ob.Opener.Context)
+	}
+	if assignmentItem != "" {
+		history, err := thread.CollectAll([]thread.ScanRoot{scanRoot}, time.Time{}, nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := checkHandoffAssignment(scanRoot, history.Entries, me, assignmentItem); err != nil {
+			return err
+		}
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return err
+	}
+	sourceFS, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sourceFS.Close() }()
+	// One lock covers retry selection, both route authorizations and delivery.
+	// The source and base authorities have separate authenticated capabilities.
+	release, err := lockHandoffs(sourceFS, me)
+	if err != nil {
+		return err
+	}
+	defer release()
+	authority := sourceFS
+	pin, err := loadSessionPin()
+	if err != nil {
+		return err
+	}
+	base, id := localMailboxConfigAuthority(root, pin, false)
+	if base != "" && base != authority.Base() {
+		authority, err = openConfigAuthority(base, id)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = authority.Close() }()
+	}
+	reviewerSelector := &handoff{me: me, request: request, bead: bead, commit: commit, reviewer: reviewer}
+	if ob != nil {
+		reviewerSelector.requesterLabel = participantLabel(ob.Requester)
+	}
+	if err := reviewerSelector.resolveReviewer(sourceFS, authority, mine.Session); err != nil {
+		return err
+	}
+	reviewer = reviewerSelector.reviewer
 	h := &handoff{
 		me:       me,
 		request:  request,
@@ -299,23 +377,12 @@ func runHandoff(args []string) error {
 	ran := false
 	err = runSendStep(leg1Args, nil, func(m1 outgoingMessage) error {
 		if len(leg2Args) == 0 {
-			release, err := lockHandoffs(m1.sourceFS, me)
-			if err != nil {
-				return err
-			}
-			defer release()
 			ran = true
 			h.handOff(m1, outgoingMessage{})
 			return nil
 		}
 		return runReplyStep(leg2Args, func(m2 outgoingMessage) error {
-			// The lock is taken once both steps passed their root and
-			// session guards, and it covers every outbox look-up and write.
-			release, err := lockHandoffs(m1.sourceFS, me)
-			if err != nil {
-				return err
-			}
-			defer release()
+			// runHandoff's outer lock covers every outbox look-up and write.
 			ran = true
 			h.handOff(m1, m2)
 			return nil
@@ -345,6 +412,54 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 		_ = lock.Unlock(file)
 		_ = file.Close()
 	}, nil
+}
+
+// checkHandoffAssignment follows authoritative replacements from the caller's
+// settled assignment. A stop notice is optional evidence, never the authority.
+func checkHandoffAssignment(root thread.ScanRoot, entries []thread.Entry, me, bead string) error {
+	threadID := format.DispatchThreadID(bead)
+	var messages []thread.Entry
+	for _, e := range entries {
+		if e.Thread == threadID {
+			messages = append(messages, e)
+		}
+	}
+	red := thread.ReduceObligations([]thread.ScanRoot{root}, messages, time.Time{}, nil)
+	byID := make(map[string]*thread.Obligation, len(red.Obligations))
+	for _, ob := range red.Obligations {
+		byID[ob.Opener.ID] = ob
+	}
+	var current *thread.Obligation
+	for _, ob := range red.Obligations {
+		if ob.Owner.Handle != me || ob.Owner.Project != "" || ob.Opener.Kind != format.KindTodo || ob.Opener.ContextError != "" || len(ob.Opener.To) != 1 {
+			continue
+		}
+		ref, ok, err := format.ParseTaskRef(ob.Opener.Context)
+		if err == nil && ok && ref == bead && (current == nil || ob.Opener.RawTime.After(current.Opener.RawTime)) {
+			current = ob
+		}
+	}
+	if current == nil || !current.Closed {
+		return nil
+	}
+	movedAt := current.ClosedBy.Created
+	seen := map[string]bool{}
+	for {
+		successor, _ := thread.ReplacementID(current.Opener, current.ClosedBy)
+		if successor == "" || seen[successor] {
+			break
+		}
+		seen[successor] = true
+		next := byID[successor]
+		if next == nil || !thread.ValidSuccessor(current.Opener, next.Opener) {
+			break
+		}
+		current, movedAt = next, current.ClosedBy.Created
+	}
+	if current.Owner.Handle == me {
+		return nil
+	}
+	return ActionRequiredError("work item %s moved from %s to %s at %s; stop this handoff and send %s your branch and worktree", bead, me, current.Owner.Handle, movedAt, current.Owner.Handle)
 }
 
 // findOwedRequest returns the open obligation of the opener id that mine
@@ -532,6 +647,10 @@ func (h *handoff) fail(leg *handoffLeg, err error) {
 func (h *handoff) isReview(hdr format.Header) bool {
 	ctx := handoffContext(hdr)
 	if hdr.Kind != format.KindReviewRequest || !slices.Equal(hdr.To, []string{h.reviewer.Handle}) || ctx["reviewer"] != participantLabel(h.reviewer) || ctx["commit"] != h.commit {
+		return false
+	}
+	requester, _ := ctx["requester"].(string)
+	if requester != h.requesterLabel {
 		return false
 	}
 	if h.bead != "" {

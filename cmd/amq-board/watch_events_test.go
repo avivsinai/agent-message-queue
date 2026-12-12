@@ -18,6 +18,7 @@ import (
 )
 
 func TestWatchTimingKeepsTheEventWindowAndSlowFloor(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	s := watchTiming{lastEventPass: base}
 	s.changed(base.Add(6*time.Second), false)
@@ -35,6 +36,7 @@ func TestWatchTimingKeepsTheEventWindowAndSlowFloor(t *testing.T) {
 }
 
 func TestWatchDirectoriesFlatTracksAndNewSeats(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +73,33 @@ func TestWatchDirectoriesFlatTracksAndNewSeats(t *testing.T) {
 	}
 }
 
+// Fleet regression: creating an absent wake marker must reach its mailbox's
+// existing parent watch rather than disappear into an optional missing path.
+func TestWatchDirectoriesAbsentDialogUsesExistingMailbox(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailbox := filepath.Join(base, "agents", "lead")
+	if err := os.MkdirAll(filepath.Join(mailbox, "inbox", "new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := board.Snapshot{BaseRoot: base, Input: board.Input{Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: base}}},
+		Roster: []board.RosterEntry{{Handle: "lead", ValidHandle: true}},
+	}}}}}
+	dirs, err := WatchDirectories(state, boardContext{BaseRoot: base, Root: base}, "/store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dirs.Mailboxes[mailbox] || !slices.Contains(dirs.Paths, mailbox) || slices.Contains(dirs.Paths, filepath.Join(mailbox, ".wake.dialog")) {
+		t.Fatalf("absent marker watch paths = %v, mailbox membership = %v", dirs.Paths, dirs.Mailboxes)
+	}
+}
+
 func TestWatchDirectoriesRefusesUnknownAndDetachedMailboxes(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +121,7 @@ func TestWatchDirectoriesRefusesUnknownAndDetachedMailboxes(t *testing.T) {
 }
 
 func TestRequestFileOnlyRequestsAndKeepsSourceProof(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +171,7 @@ func (f *fakeDirectoryWatch) Close() {
 }
 
 func TestEventSchedulerKeepsUnchangedDirectoriesAndReopensOnMembership(t *testing.T) {
+	t.Parallel()
 	state := board.Snapshot{BaseRoot: t.TempDir()}
 	root, err := filepath.EvalSymlinks(state.BaseRoot)
 	if err != nil {
@@ -207,6 +237,7 @@ func TestEventSchedulerKeepsUnchangedDirectoriesAndReopensOnMembership(t *testin
 }
 
 func TestWatchFilterDropsHeartbeatButKeepsNoteChange(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +281,7 @@ func TestWatchFilterDropsHeartbeatButKeepsNoteChange(t *testing.T) {
 // Review finding on b0eccf42: a note written during acquire was absorbed
 // into a post-acquire baseline, dropping its queued event.
 func TestWatchNoteChangeDuringAcquisitionRequestsNextPass(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	mailbox := filepath.Join(state.BaseRoot, "agents", "worker")
 	for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
@@ -314,6 +346,7 @@ func TestWatchNoteChangeDuringAcquisitionRequestsNextPass(t *testing.T) {
 }
 
 func TestMembershipChangeRequestsImmediateReopen(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	w := watchTiming{lastEventPass: base.Add(-watchEventGap)}
 	w.changed(base, false)
@@ -327,6 +360,7 @@ func TestMembershipChangeRequestsImmediateReopen(t *testing.T) {
 }
 
 func TestClosedWatchStopsTheSelectCase(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	var current atomic.Pointer[fakeDirectoryWatch]
 	var passes atomic.Int32
@@ -367,6 +401,7 @@ func TestClosedWatchStopsTheSelectCase(t *testing.T) {
 }
 
 func TestWatchesIncludePresenceAndDialog(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	root := state.BaseRoot
 	mailbox := filepath.Join(root, "agents", "worker")
@@ -405,6 +440,7 @@ func TestWatchesIncludePresenceAndDialog(t *testing.T) {
 }
 
 func TestEventBurstWhilePassRunsCoalesces(t *testing.T) {
+	t.Parallel()
 	s, initial := newWatchFixture(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

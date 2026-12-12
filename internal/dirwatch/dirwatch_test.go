@@ -231,7 +231,7 @@ func TestOverflowReportsError(t *testing.T) {
 	writeEntry(t, dir, "overflow")
 	select {
 	case err := <-watch.Errors():
-		if !errors.Is(err, errOverflow) {
+		if !errors.Is(err, ErrOverflow) {
 			t.Fatalf("expected overflow after queue filled, got %v", err)
 		}
 	case <-deadline.C:

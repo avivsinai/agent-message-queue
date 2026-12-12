@@ -49,6 +49,7 @@ func readPublishedMachineHistory(t *testing.T, testHTTP *historyViewHTTPTest) bo
 }
 
 func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
+	t.Parallel()
 	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
 		return store, nil
 	})

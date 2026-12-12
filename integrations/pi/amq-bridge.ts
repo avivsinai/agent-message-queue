@@ -30,13 +30,18 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // separate one-slot urgent-steer record under urgent-steer/ sends the fixed
 // steer line through pi.sendUserMessage(..., {deliverAs: "steer"}) while pi
 // is busy, without touching the ordinary request path or b.inflight.
-export const BRIDGE_REVISION = 10;
+// Revision 11 adds conditional shutdown: a generation- and deadline-bound
+// request stops an idle TUI with a clean editor and no extension prompt.
+// Revision 12 adds process- and generation-bound prompt provenance and the
+// live open-prompt count used to retain long dialog incidents for diagnosis.
+export const BRIDGE_REVISION = 12;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
 const DOORBELL_BUSY_REVISION = 9;
 // URGENT_STEER_REVISION is the lowest urgent-steer record bridge_revision
 // the bridge serves. A host deliver path has no steer capability and never serves urgent steer.
 const URGENT_STEER_REVISION = 10;
+const SHUTDOWN_REVISION = 11;
 // GRANT_REVISION is the lowest request bridge_revision that may carry
 // granted: true.
 const GRANT_REVISION = 6;
@@ -96,7 +101,7 @@ const REQUEST_FILE = /^(amqr1_[a-z2-7]{16,472})\.json$/;
 const HANDLE = /^[a-z0-9_][a-z0-9_-]*$/;
 const TERMINAL = new Set(["completed", "failed", "cancelled", "refused", "uncertain"]);
 
-type EventFields = { event: string; text?: string; error?: string; reason?: string };
+type EventFields = { event: string; text?: string; error?: string; reason?: string; kind?: "shutdown"; session_generation?: string };
 
 // AmqIdentity is the AMQ participation identity: the queue root and the
 // handle pi runs as.
@@ -147,8 +152,10 @@ export type AmqBridgeOptions = {
 
 // AmqDialog is a prompt an extension shows in its own terminal UI and also
 // offers in Buzz. Option i is shown as number i+1; deny marks the option ❌
-// picks. signal aborts when the terminal answered first.
-export type AmqDialog = { title: string; body?: string; options: { label: string; deny?: boolean }[]; signal?: AbortSignal };
+// picks. signal aborts when the terminal answered first. promptId carries an
+// explicit lowercase canonical RFC 4122 UUID when the caller shares the same
+// invocation ID with pi's prompt event; absent it, the bridge never guesses.
+export type AmqDialog = { title: string; body?: string; options: { label: string; deny?: boolean }[]; signal?: AbortSignal; promptId?: string };
 
 // AmqDialogAnswer is the owner's verified choice from Buzz: an index into
 // the dialog's options.
@@ -201,6 +208,11 @@ type Bridge = {
 	orphanRetry: Set<string>;
 	// revisionNoticeShown limits the old-adapter notice to once per runtime.
 	revisionNoticeShown: boolean;
+	openPrompts: () => number;
+	// gateDialogs tracks advisory gate-dialog prompt_ids written by this
+	// bridge generation under extensions/pi-bridge/gate-dialogs/ (never
+	// .wake.dialog, never a wake hold).
+	gateDialogs: Set<string>;
 	// urgentSteer is the state of the wake's urgent-steer exchange: active
 	// names the one record currently being steered, and neverResend holds
 	// the cohort hashes that must not be sent again this runtime (a stale
@@ -502,7 +514,7 @@ async function approvalDialogLayout(text: string, title: string): Promise<"too_l
 	return undefined;
 }
 
-type ActionGateDecision = { decision?: unknown; reason?: unknown };
+type ActionGateDecision = { decision?: unknown; reason?: unknown; display_input?: unknown };
 const actionGateUnavailable = "AMQ could not classify this call for one-way-action approval. The call was denied.";
 const actionGateDenied = "The owner did not approve this one-way action.";
 const actionGateHelperFailed = "AMQ gate check failed, timed out, or was cancelled. The call was denied.";
@@ -652,9 +664,12 @@ async function actionGate(event: ToolCall, ctx: ExtensionContext, identity: AmqI
 		if (toolCallId === "") return deny("AMQ requires a tool_call_id for one-way-action gate evidence.");
 		const title = "AMQ one-way action";
 		const reason = typeof decision.reason === "string" && decision.reason.trim() ? visible(decision.reason) : "This one-way action requires owner approval.";
-		// Show the immutable input snapshot sent to the helper.
-		const text = callText(JSON.parse(request).tool_input);
-		if (text === undefined || text.length > gateTextLimit) return deny(actionGateTooLong);
+		// The helper owns redaction. Never fall back to raw tool input: a
+		// missing display field hides the input instead of exposing credentials.
+		const text = typeof decision.display_input === "string"
+			? decision.display_input.split("\n").map(visible).join("\n")
+			: "input hidden";
+		if (text.length > gateTextLimit) return deny(actionGateTooLong);
 		const body = `${reason}\n\n${text}\n\nTool call ${visible(toolCallId)}. This answer applies only to that call and the exact input sent to AMQ.`;
 		if (terminal) {
 			const failure = await approvalDialogLayout(text, body);
@@ -664,8 +679,9 @@ async function actionGate(event: ToolCall, ctx: ExtensionContext, identity: AmqI
 		}
 		// Never let the Buzz record truncate the approved input or call id.
 		if (Buffer.byteLength(title, "utf8") + 1 + Buffer.byteLength(body, "utf8") > MAX_DIALOG_TEXT) return deny(actionGateTooLong);
+		const promptId = randomUUID();
 		const answer = await openDialog({
-			title, body, options: [{ label: "Allow" }, { label: "Deny", deny: true }], signal: ctx.signal,
+			title, body, options: [{ label: "Allow" }, { label: "Deny", deny: true }], signal: ctx.signal, promptId,
 		});
 		return answer?.by === "buzz" && answer.index === 0 ? undefined : deny(actionGateDenied);
 	} catch {
@@ -685,11 +701,15 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
 	pi.on("tool_call", async (event, ctx) => {
+		const invokingSession = session;
+		const invokingBridge = bridge;
+		const invokingIdentity = who();
 		if (arms.size > 0) {
 			const verdict = await gate(pi, event, ctx);
 			if (verdict) return verdict;
 		}
-		return actionGate(event, ctx, who(), openDialog);
+		const gateOwner: GateDialogOwner = { session: invokingSession, bridge: invokingBridge, identity: invokingIdentity };
+		return actionGate(event, ctx, invokingIdentity, (d) => openGateDialog(d, gateOwner));
 	});
 	pi.on("agent_settled", (_event, ctx) => settleArms(pi, ctx));
 	// pi emits input before the run that the input starts.
@@ -713,15 +733,17 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		waiting = null;
 	};
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
-		bridge = start(pi, ctx, options, identity, ownerNotice, displaced);
+		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
+		bridge.openPrompts = () => openPrompts;
 		// A pi that takes over while its own prompt is open holds the
 		// doorbell for that prompt from now on.
 		if (openPrompts > 0 && !written && outerPrompt) {
-			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind);
+			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
 		}
 		scanSafely(pi, bridge);
+		if (bridge) scanShutdown(bridge);
 	};
 	// serve starts the bridge for identity, or waits while another live
 	// bridge holds the mailbox.
@@ -789,6 +811,26 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		});
 		return seatStatusWrites;
 	};
+	const scanShutdown = (b: Bridge): boolean => {
+		let names: string[];
+		try { names = fs.readdirSync(path.join(b.dir, "requests")); } catch { return false; }
+		for (const name of names.sort()) {
+			const m = REQUEST_FILE.exec(name);
+			if (!m) continue;
+			const ref = m[1];
+			let req: Record<string, unknown>;
+			try { req = JSON.parse(fs.readFileSync(path.join(b.dir, "requests", name), "utf8")); } catch { continue; }
+			if (req?.kind !== "shutdown" || hasTerminal(b.dir, ref)) continue;
+			const fields = shutdownRefusal(b, ref, req);
+			if (fields) {
+				appendEvent(b.dir, ref, fields);
+				continue;
+			}
+			shutdownNow(pi, b, { ref, deadline: Date.parse(req.not_after as string) });
+			return true;
+		}
+		return false;
+	};
 	// serving reports whether this pi may hold the wake doorbell and show Buzz
 	// dialogs for its mailbox: only the owning bridge may, never a pi that
 	// another live bridge holds off. Before the session starts, a pi serves
@@ -813,8 +855,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// marker follows one count of open prompts, which does not depend on
 	// order: it exists exactly while the count is above zero.
 	let openPrompts = 0;
-	// outerPrompt is the kind and title of the outermost open prompt.
-	let outerPrompt: { kind: string; title: string } | null = null;
+	// outerPrompt is the kind, title, and explicit invocation prompt_id (when
+	// provided by pi) of the outermost open prompt.
+	let outerPrompt: { kind: string; title: string; promptId: string } | null = null;
 	// Opening a marker is gated on serving(); closing one is not. written
 	// holds the bytes of the marker this process last wrote, "" when none
 	// may stand. That marker is closed at prompt end and at every session
@@ -823,13 +866,28 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// those bytes, so another pi's marker that replaced it stays. A marker
 	// this process did not write is closed only by the serving pi.
 	let written = "";
-	const openMarker = (event: string, kind: string) => {
-		written = openWakeDialog(who(), event, kind);
+	const openMarker = (event: string, kind: string, explicitPromptId = "") => {
+		const promptId = validPromptId(explicitPromptId) || randomUUID();
+		written = openWakeDialog(who(), event, kind, bridge, promptId);
+		if (bridge && owns(bridge)) {
+			try {
+				writeLiveness(bridge, true);
+			} catch {
+				// The next successful prompt/heartbeat publishes the count.
+			}
+		}
 	};
 	const closeMarker = () => {
 		if (written) closeWakeDialog(who(), written);
 		else if (serving()) closeWakeDialog(who());
 		written = "";
+		if (bridge && owns(bridge)) {
+			try {
+				writeLiveness(bridge, true);
+			} catch {
+				// The next successful prompt/heartbeat publishes the count.
+			}
+		}
 	};
 	// The same prompt is shown in Buzz as a dialog with no options: pi
 	// exposes no way to answer a prompt from an extension (the prompt events
@@ -848,9 +906,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	});
 	pi.on("ui_prompt_start", (event) => {
 		if (++openPrompts !== 1) return;
-		outerPrompt = { kind: event.kind, title: (event as { title?: string }).title ?? "" };
+		const ev = event as { title?: string; prompt_id?: unknown };
+		outerPrompt = { kind: event.kind, title: ev.title ?? "", promptId: validPromptId(ev.prompt_id) };
 		if (serving()) {
-			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind);
+			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge?.sessionId ?? "");
 		}
 	});
@@ -1099,17 +1158,34 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// wrote), the signal, or a resolution written elsewhere. The first create
 	// of resolved/<id>.json decides; an answer is returned only after this
 	// seam won that create.
-	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => {
-		let open: { dir: string; id: string; options: DialogOption[] } | null = null;
+	type GateDialogOwner = {
+		session: { identity: AmqIdentity | undefined } | null;
+		bridge: Bridge | null;
+		identity: AmqIdentity | undefined;
+	};
+	const openDialogWithOptions = (d: AmqDialog, gateOwner?: GateDialogOwner): Promise<AmqDialogAnswer | undefined> => {
+		let open: { dir: string; id: string; options: DialogOption[]; openedAt: string } | null = null;
+		const promptId = validPromptId(d.promptId);
+		const owner = gateOwner ? gateOwner.bridge : bridge;
 		try {
-			if (d.signal?.aborted || d.options.length === 0 || !serving()) return Promise.resolve(undefined);
-			open = openOwnDialog(who(), d, bridge?.sessionId ?? "");
+			if (d.signal?.aborted || d.options.length === 0) return Promise.resolve(undefined);
+			const currentIdentity = who();
+			if (gateOwner && (
+				session !== gateOwner.session ||
+				bridge !== gateOwner.bridge ||
+				currentIdentity?.root !== gateOwner.identity?.root ||
+				currentIdentity?.handle !== gateOwner.identity?.handle
+			)) return Promise.resolve(undefined);
+			if (!serving()) return Promise.resolve(undefined);
+			if (gateOwner && owner && !owns(owner)) return Promise.resolve(undefined);
+			open = openOwnDialog(currentIdentity, d, owner?.sessionId ?? "", promptId);
 		} catch (err) {
 			report(`amq-bridge: the Buzz dialog was not opened: ${String(err)}`);
 		}
 		if (!open) return Promise.resolve(undefined);
-		const { dir, id, options: opts } = open;
+		const { dir, id, options: opts, openedAt } = open;
 		ownDialogs++;
+		if (gateOwner && promptId) openAdvisoryGateDialog(owner, promptId, id, openedAt);
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
 			let settled = false;
@@ -1121,6 +1197,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				if (timer) clearTimeout(timer);
 				d.signal?.removeEventListener("abort", onAbort);
 				ownDialogs--;
+				if (gateOwner && promptId) closeAdvisoryGateDialog(owner, promptId);
 				resolve(answer);
 			};
 			// claim writes the resolution; a lost claim follows the winner.
@@ -1160,6 +1237,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			timer.unref();
 		});
 	};
+	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d);
+	const openGateDialog = (d: AmqDialog, gateOwner: GateDialogOwner): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d, gateOwner);
 	const report = (message: string) => (bridge ? notify(bridge.ctx, message) : console.error(message));
 	return { openDialog };
 }
@@ -1194,7 +1273,7 @@ function bridgeDir(identity: AmqIdentity): string {
 // start starts the bridge and takes the mailbox by writing liveness, or
 // returns null when the bridge cannot run. displaced is called when another
 // generation's liveness later replaces this bridge's.
-function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOptions, identity: AmqIdentity, ownerNotice: { shown: boolean }, displaced: (b: Bridge) => void): Bridge | null {
+function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOptions, identity: AmqIdentity, ownerNotice: { shown: boolean }, displaced: (b: Bridge) => void, scanShutdown: (b: Bridge) => boolean): Bridge | null {
 	const dir = bridgeDir(identity);
 	try {
 		for (const sub of ["requests", "receipts", "events", "doorbell", "urgent-steer"]) {
@@ -1239,6 +1318,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		displaced,
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
+		openPrompts: () => 0,
+		gateDialogs: new Set(),
 		urgentSteer: { active: null, neverResend: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
@@ -1259,15 +1340,55 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		writeLiveness(b, true);
 		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running");
 	}, HEARTBEAT_MS);
-	const poll = setInterval(() => scanSafely(pi, b), POLL_MS);
+	const poll = setInterval(() => {
+		if (!owns(b)) return;
+		if (scanShutdown(b)) return;
+		scanSafely(pi, b);
+	}, POLL_MS);
 	beat.unref();
 	poll.unref();
 	b.timers.push(beat, poll);
 	return b;
 }
 
+// shutdownRefusal decides a revision-11 request without writing ordinary
+// admission state. Extension prompt events are the only dialog evidence;
+// built-in pi selectors hold no session work and are not prompt events.
+function shutdownRefusal(b: Bridge, ref: string, req: Record<string, unknown>): EventFields | null {
+	const refuse = (reason: string, error: string): EventFields => ({ event: "refused", reason, error });
+	if (req.protocol !== PROTOCOL || req.ref !== ref || req.kind !== "shutdown") return refuse("invalid", "invalid shutdown request");
+	if (typeof req.bridge_revision !== "number" || req.bridge_revision < SHUTDOWN_REVISION || req.bridge_revision > BRIDGE_REVISION) return refuse("revision", `shutdown needs bridge_revision ${SHUTDOWN_REVISION} or later`);
+	if (req.session_generation !== b.generation) return refuse("generation", "session_generation does not match the live bridge generation");
+	const deadline = typeof req.not_after === "string" ? Date.parse(req.not_after) : NaN;
+	if (!Number.isFinite(deadline)) return refuse("invalid", "not_after is not an RFC 3339 time");
+	if (Date.now() > deadline) return refuse("expired", "not_after passed before shutdown");
+	if (modeOf(b.ctx) !== "tui" || !b.ctx.hasUI || b.deliver) return refuse("unsupported", "conditional shutdown needs the pi TUI and native shutdown");
+	if (busyReason(b)) return refuse("busy", busyReason(b));
+	let editor = "";
+	try { editor = b.ctx.ui.getEditorText(); } catch { return refuse("dirty_editor", "the editor draft could not be read"); }
+	if (editor.trim() !== "") return refuse("dirty_editor", "the editor contains a draft");
+	if (b.openPrompts() > 0) return refuse("dialog_open", "an extension prompt is open");
+	return null;
+}
+
+function appendShutdown(b: Bridge, pending: { ref: string; deadline: number }): boolean {
+	return appendEvent(b.dir, pending.ref, { event: "completed", kind: "shutdown", session_generation: b.generation });
+}
+
+function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadline: number }): void {
+	let req: Record<string, unknown>;
+	try { req = JSON.parse(fs.readFileSync(path.join(b.dir, "requests", `${pending.ref}.json`), "utf8")); } catch { return; }
+	// The terminal append is the one-way point. No side effect or refusal
+	// follows a failed append; the next poll retries the whole decision.
+	if (shutdownRefusal(b, pending.ref, req) || !appendShutdown(b, pending)) return;
+	retire(b);
+	writeLiveness(b, false);
+	try { b.ctx.shutdown(); } catch { /* terminal evidence remains the stop proof */ }
+}
+
 function retire(b: Bridge): void {
 	for (const t of b.timers.splice(0)) clearInterval(t);
+	for (const promptId of [...b.gateDialogs]) closeAdvisoryGateDialog(b, promptId);
 }
 
 // holderOf reads the liveness record of the bridge that holds the mailbox:
@@ -1702,6 +1823,12 @@ function discover(b: Bridge): void {
 		const ref = m[1];
 		listed.add(ref);
 		if (b.handled.has(ref) || b.pending.has(ref)) continue;
+		try {
+			const request = JSON.parse(fs.readFileSync(path.join(reqDir, name), "utf8"));
+			if (request?.kind === "shutdown") continue;
+		} catch {
+			// Ordinary examination reports an unreadable request invalid.
+		}
 		const receipt = exists(path.join(b.dir, "receipts", `${ref}.json`));
 		if (receipt || hasTerminal(b.dir, ref)) {
 			if (receipt && later) b.orphans?.add(ref);
@@ -2084,6 +2211,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		// The wake holds in that state and retries after this becomes true.
 		urgent_steer: b.deliver ? undefined : URGENT_STEER_REVISION,
 		doorbell: b.ready,
+		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued
 				? { attempt: b.doorbell.queued.attempt, enqueued_at: new Date(b.doorbell.queued.queuedAt).toISOString() }
@@ -2177,6 +2305,8 @@ function hasTerminal(dir: string, ref: string): boolean {
 // ever appended, never truncated.
 function appendEvent(dir: string, ref: string, fields: EventFields): boolean {
 	const ev: Record<string, string> = { protocol: PROTOCOL, ref, event: fields.event };
+	if (fields.kind) ev.kind = fields.kind;
+	if (fields.session_generation) ev.session_generation = fields.session_generation;
 	if (fields.text) ev.text = truncateUtf8(fields.text, MAX_EVENT_TEXT);
 	if (fields.error) ev.error = truncateUtf8(fields.error, MAX_EVENT_TEXT);
 	if (fields.reason) ev.reason = fields.reason;
@@ -2461,6 +2591,56 @@ function exists(p: string): boolean {
 const WAKE_DIALOG = ".wake.dialog";
 const WAKE_DIALOG_PROMPT = "ui_prompt";
 const WAKE_DIALOG_TRUST = "project_trust";
+const GATE_DIALOGS_DIR = "gate-dialogs";
+const PROMPT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function validPromptId(value: unknown): string {
+	return typeof value === "string" && PROMPT_ID_RE.test(value) ? value : "";
+}
+
+// openAdvisoryGateDialog writes an advisory-only dialog record for a live
+// non-terminal actionGate Buzz dialog under extensions/pi-bridge/gate-dialogs/.
+// It never writes .wake.dialog and never holds the wake doorbell.
+function openAdvisoryGateDialog(b: Bridge | null, promptId: string, dialogId: string, openedAt: string): void {
+	if (!b || !validPromptId(promptId) || !owns(b)) return;
+	const dir = path.join(b.dir, GATE_DIALOGS_DIR);
+	const record = {
+		schema: 1,
+		harness: "pi",
+		kind: "confirm",
+		prompt_id: promptId,
+		dialog_id: dialogId,
+		opened_at: openedAt.replace(/\.\d{3}Z$/, "Z"),
+		pid: process.pid,
+		process_start: b.processStart || undefined,
+		session_generation: b.generation,
+		root: b.identity.root,
+		handle: b.identity.handle,
+	};
+	try {
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const temp = writeTemp(dir, `${JSON.stringify(record)}\n`);
+		try {
+			fs.renameSync(temp, path.join(dir, `${promptId}.json`));
+			b.gateDialogs.add(promptId);
+		} catch {
+			fs.rmSync(temp, { force: true });
+		}
+	} catch {
+		// Advisory evidence is best-effort; never block or fail the Buzz dialog.
+	}
+}
+
+// closeAdvisoryGateDialog removes only the exact prompt_id file opened by b.
+function closeAdvisoryGateDialog(b: Bridge | null, promptId: string): void {
+	if (!b || !validPromptId(promptId)) return;
+	b.gateDialogs.delete(promptId);
+	try {
+		fs.rmSync(path.join(b.dir, GATE_DIALOGS_DIR, `${promptId}.json`), { force: true });
+	} catch {
+		// Already removed or bridge dir gone.
+	}
+}
 
 // wakeAgentDir is this pi's AMQ agent directory, or "" without an identity
 // or an existing mailbox.
@@ -2477,7 +2657,7 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 // openWakeDialog installs the marker by an exclusive temp file and a rename,
 // without fsync: the marker is advisory, and the prompt is rendering. It
 // returns the bytes it installed, or "" when it installed none.
-function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string): string {
+function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string, owner: Bridge | null, promptId = randomUUID()): string {
 	const dir = wakeAgentDir(id);
 	if (!dir) return "";
 	const marker = {
@@ -2486,6 +2666,9 @@ function openWakeDialog(id: AmqIdentity | undefined, event: string, kind: string
 		harness: "pi",
 		kind,
 		opened_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+		pid: process.pid,
+		session_generation: owner?.generation || undefined,
+		prompt_id: promptId,
 	};
 	const temp = path.join(dir, `.wake.dialog.tmp.${process.pid}.${randomUUID()}`);
 	const text = `${JSON.stringify(marker)}\n`;
@@ -2629,7 +2812,7 @@ const MAX_DIALOG_TEXT = 64 * 1024;
 
 // openOwnDialog writes a request with d's options for the mailbox binding
 // that serves this pi. It returns null when no binding does.
-function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string): { dir: string; id: string; options: DialogOption[] } | null {
+function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string, promptId = ""): { dir: string; id: string; options: DialogOption[]; openedAt: string } | null {
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
 	if (!name) return null;
@@ -2637,7 +2820,8 @@ function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session:
 	const id = `d-${randomUUID().replace(/-/g, "")}`;
 	const options: DialogOption[] = d.options.map((o, i) => ({ n: i + 1, label: o.label, value: String(i + 1), ...(o.deny ? { deny: true } : {}) }));
 	const text = truncateUtf8(d.body ? `${d.title}\n${d.body}` : d.title, MAX_DIALOG_TEXT);
-	const request = { id, harness: "pi", session, tool: "", text, options, opened_at: new Date().toISOString(), pid: process.pid };
+	const openedAt = new Date().toISOString();
+	const request = { id, ...(promptId ? { prompt_id: promptId } : {}), harness: "pi", session, tool: "", text, options, opened_at: openedAt, pid: process.pid };
 	for (const sub of ["requests", "answers", "resolved"]) fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
 	const temp = writeTemp(path.join(dir, "requests"), JSON.stringify(request));
 	try {
@@ -2647,7 +2831,7 @@ function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session:
 		throw err;
 	}
 	syncDir(path.join(dir, "requests"));
-	return { dir, id, options };
+	return { dir, id, options, openedAt };
 }
 
 // readDialogFile reads <dir>/<sub>/<id>.json; null when it is absent or not

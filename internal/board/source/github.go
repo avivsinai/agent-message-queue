@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,7 +20,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v7"
+const GitHubQuerySchema = "amq/board-github/v8"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -64,22 +66,36 @@ var githubFeeds = []board.Column{board.ColumnWaiting, board.ColumnInFlight, boar
 // GitHubRepoSet is the repo set a read uses: the origin remote when it is on
 // github.com, plus the configured repos, normalized and sorted.
 func (g GitHub) RepoSet(ctx context.Context, env board.Env) []string {
-	repos := append([]string(nil), g.Repos...)
-	if out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err == nil {
-		if r, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
-			repos = append(repos, r)
-		}
-	}
-	return board.NormalizeRepos(repos)
+	repos, _ := g.repositorySet(ctx, env)
+	return repos
 }
 
-func (g GitHub) Read(ctx context.Context, env board.Env) board.Result {
+func (g GitHub) repositorySet(ctx context.Context, env board.Env) ([]string, map[string]string) {
+	repos := append([]string(nil), g.Repos...)
+	roots := map[string]string{}
+	if out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err == nil {
+		if repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
+			repo = strings.ToLower(repo)
+			repos = append(repos, repo)
+			roots[filepath.Clean(env.Dir)] = repo
+			if worktrees, err := projectWorktrees(ctx, env); err == nil {
+				for root := range worktrees {
+					roots[root] = repo
+				}
+			}
+		}
+	}
+	return board.NormalizeRepos(repos), roots
+}
+
+func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 	if g.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, g.Timeout)
 		defer cancel()
 	}
-	repos := g.RepoSet(ctx, env)
+	repos, repositoryRoots := g.repositorySet(ctx, env)
+	defer func() { res.RepositoryRoots = repositoryRoots }()
 	if len(repos) == 0 {
 		return board.Result{Status: board.StatusUnavailable, Detail: "no github.com origin remote and no forges.github.repos"}
 	}
@@ -109,7 +125,6 @@ func (g GitHub) Read(ctx context.Context, env board.Env) board.Result {
 	// Each gh call can prompt the keychain, so board runs refresh one at a
 	// time: a run that waited reads the entry the other run wrote, or the
 	// failure it recorded, instead of calling gh again.
-	var res board.Result
 	err := g.Cache.Locked(login, func() bool { return ctx.Err() != nil }, func() error {
 		var ok bool
 		if res, ok = g.cached(login, repos, env.Now()); ok {
@@ -215,7 +230,8 @@ func (g GitHub) failedRecently(login CacheKey, repos []string, now time.Time) (b
 			return board.Result{}, false
 		}
 	}
-	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+f.Detail), true
+	detail := board.PublicSourceDetail("github", f.Detail)
+	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+detail), true
 }
 
 // lastAs is the last entry for login at any age, degraded with detail, or a
@@ -255,7 +271,8 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 			}
 		}
 		if recErr != nil {
-			res.Detail += "; failure not recorded: " + recErr.Error()
+			log.Printf("amq-board: GitHub failure record: %q", recErr.Error())
+			res.Detail += "; " + board.PublicCommandDetail("failure not recorded", recErr)
 		}
 		return res
 	}
@@ -271,7 +288,8 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 		err = g.putRecord(login, githubViewerSchema, now, githubViewerRecord{Viewer: viewer})
 	}
 	if err != nil {
-		res.Detail = "cache not written: " + err.Error()
+		log.Printf("amq-board: GitHub cache write: %q", err.Error())
+		res.Detail = board.PublicCommandDetail("cache not written", err)
 	}
 	return res
 }
@@ -286,7 +304,7 @@ func (g GitHub) fetch(ctx context.Context, env board.Env, repos []string) (board
 	out, pageErr := githubAttentionPages(ctx, env, repos, out)
 	res := g.Build(out, repos, now, nil)
 	if pageErr != nil && res.Status == board.StatusOK {
-		res.Status, res.Detail = board.StatusDegraded, "review request search: "+errLine(pageErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("review request search failed", pageErr)
 	}
 	return res, out
 }
@@ -319,16 +337,21 @@ func GitHubRemoteRepo(url string) (string, bool) {
 	return m[1] + "/" + m[2], true
 }
 
-const githubPRFields = `number title body url headRefName baseRefName isDraft mergeable mergeStateStatus reviewDecision createdAt updatedAt
-        author { login }
-        reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
-          nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
-        reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId author { login } commit { oid } } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup {
+// githubHeadChecks selects the head commit's check rollup. Open and merged
+// PRs both need it: the retro joins a landed PR's CI by its reviewed head, so
+// merged PRs must carry their head commit's checks, not just the merge commit.
+const githubHeadChecks = `commits(last: 1) { nodes { commit { oid statusCheckRollup {
           state
           contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
             ... on StatusContext { context targetUrl state createdAt } } }
         } } } }`
+
+const githubPRFields = `number title body url headRefName baseRefName isDraft mergeable mergeStateStatus reviewDecision createdAt updatedAt
+        author { login }
+        reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
+          nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
+        reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId body author { login } commit { oid } } }
+        ` + githubHeadChecks
 
 // GitHubQueryArgv builds the one query: one alias per repo plus the search
 // for PRs that request the viewer's review. Owner and repo names reach the
@@ -353,7 +376,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } }
+      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } %s }
     }
     closed: issues(states: CLOSED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -361,7 +384,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     latestRelease { tagName publishedAt }
     defaultBranchRef { name }
-  }`, i, i, i, githubPRFields)
+  }`, i, i, i, githubPRFields, githubHeadChecks)
 		argv = append(argv, "-f", fmt.Sprintf("owner%d=%s", i, owner), "-f", fmt.Sprintf("name%d=%s", i, name))
 	}
 	query := fmt.Sprintf(`query Board($attention: String!%s) {
@@ -507,6 +530,7 @@ type ghPR struct {
 		PageInfo   *struct{ HasPreviousPage bool } `json:"pageInfo"`
 		Nodes      []struct {
 			State      string
+			Body       string
 			Author     *ghLogin
 			DatabaseID int64
 			Commit     struct{ OID string }
@@ -616,24 +640,24 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 	res := board.Result{Status: board.StatusOK, ObservedAt: fetchedAt, Feeds: githubFeeds, Version: GitHubQuerySchema}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "gh api graphql failed: "+errLine(runErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("gh api graphql failed", runErr)
 		return res
 	}
 	var r ghResponse
 	if err := json.Unmarshal(resp, &r); err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	if len(r.Errors) > 0 {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL error: "+r.Errors[0].Message
+		res.Status, res.Detail = board.StatusDegraded, "GitHub GraphQL query failed"
 		return res
 	}
 	results, err := githubRepos(resp, repos)
 	if err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	m := githubMapper{g: g, viewer: strings.ToLower(r.Data.Viewer.Login), attention: map[board.Ref]bool{}}
@@ -655,6 +679,7 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			m.defaultBranch = rr.repo.DefaultBranchRef.Name
 		}
 		for _, pr := range rr.repo.PullRequests.Nodes {
+			res.CommitChecks = append(res.CommitChecks, githubCommitChecks(rr.slug, pr))
 			if it, ok := m.pr(rr.slug, pr); ok {
 				seen[it.Ref] = true
 				res.Items = append(res.Items, it)
@@ -693,6 +718,7 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			}
 		}
 		for _, pr := range rr.repo.Merged.Nodes {
+			res.CommitChecks = append(res.CommitChecks, githubCommitChecks(rr.slug, pr))
 			if it, ok := m.pr(rr.slug, pr); ok {
 				if rr.repo.DefaultBranchRef != nil {
 					it.Evidence = append(it.Evidence, board.Evidence{Field: "default_base_merge", Value: strconv.FormatBool(pr.BaseRefName == rr.repo.DefaultBranchRef.Name), At: it.UpdatedAt})
@@ -855,6 +881,19 @@ func httpsGitHubURL(u string) string {
 	return ""
 }
 
+var sharedLoginReviewerRe = regexp.MustCompile(`(?i)(?:exact-head review|re-check) by \x60([a-z0-9][a-z0-9_-]*)\x60`)
+
+// sharedLoginReviewer reads only an explicit seat-attribution convention.
+// A shared GitHub login alone cannot prove which seat wrote a review, and a
+// same-login review never changes GitHub's independent approval decision.
+func sharedLoginReviewer(body string) string {
+	match := sharedLoginReviewerRe.FindStringSubmatch(body)
+	if len(match) != 2 {
+		return ""
+	}
+	return strings.ToLower(match[1])
+}
+
 type ghFailedCheck struct{ name, url string }
 
 type ghStatusContext struct {
@@ -867,6 +906,35 @@ type ghStatusContext struct {
 		App         struct{ Slug string }
 		WorkflowRun struct{ Workflow struct{ ID string } }
 	}
+}
+
+func githubCommitChecks(slug string, pr ghPR) board.CommitChecks {
+	result := board.CommitChecks{Repository: slug, Runs: []board.CheckRun{}}
+	if len(pr.Commits.Nodes) == 0 {
+		return result
+	}
+	commit := pr.Commits.Nodes[len(pr.Commits.Nodes)-1].Commit
+	result.SHA = commit.OID
+	if commit.StatusCheckRollup == nil {
+		return result
+	}
+	rollup := commit.StatusCheckRollup
+	result.Verdict, _ = projectHeadChecks(rollup.State, rollup.Contexts.Nodes, rollup.Contexts.PageInfo.HasNextPage)
+	result.Truncated = rollup.Contexts.PageInfo.HasNextPage
+	for _, check := range rollup.Contexts.Nodes {
+		run := board.CheckRun{
+			ID: check.DatabaseID, Name: check.Name, Context: check.Context,
+			StartedAt: check.StartedAt, CreatedAt: check.CreatedAt,
+			Workflow: check.CheckSuite.WorkflowRun.Workflow.ID, App: check.CheckSuite.App.Slug,
+		}
+		if check.Context != "" {
+			run.Conclusion = check.State
+		} else {
+			run.Conclusion = check.Conclusion
+		}
+		result.Runs = append(result.Runs, run)
+	}
+	return result
 }
 
 // A workflow and an external publisher can use the same check name on the same commit.
@@ -984,17 +1052,31 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	fact("mergeStateStatus", pr.MergeStateStatus)
 	fact("merge_sha", pr.MergeCommit.OID)
 	fact("reviewRequests", strconv.Itoa(pr.ReviewRequests.TotalCount))
-	fact("submittedReviews", strconv.Itoa(pr.Reviews.TotalCount))
+	submittedReviews := 0
+	var attributedReviews []string
 	reviewState := "unknown"
-	if author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount {
+	reviewsComplete := author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount
+	if reviewsComplete {
 		reviewState = "unreviewed"
 	}
 	// Nodes arrive oldest first. Positive evidence for this head survives a cut window.
 	var previous, previousURL string
 	for _, review := range pr.Reviews.Nodes {
-		if review.State == "PENDING" || (author != "" && review.Author != nil && strings.EqualFold(review.Author.Login, author)) {
+		if review.State == "PENDING" {
 			continue
 		}
+		if author != "" && review.Author != nil && strings.EqualFold(review.Author.Login, author) {
+			// A same-login review is never independent GitHub review
+			// evidence: the ordinary facts must not count it or mark the
+			// head reviewed, however it is attributed. Only the explicit
+			// seat-attribution convention at the exact head surfaces, as
+			// separate evidence the board checks against the builder seat.
+			if seat := sharedLoginReviewer(review.Body); seat != "" && review.Commit.OID == headSHA && headSHA != "" {
+				attributedReviews = append(attributedReviews, seat)
+			}
+			continue
+		}
+		submittedReviews++
 		if author == "" || review.Author == nil || review.Author.Login == "" {
 			if reviewState != "reviewed" {
 				reviewState = "unknown"
@@ -1024,7 +1106,14 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 			}
 		}
 	}
+	fact("submittedReviews", strconv.Itoa(submittedReviews))
+	// reviews(last:20) may hide an older page: a zero visible count is not
+	// evidence of zero independent reviews unless coverage is complete.
+	fact("reviewsComplete", strconv.FormatBool(reviewsComplete))
 	fact("headReview", reviewState)
+	for _, seat := range slices.Compact(attributedReviews) {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "sharedLoginReview", Value: headSHA, Text: seat, At: updated})
+	}
 	if previous != "" {
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "previousReviewCommit", Value: previous, URL: previousURL, At: updated})
 	}

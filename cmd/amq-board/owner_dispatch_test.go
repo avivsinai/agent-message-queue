@@ -15,6 +15,7 @@ import (
 )
 
 func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -192,6 +193,7 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 }
 
 func TestOwnerDispatchLiveAssignAndRefusedFinish(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	assignID := ownerSendTestID("A-666666666666")
 	assignBody := `{"action":"dispatch.assign","action_id":"` + assignID + `","item":"proj-live-1","handle":"worker","text":"Build the dispatch runner."}`
@@ -226,6 +228,7 @@ func TestOwnerDispatchLiveAssignAndRefusedFinish(t *testing.T) {
 }
 
 func TestAllowlistedOwnerArgv(t *testing.T) {
+	t.Parallel()
 	for _, good := range [][]string{
 		{"amq", "send", "--me", "user", "--to", "worker", "--kind", "todo", "--body", "-", "--json"},
 		{"amq", "dispatch", "assign", "proj-1", "--me", "user", "--to", "worker", "--json"},

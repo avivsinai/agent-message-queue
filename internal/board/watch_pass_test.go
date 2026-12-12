@@ -1,0 +1,95 @@
+package board
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+// A watch publishes only changed history rows. Ordinary board readers must
+// still recover every previously published envelope and its observation.
+func TestWatchPublishesHistoryDeltas(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	ctx := t.Context()
+	held, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, id := range []string{"first", "second"} {
+		e := thread.Entry{ID: id, Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Subject: id, Body: "progress\n"}
+		wire, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire))
+		held, err = store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{m}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, m.Key)
+	}
+	full, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Messages) != len(keys) || full.Generation != held.Generation {
+		t.Fatalf("published %d messages at generation %d; watch generation %d", len(full.Messages), full.Generation, held.Generation)
+	}
+	for _, key := range keys {
+		m, err := held.HistoryLoad(ctx, key)
+		if err != nil || !reflect.DeepEqual(m, full.Messages[key]) {
+			t.Fatalf("envelope %s differs from publication: %v", key, err)
+		}
+		obs, ok := held.watch.observation(key)
+		if !ok || obs != full.Observations[key] || obs.FirstSeen.IsZero() {
+			t.Fatalf("missing or inconsistent observation for %s", key)
+		}
+	}
+}
+
+// Review found that the compact watch lost a PR verdict linked by its parent.
+func TestWatchIncludesParentLinkedPRVerdict(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	head := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	a := Acquisition{ProjectID: project}
+	for _, e := range []thread.Entry{
+		{ID: "review", Thread: "work", From: "builder", Kind: "review_request", Subject: "Review demo/project#1965"},
+		{ID: "answer", Thread: "work", From: "reviewer", Kind: "review_response", Refs: []string{"review"}, Body: "GO on " + head},
+	} {
+		wire, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Messages = append(a.Messages, MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire)))
+		a.Evidence = append(a.Evidence, wire)
+	}
+	held, err := store.ReadWatchState(t.Context(), Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err = store.PublishWatchPass(t.Context(), a, held, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Review found a plain watch retained grouping links with no notifier to consume them.
+	if len(held.watch.cold.rows) != 0 {
+		t.Fatal("watch without notifications retained cold grouping links")
+	}
+	view, err := store.readPublication(t.Context(), held, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := Model{Forge: []Card{radarCard(head, "REVIEW_REQUIRED", "SUCCESS")}}
+	view.attachAMQPRReviews(&model)
+	if err := view.EvidenceError(); err != nil {
+		t.Fatal(err)
+	}
+	review := model.reviewedPRs["github.com/demo/project#1965"]
+	if !review.reviewedHead || review.bySeat[Participant{Handle: "reviewer"}].verdict != "go" {
+		t.Fatalf("watch lost the current-head verdict: %+v", review)
+	}
+}

@@ -21,6 +21,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
+func TestServeAdoptionErrorOmitsRecordPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	_, reason := readServeRecordForAdoption(dir, os.Getpid(), launch.HolderIdentity{}, "127.0.0.1:1")
+	if reason != "record could not be opened" || strings.Contains(reason, dir) {
+		t.Fatalf("adoption reason = %q", reason)
+	}
+}
+
 // fakeRefreshClock is a mutable time source for the boardRefreshDriver.
 type fakeRefreshClock struct{ t time.Time }
 
@@ -270,8 +278,11 @@ func TestServeTwoServerPromotionDoesNotLeakAdoptionSecrets(t *testing.T) {
 	writeRec(survivingPID, "http://127.0.0.1:2", "new")
 	public := publicServeRecord(serveRecord{
 		URL: "http://127.0.0.1:1", Token: "old-secret", PID: stoppedPID,
-		StartedAt: time.Now().UTC(),
+		StartedAt: time.Now().UTC(), ProcessStart: "private-process", WriteToken: "private-write",
 	})
+	if public.ProcessStart != "" || public.WriteToken != "" || publicServeRecord(public) != public {
+		t.Fatalf("public serve record is not redacted and idempotent: %+v", public)
+	}
 	data, _ := json.MarshalIndent(public, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, serveFile), append(data, '\n'), 0o600); err != nil {
 		t.Fatal(err)

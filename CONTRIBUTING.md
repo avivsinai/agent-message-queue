@@ -53,7 +53,9 @@ These checks start real provider processes or use a terminal surface. Run only
 the relevant check in an operator-approved, isolated environment, not in a
 shared agent session. They skip unless their environment switch is `1`.
 Provider checks need the matching installed CLI and credentials; terminal
-checks need the matching macOS application. The chat-watch proof is different:
+checks need the matching macOS application. The Pi clean-host proof only reads
+OS process identity and requires a host with no running Pi; it starts and stops
+no process. The chat-watch proof is different:
 it starts only a private native fake reader and needs none of those external
 providers or credentials.
 
@@ -65,6 +67,7 @@ AMQ_CLAUDE_LIVE=1 go test ./internal/keepalive/adapter -run '^TestClaudePrintLiv
 AMQ_CODEX_LIVE=1 AMQ_CODEX_LIVE_THREAD="<scratch-thread-uuid>" go test ./internal/keepalive/adapter -run '^TestCodexQueueLiveEnqueue$' -count=1 -v
 AMQ_TMUX_LIVE=1 go test ./internal/launch -run '^TestTmuxBackendLifecycleAndRecovery$' -count=1 -v
 AMQ_REX_LIVE=1 go test ./internal/launch -run '^TestRexLiveLifecycle$' -count=1 -v
+AMQ_PI_ADOPTION_LIVE=1 go test ./internal/remote/adoption -run '^TestLiveCleanHost' -count=1 -v
 AMQ_AGY_LIVE=1 go test ./internal/acp/host -run '^TestAgyLiveRemembersAcrossHostRestart$' -count=1 -v
 AMQ_WAKE_SELF_UPGRADE_PTY_LIVE=1 go test ./internal/cli -run '^Test(Darwin|Linux)WakeSelfUpgradeRealPTYStableSymlink$' -count=1 -v
 AMQ_WAKE_INPUT_GUARD_PTY_LIVE=1 go test ./internal/cli -run '^TestWakeInputGuardRealPTY$' -count=1 -v

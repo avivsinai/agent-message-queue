@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // watchFixture acquires no installed tools: every source is unavailable and
@@ -20,8 +23,6 @@ import (
 func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-none"))
-	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-none"))
 	root := filepath.Join(home, ".agent-mail")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -47,12 +48,14 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 		t.Fatal(err)
 	}
 	store.ProjectID = initial.ProjectID
-	script := filepath.Join(home, "history-fixture")
-	body := "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"amq/thread-list/v1\",\"base_root\":\"" + root + "\",\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}'\n"
-	if err = os.WriteFile(script, []byte(body), 0o700); err != nil {
+	// Run the shared test binary as the history enumerator (TestMain prints the
+	// empty-history JSON) instead of writing a 0o700 script, which would race
+	// concurrent fork/exec in the parallel watch tests (ETXTBSY).
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	runner := execRunner{amqExe: script, amqEnv: []string{"HOME=" + home}, amqValidate: func(context.Context) error { return nil }}
+	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "claude-none"), "CODEX_HOME=" + filepath.Join(home, "codex-none"), historyFixtureEnv + "=" + root}, amqValidate: func(context.Context) error { return nil }}
 	env := board.Env{Dir: home, Now: time.Now, Run: runner, LookPath: func(string) (string, error) { return "", errors.New("not installed") }}
 	cfg := board.DefaultFileConfig()
 	cfg.SourceGitHub = false
@@ -218,5 +221,85 @@ func TestWatchRetainedPublicationAvoidsReplay(t *testing.T) {
 	// ordinary record would allocate for each of its 512 independent paths.
 	if allocs > 200 {
 		t.Fatalf("unchanged publication allocated %.0f times, want no journal replay", allocs)
+	}
+}
+
+// The fleet watcher kept a verified body for every message between source passes.
+func TestWatchKeepsMessageMetadataBetweenPasses(t *testing.T) {
+	run, _ := watchFixture(t)
+	entry := thread.Entry{ID: "retained", Thread: "review", From: "worker", To: []string{"lead"}, Body: "Read the full request.", Created: time.Now().UTC().Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	msg := board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:]))
+	ctx := context.Background()
+	if err := run.store.Commit(ctx, board.Acquisition{ProjectID: run.held.ProjectID, Messages: []board.Message{msg}, Evidence: [][]byte{raw}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.loadState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.held.Messages) != 0 {
+		t.Fatalf("watch retained %d full message envelopes in memory; want compact index only", len(run.held.Messages))
+	}
+	m, ok := run.held.HistoryMeta(msg.Key)
+	if !ok || m.Body != "" || m.Derived != nil || m.EvidenceHash != msg.EvidenceHash {
+		t.Fatalf("watch must retain compact verified metadata without body or derived summary: ok=%v msg=%+v", ok, m)
+	}
+	loaded, err := run.held.HistoryLoad(ctx, msg.Key)
+	if err != nil || loaded.Derived == nil || loaded.EvidenceHash != msg.EvidenceHash {
+		t.Fatalf("watch must reload verified envelope from evidence on demand: err=%v msg=%+v", err, loaded)
+	}
+}
+
+// The active fleet rewrote its entire publication for a single new message.
+func TestWatchAllocationForOneNewMessage(t *testing.T) {
+	run, _ := watchFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	message := func(i int) (board.Message, []byte) {
+		entry := thread.Entry{ID: fmt.Sprintf("event-%04d", i), Thread: "review", From: "worker", To: []string{"lead"}, Body: "Please review.", Created: now.Format(time.RFC3339)}
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		return board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:])), raw
+	}
+	publish := func(a board.Acquisition) {
+		var err error
+		run.held, err = run.store.PublishPass(ctx, a, run.held, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = run.loadState(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const history = 64
+	a := board.Acquisition{ProjectID: run.held.ProjectID}
+	for i := range history {
+		m, b := message(i)
+		a.Messages = append(a.Messages, m)
+		a.Evidence = append(a.Evidence, b)
+	}
+	publish(a)
+	n := history
+	allocs := testing.AllocsPerRun(1, func() {
+		m, b := message(n)
+		n++
+		publish(board.Acquisition{ProjectID: a.ProjectID, Messages: []board.Message{m}, Evidence: [][]byte{b}})
+	})
+	if allocs > 3500 {
+		t.Fatalf("one new message with %d existing messages allocated %.0f objects", history, allocs)
+	}
+	reopened, err := run.store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.Messages) != n || reopened.Messages[run.store.BaseRoot+"#event-0065"].Body != "Please review." {
+		t.Fatal("cold read lost a published message")
 	}
 }

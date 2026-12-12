@@ -70,6 +70,7 @@ func TestCodexDialogHookHoldsUntilTheTurnEnds(t *testing.T) {
 	}
 
 	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, "CODEX_THREAD_ID", "", false)
 	t.Setenv(envMe, "codex")
 	t.Setenv(envRoot, root)
 	marker := filepath.Join(fsq.AgentBase(root, "codex"), wakeDialogFileName)
@@ -136,6 +137,7 @@ func TestCodexDialogHookKeepsTheHoldWhenAnAllowedParallelCallCompletes(t *testin
 		t.Fatal(err)
 	}
 	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, "CODEX_THREAD_ID", "", false)
 	t.Setenv(envMe, "codex")
 	t.Setenv(envRoot, root)
 	marker := filepath.Join(fsq.AgentBase(root, "codex"), wakeDialogFileName)
@@ -368,6 +370,7 @@ func TestCodexTurnOpenKeepsAStartupMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, "CODEX_THREAD_ID", "", false)
 	t.Setenv(envMe, "codex")
 	t.Setenv(envRoot, root)
 	marker := filepath.Join(fsq.AgentBase(root, "codex"), wakeDialogFileName)
@@ -418,6 +421,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, "CODEX_THREAD_ID", "", false)
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", codexHome)
 	for k, v := range id.Env() {

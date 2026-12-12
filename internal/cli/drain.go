@@ -70,6 +70,11 @@ func runDrain(args []string) error {
 	if err := guardMailboxContext("drain", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 	noteActingHandle(root, me)
 	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
 	if err != nil {

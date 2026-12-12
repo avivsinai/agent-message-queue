@@ -46,6 +46,8 @@ type TmuxBackend struct {
 	terminalSize     func() (int, int, error)
 	sleep            func(context.Context, time.Duration) error
 	attemptSuffix    func() (string, error)
+	healthTimeout    time.Duration
+	healthPoll       time.Duration
 	socketOnce       sync.Once
 	socketPathValue  string
 	socketFromActive bool

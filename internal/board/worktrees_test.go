@@ -6,12 +6,158 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
+
+func TestRemoveWorktreeCommandPreservesExactPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		projectSpace string
+		segments     []string
+	}{
+		{name: "leading space in segment", segments: []string{" wt"}},
+		{name: "trailing space in segment", segments: []string{"wt "}},
+		{name: "space-only segment", segments: []string{"nested", " "}},
+		{name: "non-breaking space", segments: []string{"wt\u00a0"}},
+		{name: "trailing space in project", projectSpace: "project ", segments: []string{"wt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectName := "project"
+			if tc.projectSpace != "" {
+				projectName = tc.projectSpace
+			}
+			project := filepath.Join(t.TempDir(), projectName)
+			path := project
+			for _, segment := range tc.segments {
+				path = filepath.Join(path, segment)
+			}
+			for _, folder := range []string{project, path, filepath.Join(project, "wt")} {
+				if err := os.MkdirAll(folder, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command, ok := removeWorktreeCommand(project, path)
+			want := Quote([]string{"git", "worktree", "remove", "--", "./" + filepath.ToSlash(filepath.Join(tc.segments...))})
+			if !ok || command != want {
+				t.Fatalf("command = %q, %v; want exact target %q", command, ok, want)
+			}
+		})
+	}
+}
+
+func TestRemoveWorktreeCommandRefusesTrimmedOrControlPaths(t *testing.T) {
+	project := t.TempDir()
+	if got := canonicalWorktreePath(" " + project); got != "" {
+		t.Fatalf("space-prefixed path was trimmed to %q", got)
+	}
+	for _, path := range []string{" " + project, filepath.Join(project, "bad\tpath")} {
+		if command, ok := removeWorktreeCommand(project, path); ok || command != "" {
+			t.Fatalf("unsafe path %q acquired command %q", path, command)
+		}
+	}
+	if command, ok := removeWorktreeCommand(" "+project, filepath.Join(project, "wt")); ok || command != "" {
+		t.Fatalf("space-prefixed project acquired command %q", command)
+	}
+}
+
+func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "own-wt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command, ok := removeWorktreeCommand(t.TempDir(), filepath.Join(home, "own-wt"))
+	if !ok || command != `git worktree remove -- "$HOME"/own-wt` || strings.Contains(command, "alice") {
+		t.Fatalf("home worktree command = %q, %v", command, ok)
+	}
+	inside := filepath.Join(home, "proj", ".worktrees", "kit")
+	if err := os.MkdirAll(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command, ok = removeWorktreeCommand(filepath.Join(home, "proj"), inside)
+	if !ok || command != "git worktree remove -- ./.worktrees/kit" {
+		t.Fatalf("project-relative worktree command = %q, %v", command, ok)
+	}
+	nativeID := "aaaaaaaa-0000-4000-8000-000000000001"
+	native := filepath.Join(home, ".claude", "worktrees", nativeID)
+	if command, ok := removeWorktreeCommand(t.TempDir(), native); ok || command != "" {
+		t.Fatalf("native-ID worktree acquired an executable public command %q", command)
+	}
+	ancestor := filepath.Join(home, ".claude", "sessions", nativeID, "worktree")
+	if command, ok := removeWorktreeCommand(t.TempDir(), ancestor); ok || command != "" {
+		t.Fatalf("native-ID ancestor acquired an executable public command %q", command)
+	}
+	for _, path := range []string{
+		filepath.Join(home, "worktrees", "bad\npath"),
+		filepath.Join(home, "proj", ".worktrees", "bad\npath"),
+		filepath.Join(home, "worktrees", "bad\n"),
+		filepath.Join(home, "worktrees", "bad\u0085"),
+	} {
+		if command, ok := removeWorktreeCommand(filepath.Join(home, "proj"), path); ok || command != "" || strings.ContainsAny(command, "\r\n") {
+			t.Fatalf("control path acquired an executable public command %q", command)
+		}
+	}
+	if command, ok := removeWorktreeCommand(t.TempDir(), filepath.Join(home, "worktrees", "prefix\\"+nativeID)); ok || command != "" {
+		t.Fatalf("backslash-native worktree acquired an executable public command %q", command)
+	}
+	outside := filepath.Join(t.TempDir(), "ev\x1bil")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "linked-worktree")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if command, ok := removeWorktreeCommand(t.TempDir(), link); ok || command != "" || hasControl(command) {
+		t.Fatalf("symlink control path acquired an executable public command %q", command)
+	}
+}
+
+func TestRemoveWorktreeCommandKeepsDisplayOnlyCharacters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shell command")
+	}
+	tmp := t.TempDir()
+	origin := filepath.Join(tmp, "origin.git")
+	project := filepath.Join(tmp, "project\u202e")
+	worktree := filepath.Join(project, "wt")
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit(tmp, "init", "--bare", "-b", "main", origin)
+	runGit(tmp, "clone", origin, project)
+	runGit(project, "commit", "--allow-empty", "-m", "base")
+	runGit(project, "worktree", "add", "--detach", worktree, "HEAD")
+	if clean(project) == project || hasControl(project) {
+		t.Fatalf("probe root does not separate display cleanup from exact validation: %q", project)
+	}
+	command, ok := removeWorktreeCommand(project, worktree)
+	if !ok || command == "" {
+		t.Fatal("display-only project root lost its removal command")
+	}
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir = project
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("removal command %q failed: %v: %s", command, err, out)
+	}
+	if _, err := os.Stat(worktree); !os.IsNotExist(err) {
+		t.Fatalf("removal command left the worktree in place: %v", err)
+	}
+}
 
 func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	ctx := t.Context()
@@ -128,12 +274,15 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("removable worktree = %+v, want path=%s seat=agy cmd=%s", got, wtMergedClean, wantCmd)
 	}
 
+	model.Project = "configured-project"
 	var textBuf bytes.Buffer
 	if err := spec.WriteText(&textBuf, model); err != nil {
 		t.Fatalf("WriteText: %v", err)
 	}
 	text := textBuf.String()
-	wantLine := "    " + got.Label + " · added by agy · " + wantCmd
+	wantPath := filepath.Base(wtMergedClean)
+	wantLabel := got.Label
+	wantLine := "    " + wantLabel + " · added by agy · " + wantCmd
 	if !strings.Contains(text, wantLine) {
 		t.Fatalf("floor text missing expected line %q:\n%s", wantLine, text)
 	}
@@ -143,7 +292,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 
 	fields := spec.JSONFields(model)
 	listed, ok := fields["removable_worktrees"].([]RemovableWorktree)
-	if !ok || len(listed) != 1 || listed[0].Path != wtMergedClean {
+	if !ok || len(listed) != 1 || listed[0].Path != wantPath {
 		t.Fatalf("floor JSON removable_worktrees = %#v", fields["removable_worktrees"])
 	}
 
@@ -152,7 +301,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteHTML: %v", err)
 	}
 	html := htmlBuf.String()
-	if !strings.Contains(html, got.Label) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
+	if !strings.Contains(html, `<span class="worktree-path">`+wantLabel+`</span>`) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
 		t.Fatalf("floor HTML missing removable worktree details")
 	}
 	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {
@@ -362,6 +511,50 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("printed command removed the wrong worktree: %v", err)
 	}
 
+	nativeID := "aaaaaaaa-0000-4000-8000-000000000001"
+	nativePath := filepath.Join(tmp, "worktrees", nativeID)
+	runGit(repo, "worktree", "add", "--detach", nativePath, "origin/main")
+	ancestorID := "aaaaaaaa-0000-4000-8000-000000000002"
+	ancestorPath := filepath.Join(tmp, "sessions", ancestorID, "worktree")
+	runGit(repo, "worktree", "add", "--detach", ancestorPath, "origin/main")
+	nativeModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}}
+	nativeView, err := SelectView(ctx, "floor", state, &nativeModel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nativeRow, ancestorRow *RemovableWorktree
+	for i := range nativeModel.RemovableWorktrees {
+		switch nativeModel.RemovableWorktrees[i].Path {
+		case nativePath:
+			nativeRow = &nativeModel.RemovableWorktrees[i]
+		case ancestorPath:
+			ancestorRow = &nativeModel.RemovableWorktrees[i]
+		}
+	}
+	if nativeRow == nil || nativeRow.RemoveReason != privateWorktreeIDReason || nativeRow.RemoveCommand != "" || ancestorRow == nil || ancestorRow.RemoveReason != privateWorktreeIDReason || ancestorRow.RemoveCommand != "" {
+		t.Fatalf("native-ID worktree rows = %+v", nativeModel.RemovableWorktrees)
+	}
+	var nativeHTML, nativeText bytes.Buffer
+	if err := WriteHTML(&nativeHTML, nativeModel, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeView.WriteText(&nativeText, nativeModel); err != nil {
+		t.Fatal(err)
+	}
+	nativeJSON, err := json.Marshal(nativeModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeLabel := "worktrees/" + opaqueContainerRef("cwd", nativeID).String()
+	for _, output := range []string{nativeHTML.String(), nativeText.String(), string(nativeJSON)} {
+		if !strings.Contains(output, nativeLabel) || !strings.Contains(output, privateWorktreeIDReason) || strings.Contains(output, nativeID) || strings.Contains(output, ancestorID) {
+			t.Fatalf("native-ID worktree output lost its row or reason: %s", output)
+		}
+	}
+	if strings.Contains(nativeHTML.String(), `<code class="worktree-cmd"></code>`) || strings.Contains(nativeHTML.String(), `aria-label="Copy remove command for `+nativeLabel+`"`) {
+		t.Fatalf("native-ID worktree has empty command controls: %s", nativeHTML.String())
+	}
+
 	// git -C changes the base for a relative
 	// worktree path, and git also accepts a bare path by its suffix. Run from
 	// the project subfolder with ./ so only the row's exact worktree matches.
@@ -400,13 +593,70 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if info, err := os.Stat(wrong); err != nil || !info.IsDir() {
 		t.Fatalf("subfolder command removed the suffix-matching worktree: %v", err)
 	}
+
+	plainSpace := filepath.Join(project, "wts", "space")
+	trailingSpace := plainSpace + " "
+	controlPath := filepath.Join(project, "wts", "bad\tpath")
+	runGit(repo, "worktree", "add", "--detach", plainSpace, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", trailingSpace, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", controlPath, "origin/main")
+	spaceModel := Model{Dir: project, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &spaceModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var spaceCommand string
+	for _, worktree := range spaceModel.RemovableWorktrees {
+		if worktree.Path == trailingSpace {
+			spaceCommand = worktree.RemoveCommand
+		}
+	}
+	if want := "git worktree remove -- './wts/space '"; spaceCommand != want {
+		t.Fatalf("trailing-space remove command = %q, want %q", spaceCommand, want)
+	}
+	var controlRow *RemovableWorktree
+	for i := range spaceModel.RemovableWorktrees {
+		if spaceModel.RemovableWorktrees[i].Path == controlPath {
+			controlRow = &spaceModel.RemovableWorktrees[i]
+		}
+	}
+	if controlRow == nil || controlRow.RemoveCommand != "" || controlRow.RemoveReason != unsafeWorktreePathReason {
+		t.Fatalf("control-path row = %+v, want visible fixed refusal", controlRow)
+	}
+	unsafeModel := Model{Dir: plainSpace, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &unsafeModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var unsafeRow *RemovableWorktree
+	for i := range unsafeModel.RemovableWorktrees {
+		if unsafeModel.RemovableWorktrees[i].Path == plainSpace {
+			unsafeRow = &unsafeModel.RemovableWorktrees[i]
+		}
+	}
+	if unsafeRow == nil || unsafeRow.RemoveCommand != "" || unsafeRow.RemoveReason != unsafeWorktreePathReason {
+		t.Fatalf("no-command row = %+v, want visible fixed refusal", unsafeRow)
+	}
+	remove = exec.Command("/bin/sh", "-c", spaceCommand)
+	remove.Dir = project
+	if out, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("trailing-space remove command: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(trailingSpace); !os.IsNotExist(err) {
+		t.Fatalf("trailing-space worktree was not removed: %v", err)
+	}
+	if info, err := os.Stat(plainSpace); err != nil || !info.IsDir() {
+		t.Fatalf("command removed the sibling without the space: %v", err)
+	}
 }
 
 func TestRemovableWorktreeLabelsDisambiguateSameParentNames(t *testing.T) {
-	worktrees := []RemovableWorktree{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}}
-	labelRemovableWorktrees(worktrees)
-	if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, "parent/wt · ") || !strings.Contains(worktrees[1].Label, "parent/wt · ") {
-		t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
+	for _, worktrees := range [][]RemovableWorktree{
+		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}},
+		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt "}},
+	} {
+		labelRemovableWorktrees(worktrees)
+		if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, " · ") || !strings.Contains(worktrees[1].Label, " · ") {
+			t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
+		}
 	}
 }
 
@@ -423,7 +673,7 @@ func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidat
 	origin := filepath.Join(tmp, "origin.git")
 	repo := filepath.Join(tmp, "repo")
 	wtA := filepath.Join(tmp, "wt-a")
-	wtB := filepath.Join(tmp, "wt-b")
+	wtB := filepath.Join(tmp, "wt-b ")
 	wtZ := filepath.Join(tmp, "wt-z")
 	wtConflict := filepath.Join(tmp, "wt-conflict")
 
@@ -462,7 +712,7 @@ func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidat
 	runGit(repo, "worktree", "add", "--detach", wtB, "HEAD~1")
 	runGit(repo, "worktree", "add", "--detach", wtA, "origin/main")
 
-	baseRoot := filepath.Join(tmp, "amq-root")
+	baseRoot := filepath.Join(tmp, "amq-root ")
 	journalDir := filepath.Join(baseRoot, "meta", "launch")
 	if err := os.MkdirAll(journalDir, 0o700); err != nil {
 		t.Fatal(err)

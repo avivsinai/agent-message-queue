@@ -36,7 +36,7 @@ func (f fakeRunner) RunLimited(ctx context.Context, dir string, argv []string, _
 	return f.Run(ctx, dir, argv)
 }
 
-func (f fakeRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+func (f fakeRunner) Run(_ context.Context, dir string, argv []string) ([]byte, error) {
 	if f.failAMQ && argv[0] == "amq" {
 		return nil, errors.New("amq: base root not found")
 	}
@@ -58,6 +58,9 @@ func (f fakeRunner) Run(_ context.Context, _ string, argv []string) ([]byte, err
 		callsMu.Lock()
 		f.calls[key]++
 		callsMu.Unlock()
+	}
+	if key == "git worktree list --porcelain -z" {
+		return []byte("worktree " + dir + "\x00"), nil
 	}
 	if err := f.fail[key]; err != nil {
 		if strings.HasPrefix(key, "amq launch close --session ") && f.outputs[key] != "" {
@@ -495,7 +498,7 @@ func TestBoardSourceDefects(t *testing.T) {
 				if s := source_(m, "amq"); s.Status != board.StatusOK || !s.Partial || s.ReadFailed || !strings.Contains(s.Coverage.Detail, "1 mailbox not counted: s1/alpha") {
 					t.Errorf("amq source = %s partial=%v %q", s.Status, s.Partial, s.Coverage.Detail)
 				}
-				const countError = "open inbox/new: permission denied"
+				const countError = "unread count unavailable"
 				if a, ok := rosterAgent(m, "s1", "alpha"); !ok || a.Counted || a.CountError != countError {
 					t.Errorf("s1/alpha found=%v counted=%v count error=%q", ok, a.Counted, a.CountError)
 				}
@@ -506,7 +509,7 @@ func TestBoardSourceDefects(t *testing.T) {
 			name: "failed env degrades the source and keeps its data",
 			fail: map[string]error{"amq env --json": errors.New("amq env: config unreadable")},
 			check: func(t *testing.T, m board.Model) {
-				if s := source_(m, "amq"); s.Status != board.StatusDegraded || s.ReadFailed || !strings.Contains(s.Detail, "config unreadable") {
+				if s := source_(m, "amq"); s.Status != board.StatusDegraded || s.ReadFailed || !strings.Contains(s.Detail, "env failed") {
 					t.Errorf("amq source = %s %q", s.Status, s.Detail)
 				}
 				if _, ok := cardsByRef(m)[refT5]; !ok {
@@ -524,7 +527,7 @@ func TestBoardSourceDefects(t *testing.T) {
 				if got := actionCommand(cards[refT5], "show thread"); !strings.Contains(got, `--id '"$USER"'`) {
 					t.Errorf("T5 complete = %q", got)
 				}
-				if got := actionCommand(cards["bead:demo-b5"], "claim"); got != `bd --actor "${AM_ME:?set AM_ME}" update demo-b5 --claim` {
+				if got := actionCommand(cards["bead:demo-b5"], "claim"); !strings.Contains(got, `bd --actor "${AM_ME:?set AM_ME}" update demo-b5 --claim`) || strings.Contains(got, "--db") {
 					t.Errorf("demo-b5 claim = %q", got)
 				}
 			},

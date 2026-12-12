@@ -75,9 +75,14 @@ func TestBoardAttributesUsageThroughSessionConversations(t *testing.T) {
 	text := b.String()
 	// Slice lf55 groups by provider; each exact subject still binds the
 	// harness-reported reading to its own home and limit, never another login.
+	accountLine := func(provider, home, detail string) string {
+		alias := usage.AccountHomeAlias(provider, home)
+		label := strings.TrimPrefix(alias, provider+"@")
+		return provider + ":\n    " + provider + " (" + label + ") [" + alias + "]" + detail
+	}
 	for _, s := range []string{
-		"openai:\n    openai (codex) [openai@" + usage.CanonicalHome("../usage/testdata/codex") + "] · inactive · read 30 min ago: 118.0 credits as of 30 min ago",
-		"anthropic:\n    anthropic (claude) [anthropic@" + usage.CanonicalHome("../usage/testdata/claude") + "] · inactive · read 1 h ago: 5 h limit reached",
+		accountLine("openai", usage.CanonicalHome("../usage/testdata/codex"), " · inactive · read 30 min ago: 118.0 credits as of 30 min ago"),
+		accountLine("anthropic", usage.CanonicalHome("../usage/testdata/claude"), " · inactive · read 1 h ago: 5 h limit reached"),
 		"unknown model (pi) no price",
 	} {
 		if !strings.Contains(text, s) {

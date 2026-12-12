@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"time"
@@ -14,9 +16,49 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+// historyPublisher tracks only compact metadata and the SHA-256 digest of the
+// last verified view.json bytes so watch does not retain full HistoryBucket
+// slices between periodic publishes.
 type historyPublisher struct {
-	merger *boardusage.HistoryMerger
-	last   *boardusage.HistoryViewSnapshot
+	hasLast       bool
+	lastRawHash   [32]byte
+	lastPriceHash string
+	lastSchema    int
+	lastStats     boardusage.HistoryMergeStats
+	lastPass      *edge.HistoryPass
+	lastCodes     []string
+}
+
+func cloneHistoryPass(pass *edge.HistoryPass) *edge.HistoryPass {
+	if pass == nil {
+		return nil
+	}
+	cp := *pass
+	if pass.ErrorCodes != nil {
+		cp.ErrorCodes = append([]string(nil), pass.ErrorCodes...)
+	}
+	return &cp
+}
+
+func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
+	p.hasLast = true
+	p.lastRawHash = rawHash
+	p.lastPriceHash = priceHash
+	p.lastSchema = snap.Schema
+	p.lastStats = snap.Merge.Stats
+	p.lastPass = cloneHistoryPass(snap.Pass)
+	p.lastCodes = append([]string(nil), snap.ErrorCodes...)
+}
+
+func (p *historyPublisher) indexMatchesLast(index edge.HistoryIndex, priceHash string) bool {
+	return p.hasLast &&
+		!p.lastStats.Pending &&
+		p.lastSchema == boardusage.HistoryViewSchema &&
+		p.lastPriceHash == priceHash &&
+		p.lastStats.Revision == index.Revision &&
+		p.lastStats.More == index.More &&
+		p.lastStats.Full == index.Full &&
+		p.lastStats.UnindexedFiles == index.UnindexedFiles
 }
 
 func historyViewStore(fx edge.Effects) (edge.HistoryViewPersistence, error) {
@@ -100,27 +142,142 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if len(cfg.Homes) == 0 {
 		return nil
 	}
-	previous, previousErr := loadHistoryView(store)
-	if previousErr != nil && p.last != nil {
-		previous = p.last
-	}
-	p.last = previous
 	req := limitsRequest(cfg, serveLimitsDeadline)
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
 	collect.Run(ctx, req, fx)
 	if err := ctx.Err(); err != nil {
-		return err
+		var previousErr error
+		viewBytes, viewFound, viewReadErr := store.LoadHistoryView()
+		if viewReadErr != nil {
+			previousErr = viewReadErr
+		} else if viewFound && (!p.hasLast || sha256.Sum256(viewBytes) != p.lastRawHash) {
+			if _, decodeErr := boardusage.DecodeHistoryView(viewBytes); decodeErr != nil {
+				previousErr = errors.New("history view is invalid")
+			}
+		}
+		return errors.Join(err, previousErr)
 	}
-	if p.merger == nil {
-		p.merger = boardusage.NewHistoryMerger(store)
+
+	// Serialize the entire read/verify/merge/view-save/journal-update sequence
+	// under the history store lock so a concurrent collector or publisher cannot
+	// be overwritten with stale journal state or fallback view bytes.
+	release, locked, lockErr := store.TryLock()
+	if lockErr != nil {
+		return fmt.Errorf("history lock: %w", lockErr)
 	}
-	merge, mergeErr := p.merger.MergeListPrices(cfg.Prices)
+	if !locked {
+		return boardusage.ErrHistoryBusy
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+
+	at := fx.Clock().UTC()
+	var viewBytes []byte
+	var existingRawHash [32]byte
+	var viewFound bool
+	var viewReadErr error
+	if hasher, ok := store.(interface {
+		HashHistoryView() ([32]byte, bool, error)
+	}); ok {
+		existingRawHash, viewFound, viewReadErr = hasher.HashHistoryView()
+	} else {
+		viewBytes, viewFound, viewReadErr = store.LoadHistoryView()
+		if viewReadErr == nil && viewFound {
+			existingRawHash = sha256.Sum256(viewBytes)
+		}
+	}
+	verifiedOnDisk := viewReadErr == nil && viewFound && p.hasLast && existingRawHash == p.lastRawHash
 	journal, journalErr := store.LoadJournal()
+	priceHash, priceErr := boardusage.HistoryPriceHash(cfg.Prices)
+	var indexUnchanged bool
+	{
+		var index edge.HistoryIndex
+		var indexErr error
+		if metaLoader, ok := store.(interface {
+			LoadIndexMeta() (edge.HistoryIndex, error)
+		}); ok {
+			index, indexErr = metaLoader.LoadIndexMeta()
+		} else {
+			index, indexErr = store.LoadIndex()
+		}
+		// Verify on-disk view.json bytes against our last published digest before
+		// reusing any cached merge metadata so missing, corrupt, or externally
+		// replaced views are always detected and repaired.
+		indexUnchanged = indexErr == nil && priceErr == nil && p.indexMatchesLast(index, priceHash)
+	}
+	if verifiedOnDisk && indexUnchanged && journalErr == nil {
+		pass := journal.History
+		codes := historyPublicationCodes(pass, nil, nil, nil)
+		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
+			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
+		}
+	}
+
+	var previous *boardusage.HistoryViewSnapshot
+	var previousErr error
+	var merge boardusage.HistoryMerge
+	var mergeErr error
+	decodePrevious := func(raw []byte) {
+		if viewReadErr != nil {
+			previousErr = viewReadErr
+			return
+		}
+		if !viewFound {
+			return
+		}
+		if raw == nil {
+			var found bool
+			raw, found, viewReadErr = store.LoadHistoryView()
+			if viewReadErr != nil {
+				previousErr = viewReadErr
+				return
+			}
+			if !found {
+				viewFound = false
+				return
+			}
+			existingRawHash = sha256.Sum256(raw)
+		}
+		decoded, err := boardusage.DecodeHistoryView(raw)
+		if err != nil {
+			previousErr = errors.New("history view is invalid")
+		} else {
+			previous = &decoded
+		}
+	}
+	if verifiedOnDisk && indexUnchanged {
+		// Only pass metadata or error codes changed; the verified view on disk
+		// already carries the exact list-priced merge for this index and price
+		// table, so avoid rescanning history-v1 records.
+		decodePrevious(viewBytes)
+		if previous != nil && previousErr == nil {
+			merge = previous.Merge
+		} else {
+			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+		}
+	} else {
+		// Defer decoding previous until after the streaming merge completes so
+		// previous buckets never overlap with HistoryIndex, Bloom filters, or
+		// merge accumulation maps.
+		merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+		// When the on-disk view is hash-verified against our last published
+		// view and the new merge succeeded at a different revision, the old
+		// view cannot be corrupt or unchanged, so skip decoding it.
+		if !verifiedOnDisk || mergeErr != nil || merge.Stats.Pending || p.lastStats.Revision == merge.Stats.Revision {
+			decodePrevious(nil)
+		}
+	}
+
 	var pass *edge.HistoryPass
 	if journalErr == nil {
 		pass = journal.History
 	} else if previous != nil {
 		pass = previous.Pass
+	} else if verifiedOnDisk {
+		pass = cloneHistoryPass(p.lastPass)
 	}
 	if mergeErr != nil {
 		if previous != nil {
@@ -134,16 +291,42 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		merge.Stats.CacheHit = previous.Merge.Buckets != nil
 		merge.Stats.Rows = previous.Merge.Stats.Rows
 	}
-	at := fx.Clock().UTC()
-	next := boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, Merge: merge, Pass: pass,
-		SourceTime: at, ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr)}
+	next := boardusage.HistoryViewSnapshot{
+		Schema:     boardusage.HistoryViewSchema,
+		Merge:      merge,
+		Pass:       pass,
+		SourceTime: at,
+		ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr),
+	}
 	if historyViewUnchanged(previous, next) {
+		if viewReadErr == nil && viewFound && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
+			p.setLast(existingRawHash, priceHash, next)
+		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
 		return errors.Join(previousErr, attemptErr)
 	}
-	data, writeErr := boardusage.EncodeHistoryView(next)
-	if writeErr == nil {
-		writeErr = store.SaveHistoryView(data)
+	previous = nil
+	var writtenHash [32]byte
+	var writeErr error
+	if streamer, ok := store.(interface {
+		SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
+	}); ok {
+		writtenHash, writeErr = streamer.SaveHistoryViewStream(func(w io.Writer) error {
+			return boardusage.WriteHistoryView(w, next)
+		})
+		merge.Buckets = nil
+		next.Merge.Buckets = nil
+	} else {
+		var data []byte
+		data, writeErr = boardusage.EncodeHistoryView(next)
+		merge.Buckets = nil
+		next.Merge.Buckets = nil
+		if writeErr == nil {
+			writeErr = store.SaveHistoryView(data)
+		}
+		if writeErr == nil {
+			writtenHash = sha256.Sum256(data)
+		}
 	}
 	if writeErr != nil {
 		writeErr = fmt.Errorf("history view write: %w", writeErr)
@@ -151,8 +334,8 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	// Preserve the verified journal contents, including its last pass. A
 	// write failure records only a normalized code and never replaces data.
 	attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, writeErr)
-	if writeErr == nil {
-		p.last = &next
+	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
+		p.setLast(writtenHash, priceHash, next)
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)
 }

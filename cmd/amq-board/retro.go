@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 func runRetro(args []string) int {
@@ -24,6 +25,8 @@ func runRetro(args []string) int {
 	owner := flags.String("owner", "", "owner handle for the assigned fix")
 	seat := flags.String("seat", "", "optional seat scope, required for seat wait metrics")
 	window := flags.String("window", "14d", "baseline and verification duration with --assign")
+	gate := flags.String("gate", "", "check a proposal gate: owner-audit")
+	auditBatch := flags.Bool("owner-audit-batch", false, "emit one owner-audit batch without sending it")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -33,6 +36,20 @@ func runRetro(args []string) int {
 	if flags.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "amq-board retro: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
 		return exitUsage
+	}
+	if *gate != "" || *auditBatch {
+		if (*gate != "" && *gate != "owner-audit") || (*auditBatch && (*gate != "" || !*asJSON)) || *assign != "" || *compare || *reviews || *since != "14d" || *target != "" || *owner != "" || *seat != "" || *window != "14d" {
+			fmt.Fprintln(os.Stderr, "amq-board retro: owner-audit gates accept only --json with the default window")
+			return exitUsage
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board retro:", err)
+			return exitcode.GetExitCode(err)
+		}
+		return retroOwnerAuditAt(state, cfg, fresh, time.Now(), *asJSON, *auditBatch)
 	}
 	if *assign != "" {
 		if *reviews {
@@ -63,7 +80,7 @@ func runRetro(args []string) int {
 	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	return retroPublishedAtReviews(state, cfg, *since, *asJSON, *compare, *reviews, fresh, time.Now())
 }

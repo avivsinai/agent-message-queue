@@ -35,10 +35,10 @@ var codexGoalsFeeds = []board.Column{board.ColumnInFlight, board.ColumnBlocked}
 
 func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	res := board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), Version: "goals_1.sqlite", Feeds: codexGoalsFeeds}
-	fail := func(err error) board.Result {
+	fail := func(reason string) board.Result {
 		res.ReadFailed = true
 		res.Status = board.StatusDegraded
-		res.Detail = err.Error()
+		res.Detail = reason
 		res.Coverage.Unresolved++
 		return res
 	}
@@ -46,34 +46,31 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	if home == "" {
 		dir, err := harness.UserCodexHome()
 		if err != nil {
-			return fail(err)
+			return fail("codex home is unavailable")
 		}
 		home = dir
 	}
 	home, err := filepath.Abs(home)
 	if err != nil {
-		return fail(err)
+		return fail("codex home path is invalid")
 	}
-	// Absence reports the absolute path the operator configured, before a
-	// symlink resolution can point the message elsewhere.
-	absolute := home
 	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			// No Codex home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
-			res.Status, res.Detail = board.StatusUnavailable, "codex home "+absolute+" is absent"
+			res.Status, res.Detail = board.StatusUnavailable, "codex home is absent"
 			res.HomeAbsent = true
 			res.Coverage.Unresolved++
 			return res
 		}
-		return fail(err)
+		return fail("codex home is unavailable")
 	}
 	res.Namespace = home
 	if override := os.Getenv("CODEX_SQLITE_HOME"); override != "" {
 		real, err := filepath.EvalSymlinks(override)
 		if err != nil || real != home {
-			return fail(fmt.Errorf("codex sqlite home override is outside the supported home scope"))
+			return fail("codex sqlite home override is outside the supported home scope")
 		}
 	}
 	db := filepath.Join(home, "goals_1.sqlite")
@@ -83,22 +80,22 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 		res.Coverage.Unresolved++
 		if versions, _ := filepath.Glob(filepath.Join(home, "goals_*.sqlite")); len(versions) > 0 {
 			res.ReadFailed = true
-			res.Status, res.Detail = board.StatusDegraded, "format "+filepath.Base(versions[0])+" not supported"
+			res.Status, res.Detail = board.StatusDegraded, board.CodexGoalsUnsupportedFormat(versions[0])
 		}
 		return res
 	}
 	if err != nil {
-		return fail(err)
+		return fail("codex goals database is unreadable")
 	}
 	res.Detail = "database freshness " + fresh.UTC().Format(time.RFC3339Nano)
 	owners, known, err := codexGoalOwners(ctx, env)
 	if err != nil {
-		return fail(err)
+		return fail("codex goal owners are unavailable")
 	}
 	eligible, coverage, err := codexGoalSessions(ctx, env, home, owners, known)
 	res.Coverage = coverage
 	if err != nil {
-		return fail(err)
+		return fail("codex goal sessions are unavailable")
 	}
 	res.Status = board.StatusOK
 	if len(eligible) == 0 {
@@ -119,7 +116,7 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	// query, so a checkpoint during the session walk is not a failed read.
 	_, checkpointed, err := codexGoalsReadable(db)
 	if err != nil {
-		return fail(err)
+		return fail("codex goals database is unreadable")
 	}
 	mode := "mode=ro"
 	if checkpointed != nil {
@@ -130,14 +127,14 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	defer cancel()
 	out, err := env.Run.Run(qctx, env.Dir, []string{"sqlite3", "-batch", "-init", os.DevNull, "-readonly", "-json", "-cmd", ".timeout 500", uri, query})
 	if err != nil {
-		return fail(fmt.Errorf("could not read the Codex goals database (%s); the next sync reads it again", errLine(err)))
+		return fail("codex goals database could not be read; the next sync reads it again")
 	}
 	if checkpointed != nil && !checkpointed.unchanged(db) {
-		return fail(fmt.Errorf("the goals database changed during the read; the next sync reads it again"))
+		return fail("the goals database changed during the read; the next sync reads it again")
 	}
 	items, err := parseCodexGoals(out, eligible)
 	if err != nil {
-		return fail(err)
+		return fail("codex goals data is unreadable")
 	}
 	for i := range items {
 		items[i].Namespace = home

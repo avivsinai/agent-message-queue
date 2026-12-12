@@ -45,6 +45,7 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
 - [amq instruction supersede](#amq-instruction-supersede)
@@ -300,7 +301,8 @@ Cross-session example:
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
 
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner writes require an unpinned owner terminal outside an agent session.
+The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -437,6 +439,7 @@ amq instruction - Project exact owner words and channel provenance without grant
 
 Subcommands:
   show       Show one immutable owner record and its lifecycle as JSON
+  answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
   supersede  Link an instruction successor through the unpinned owner terminal
@@ -742,7 +745,7 @@ Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
@@ -785,8 +788,10 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -transfer-to string
+        New reviewer handle; required with --verdict transferred
   -verdict string
-        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
@@ -814,7 +819,7 @@ Use "amq dispatch <subcommand> --help" for details.
 ```text
 $ amq handoff --help
 Usage:
-  amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]
+  amq handoff --me <agent> (--id <request> | --bead <id>) [--to <reviewer>] --commit <sha> --body <text|@file> [options]
 
 Hand a candidate to a reviewer and tell the requester, in one command.
 The reviewer gets a review_request for the commit. The requester of --id gets a
@@ -822,7 +827,11 @@ status labelled handed-off that names the reviewer, the commit and the review re
 The request stays open: close it yourself when the reviewed candidate is ready.
 
 --id must be an open request that you owe. --bead records the task in
-context.task_ref without requiring a root requester. Every leg is routed
+context.task_ref without requiring a root requester. A handoff linked to a
+work item refuses with exit 6 after the item moves to another seat.
+When dispatch.reviewers is configured, an omitted --to selects an eligible
+seat by open review count. An explicit target outside that pool is a usage error.
+Every leg is routed
 and authorized before any writes; without a root todo there is no notice.
 If the reviewer has no live notifier, wait hook or recent activity, handoff warns
 and still delivers. Use --strict to refuse that delivery.
@@ -863,7 +872,7 @@ Options:
   -subject string
         Review request subject (default: Review: <original subject>)
   -to string
-        Reviewer handle (exactly one)
+        Reviewer handle (at most one; dispatch.reviewers may select it)
 ```
 
 ## amq dlq
@@ -1225,12 +1234,13 @@ Use "amq session <subcommand> --help" for details.
 $ amq peer --help
 amq peer - Operator-only pairing
 
-amq peer pair execs amq-bridge peer add and prints the local pairing line.
-It writes nothing until --confirm-fingerprint matches the peer line.
+amq peer pair pins a peer line, or pairs both ends through an operator dial record.
+Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints; the remote fingerprint is as reported over the dial, so verify it independently on the remote host before trusting it (trust on first use).
+Rerunning against the same line is a no-op; a different pin is refused until it is removed with amq-bridge peer remove.
 Agents do not run peer pair, peer add, or peer remove.
 
 Subcommands:
-  pair  Pin a peer line and print the local line
+  pair  Pin a peer line or pair both ends over dial
 
 Examples:
   amq peer pair --confirm-fingerprint abcdefghijklmnopqrstuvwxyz --allow-in codex 'amq1:box:...'
@@ -1509,6 +1519,22 @@ Options:
         Check the exact words against recorded native terminal provenance
 ```
 
+## amq instruction answer
+
+```text
+$ amq instruction answer --help
+Usage:
+  amq instruction answer <message-id> --json
+
+Read an owner answer delivered to this pinned seat. A qualified ID can name its queue or base.
+
+Options:
+  -id string
+        Original owner answer ID
+  -json
+        Emit the original answer and its provenance
+```
+
 ## amq instruction promote
 
 ```text
@@ -1687,17 +1713,20 @@ Options:
 ```text
 $ amq thread settle --help
 Usage:
-  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
+  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--me user --owed-by <h> --all-requesters --reason <text> [--yes]] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
 
 With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.
 Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
+Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.
 This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
 Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.
 Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.
 
 Options:
+  -all-requesters
+        Withdraw every requester's asks to one --owed-by handle; requires --me user
   -dry-run
         Report but do not send markers
   -json
@@ -1724,6 +1753,8 @@ Options:
         Newer request replacing the selected request
   -thread string
         Restrict to one thread id
+  -yes
+        Write the withdrawals selected by --all-requesters; otherwise preview only
 ```
 
 ## amq gate check
@@ -3085,16 +3116,26 @@ Options:
         comma-separated local handles that this peer may deliver to
   -confirm-fingerprint string
         26-character fingerprint that must match before the pin is written
+  -dial string
+        peer host in the operator dial record
   -from-line string
         pairing line from amq-bridge peer line
   -json
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -remote-allow-in string
+        remote handles this host may deliver to
+  -remote-bin string
+        absolute remote amq-bridge path for first-time pairing
+  -remote-root string
+        remote AMQ root for first-time pairing
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+  -timeout duration
+        remote command timeout (default 1m0s)
 ```
 
 ## amq route explain

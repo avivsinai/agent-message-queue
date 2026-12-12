@@ -78,6 +78,7 @@ func retroReviewCommandFixture() board.Snapshot {
 		delivery.Body = "unstructured private delivery text"
 		review := retroCommandMessage("review-"+cycle.name, "review_response", "private-thread-"+cycle.name, "reviewer", []string{"coordinator"}, "s1", cycle.at.Add(time.Minute))
 		review.Context = map[string]any{"event": "reviewed", "task": task, "verdict": "pass", "round": 1, "false_done": false, "findings": []any{}}
+		review.Labels = []string{"task:" + task}
 		review.Body = "unstructured private review text"
 		for _, message := range []board.Message{delivery, review} {
 			state.Messages[message.Key] = message
