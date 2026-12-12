@@ -20,7 +20,7 @@ func requireRetroCommandDelivery(view board.RetroView, since, until time.Time, e
 	if row.Task == "" || row.DeliveryEventID != eventID || row.Session != "s1" || row.Seat != "worker" || row.SHA == nil || len(*row.SHA) != 40 || row.Size == nil || *row.Size != "S" {
 		return fmt.Errorf("delivery identity = %+v", row)
 	}
-	if row.CI != nil || !slices.Contains(row.Reasons, "repo_unavailable") {
+	if row.CI != nil || !slices.Contains(row.Reasons, "repo_not_declared") {
 		return fmt.Errorf("undeclared repository produced CI: %+v", row)
 	}
 	if row.Review == nil || row.Review.Verdict != "pass" || row.Review.Round != 1 || row.Review.Reviewer != "reviewer" || !row.Review.ReviewedAt.After(row.DeliveredAt) {
@@ -33,7 +33,7 @@ func requireRetroCommandDelivery(view board.RetroView, since, until time.Time, e
 		return fmt.Errorf("delivery seats = %+v", report.Seats)
 	}
 	seat := report.Seats[0]
-	if seat.CI.Matched != 0 || seat.CI.Total != 1 || seat.CI.Reasons["repo_unavailable"] != 1 || seat.Reviews.Matched != 1 || seat.Reviews.Total != 1 || len(seat.Reviews.Reasons) != 0 {
+	if seat.CI.Matched != 0 || seat.CI.Total != 1 || seat.CI.Reasons["repo_not_declared"] != 1 || seat.Reviews.Matched != 1 || seat.Reviews.Total != 1 || len(seat.Reviews.Reasons) != 0 {
 		return fmt.Errorf("delivery coverage = %+v", seat)
 	}
 	return nil

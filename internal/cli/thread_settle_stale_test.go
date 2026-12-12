@@ -127,6 +127,25 @@ func TestThreadSettleStaleResolvedUsesBoardAuthority(t *testing.T) {
 	}
 }
 
+func TestThreadSettleStaleResolvedOwnerProofRejectsAgentSession(t *testing.T) {
+	for _, marker := range ownerProofAgentMarkers() {
+		t.Run(marker, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := initializedSendMailboxRoot(t, "requester", reservedHumanHandle)
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			before := threadSettleOwnerWriteSnapshot(t, root)
+			err := runThread([]string{"settle", "--stale-resolved", "--root", root, "--me", reservedHumanHandle, "--dry-run"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent stale settlement error = %v (exit %d)", err, GetExitCode(err))
+			}
+			if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
+				t.Fatalf("agent stale settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
+			}
+		})
+	}
+}
+
 // Review PR #2088: an explicit plan for s2 must not override the caller's
 // source pin, even when it otherwise passes normal requester/owner lookup.
 func TestThreadSettleStaleSettlementHonorsSourcePin(t *testing.T) {

@@ -49,23 +49,29 @@ type AnswerRequest struct {
 	AudienceRole, AudienceSession               string
 	Context                                     json.RawMessage `json:",omitempty"`
 	Labels                                      []string        `json:",omitempty"`
+	// Payload is strict action-owned JSON, never provider argv or a path.
+	Payload string
 }
 
 type AnswerResult struct {
-	Recipient     string `json:"recipient,omitempty"`
-	ID            string `json:"id,omitempty"`
-	Thread        string `json:"thread,omitempty"`
-	ActionID      string `json:"action_id,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
-	CheckThread   string `json:"check_thread,omitempty"`
-	Replayed      bool   `json:"replayed,omitempty"`
-	Indeterminate bool   `json:"indeterminate,omitempty"`
-	Item          string `json:"item,omitempty"`
-	Assignee      string `json:"assignee,omitempty"`
-	Tracker       string `json:"tracker,omitempty"`
-	BusClosed     bool   `json:"bus_closed,omitempty"`
-	OK            bool   `json:"ok,omitempty"`
+	Recipient     string             `json:"recipient,omitempty"`
+	Session       string             `json:"session,omitempty"`
+	ID            string             `json:"id,omitempty"`
+	Thread        string             `json:"thread,omitempty"`
+	ActionID      string             `json:"action_id,omitempty"`
+	Reason        string             `json:"reason,omitempty"`
+	Outcome       string             `json:"outcome,omitempty"`
+	CheckThread   string             `json:"check_thread,omitempty"`
+	Replayed      bool               `json:"replayed,omitempty"`
+	Indeterminate bool               `json:"indeterminate,omitempty"`
+	Item          string             `json:"item,omitempty"`
+	Assignee      string             `json:"assignee,omitempty"`
+	Tracker       string             `json:"tracker,omitempty"`
+	BusClosed     bool               `json:"bus_closed,omitempty"`
+	OK            bool               `json:"ok,omitempty"`
+	Choices       []TeamCreateChoice `json:"choices,omitempty"`
+	LogStep       string             `json:"-"`
+	LogCause      string             `json:"-"`
 }
 
 func validOwnerActionID(id string) bool {
@@ -275,6 +281,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		}
 	} else if l.Submit != nil {
 		result = l.Submit(r.Context(), request)
+		if request.Action == ActionTeamCreate && result.LogStep != "" && l.Logf != nil {
+			l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, result.Session, result.LogStep, result.LogCause)
+		}
 	}
 	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
@@ -295,7 +304,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
 	status := http.StatusOK
-	if result.Indeterminate || result.CheckThread != "" {
+	if result.Outcome == "owner_proof_refused" {
+		status = http.StatusForbidden
+	} else if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
 	} else if !result.OK && result.ID == "" {
 		status = http.StatusConflict
@@ -379,7 +390,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "audience_role", "audience_session", "context":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "payload", "audience_role", "audience_session", "context":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -406,14 +417,14 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
 		Model: fields["model"], CurrentModel: fields["current_model"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"],
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"], Payload: fields["payload"],
 		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"], Context: rawContext}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
 	if q.Action != ActionChangeModel && emptyOptional {
 		return AnswerRequest{}, false
 	}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action != "answer" && len(q.Context) > 0 {
 		return AnswerRequest{}, false
 	}
@@ -443,6 +454,12 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Item != "" && standardFieldsEmpty && q.Disposition == "" && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
+	case ActionTeamCreate:
+		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
+			return AnswerRequest{}, false
+		}
+		_, err := teamCreateFingerprint(q)
+		return q, err == nil
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
 	case ActionRemoveCoder:
@@ -450,7 +467,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
-		return q, validDispatchShape(q)
+		return q, q.Payload == "" && validDispatchShape(q)
 	case ActionGateDeny:
 		// The state, actor/session and exact tool call come from the authorized
 		// store. The client selects only denial; agent text and claimed identity

@@ -60,6 +60,25 @@ func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRe
 	return outcome
 }
 
+// deliverOwnerMessageWithExec dispatches through the pinned AMQ CLI after the
+// caller authenticates the server-selected childRoot and checks its real roster.
+// The caller's action journal owns replay. A command failure after dispatch
+// remains indeterminate; this helper never reserves, retries, or nests an action.
+func deliverOwnerMessageWithExec(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string, execCmd ownerCommandFunc) board.AnswerResult {
+	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
+	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
+	return deliverOwnerMessagePlan(ctx, env, q, plan, execCmd)
+}
+
+func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) board.AnswerResult {
+	raw, sendErr := execCmd(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
+	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
+	if outcome.result.Indeterminate {
+		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.session, plan.thread)
+	}
+	return outcome.result
+}
+
 func liveTeamLeadMatches(root string, declarations roster.Declarations, recipient string) bool {
 	lead := ""
 	seen := make(map[string]bool)

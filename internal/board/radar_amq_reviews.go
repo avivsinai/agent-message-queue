@@ -110,6 +110,15 @@ func (r *amqPRReview) projectEvidence() {
 	}
 }
 
+func (r amqPRReview) goApproved() bool {
+	for _, v := range r.bySeat {
+		if v.verdict == format.ReviewVerdictGo {
+			return true
+		}
+	}
+	return false
+}
+
 func (r amqPRReview) changesRequested() bool {
 	for _, v := range r.bySeat {
 		if v.verdict == format.ReviewVerdictChangesRequested || v.verdict == format.ReviewVerdictHold {
@@ -238,7 +247,7 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 
 	reviewed := map[string]amqPRReview{}
-	for key := range s.reviewResponseKeys(byRef) {
+	for key := range s.reviewResponseKeys(byRef, byNumber) {
 		msg := s.messageEnvelope(key)
 		if s.watch != nil && msg.ID == "" {
 			return
@@ -276,6 +285,18 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			continue
 		}
 		verdict, commit := extractAMQReviewVerdict(msg, derived, parent, hasParent, parentDerived)
+		// Canonicalize the head once at admission: a short or malformed token is
+		// rejected here so map keys and comparisons below only ever see a full
+		// canonical object id (or an empty unknown). Structured verdict and
+		// handoff commits are already strict wire form; prose tokens are
+		// canonicalized by extractCommitToken.
+		if commit != "" {
+			id, err := format.ParseCommitID(commit)
+			if err != nil {
+				continue
+			}
+			commit = id.String()
+		}
 		if commit == "" {
 			continue
 		}
@@ -312,16 +333,73 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 // so older rounds remain available while the PR is open. Full message binding,
 // reviewer identity and verdict validation still use the complete messages.
 type watchReviewIndex struct {
-	parents   map[string]string
-	requests  map[string]string
-	responses map[string]watchReviewRef
+	parents   map[uint32]string
+	requests  map[uint32]watchPRCandidates
+	responses map[uint32]watchReviewRef
+}
+
+// watchPRCandidates retains the structured pull_request binding separately from
+// every prose-named PR so compact admission stays a conservative prefilter: a
+// response's prose never masks its parent's authoritative structured binding,
+// and a prose mention of a closed PR never displaces a later open one. Final
+// precedence is decided by matchReviewResponsePRs on the full messages.
+type watchPRCandidates struct {
+	structured string
+	prose      []string
+}
+
+// bound reports whether any candidate resolves to a current open PR. A full ref
+// id matches directly; a "#N" marker resolves through the number index only
+// when it names exactly one open PR, matching full projection's ambiguity rule.
+func (c watchPRCandidates) bound(prs map[string]*openPRTarget, byNumber map[int][]string) bool {
+	if c.structured != "" {
+		if _, ok := prs[c.structured]; ok {
+			return true
+		}
+	}
+	for _, p := range c.prose {
+		ref := p
+		if strings.HasPrefix(ref, "#") {
+			n, err := strconv.Atoi(ref[1:])
+			if err != nil || len(byNumber[n]) != 1 {
+				continue
+			}
+			ref = byNumber[n][0]
+		}
+		if _, ok := prs[ref]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 type watchReviewRef struct {
-	commit, parent, pr string
+	commit, parentID string
+	prs              watchPRCandidates
 }
 
-func (x *watchReviewIndex) update(m Message) {
+func (x *watchReviewIndex) drop(n, last uint32) {
+	delete(x.parents, n)
+	delete(x.requests, n)
+	delete(x.responses, n)
+	if n == last {
+		return
+	}
+	if v, ok := x.parents[last]; ok {
+		x.parents[n] = v
+		delete(x.parents, last)
+	}
+	if v, ok := x.requests[last]; ok {
+		x.requests[n] = v
+		delete(x.requests, last)
+	}
+	if v, ok := x.responses[last]; ok {
+		x.responses[n] = v
+		delete(x.responses, last)
+	}
+}
+
+func (x *watchReviewIndex) update(slot uint32, m Message) {
 	summary := m.derivedFields().Summary
 	textCommit := extractCommitToken(m.Subject, firstNonEmptyLine("", summary))
 	parentCommit, _, _ := format.ParseHandoffCommit(m.Context)
@@ -329,43 +407,53 @@ func (x *watchReviewIndex) update(m Message) {
 		parentCommit = textCommit
 	}
 	if parentCommit == "" {
-		delete(x.parents, m.Key)
+		delete(x.parents, slot)
 	} else {
 		if x.parents == nil {
-			x.parents = make(map[string]string)
+			x.parents = make(map[uint32]string)
 		}
-		x.parents[m.Key] = strings.Clone(parentCommit)
+		x.parents[slot] = strings.Clone(parentCommit)
 	}
-	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit && m.Kind != format.KindReviewResponse {
+	prRef, explicitPR := parseHandoffPullRequestRef(m.Context)
+	// Retain the structured pull_request binding and every prose-named PR as
+	// separate candidates, at admission time when the full message text is still
+	// available. Keeping them separate means a response's prose never masks an
+	// authoritative parent binding, and a closed-PR prose mention never displaces
+	// a later open one.
+	prose := extractProsePRRefs(m.Subject, strings.Join(m.Refs, " "), firstNonEmptyLine(m.Body, summary))
+	candidates := watchPRCandidates{structured: strings.ToLower(prRef), prose: prose}
+	if !explicitPR {
+		candidates.structured = ""
+	}
+	if (candidates.structured != "" || len(candidates.prose) > 0) && m.Kind != format.KindReviewResponse {
 		if x.requests == nil {
-			x.requests = make(map[string]string)
+			x.requests = make(map[uint32]watchPRCandidates)
 		}
-		x.requests[m.Key] = strings.Clone(strings.ToLower(prRef))
+		x.requests[slot] = candidates
+	} else {
+		delete(x.requests, slot)
 	}
-	delete(x.responses, m.Key)
+	delete(x.responses, slot)
 	if m.Kind != format.KindReviewResponse {
 		return
 	}
-	ref := watchReviewRef{commit: textCommit}
-	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
-		ref.pr = strings.Clone(strings.ToLower(prRef))
-	}
+	ref := watchReviewRef{commit: textCommit, prs: candidates}
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
 	}
-	if ref.parent == "" && len(m.Refs) > 0 {
-		ref.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
+	if ref.parentID == "" && len(m.Refs) > 0 {
+		ref.parentID = strings.Clone(m.Refs[len(m.Refs)-1])
 	}
-	if ref.commit != "" || ref.parent != "" {
+	if ref.commit != "" || ref.parentID != "" {
 		if x.responses == nil {
-			x.responses = make(map[string]watchReviewRef)
+			x.responses = make(map[uint32]watchReviewRef)
 		}
 		ref.commit = strings.Clone(ref.commit)
-		x.responses[m.Key] = ref
+		x.responses[slot] = ref
 	}
 }
 
-func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[string] {
+func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget, byNumber map[int][]string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		if s.watch != nil && len(s.Messages) == 0 && len(s.droppedMessages) == 0 {
 			matches := func(commit string) bool {
@@ -379,13 +467,23 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 				return false
 			}
 			index := &s.watch.reviews
-			for key, ref := range index.responses {
-				pr := ref.pr
-				if pr == "" {
-					pr = index.requests[ref.parent]
+			for slot, ref := range index.responses {
+				row := s.watch.row(slot)
+				parentSlot, hasParent := uint32(0), false
+				if ref.parentID != "" {
+					parentSlot, hasParent = s.watch.lookupNamespaceID(row.namespace, ref.parentID)
 				}
-				_, bound := prs[pr]
-				if (matches(ref.commit) || matches(index.parents[ref.parent]) || bound) && !yield(key) {
+				parentCommit := ""
+				var parentPRs watchPRCandidates
+				if hasParent {
+					parentCommit = index.parents[parentSlot]
+					parentPRs = index.requests[parentSlot]
+				}
+				// Conservative prefilter: admit when the response's own candidates or
+				// its parent's candidates independently resolve to a current open PR,
+				// or a commit matches. Response prose never masks the parent binding.
+				bound := ref.prs.bound(prs, byNumber) || parentPRs.bound(prs, byNumber)
+				if (matches(ref.commit) || matches(parentCommit) || bound) && !yield(s.watch.rowKey(row)) {
 					return
 				}
 			}
@@ -409,9 +507,42 @@ var (
 	githubPullURLRe = regexp.MustCompile(`(?i)https://github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[^0-9]|$)`)
 	repoHashPRRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])([a-z0-9_.-]+/[a-z0-9_.-]+)#([1-9][0-9]*)(?:[^a-z0-9]|$)`)
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
-	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{40})(?:[^0-9a-fA-F]|$)`)
-	prefixedCommit  = regexp.MustCompile(`(?i)\b(?:on|at|head|commit|sha)\s+([0-9a-f]{7,40})\b`)
 )
+
+// extractProsePRRefs returns every pull-request reference named in the given
+// texts, deduplicated and in first-seen order. An explicit GitHub URL or
+// owner/repo#N yields the full ref id ("github.com/owner/repo#N"); a bare "#N"
+// yields the "#N" marker form, which the caller resolves against the open-PR
+// number index. Returning all candidates — not just the first — keeps compact
+// admission a conservative prefilter: a prose mention of a closed PR never
+// displaces a later open one. The compact watch index retains these at
+// admission time, when the full message text is still available, so a later
+// head change does not drop the prior reviewer route.
+func extractProsePRRefs(texts ...string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(ref string) {
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	for _, text := range texts {
+		if text == "" {
+			continue
+		}
+		for _, m := range githubPullURLRe.FindAllStringSubmatch(text, -1) {
+			add(strings.ToLower("github.com/" + m[1] + "#" + m[2]))
+		}
+		for _, m := range repoHashPRRe.FindAllStringSubmatch(text, -1) {
+			add(strings.ToLower("github.com/" + m[1] + "#" + m[2]))
+		}
+		for _, m := range bareHashPRRe.FindAllStringSubmatch(text, -1) {
+			add("#" + m[1])
+		}
+	}
+	return out
+}
 
 func matchReviewResponsePRs(
 	msg Message, derived MessageDerived,
@@ -500,18 +631,47 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	if v, ok, err := format.ParseReviewVerdict(msg.Context); err == nil && ok {
 		return v.Verdict, v.Commit
 	}
+	line := firstNonEmptyLine(msg.Body, derived.Summary)
+	// A structured parent handoff is authoritative for the head and short-circuits
+	// prose extraction entirely: a valid structured verdict wins first, then a
+	// valid structured parent, and only an unbound reply resolves its head from
+	// prose. A stale structured parent stays stale (it is never overridden by
+	// current-head prose), and a current structured parent needs no SHA in prose.
 	if hasParent {
 		if c, ok, err := format.ParseHandoffCommit(parent.Context); err == nil && ok {
 			commit = c
+			return finishAMQVerdict(msg, line, commit)
 		}
 	}
-	line := firstNonEmptyLine(msg.Body, derived.Summary)
-	if commit == "" {
-		commit = extractCommitToken(msg.Subject, line)
-		if commit == "" && hasParent {
-			commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+	// Unbound reply: classify the reply body line first. A full id is the head;
+	// an explicit but short/unresolved token is an unknown head that must not
+	// inherit anything; only an absent reference falls back to the (quoted)
+	// subject and then the parent prose. The quoted subject may itself carry a
+	// full head, so it is consulted only when the body names no commit.
+	switch classifyCommitRef(line) {
+	case commitRefFull:
+		commit = extractCommitToken(line)
+	case commitRefUnresolved:
+		commit = ""
+	default: // absent from the body: consult the reply subject, then parent prose.
+		switch classifyCommitRef(msg.Subject) {
+		case commitRefFull:
+			commit = extractCommitToken(msg.Subject)
+		case commitRefUnresolved:
+			commit = ""
+		default:
+			if hasParent {
+				commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+			}
 		}
 	}
+	return finishAMQVerdict(msg, line, commit)
+}
+
+// finishAMQVerdict resolves the verdict label for a response whose commit head
+// has already been determined by extractAMQReviewVerdict.
+func finishAMQVerdict(msg Message, line, head string) (verdict, commit string) {
+	commit = head
 	for _, label := range msg.Labels {
 		switch strings.ToLower(strings.TrimSpace(label)) {
 		case format.ReviewVerdictChangesRequested, "changes-requested":
@@ -556,36 +716,145 @@ func firstNonEmptyLine(body, summary string) string {
 	return ""
 }
 
+// extractCommitToken returns the first full 40- or 64-hex commit id in the
+// text. A short token is not a full commit id and yields "": a short prose
+// reference is an unknown head, never a distinct historical commit, so it must
+// not be indexed or promoted. Tokens are parsed as whole alphanumeric spans, so
+// a 64-hex id is matched whole and an id embedded in a longer token
+// ("<full>xyz") is not treated as a clean full id.
 func extractCommitToken(texts ...string) string {
 	for _, text := range texts {
-		if m := fullCommitRe.FindStringSubmatch(text); len(m) == 2 {
-			return strings.ToLower(m[1])
-		}
-	}
-	for _, text := range texts {
-		for _, m := range prefixedCommit.FindAllStringSubmatch(text, -1) {
-			tok := strings.ToLower(m[1])
-			if looksLikeCommitPrefix(tok) {
-				return tok
+		for _, tok := range alphanumericSpans(text) {
+			if tok.prRef {
+				continue
+			}
+			if id, ok := fullSpanCommitID(tok.text); ok {
+				return id
 			}
 		}
 	}
 	return ""
 }
 
-func looksLikeCommitPrefix(tok string) bool {
-	if len(tok) == 40 {
-		return true
+// alphanumericSpans splits text into maximal runs of ASCII letters and digits,
+// recording whether each span is immediately preceded by '#' (a PR or issue
+// reference). Parsing whole spans with their boundaries avoids both consuming a
+// shared separator between two tokens and matching an id embedded in a longer
+// token.
+type alphanumericSpan struct {
+	text  string
+	prRef bool // immediately preceded by '#', e.g. "#2088"
+}
+
+func alphanumericSpans(text string) []alphanumericSpan {
+	var spans []alphanumericSpan
+	i := 0
+	for i < len(text) {
+		c := text[i]
+		if !isASCIIAlnum(c) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && isASCIIAlnum(text[i]) {
+			i++
+		}
+		spans = append(spans, alphanumericSpan{
+			text:  text[start:i],
+			prRef: start > 0 && text[start-1] == '#',
+		})
 	}
-	hasDigit, hasAlpha := false, false
-	for _, r := range tok {
-		if r >= '0' && r <= '9' {
-			hasDigit = true
-		} else if r >= 'a' && r <= 'f' {
-			hasAlpha = true
+	return spans
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isLowerHex := c >= 'a' && c <= 'f'
+		isUpperHex := c >= 'A' && c <= 'F'
+		if !isDigit && !isLowerHex && !isUpperHex {
+			return false
 		}
 	}
-	return hasDigit && hasAlpha
+	return true
+}
+
+// fullSpanCommitID reports whether the whole span is exactly a full 40- or
+// 64-hex commit id and returns its canonical form.
+func fullSpanCommitID(span string) (string, bool) {
+	if len(span) != 40 && len(span) != 64 {
+		return "", false
+	}
+	if !isHexString(span) {
+		return "", false
+	}
+	id, err := format.ParseCommitID(span)
+	if err != nil {
+		return "", false
+	}
+	return id.String(), true
+}
+
+// commitRefKind classifies how a text references a commit id.
+type commitRefKind int
+
+const (
+	// commitRefAbsent: the text names no commit id at all.
+	commitRefAbsent commitRefKind = iota
+	// commitRefFull: the text carries a full 40- or 64-hex object id.
+	commitRefFull
+	// commitRefUnresolved: the text explicitly references a short or otherwise
+	// non-full token, which is an unknown head rather than a full object id.
+	commitRefUnresolved
+)
+
+// classifyCommitRef reports how the text references a commit, parsing whole
+// alphanumeric tokens. A span that is exactly a full 40/64-hex object id is a
+// full reference. A span immediately preceded by '#' is a PR or issue reference
+// and is skipped (it is not a commit). Any other hex span of 4-64 chars —
+// including a pure-decimal abbreviated id such as "60941537359" — is an
+// explicit but unresolved (short) reference, and a longer alphanumeric span
+// that begins with a full object id but carries extra characters
+// ("<full>xyz") is a malformed explicit target, also unresolved. Inheritance is
+// allowed only on unambiguous absence (no commit-like token at all, e.g. a
+// plain verdict word or a lone PR reference).
+func classifyCommitRef(text string) commitRefKind {
+	if text == "" {
+		return commitRefAbsent
+	}
+	kind := commitRefAbsent
+	for _, tok := range alphanumericSpans(text) {
+		if tok.prRef {
+			continue
+		}
+		if _, ok := fullSpanCommitID(tok.text); ok {
+			return commitRefFull
+		}
+		span := tok.text
+		switch {
+		case len(span) >= 4 && len(span) <= 64 && isHexString(span):
+			// A short (possibly pure-decimal) hex token: an abbreviated id.
+			kind = commitRefUnresolved
+		case len(span) > 40 && (hasHexPrefix(span, 40) || hasHexPrefix(span, 64)):
+			// A full id with extra characters appended: a malformed target.
+			kind = commitRefUnresolved
+		}
+	}
+	return kind
+}
+
+// hasHexPrefix reports whether the first n characters of s are all hex and the
+// span is longer than n (so a full id is embedded but not the whole token).
+func hasHexPrefix(s string, n int) bool {
+	return len(s) > n && isHexString(s[:n])
 }
 
 func hasWordPrefix(s, word string) bool {
@@ -603,11 +872,12 @@ func hasWordPrefix(s, word string) bool {
 	}
 }
 
+// reviewCommitMatchesHead reports whether commit is exactly the head object id.
+// Both sides are parsed as full CommitIDs; a short or malformed token is not a
+// valid CommitID and never matches, so a stale short prose token can no longer
+// be promoted to the current head by a prefix collision. Comparison is exact
+// and length-aware: a 40-hex head never matches a 64-hex id with the same
+// prefix.
 func reviewCommitMatchesHead(commit, head string) bool {
-	if commit == "" || head == "" {
-		return false
-	}
-	commit = strings.ToLower(commit)
-	head = strings.ToLower(head)
-	return commit == head || (len(commit) >= 7 && len(commit) < len(head) && strings.HasPrefix(head, commit))
+	return format.CommitIDsEqual(commit, head)
 }

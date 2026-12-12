@@ -121,12 +121,12 @@ func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed 
 		event, _ := entry.Context["event"].(string)
 		switch event {
 		case "delivered":
-			if sha, _ := entry.Context["sha"].(string); sha == mergeSHA {
+			if sha, _ := entry.Context["sha"].(string); format.CommitIDsEqual(sha, mergeSHA) {
 				delivered = true
 			}
 		case "reviewed":
 			if verdict, _ := entry.Context["verdict"].(string); verdict == "pass" {
-				if sha, _ := entry.Context["sha"].(string); sha == mergeSHA {
+				if sha, _ := entry.Context["sha"].(string); format.CommitIDsEqual(sha, mergeSHA) {
 					reviewed = true
 				}
 			}
