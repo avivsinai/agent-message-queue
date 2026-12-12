@@ -401,9 +401,16 @@ test("an open extension prompt holds the wake doorbell until it ends", async () 
 	assert.equal(opened.event, "ui_prompt");
 	assert.equal(opened.harness, "pi");
 	assert.equal(opened.kind, "confirm");
+	assert.equal(opened.pid, process.pid);
+	assert.equal(opened.session_generation, h.generation());
+	assert.equal(typeof opened.prompt_id, "string");
+	assert.ok(opened.prompt_id.length > 0);
 	assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+	const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+	assert.equal(live.open_prompts, 1);
 	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
 	assert.equal(fs.existsSync(marker), false);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).open_prompts, 0);
 	await h.done();
 });
 
@@ -683,6 +690,7 @@ test("a prompt opened while serving closes its marker after the pi is displaced"
 		assert.match(h.notices[0], /no longer serves Buzz requests/);
 		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		assert.equal(fs.existsSync(marker), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).session_generation, "other-generation");
 	} finally {
 		await h.done();
 	}
@@ -722,7 +730,10 @@ test("a pi that takes over during its own open prompt holds the doorbell for it"
 		fs.writeFileSync(live, JSON.stringify({ ...other, live: false })); // the holder exits
 		for (let i = 0; i < 150 && h.notices.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
 		assert.equal(h.notices[1], "amq-bridge now serves Buzz requests.");
-		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).kind, "confirm");
+		const restored = JSON.parse(fs.readFileSync(marker, "utf8"));
+		assert.equal(restored.kind, "confirm");
+		assert.equal(restored.session_generation, h.generation());
+		assert.equal(JSON.parse(fs.readFileSync(live, "utf8")).open_prompts, 1);
 	} finally {
 		await h.done();
 	}
@@ -1160,7 +1171,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 11);
+		assert.equal(live.bridge_revision, 12);
 		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
@@ -2896,7 +2907,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 11);
+		assert.equal(live.bridge_revision, 12);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";

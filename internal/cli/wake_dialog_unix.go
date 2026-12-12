@@ -82,9 +82,12 @@ type wakeDialogMarker struct {
 	// dialog cannot outlive it, so a host proven gone closes the marker.
 	Host *launch.HolderIdentity `json:"host,omitempty"`
 	// TurnID is the Codex turn that asked, for diagnosis.
-	TurnID    string `json:"turn_id,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	OpenedAt  string `json:"opened_at"`
+	TurnID            string `json:"turn_id,omitempty"`
+	SessionID         string `json:"session_id,omitempty"`
+	OpenedAt          string `json:"opened_at"`
+	PID               int    `json:"pid,omitempty"`
+	SessionGeneration string `json:"session_generation,omitempty"`
+	PromptID          string `json:"prompt_id,omitempty"`
 	// Launch is the process amq coop exec execs into for a Codex Startup
 	// marker; only a prompt hook that descends from it releases the marker.
 	Launch *launch.HolderIdentity `json:"launch,omitempty"`
