@@ -331,7 +331,7 @@ func renderPlanLimits(rollout []usage.Limit, f facts.Result, globalFailures []fa
 		}
 		return append(append([]usage.Limit{}, rollout...), usage.Limit{
 			Kind: "unknown", Name: "plan limits", Source: appServer,
-			Reason: "plan facts not read (" + failure.Detail + ")",
+			Reason: "plan facts not read (" + publicPlanFailureReason(*failure) + ")",
 		})
 	}
 	if as.Status == facts.StatusStale && len(rollout) > 0 {
@@ -344,7 +344,7 @@ func renderPlanLimits(rollout []usage.Limit, f facts.Result, globalFailures []fa
 		}
 		return append(append([]usage.Limit{}, rollout...), usage.Limit{
 			Kind: "unknown", Name: "plan limits", Source: appServer,
-			Reason: "plan facts not read (" + failure.Detail + ")",
+			Reason: "plan facts not read (" + publicPlanFailureReason(*failure) + ")",
 		})
 	}
 	status := string(as.Status)
@@ -432,7 +432,7 @@ func renderPlanLimits(rollout []usage.Limit, f facts.Result, globalFailures []fa
 	out = mergeRolloutLimits(out, rollout, f.Buckets)
 	if failure != nil {
 		l := base("unknown", "plan limits", "")
-		l.Reason = "last app-server read failed (" + failure.Detail + ")"
+		l.Reason = "last app-server read failed (" + publicPlanFailureReason(*failure) + ")"
 		out = append(out, l)
 	}
 	return out

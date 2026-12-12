@@ -62,6 +62,8 @@ func TestThreadOpenFollowShowsThatAPeerProjectsReplyCameBack(t *testing.T) {
 	writeRouteAmqrc(t, filepath.Join(tmp, "project-b"), map[string]any{
 		"root": ".agent-mail", "project": "project-b", "peers": map[string]string{"project-a": rootOf("project-a")},
 	})
+	setOptionalEnv(t, envRoot, "", false)
+	t.Setenv(envGlobalRoot, "")
 	t.Chdir(tmp)
 	resetAmqrcCache()
 	t.Cleanup(resetAmqrcCache)

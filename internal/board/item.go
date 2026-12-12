@@ -310,6 +310,9 @@ type RosterEntry struct {
 	// RetainedDialog records that the marker disappeared without later seat
 	// activity. Projection keeps its incident explicitly unconfirmed.
 	RetainedDialog bool `json:"retained_dialog,omitempty"`
+	// DialogLostAt is the first observation that found the marker absent.
+	// Recovery requires activity after this time, not merely after OpenedAt.
+	DialogLostAt time.Time `json:"dialog_lost_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`

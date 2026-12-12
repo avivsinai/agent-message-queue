@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -49,6 +50,13 @@ var errSnapshotBound = errors.New("board snapshot capacity reached; ingestion st
 const evidenceLimit = 256 << 20
 
 var errEvidenceBound = errors.New("board evidence bound reached; ingestion stopped")
+
+func historyPublicationDetail(err error) string {
+	if _, ok := err.(evidenceBoundError); ok {
+		return "message history publication stopped: " + errEvidenceBound.Error()
+	}
+	return PublicCommandDetail("message history publication stopped", err)
+}
 
 // evidenceBoundError is errEvidenceBound with the bytes by which staging
 // would pass the bound.
@@ -404,7 +412,8 @@ func (s Store) ReadView(ctx context.Context) (Snapshot, error) {
 	return s.readPublication(ctx, Snapshot{}, false)
 }
 
-func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (Snapshot, error) {
+func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (state Snapshot, err error) {
+	defer func() { state = publicErrorSnapshot(state) }()
 	if err := s.validateIdentity(ctx); err != nil {
 		if stopped := readContextError(ctx, "checking the board identity"); stopped != nil {
 			return Snapshot{}, stopped
@@ -417,7 +426,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	var raw rawPublication
 	var content publicationContent
 	var reused bool
-	err := lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+	err = lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
@@ -1512,7 +1521,8 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// expires, commit runs, mergePublishedUsage returns next, and the next
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
+	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
@@ -1618,6 +1628,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
+			log.Printf("amq-board: history publication: %q", err.Error())
 			found := false
 			for i := range state.Input.Results {
 				if state.Input.Results[i].Name == "amq-history" {
@@ -1625,14 +1636,14 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					r.Status = StatusDegraded
 					r.ReadFailed = true
 					r.ObservedAt = time.Now().UTC()
-					r.Detail = err.Error()
+					r.Detail = historyPublicationDetail(err)
 					r.Coverage.Unresolved++
-					r.Coverage.Detail = err.Error()
+					r.Coverage.Detail = historyPublicationDetail(err)
 					found = true
 				}
 			}
 			if !found {
-				state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: time.Now().UTC(), Detail: err.Error(), Coverage: Coverage{Unresolved: 1, Detail: err.Error()}}})
+				state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: time.Now().UTC(), Detail: historyPublicationDetail(err), Coverage: Coverage{Unresolved: 1, Detail: historyPublicationDetail(err)}}})
 			}
 			return nil
 		}
@@ -1723,7 +1734,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					continue
 				}
 				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
-				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered, a.Input.Results[i].Result.ObservedAt)
 			}
 		}
 		state.Input = a.Input
@@ -1835,12 +1846,20 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		} else {
 			state.observeWatchUpdates(time.Now().UTC())
 		}
+		var beadsResults int
+		beadsPassComplete := true
+		configuredBeadsNamespaces := map[string]bool{}
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
+				if nr.Name == "beads" {
+					beadsResults++
+					beadsPassComplete = false
+				}
 				continue
 			}
 			scopes := nr.Result.NativeScopes
 			if nr.Name == "beads" {
+				beadsResults++
 				scopes = map[string]NativeScope{nr.Result.Namespace: {Complete: beadsComplete(nr.Result)}}
 			}
 			present := map[string]bool{}
@@ -1910,6 +1929,26 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					state.Facts[alias] = fact
 				}
 			}
+			if nr.Name == "beads" {
+				if nr.Result.Namespace == "" || !beadsComplete(nr.Result) || !scopes[nr.Result.Namespace].Complete {
+					beadsPassComplete = false
+				} else {
+					configuredBeadsNamespaces[nr.Result.Namespace] = true
+				}
+			}
+		}
+		// When every configured beads tracker source in this pass completed,
+		// mark beads facts from any unconfigured namespace Missing so they
+		// become historical while preserving permanent task IDs.
+		if beadsResults > 0 && beadsPassComplete && len(configuredBeadsNamespaces) > 0 {
+			for alias, fact := range state.Facts {
+				if fact.Fact.Source != "beads" || configuredBeadsNamespaces[fact.Fact.Namespace] || fact.Missing {
+					continue
+				}
+				fact.Missing = true
+				state.ownTaskFacts()
+				state.Facts[alias] = fact
+			}
 		}
 		results := append([]NamedResult(nil), state.Input.Results...)
 		for i := range results {
@@ -1931,6 +1970,32 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		return state, errEvidenceBound
 	}
 	return state, err
+}
+
+// hasUnconfiguredBeadsNamespaces reports whether held still carries current
+// beads facts outside the complete beads namespaces configured for this pass.
+func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
+	var beadsResults int
+	configured := map[string]bool{}
+	for _, nr := range results {
+		if nr.Name != "beads" {
+			continue
+		}
+		beadsResults++
+		if nr.Result.Namespace == "" || !beadsComplete(nr.Result) {
+			return false
+		}
+		configured[nr.Result.Namespace] = true
+	}
+	if beadsResults == 0 || len(configured) == 0 {
+		return false
+	}
+	for _, fact := range s.Facts {
+		if fact.Fact.Source == "beads" && !fact.Missing && !configured[fact.Fact.Namespace] {
+			return true
+		}
+	}
+	return false
 }
 
 // A carried watch row has no body in memory. Its verified hash proves body

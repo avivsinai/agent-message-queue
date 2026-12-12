@@ -66,10 +66,9 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 	for _, tc := range []struct {
 		name, actor, wantText string
 		ignorePin             bool
-		unsetPin              bool
 		wantRefusal           bool
 	}{
-		{name: "plain terminal", unsetPin: true},
+		{name: "plain terminal"},
 		{name: "owner terminal", actor: reservedHumanHandle},
 		{name: "seat terminal", actor: "alpha", wantRefusal: true},
 		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
@@ -83,7 +82,7 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			}
 			sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--kind", "question", "--body", "Choose", "--json")
 			t.Setenv(envRoot, root)
-			if tc.unsetPin {
+			if tc.actor == "" {
 				setOptionalEnv(t, envMe, "", false)
 			} else {
 				t.Setenv(envMe, tc.actor)
@@ -108,6 +107,33 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 				t.Fatalf("owner reply failed: %v", err)
 			}
 		})
+	}
+}
+
+// An exact option label is not an agent-session exception.
+func TestReplyOwnerProofRejectsAgentSessionIncludingOptionLabel(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+		t.Fatal(err)
+	}
+	sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", "Choose", "--context", `{"decision":{"options":[{"label":"Yes"},{"label":"No"}],"blocking":false}}`, "--json")
+	t.Setenv(envRoot, root)
+	for _, marker := range ownerProofAgentMarkers() {
+		t.Run(marker, func(t *testing.T) {
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--body", "Yes", "--json"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent reply error = %v (exit %d)", err, GetExitCode(err))
+			}
+			assertNoOwnerOutboxMessages(t, root)
+		})
+	}
+	setOptionalEnv(t, envMe, "", false)
+	if err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--body", "Yes", "--json"}); err != nil {
+		t.Fatalf("owner terminal option reply failed: %v", err)
 	}
 }
 

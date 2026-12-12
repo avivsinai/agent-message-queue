@@ -386,6 +386,14 @@ Supported releases and verification live in
 [Claude wake seams](remote-compat.md#claude-code-wake-seams). `claude -p` never
 runs the waiter.
 
+A new owner-bound Pi paste wake waits up to 5 seconds for Pi to report a
+model-ready native bridge or to draw its input editor. The screen probe reads
+text from the matching tmux pane only after its TTY matches the wake's bound
+terminal; it never reads terminal input or captures an image. If neither
+readiness signal arrives, the wake logs the timeout and pastes as before. The
+existing single re-ring still covers an undrained message. Later writes do not
+repeat the startup wait.
+
 ## Input guard (macOS)
 
 The input guard is off by default: the wake then uses the quiet window of

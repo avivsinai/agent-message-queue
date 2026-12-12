@@ -1009,6 +1009,12 @@ review request for the linked PR. The handoff can name the PR directly, or
 the request can be attached to a task with a single open PR. The card shows
 the AMQ request separately from the GitHub approval decision.
 
+`pr_review_rounds` alerts the configured lead after three or more
+changes-requested verdicts on one AMQ review thread. The incident key includes
+the review thread and round count, so a later round produces one new notice. A
+subsequent GO settles the alert. This is a request for a lead ruling or a fresh
+reviewer; it does not reassign work automatically.
+
 When the PR author and reviewer share one GitHub login, the reviewer may
 write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
 review body. An exact-head review with that attribution counts as review

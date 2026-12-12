@@ -219,6 +219,16 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if err != nil {
 		t.Fatal(err)
 	}
+	pinnedRunner := pinned.Run.(execRunner)
+	validate := pinnedRunner.amqValidate
+	pinnedRunner.amqValidate = func(ctx context.Context) error {
+		err := validate(ctx)
+		if err != nil {
+			t.Logf("fixture AMQ route validation: %v", err)
+		}
+		return err
+	}
+	pinned.Run = pinnedRunner
 	f.env, f.store = pinned, store
 	if err := store.Init(ctx); err != nil {
 		t.Fatal(err)

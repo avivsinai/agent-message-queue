@@ -31,7 +31,7 @@ func actorInstructionFlags(common *commonFlags) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	return nil
+	return guardReservedOwnerHandle(me)
 }
 
 func validateOrdinaryMessageContext(context map[string]any) error {
@@ -205,6 +205,11 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected,
 		InstructionSHA256: digest, State: state, Kind: kind, Assignee: assignee, SuccessorID: successor,
 		MessageID: actionID, Created: now, Reason: reason}
+	if common.Me == thread.HumanHandle {
+		if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
+			return err
+		}
+	}
 	record, lifecycle, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)

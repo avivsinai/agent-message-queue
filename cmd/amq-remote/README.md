@@ -86,7 +86,14 @@ amq-remote pi bridge-path
 amq-remote statusline [--session ID] [--plain]
 ```
 
-The gate hook is an explicit owner opt-in. Enable its separate shared or root policy and use Claude's own terminal dialog, with optional Buzz mirroring; see [One-way action gate](../../docs/one-way-actions.md).
+The gate command is an explicit owner opt-in. It installs `PreToolUse`,
+`PostToolUse` and `PostToolUseFailure` together. Upgrade and repair restore all
+three entries in one atomic settings write. Uninstall removes only AMQ's marked
+entries. Enable the separate shared or root policy to use Claude's own terminal
+dialog, with optional Buzz mirroring. Approval and audit state are stored under
+`extensions/actiongate/state.json`; success spends approval and a proven
+started failure has a bounded retry. See [One-way action
+gate](../../docs/one-way-actions.md) for its exact lifecycle and limits.
 
 `serve` runs the endpoint in the foreground. `up` supervises `serve`: it
 respawns a crashed child with backoff and stops when the child exits 0. A
@@ -850,12 +857,19 @@ answer; a `kind: status` reply is progress. No endpoint, hook, or wake is
 needed; noticing the message is the handle owner's business. A session that
 is not on AMQ is refused and pointed at `--native`.
 
-The answer is posted at most once: when the relay does not confirm the post,
-it is never posted again, and the owner may not see it. The machine agent then
-logs one line with the event id and sends the handle one message from
-`amq-remote` labelled `post-uncertain`. A second `amq reply` to the same message
-is dropped. To reach the owner, send the answer, starting with "May be a
-repeat:", as `amq send --to user --kind question` (see
+The answer is posted once, as one signed event. When the relay does not
+confirm the post (outcome unknown), `amq-remote serve` sends the same event
+again, with the same event id, while the outcome is unknown. The machine
+agent then asks the relay for the event: found, the post is confirmed. Not
+found, or the check failed, it waits, and logs one line with the ids on each
+check. When the
+post is still not confirmed after 10 minutes, or the relay refused it, the
+machine agent sends the handle one message from `amq-remote` labelled
+`post-uncertain`. An answer of unknown outcome may still arrive late; a refused
+one will not. A second
+`amq reply` to the same message is dropped. If the owner still needs the
+answer, send it, starting with "May be a repeat:", as
+`amq send --to user --kind question` (see
 [Requests to the owner](#requests-to-the-owner)). Do not close that request:
 only open requests are posted, so one closed before it is posted is never
 shown. The owner's reply closes it.
@@ -1451,8 +1465,8 @@ when it connects a session, record it in the binding. A session whose transcript
 message, "This session's activity is not available here". Turns that ended
 before the machine agent first saw the session are not shown, and after a
 long stop the newest turn is shown with the number of turns left out. Each
-turn is posted at most once; a post whose outcome is unknown is not posted
-again.
+turn is posted at most once, as one signed event; a post whose outcome is
+unknown is sent again only as that same event.
 
 An owner message in the channel that is exactly `mirror off`, `mirror on`
 or `mirror people` (case ignored) switches this for that session and is not

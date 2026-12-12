@@ -25,14 +25,14 @@ func TestConcurrentInstallsKeepBothEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(home, "bin", "amq-remote")
-	approval := hookfile.ReplaceEdit(permissionSpec, permissionHookEntry(home, bin))
+	approval := hookfile.ReplaceEdit(permissionSpec, permissionHookEntry(home, bin, permissionHookType))
 	other := true
 	_, err := hookfile.Edit(path, permissionSpec.Seed(), func(raw []byte) ([]byte, error) {
 		if other {
 			// The other install renames its file between this read and
 			// this rename.
 			other = false
-			theirs, err := hookfile.ReplaceEdit(stopHook, stopHookEntry(home, bin))(raw)
+			theirs, err := hookfile.ReplaceEdit(stopHook, stopHookEntry(home, bin, stopHookType))(raw)
 			if err != nil {
 				t.Fatal(err)
 			}

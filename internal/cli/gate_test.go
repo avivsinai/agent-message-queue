@@ -79,6 +79,14 @@ func TestGateCheckUsesTheNativePolicy(t *testing.T) {
 	}
 }
 
+func TestGateCheckEmitsRedactedDisplayInput(t *testing.T) {
+	nativeGatePolicy(t, `{"enabled":true}`)
+	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "GH_TOKEN=fixture-cli-secret gh pr merge 11"}), "terminal")
+	if result.Decision != gate.Ask || strings.Contains(result.DisplayInput, "fixture-cli-secret") || !strings.Contains(result.DisplayInput, "GH_TOKEN=***") {
+		t.Fatalf("display input = %q", result.DisplayInput)
+	}
+}
+
 func TestGateCheckFailsClosedOnInvalidPolicy(t *testing.T) {
 	nativeGatePolicy(t, "not JSON")
 	result := checkGateForTest(t, gateCall(t.TempDir(), "Read", map[string]string{"file_path": "/etc/hosts"}), "terminal")

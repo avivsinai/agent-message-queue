@@ -1,6 +1,10 @@
 package source
 
 import (
+	"bytes"
+	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,10 +48,18 @@ func TestParseDoctorOpsReadsHookActivity(t *testing.T) {
 	}
 }
 
-func TestParseDoctorOpsPreservesQueueError(t *testing.T) {
-	_, _, err := parseDoctorOps("s1", []byte(`{"error":"queue permission denied"}`), time.Now())
-	if err == nil || err.Error() != "queue permission denied" {
-		t.Fatalf("error = %v, want the per-queue doctor error", err)
+func TestParseDoctorOpsRefusesQueueErrorText(t *testing.T) {
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	_, _, err := parseDoctorOps("s1", []byte(`{"error":"open /private/queue/agents: permission denied"}`), time.Now())
+	if !errors.Is(err, errDoctorReported) {
+		t.Fatalf("error = %v, want the fixed doctor error", err)
+	}
+	if !strings.Contains(logs.String(), "/private/queue/agents") {
+		t.Fatalf("private doctor log lost the raw cause: %q", logs.String())
 	}
 }
 

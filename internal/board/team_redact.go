@@ -3,23 +3,31 @@ package board
 import (
 	"regexp"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
-var teamSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`),
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-[A-Za-z0-9_-]{30,}|AIza[A-Za-z0-9_-]{35}`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`),
-	regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`),
-	regexp.MustCompile(`(?i)\b(?:authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)\s*[=:]\s*(?:"[^"]*"|'[^']*'|\S+)`),
-	regexp.MustCompile(`://[^\s/@:]+:[^\s/@]+@`),
-}
+// The Team face historically accepted shorter HTTP authorization tokens and
+// AKIA-shaped strings embedded in longer words. Keep those masks when using
+// the stricter shared gate redactor so the public page never reveals more
+// than the previous implementation did.
+var (
+	teamAuthorizationCompatibilityPattern = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	teamAccessKeyCompatibilityPattern     = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
+)
 
 // teamMaskText applies the reference Team message-face redactions after
 // bounding text. Verification uses the stored evidence; only this copy is changed.
 func teamMaskText(text string) string {
-	for _, pattern := range teamSecretPatterns {
-		text = pattern.ReplaceAllString(text, "[hidden]")
-	}
+	text = gate.RedactSharedSecrets(text, "[hidden]")
+	text = teamAuthorizationCompatibilityPattern.ReplaceAllStringFunc(text, func(match string) string {
+		token := match[strings.LastIndex(match, " ")+1:]
+		if token == strings.ToLower(token) && !strings.ContainsAny(token, "0123456789=+/._~-") {
+			return match
+		}
+		return "[hidden]"
+	})
+	text = teamAccessKeyCompatibilityPattern.ReplaceAllString(text, "[hidden]")
 	var out strings.Builder
 	last, start := 0, 0
 	for i := 0; i <= len(text); i++ {

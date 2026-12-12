@@ -11,13 +11,14 @@ import (
 const (
 	ClaudeSessionEnv     = "CLAUDE_CODE_SESSION_ID"
 	ClaudeHostSessionEnv = "CLAUDE_CODE_HOST_SESSION_ID"
+	ClaudeEnv            = "CLAUDECODE"
 	CodexThreadEnv       = "CODEX_THREAD_ID"
-	// ManagedSessionEnv marks every managed co-op seat, independent of harness.
-	ManagedSessionEnv = "AMQ_MANAGED_SESSION"
 	// PiSessionEnv marks a managed Pi seat with its exact native session ID.
 	// Launch sets it after validating the committed environment; user config
 	// cannot declare or spoof it through an adapter overlay.
 	PiSessionEnv = "AMQ_PI_SESSION_ID"
+	// ManagedSessionEnv marks every managed co-op seat, independent of harness.
+	ManagedSessionEnv = "AMQ_MANAGED_SESSION"
 )
 
 func InAgentSession() bool {
@@ -42,7 +43,7 @@ func InAgentEnvironment(environment []string) bool {
 }
 
 func markedAgentEnvironment(getenv func(string) string) bool {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
+	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
 		if strings.TrimSpace(getenv(name)) != "" {
 			return true
 		}

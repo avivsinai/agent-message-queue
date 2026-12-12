@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -229,7 +230,8 @@ func (g GitHub) failedRecently(login CacheKey, repos []string, now time.Time) (b
 			return board.Result{}, false
 		}
 	}
-	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+f.Detail), true
+	detail := board.PublicSourceDetail("github", f.Detail)
+	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+detail), true
 }
 
 // lastAs is the last entry for login at any age, degraded with detail, or a
@@ -269,7 +271,8 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 			}
 		}
 		if recErr != nil {
-			res.Detail += "; failure not recorded: " + recErr.Error()
+			log.Printf("amq-board: GitHub failure record: %q", recErr.Error())
+			res.Detail += "; " + board.PublicCommandDetail("failure not recorded", recErr)
 		}
 		return res
 	}
@@ -285,7 +288,8 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 		err = g.putRecord(login, githubViewerSchema, now, githubViewerRecord{Viewer: viewer})
 	}
 	if err != nil {
-		res.Detail = "cache not written: " + err.Error()
+		log.Printf("amq-board: GitHub cache write: %q", err.Error())
+		res.Detail = board.PublicCommandDetail("cache not written", err)
 	}
 	return res
 }
@@ -300,7 +304,7 @@ func (g GitHub) fetch(ctx context.Context, env board.Env, repos []string) (board
 	out, pageErr := githubAttentionPages(ctx, env, repos, out)
 	res := g.Build(out, repos, now, nil)
 	if pageErr != nil && res.Status == board.StatusOK {
-		res.Status, res.Detail = board.StatusDegraded, "review request search: "+errLine(pageErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("review request search failed", pageErr)
 	}
 	return res, out
 }
@@ -636,24 +640,24 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 	res := board.Result{Status: board.StatusOK, ObservedAt: fetchedAt, Feeds: githubFeeds, Version: GitHubQuerySchema}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "gh api graphql failed: "+errLine(runErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("gh api graphql failed", runErr)
 		return res
 	}
 	var r ghResponse
 	if err := json.Unmarshal(resp, &r); err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	if len(r.Errors) > 0 {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL error: "+r.Errors[0].Message
+		res.Status, res.Detail = board.StatusDegraded, "GitHub GraphQL query failed"
 		return res
 	}
 	results, err := githubRepos(resp, repos)
 	if err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	m := githubMapper{g: g, viewer: strings.ToLower(r.Data.Viewer.Login), attention: map[board.Ref]bool{}}
