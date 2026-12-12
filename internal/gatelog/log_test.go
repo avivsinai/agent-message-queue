@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -146,6 +148,41 @@ func TestConcurrentAppendsProduceWholeJSONLines(t *testing.T) {
 	records := readRecords(t, filepath.Join(home, ".amq", Filename))
 	if len(records) != writers {
 		t.Fatalf("records = %d, want %d", len(records), writers)
+	}
+}
+
+func TestConcurrentProcessesProduceWholeJSONLines(t *testing.T) {
+	if os.Getenv("GATELOG_TEST_HELPER") == "1" {
+		if err := Append(os.Getenv("GATELOG_TEST_HOME"), "Bash", gate.Result{Decision: gate.Allow}); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	home := t.TempDir()
+	const writers = 8
+	outputs := make(chan []byte, writers)
+	errs := make(chan error, writers)
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestConcurrentProcessesProduceWholeJSONLines$")
+			cmd.Env = append(os.Environ(), "GATELOG_TEST_HELPER=1", "GATELOG_TEST_HOME="+home)
+			output, err := cmd.CombinedOutput()
+			outputs <- output
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	for i := 0; i < writers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("helper process: %v: %s", err, <-outputs)
+		}
+	}
+	if records := readRecords(t, filepath.Join(home, ".amq", Filename)); len(records) != writers {
+		t.Fatalf("cross-process log records = %d, want %d", len(records), writers)
 	}
 }
 
