@@ -530,6 +530,9 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		}
 		return refs[i].ID < refs[j].ID
 	})
+	// SHORTCUT: all attached rows are copied and sorted once per build, about
+	// 0.5 s per 1M rows. If this dominates, filter to accepted-task seat rows
+	// before sorting instead of retaining unrelated machine conversations.
 	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(s.modelCostHistory))
 	for ref, lines := range s.modelCostHistory {
 		costRows[ref] = slices.Clone(lines)
