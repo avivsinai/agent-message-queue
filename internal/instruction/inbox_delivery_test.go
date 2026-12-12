@@ -52,10 +52,8 @@ func TestDLQRetryRefBetweenPruneLocksProtectsEvidence(t *testing.T) {
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	var ids []string
 	for i := 0; i < 4; i++ {
 		id := fmt.Sprintf("dlq-retry-expired-%02d", i)
-		ids = append(ids, id)
 		writeExpiredPruneRecord(t, root, cfg, id, input.ObservedAt.Add(-time.Hour))
 	}
 	selected, err := pruneEvidencePlan(root, cfg, input.ObservedAt, "", false, true, nil, time.Time{})
