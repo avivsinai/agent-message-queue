@@ -427,9 +427,10 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Preferences: local.LauncherPreference,
 		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
-		TrustStore:       trust,
-		TrustDeclaration: true,
-		HostIdentity:     host,
+		TrustStore:        trust,
+		TrustDeclaration:  true,
+		GateWarningOutput: os.Stderr,
+		HostIdentity:      host,
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
 			launch.PiProvider:     remoteadoption.NewPi(),

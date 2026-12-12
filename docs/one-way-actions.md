@@ -325,3 +325,9 @@ has none; the process working directory is the final fallback.
 `amq gate status [--json]` reports adapter support. Claude uses PreToolUse for
 classification and PostToolUse/PostToolUseFailure for completion. Pi uses
 `tool_call`. Codex and agy are ungated because they have no pre-tool hook.
+
+Launch and resume use these same facts for every seat. They warn on stderr and
+continue when a seat's harness has no adapter and `one_way_actions.enabled` is
+false. When the policy is enabled, they refuse the launch with reason
+`gate_adapter_unavailable` before creating the session roster or terminal
+layout. Use a harness with an adapter or disable the policy to proceed.

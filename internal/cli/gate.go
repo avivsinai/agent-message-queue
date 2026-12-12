@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -50,12 +49,7 @@ func gateChildren() []CommandInfo {
 	}
 }
 
-type gateStatus struct {
-	Harness string `json:"harness"`
-	Seam    string `json:"pre_tool_seam,omitempty"`
-	Adapter bool   `json:"adapter"`
-	Reason  string `json:"reason,omitempty"`
-}
+type gateStatus = gate.HarnessStatus
 
 func runGateStatus(args []string, output io.Writer) error {
 	jsonOutput := false
@@ -71,23 +65,13 @@ func runGateStatus(args []string, output io.Writer) error {
 	} else if handled {
 		return nil
 	}
-	rows := []gateStatus{
-		{Harness: "claude", Seam: "PreToolUse", Adapter: true},
-		{Harness: "pi", Seam: "tool_call", Adapter: true},
-		{Harness: "codex", Reason: "no pre-tool hook; ungated"},
-		{Harness: "agy", Reason: "no pre-tool hook; ungated"},
-	}
+	rows := gate.HarnessStatuses()
 	if harness != "" {
-		var selected []gateStatus
-		for _, row := range rows {
-			if row.Harness == strings.ToLower(harness) {
-				selected = append(selected, row)
-			}
-		}
-		if len(selected) == 0 {
+		row, ok := gate.StatusForHarness(harness)
+		if !ok {
 			return exitcode.UsageError("unknown harness %q", harness)
 		}
-		rows = selected
+		rows = []gate.HarnessStatus{row}
 	}
 	if jsonOutput {
 		return json.NewEncoder(output).Encode(rows)

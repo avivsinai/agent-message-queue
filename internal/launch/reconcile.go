@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,6 +119,9 @@ type ReconcileRequest struct {
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive        map[string]string
 	CallerContext map[string]string
+	// GateWarningOutput receives launch warnings for ungated seats when the
+	// session policy does not require the gate. Nil discards the warnings.
+	GateWarningOutput io.Writer
 }
 
 type AuthorizedParticipantIdentity struct {
@@ -223,6 +227,20 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if err := request.Config.Validate(); err != nil {
 		return result, err
+	}
+	if err := admitLaunchGates(request.Root, configuredGateSeats(request.Config, request.Adapters), request.GateWarningOutput); err != nil {
+		var admissionErr *gateAdmissionError
+		if !errors.As(err, &admissionErr) {
+			return result, err
+		}
+		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "gate_adapter_unavailable"
+		result.Detail = admissionErr.Error()
+		for _, seat := range admissionErr.seats {
+			result.Agents = append(result.Agents, AgentReconcileResult{
+				Handle: seat.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: result.Reason,
+			})
+		}
+		return result, nil
 	}
 	for _, agent := range request.Config.Agents {
 		if agent.AdoptConversation == "" {
