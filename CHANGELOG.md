@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.262.0](https://github.com/avivsinai/agent-message-queue/compare/v0.261.0...v0.262.0) (2026-12-12)
+
+
+### Performance Improvements
+
+* **board:** stream history publication and compact watch index memory ([#2342](https://github.com/avivsinai/agent-message-queue/issues/2342)) ([56afbc0](https://github.com/avivsinai/agent-message-queue/commit/56afbc06bdaea318932dccf6d5dc61313ec02fd5))
+
 ## [0.261.0](https://github.com/avivsinai/agent-message-queue/compare/v0.260.1...v0.261.0) (2026-12-12)
 
 
