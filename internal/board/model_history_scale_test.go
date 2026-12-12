@@ -32,38 +32,32 @@ func modelHistoryScaleFixture(t *testing.T, n int) (Snapshot, time.Time, time.Ti
 	return state, start, start.Add(time.Duration(n*3+10) * time.Second)
 }
 
-func measureModelHistory(t *testing.T, n int) time.Duration {
+func measureModelHistory(t *testing.T, n int) float64 {
 	t.Helper()
 	state, since, until := modelHistoryScaleFixture(t, n)
-	var best time.Duration
-	for run := 0; run < 3; run++ {
-		start := time.Now()
+	return testing.AllocsPerRun(3, func() {
 		history, err := state.ModelHistory(since, until)
-		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(history.Tasks) != n {
 			t.Fatalf("ModelHistory tasks = %d, want %d", len(history.Tasks), n)
 		}
-		if run == 0 || elapsed < best {
-			best = elapsed
-		}
-	}
-	return best
+	})
 }
 
 // ModelHistory used to reread team records and rebuild seat indexes for every
-// event. Keep the absolute bound for slow first builds and a ratio bound that
-// rejects quadratic event or observation processing.
+// event. Bound deterministic allocations per task and reject superlinear
+// allocation growth; wall-clock timings belong in performance reports, not CI.
 func TestModelHistoryScaleStaysBounded(t *testing.T) {
 	small := measureModelHistory(t, 1000)
 	large := measureModelHistory(t, 10000)
-	t.Logf("1k best=%s; 10k best=%s", small, large)
-	if small > 5*time.Second || large > 5*time.Second {
-		t.Fatalf("ModelHistory exceeded 5s: 1k=%s 10k=%s", small, large)
+	t.Logf("1k allocations=%.0f; 10k allocations=%.0f", small, large)
+	const maxAllocationsPerTask = 128
+	if small > maxAllocationsPerTask*1000 || large > maxAllocationsPerTask*10000 {
+		t.Fatalf("ModelHistory allocations exceeded %d per task: 1k=%.0f 10k=%.0f", maxAllocationsPerTask, small, large)
 	}
-	if ratio := float64(large) / float64(small); ratio >= 30 {
-		t.Fatalf("ModelHistory time grew %.1fx for 10x tasks, want less than 30x", ratio)
+	if ratio := large / small; ratio >= 30 {
+		t.Fatalf("ModelHistory allocations grew %.1fx for 10x tasks, want less than 30x", ratio)
 	}
 }
