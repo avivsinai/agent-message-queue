@@ -24,6 +24,12 @@ type InputRunner interface {
 	WithInput(io.Reader) Runner
 }
 
+// StreamRunner streams stdout of one command up to maxOut bytes into consume
+// without buffering the full output in memory.
+type StreamRunner interface {
+	RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error
+}
+
 const (
 	dialogOwnerReminderInterval = time.Hour
 	dialogOwnerNoticeLimit      = 3
@@ -48,6 +54,7 @@ type NotifyPlan struct {
 	Store           Store
 	Config          Config
 	Published       *Snapshot
+	Obligations     *ObligationState
 	Now             func() time.Time
 	Projected       func(Snapshot, time.Time) Model
 }
@@ -129,7 +136,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		state, readErr := plan.Store.readPublication(readCtx, held, false)
+		var state Snapshot
+		var readErr error
+		if plan.Obligations != nil {
+			state, readErr = plan.Store.readWatchView(readCtx, held)
+		} else {
+			state, readErr = plan.Store.readPublication(readCtx, held, false)
+		}
 		report.State = state
 		if readErr == nil {
 			now := time.Now()
@@ -138,6 +151,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			if plan.Projected != nil {
 				report.Model = plan.Projected(state, now)
+			} else if plan.Obligations != nil {
+				report.Model = state.ProjectCheckWith(plan.Config, now, plan.Store.Freshness(), plan.Obligations)
 			} else {
 				report.Model = state.ProjectCheck(plan.Config, now, plan.Store.Freshness())
 			}
