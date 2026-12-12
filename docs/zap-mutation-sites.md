@@ -55,7 +55,7 @@ outside portable mailbox state.
 | dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
 | drain, read, monitor | Each collection including claims, receipts and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause |
 | wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
-| init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAbsentRootCreatesExclusiveQueue |
+| init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
 | setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |
 | launch, session resume, launch close | Reconcile or close the selected session. Trust and rebind prompts release admission and recheck it on return. | TestLaunchCloseRefusesPausedSlot |
 | cleanup | Recheck after confirmation before removal or journal changes | TestMailboxCleanupRespectsPause, TestCleanupIncompleteNativeExecution, TestCleanupLaunchJournalReportsExactTargetAndRequiresExplicitRoot |
