@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 func runRetro(args []string) int {
@@ -46,7 +47,7 @@ func runRetro(args []string) int {
 		state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board retro:", err)
-			return exitGeneral
+			return exitcode.GetExitCode(err)
 		}
 		return retroOwnerAuditAt(state, cfg, fresh, time.Now(), *asJSON, *auditBatch)
 	}
@@ -79,7 +80,7 @@ func runRetro(args []string) int {
 	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	return retroPublishedAtReviews(state, cfg, *since, *asJSON, *compare, *reviews, fresh, time.Now())
 }

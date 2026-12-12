@@ -466,7 +466,7 @@ func runOwner(kind string, args []string) int {
 	store, err := resolveStore(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	switch kind {
 	case "catalogue":
