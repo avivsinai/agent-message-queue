@@ -899,6 +899,29 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	if len(proseKeys) != 3 {
 		t.Fatalf("compact watch admitted %d prose-only prior review responses after a head change, want 3", len(proseKeys))
 	}
+
+	// Beyond admission count: the full projection must route the replacement head
+	// back to the prior reviewer (not "no reviews") and must not approve it.
+	proseFull := requestSnapshot(func() []Message {
+		out := []Message{proseReq}
+		for round := 1; round <= 3; round++ {
+			resp := requestMessage(fmt.Sprintf("resp-prose-%d", round), format.KindReviewResponse, proseReq.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), proseReq.ID)
+			resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
+			resp.Body = fmt.Sprintf("CHANGES REQUESTED #1965 %040x", round)
+			out = append(out, resp)
+		}
+		return out
+	}()...)
+	proseCard := radarCard("4444444444444444444444444444444444444444", "CHANGES_REQUESTED", "SUCCESS")
+	proseFull.Input.Results = append(proseFull.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: proseCard.Items}})
+	proseModel := proseFull.ProjectCheck(DefaultConfig(), now, Freshness{})
+	unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, proseModel)
+	if len(unreviewed) != 1 || unreviewed[0].Handle != "reviewer" || strings.Contains(unreviewed[0].Text, "no reviews") {
+		t.Fatalf("prose-only prior review did not route replacement head to prior reviewer: %+v", unreviewed)
+	}
+	if ready := radarProblemsOf(t, ProblemPRReadyToMerge, proseModel); len(ready) != 0 {
+		t.Fatalf("an earlier-head prose verdict must not approve the new head: %+v", ready)
+	}
 	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	got := radarProblemsOf(t, ProblemPRReviewRounds, m)
 	if len(got) != 1 || !strings.Contains(got[0].Text, "3 changes-requested rounds") || !strings.Contains(got[0].Text, "demo/project#1965") {

@@ -334,12 +334,48 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 // reviewer identity and verdict validation still use the complete messages.
 type watchReviewIndex struct {
 	parents   map[uint32]string
-	requests  map[uint32]string
+	requests  map[uint32]watchPRCandidates
 	responses map[uint32]watchReviewRef
 }
 
+// watchPRCandidates retains the structured pull_request binding separately from
+// every prose-named PR so compact admission stays a conservative prefilter: a
+// response's prose never masks its parent's authoritative structured binding,
+// and a prose mention of a closed PR never displaces a later open one. Final
+// precedence is decided by matchReviewResponsePRs on the full messages.
+type watchPRCandidates struct {
+	structured string
+	prose      []string
+}
+
+// bound reports whether any candidate resolves to a current open PR. A full ref
+// id matches directly; a "#N" marker resolves through the number index only
+// when it names exactly one open PR, matching full projection's ambiguity rule.
+func (c watchPRCandidates) bound(prs map[string]*openPRTarget, byNumber map[int][]string) bool {
+	if c.structured != "" {
+		if _, ok := prs[c.structured]; ok {
+			return true
+		}
+	}
+	for _, p := range c.prose {
+		ref := p
+		if strings.HasPrefix(ref, "#") {
+			n, err := strconv.Atoi(ref[1:])
+			if err != nil || len(byNumber[n]) != 1 {
+				continue
+			}
+			ref = byNumber[n][0]
+		}
+		if _, ok := prs[ref]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 type watchReviewRef struct {
-	commit, parentID, pr string
+	commit, parentID string
+	prs              watchPRCandidates
 }
 
 func (x *watchReviewIndex) drop(n, last uint32) {
@@ -379,17 +415,21 @@ func (x *watchReviewIndex) update(slot uint32, m Message) {
 		x.parents[slot] = strings.Clone(parentCommit)
 	}
 	prRef, explicitPR := parseHandoffPullRequestRef(m.Context)
+	// Retain the structured pull_request binding and every prose-named PR as
+	// separate candidates, at admission time when the full message text is still
+	// available. Keeping them separate means a response's prose never masks an
+	// authoritative parent binding, and a closed-PR prose mention never displaces
+	// a later open one.
+	prose := extractProsePRRefs(m.Subject, strings.Join(m.Refs, " "), firstNonEmptyLine(m.Body, summary))
+	candidates := watchPRCandidates{structured: strings.ToLower(prRef), prose: prose}
 	if !explicitPR {
-		// No structured pull_request: retain the prose-named PR (subject, refs,
-		// then first body/summary line) so a later head change does not drop the
-		// prior reviewer route. The full message text is available only now.
-		prRef = extractProsePRRef(m.Subject, strings.Join(m.Refs, " "), firstNonEmptyLine(m.Body, summary))
+		candidates.structured = ""
 	}
-	if prRef != "" && m.Kind != format.KindReviewResponse {
+	if (candidates.structured != "" || len(candidates.prose) > 0) && m.Kind != format.KindReviewResponse {
 		if x.requests == nil {
-			x.requests = make(map[uint32]string)
+			x.requests = make(map[uint32]watchPRCandidates)
 		}
-		x.requests[slot] = strings.Clone(strings.ToLower(prRef))
+		x.requests[slot] = candidates
 	} else {
 		delete(x.requests, slot)
 	}
@@ -397,10 +437,7 @@ func (x *watchReviewIndex) update(slot uint32, m Message) {
 	if m.Kind != format.KindReviewResponse {
 		return
 	}
-	ref := watchReviewRef{commit: textCommit}
-	if prRef != "" {
-		ref.pr = strings.Clone(strings.ToLower(prRef))
-	}
+	ref := watchReviewRef{commit: textCommit, prs: candidates}
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
 	}
@@ -430,39 +467,22 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget, byNumber map[
 				return false
 			}
 			index := &s.watch.reviews
-			// resolvePR maps a stored PR reference to a current open PR. A "#N"
-			// marker (a prose-only bare number) resolves through the number index
-			// only when it names exactly one open PR, matching full projection's
-			// ambiguity handling.
-			resolvePR := func(pr string) (string, bool) {
-				if pr == "" {
-					return "", false
-				}
-				if strings.HasPrefix(pr, "#") {
-					n, err := strconv.Atoi(pr[1:])
-					if err != nil || len(byNumber[n]) != 1 {
-						return "", false
-					}
-					pr = byNumber[n][0]
-				}
-				_, ok := prs[pr]
-				return pr, ok
-			}
 			for slot, ref := range index.responses {
 				row := s.watch.row(slot)
 				parentSlot, hasParent := uint32(0), false
 				if ref.parentID != "" {
 					parentSlot, hasParent = s.watch.lookupNamespaceID(row.namespace, ref.parentID)
 				}
-				pr := ref.pr
-				if pr == "" && hasParent {
-					pr = index.requests[parentSlot]
-				}
 				parentCommit := ""
+				var parentPRs watchPRCandidates
 				if hasParent {
 					parentCommit = index.parents[parentSlot]
+					parentPRs = index.requests[parentSlot]
 				}
-				_, bound := resolvePR(pr)
+				// Conservative prefilter: admit when the response's own candidates or
+				// its parent's candidates independently resolve to a current open PR,
+				// or a commit matches. Response prose never masks the parent binding.
+				bound := ref.prs.bound(prs, byNumber) || parentPRs.bound(prs, byNumber)
 				if (matches(ref.commit) || matches(parentCommit) || bound) && !yield(s.watch.rowKey(row)) {
 					return
 				}
@@ -489,30 +509,39 @@ var (
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
 )
 
-// extractProsePRRef returns the first pull-request reference named in the
-// given texts, in the same precedence matchReviewResponsePRs uses: an explicit
-// GitHub URL or owner/repo#N yields the full ref id ("github.com/owner/repo#N");
-// a bare "#N" yields the "#N" marker form, which the caller resolves against
-// the open-PR number index. It returns "" when the texts name no PR. This lets
-// the compact watch index retain a prose-only PR binding at admission time,
-// when the full message text is still available, so a later head change does
-// not drop the prior reviewer route.
-func extractProsePRRef(texts ...string) string {
+// extractProsePRRefs returns every pull-request reference named in the given
+// texts, deduplicated and in first-seen order. An explicit GitHub URL or
+// owner/repo#N yields the full ref id ("github.com/owner/repo#N"); a bare "#N"
+// yields the "#N" marker form, which the caller resolves against the open-PR
+// number index. Returning all candidates — not just the first — keeps compact
+// admission a conservative prefilter: a prose mention of a closed PR never
+// displaces a later open one. The compact watch index retains these at
+// admission time, when the full message text is still available, so a later
+// head change does not drop the prior reviewer route.
+func extractProsePRRefs(texts ...string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(ref string) {
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
 	for _, text := range texts {
 		if text == "" {
 			continue
 		}
-		if m := githubPullURLRe.FindStringSubmatch(text); len(m) == 3 {
-			return strings.ToLower("github.com/" + m[1] + "#" + m[2])
+		for _, m := range githubPullURLRe.FindAllStringSubmatch(text, -1) {
+			add(strings.ToLower("github.com/" + m[1] + "#" + m[2]))
 		}
-		if m := repoHashPRRe.FindStringSubmatch(text); len(m) == 3 {
-			return strings.ToLower("github.com/" + m[1] + "#" + m[2])
+		for _, m := range repoHashPRRe.FindAllStringSubmatch(text, -1) {
+			add(strings.ToLower("github.com/" + m[1] + "#" + m[2]))
 		}
-		if m := bareHashPRRe.FindStringSubmatch(text); len(m) == 2 {
-			return "#" + m[1]
+		for _, m := range bareHashPRRe.FindAllStringSubmatch(text, -1) {
+			add("#" + m[1])
 		}
 	}
-	return ""
+	return out
 }
 
 func matchReviewResponsePRs(
