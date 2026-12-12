@@ -96,11 +96,15 @@ type wakePiBridgeLiveness struct {
 	Doorbell       bool
 	BridgeRevision int
 	OpenPrompts    int
-	State          wakePiBridgeLivenessState
-	Age            time.Duration
-	Detail         string
-	Upgrade        string
-	QueuedDoorbell *wakePiBridgeQueuedDoorbell
+	// FreshLiveProcess reports a fresh live pi-bridge heartbeat on any surface
+	// (including non-TUI rpc/print/json) for advisory-only doctor diagnosis;
+	// wake delivery continues to gate strictly on State == piBridgeLivenessLive.
+	FreshLiveProcess bool
+	State            wakePiBridgeLivenessState
+	Age              time.Duration
+	Detail           string
+	Upgrade          string
+	QueuedDoorbell   *wakePiBridgeQueuedDoorbell
 }
 
 // piBridgeProcessID names the process a bridge record or doorbell ask belongs to.
@@ -482,14 +486,15 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
 	}
 	out := wakePiBridgeLiveness{
-		PID:            rec.PID,
-		ProcessStart:   rec.ProcessStart,
-		Generation:     rec.SessionGeneration,
-		Surface:        rec.Surface,
-		Doorbell:       rec.Doorbell,
-		BridgeRevision: rec.BridgeRevision,
-		OpenPrompts:    rec.OpenPrompts,
-		Age:            age,
+		PID:              rec.PID,
+		ProcessStart:     rec.ProcessStart,
+		Generation:       rec.SessionGeneration,
+		Surface:          rec.Surface,
+		Doorbell:         rec.Doorbell,
+		BridgeRevision:   rec.BridgeRevision,
+		OpenPrompts:      rec.OpenPrompts,
+		FreshLiveProcess: rec.Protocol == wakePiBridgeProtocol && rec.Live && rec.PID > 0 && rec.SessionGeneration != "" && age <= wakePiBridgeHeartbeatMaxAge,
+		Age:              age,
 	}
 	if rec.Protocol != wakePiBridgeProtocol {
 		out.State = piBridgeLivenessIncompatible

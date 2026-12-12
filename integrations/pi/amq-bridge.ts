@@ -209,6 +209,10 @@ type Bridge = {
 	// revisionNoticeShown limits the old-adapter notice to once per runtime.
 	revisionNoticeShown: boolean;
 	openPrompts: () => number;
+	// gateDialogs tracks advisory gate-dialog prompt_ids written by this
+	// bridge generation under extensions/pi-bridge/gate-dialogs/ (never
+	// .wake.dialog, never a wake hold).
+	gateDialogs: Set<string>;
 	// urgentSteer is the state of the wake's urgent-steer exchange: active
 	// names the one record currently being steered, and neverResend holds
 	// the cohort hashes that must not be sent again this runtime (a stale
@@ -675,8 +679,9 @@ async function actionGate(event: ToolCall, ctx: ExtensionContext, identity: AmqI
 		}
 		// Never let the Buzz record truncate the approved input or call id.
 		if (Buffer.byteLength(title, "utf8") + 1 + Buffer.byteLength(body, "utf8") > MAX_DIALOG_TEXT) return deny(actionGateTooLong);
+		const promptId = randomUUID();
 		const answer = await openDialog({
-			title, body, options: [{ label: "Allow" }, { label: "Deny", deny: true }], signal: ctx.signal,
+			title, body, options: [{ label: "Allow" }, { label: "Deny", deny: true }], signal: ctx.signal, promptId,
 		});
 		return answer?.by === "buzz" && answer.index === 0 ? undefined : deny(actionGateDenied);
 	} catch {
@@ -696,11 +701,15 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
 	pi.on("tool_call", async (event, ctx) => {
+		const invokingSession = session;
+		const invokingBridge = bridge;
+		const invokingIdentity = who();
 		if (arms.size > 0) {
 			const verdict = await gate(pi, event, ctx);
 			if (verdict) return verdict;
 		}
-		return actionGate(event, ctx, who(), openDialog);
+		const gateOwner: GateDialogOwner = { session: invokingSession, bridge: invokingBridge, identity: invokingIdentity };
+		return actionGate(event, ctx, invokingIdentity, (d) => openGateDialog(d, gateOwner));
 	});
 	pi.on("agent_settled", (_event, ctx) => settleArms(pi, ctx));
 	// pi emits input before the run that the input starts.
@@ -1149,17 +1158,34 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// wrote), the signal, or a resolution written elsewhere. The first create
 	// of resolved/<id>.json decides; an answer is returned only after this
 	// seam won that create.
-	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => {
-		let open: { dir: string; id: string; options: DialogOption[] } | null = null;
+	type GateDialogOwner = {
+		session: { identity: AmqIdentity | undefined } | null;
+		bridge: Bridge | null;
+		identity: AmqIdentity | undefined;
+	};
+	const openDialogWithOptions = (d: AmqDialog, gateOwner?: GateDialogOwner): Promise<AmqDialogAnswer | undefined> => {
+		let open: { dir: string; id: string; options: DialogOption[]; openedAt: string } | null = null;
+		const promptId = validPromptId(d.promptId);
+		const owner = gateOwner ? gateOwner.bridge : bridge;
 		try {
-			if (d.signal?.aborted || d.options.length === 0 || !serving()) return Promise.resolve(undefined);
-			open = openOwnDialog(who(), d, bridge?.sessionId ?? "", validPromptId(d.promptId));
+			if (d.signal?.aborted || d.options.length === 0) return Promise.resolve(undefined);
+			const currentIdentity = who();
+			if (gateOwner && (
+				session !== gateOwner.session ||
+				bridge !== gateOwner.bridge ||
+				currentIdentity?.root !== gateOwner.identity?.root ||
+				currentIdentity?.handle !== gateOwner.identity?.handle
+			)) return Promise.resolve(undefined);
+			if (!serving()) return Promise.resolve(undefined);
+			if (gateOwner && owner && !owns(owner)) return Promise.resolve(undefined);
+			open = openOwnDialog(currentIdentity, d, owner?.sessionId ?? "", promptId);
 		} catch (err) {
 			report(`amq-bridge: the Buzz dialog was not opened: ${String(err)}`);
 		}
 		if (!open) return Promise.resolve(undefined);
-		const { dir, id, options: opts } = open;
+		const { dir, id, options: opts, openedAt } = open;
 		ownDialogs++;
+		if (gateOwner && promptId) openAdvisoryGateDialog(owner, promptId, id, openedAt);
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
 			let settled = false;
@@ -1171,6 +1197,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				if (timer) clearTimeout(timer);
 				d.signal?.removeEventListener("abort", onAbort);
 				ownDialogs--;
+				if (gateOwner && promptId) closeAdvisoryGateDialog(owner, promptId);
 				resolve(answer);
 			};
 			// claim writes the resolution; a lost claim follows the winner.
@@ -1210,6 +1237,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			timer.unref();
 		});
 	};
+	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d);
+	const openGateDialog = (d: AmqDialog, gateOwner: GateDialogOwner): Promise<AmqDialogAnswer | undefined> => openDialogWithOptions(d, gateOwner);
 	const report = (message: string) => (bridge ? notify(bridge.ctx, message) : console.error(message));
 	return { openDialog };
 }
@@ -1290,6 +1319,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
+		gateDialogs: new Set(),
 		urgentSteer: { active: null, neverResend: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
@@ -1358,6 +1388,7 @@ function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadli
 
 function retire(b: Bridge): void {
 	for (const t of b.timers.splice(0)) clearInterval(t);
+	for (const promptId of [...b.gateDialogs]) closeAdvisoryGateDialog(b, promptId);
 }
 
 // holderOf reads the liveness record of the bridge that holds the mailbox:
@@ -2560,10 +2591,55 @@ function exists(p: string): boolean {
 const WAKE_DIALOG = ".wake.dialog";
 const WAKE_DIALOG_PROMPT = "ui_prompt";
 const WAKE_DIALOG_TRUST = "project_trust";
+const GATE_DIALOGS_DIR = "gate-dialogs";
 const PROMPT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function validPromptId(value: unknown): string {
 	return typeof value === "string" && PROMPT_ID_RE.test(value) ? value : "";
+}
+
+// openAdvisoryGateDialog writes an advisory-only dialog record for a live
+// non-terminal actionGate Buzz dialog under extensions/pi-bridge/gate-dialogs/.
+// It never writes .wake.dialog and never holds the wake doorbell.
+function openAdvisoryGateDialog(b: Bridge | null, promptId: string, dialogId: string, openedAt: string): void {
+	if (!b || !validPromptId(promptId) || !owns(b)) return;
+	const dir = path.join(b.dir, GATE_DIALOGS_DIR);
+	const record = {
+		schema: 1,
+		harness: "pi",
+		kind: "confirm",
+		prompt_id: promptId,
+		dialog_id: dialogId,
+		opened_at: openedAt.replace(/\.\d{3}Z$/, "Z"),
+		pid: process.pid,
+		process_start: b.processStart || undefined,
+		session_generation: b.generation,
+		root: b.identity.root,
+		handle: b.identity.handle,
+	};
+	try {
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const temp = writeTemp(dir, `${JSON.stringify(record)}\n`);
+		try {
+			fs.renameSync(temp, path.join(dir, `${promptId}.json`));
+			b.gateDialogs.add(promptId);
+		} catch {
+			fs.rmSync(temp, { force: true });
+		}
+	} catch {
+		// Advisory evidence is best-effort; never block or fail the Buzz dialog.
+	}
+}
+
+// closeAdvisoryGateDialog removes only the exact prompt_id file opened by b.
+function closeAdvisoryGateDialog(b: Bridge | null, promptId: string): void {
+	if (!b || !validPromptId(promptId)) return;
+	b.gateDialogs.delete(promptId);
+	try {
+		fs.rmSync(path.join(b.dir, GATE_DIALOGS_DIR, `${promptId}.json`), { force: true });
+	} catch {
+		// Already removed or bridge dir gone.
+	}
 }
 
 // wakeAgentDir is this pi's AMQ agent directory, or "" without an identity
@@ -2736,7 +2812,7 @@ const MAX_DIALOG_TEXT = 64 * 1024;
 
 // openOwnDialog writes a request with d's options for the mailbox binding
 // that serves this pi. It returns null when no binding does.
-function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string, promptId = ""): { dir: string; id: string; options: DialogOption[] } | null {
+function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string, promptId = ""): { dir: string; id: string; options: DialogOption[]; openedAt: string } | null {
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
 	if (!name) return null;
@@ -2744,7 +2820,8 @@ function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session:
 	const id = `d-${randomUUID().replace(/-/g, "")}`;
 	const options: DialogOption[] = d.options.map((o, i) => ({ n: i + 1, label: o.label, value: String(i + 1), ...(o.deny ? { deny: true } : {}) }));
 	const text = truncateUtf8(d.body ? `${d.title}\n${d.body}` : d.title, MAX_DIALOG_TEXT);
-	const request = { id, ...(promptId ? { prompt_id: promptId } : {}), harness: "pi", session, tool: "", text, options, opened_at: new Date().toISOString(), pid: process.pid };
+	const openedAt = new Date().toISOString();
+	const request = { id, ...(promptId ? { prompt_id: promptId } : {}), harness: "pi", session, tool: "", text, options, opened_at: openedAt, pid: process.pid };
 	for (const sub of ["requests", "answers", "resolved"]) fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
 	const temp = writeTemp(path.join(dir, "requests"), JSON.stringify(request));
 	try {
@@ -2754,7 +2831,7 @@ function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session:
 		throw err;
 	}
 	syncDir(path.join(dir, "requests"));
-	return { dir, id, options };
+	return { dir, id, options, openedAt };
 }
 
 // readDialogFile reads <dir>/<sub>/<id>.json; null when it is absent or not

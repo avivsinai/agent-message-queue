@@ -802,3 +802,239 @@ func TestClaudePermissionRequestJoinsRealProducersToOwnerNotice(t *testing.T) {
 		t.Fatalf("missing tool_use_id notices got = %q\nwant = %q", got, []string{wantLead, wantUserFallback})
 	}
 }
+
+// Regression for agent-message-queue-hggv: non-terminal pi actionGate writes
+// advisory-only gate-dialogs/<prompt_id>.json evidence scoped to (generation,
+// pid, root, handle, prompt_id). It must never trigger a wake delivery hold,
+// must preserve real .wake.dialog markers in either order, must fail closed on
+// generation/root/handle mismatch, and must join end-to-end through doctor --ops
+// -> source.BuildAMQ -> board.Store -> board.Notify to offer the one-step Buzz
+// answer only to user beyond the reminder threshold.
+func TestPiNonTerminalActionGateAdvisoryPromptIDJoinsWithoutWakeHold(t *testing.T) {
+	baseRoot := secureTempDirForTest(t)
+	seatRoot := filepath.Join(baseRoot, "s1")
+	if err := fsq.EnsureRootDirs(seatRoot); err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []string{"floor", "lead", "worker"} {
+		if err := fsq.EnsureAgentDirs(seatRoot, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := config.WriteConfig(filepath.Join(seatRoot, "meta", "config.json"), config.Config{
+		Version: 1,
+		Agents:  []string{"floor", "lead", "worker"},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	rec := agentidentity.New("worker", harness.Pi, "", time.Now().UTC())
+	recBytes, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentidentity.Path(seatRoot, "worker"), recBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	opened := now.Add(-15 * time.Minute)
+	generation := "pi-rpc-gen-1"
+	promptID := "550e8400-e29b-41d4-a716-446655440000"
+	dialogID := "d-0123456789abcdef0123456789abcdef"
+
+	bridgeDir := filepath.Join(seatRoot, "agents", "worker", "extensions", "pi-bridge")
+	gateDir := filepath.Join(bridgeDir, "gate-dialogs")
+	if err := os.MkdirAll(gateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeLiveness := func(gen string, live bool) {
+		body, err := json.Marshal(map[string]any{
+			"protocol":           "amq:pi-bridge:v1",
+			"live":               live,
+			"pid":                os.Getpid(),
+			"session_generation": gen,
+			"surface":            "rpc",
+			"bridge_revision":    12,
+			"doorbell":           false,
+			"open_prompts":       0,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bridgeDir, "bridge.liveness"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAdvisory := func(fileName string, fields map[string]any) {
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gateDir, fileName), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeLiveness(generation, true)
+	writeAdvisory(promptID+".json", map[string]any{
+		"schema":             1,
+		"harness":            harness.Pi,
+		"kind":               "confirm",
+		"prompt_id":          promptID,
+		"dialog_id":          dialogID,
+		"opened_at":          opened.Format(time.RFC3339),
+		"pid":                os.Getpid(),
+		"session_generation": generation,
+		"root":               seatRoot,
+		"handle":             "worker",
+	})
+
+	// 1. Zero wake hold: advisory gate dialog must never hold wake delivery.
+	agentDir, err := openExistingWakeAgentDir(seatRoot, "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	wakeState, err := wakeDialogSourceInDir(agentDir, harness.Pi)(now)
+	if err != nil || wakeState != wakeDialogClosed {
+		t.Fatalf("wakeDialogSourceInDir = (%v, %v); want wakeDialogClosed (no wake hold)", wakeState, err)
+	}
+
+	// 2. End-to-end doctor --ops -> BuildAMQ -> Store.Commit -> Notify beyond
+	// the 15-minute reminder threshold delivers Buzz answer only to user.
+	opsDoc, err := json.Marshal(map[string]any{"ops": runOpsChecks(seatRoot, "test_source", false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envDoc, err := json.Marshal(map[string]any{"root": seatRoot, "base_root": baseRoot, "session_name": "s1", "me": "floor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsDoc, err := json.Marshal(map[string]any{
+		"sessions": []map[string]any{{"name": "s1", "kind": "canonical", "path": seatRoot, "agents": []string{"floor", "lead", "worker"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whoDoc, err := json.Marshal([]map[string]any{{
+		"name": "s1", "scope": "session", "root": seatRoot,
+		"agents": []map[string]string{{"handle": "floor"}, {"handle": "lead"}, {"handle": "worker"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := source.BuildAMQ(source.AMQCapture{
+		Env: envDoc, SessionList: sessionsDoc, Who: whoDoc,
+		Doctor:     map[string][]byte{"s1": opsDoc},
+		ThreadOpen: []byte(`{"schema":"amq/thread-open/v1","threads":[]}`),
+		ObservedAt: now,
+	})
+	if res.Status != board.StatusOK {
+		t.Fatalf("BuildAMQ status = %s (%s)", res.Status, res.Detail)
+	}
+	rootID, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(baseRoot, rootID, "00112233445566778899aabbccddeeff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(context.Background(), board.Acquisition{
+		ProjectID: initial.ProjectID,
+		Input:     board.Input{Now: now, Results: []board.NamedResult{{Name: "amq", Result: res}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gateReq := dialog.Request{
+		ID:       dialogID,
+		PromptID: promptID,
+		Harness:  harness.Pi,
+		Options: []dialog.Option{
+			{N: 1, Label: "Allow", Value: "1"},
+			{N: 2, Label: "Deny", Value: "2", Deny: true},
+		},
+	}
+	runner := &dialogNoticeRunner{}
+	plan := board.NotifyPlan{
+		Sender: "floor", Recipients: []string{"lead"}, Session: "s1",
+		Config: board.DefaultConfig(), Env: board.Env{Run: runner}, Store: store,
+		Roster: []board.RosterEntry{
+			{Session: "s1", Handle: "floor", ValidHandle: true},
+			{Session: "s1", Handle: "lead", ValidHandle: true},
+			{Session: "s1", Handle: "worker", ValidHandle: true},
+		},
+		Now: func() time.Time { return now },
+		RemoteOpenDialogs: func(context.Context) ([]board.RemoteOpenDialog, error) {
+			return []board.RemoteOpenDialog{{
+				ID:          gateReq.ID,
+				PromptID:    gateReq.PromptID,
+				Root:        seatRoot,
+				Handle:      "worker",
+				ChannelName: "worker · demo/s1 @ box",
+				AnswerHint:  dialog.AnswerHint(gateReq),
+			}}, nil
+		},
+	}
+	report := board.Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("board.Notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	var got []string
+	for _, call := range runner.calls {
+		got = append(got, call.to+" "+call.body)
+	}
+	inspection := "`amq wake check --me worker --json --locate-seat --session s1`"
+	wantLead := "lead s1/worker may still wait on a prompt, opened 15 min ago, not confirmed; inspect the seat's terminal pane: " + inspection
+	wantUser := `user s1/worker may still wait on a prompt, opened 15 min ago, not confirmed; answer in Buzz channel "worker · demo/s1 @ box" (dialog ` + dialogID + `): React ✅ = 1, ❌ = Deny, or reply a number / yes / no; or inspect the seat's terminal pane: ` + inspection + ` (confirm)`
+	if !slices.Equal(got, []string{wantLead, wantUser}) {
+		t.Fatalf("notices got = %q\nwant = %q", got, []string{wantLead, wantUser})
+	}
+
+	// 3. Real .wake.dialog (ui_prompt) takes precedence while present; removing
+	// it reveals the still-open advisory gate dialog unchanged.
+	uiPromptID := "660e8400-e29b-41d4-a716-446655440000"
+	uiOpened := now.Add(-2 * time.Minute)
+	uiBytes, err := json.Marshal(wakeDialogMarker{
+		Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select",
+		PID: os.Getpid(), SessionGeneration: generation, PromptID: uiPromptID,
+		OpenedAt: uiOpened.Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakePath := filepath.Join(fsq.AgentBase(seatRoot, "worker"), wakeDialogFileName)
+	if err := os.WriteFile(wakePath, append(uiBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wakePath, uiOpened, uiOpened); err != nil {
+		t.Fatal(err)
+	}
+	if d := agentDialogState(seatRoot, "worker", harness.Pi, now); d.State != dialogStateOpen || d.What != "select" || d.PromptID != uiPromptID {
+		t.Fatalf("with ui_prompt present: dialog = %+v; want open select %q", d, uiPromptID)
+	}
+	if err := os.Remove(wakePath); err != nil {
+		t.Fatal(err)
+	}
+	if d := agentDialogState(seatRoot, "worker", harness.Pi, now); d.State != dialogStateUnconfirmed || d.What != "confirm" || d.PromptID != promptID {
+		t.Fatalf("after ui_prompt removed: dialog = %+v; want unconfirmed confirm %q", d, promptID)
+	}
+
+	// 4. Fail-closed negatives: replacement generation or shutdown liveness ignores
+	// the old advisory gate file.
+	writeLiveness("replacement-gen", true)
+	if d := agentDialogState(seatRoot, "worker", harness.Pi, now); d.State == dialogStateOpen || d.State == dialogStateUnconfirmed || d.PromptID != "" {
+		t.Fatalf("replacement generation dialog = %+v; want ignored", d)
+	}
+	writeLiveness(generation, false)
+	if d := agentDialogState(seatRoot, "worker", harness.Pi, now); d.State == dialogStateOpen || d.State == dialogStateUnconfirmed || d.PromptID != "" {
+		t.Fatalf("shutdown liveness dialog = %+v; want ignored", d)
+	}
+}
