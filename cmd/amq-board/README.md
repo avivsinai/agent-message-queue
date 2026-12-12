@@ -956,7 +956,12 @@ owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
 `seat_at_limit`, and `in_progress_not_worked` notices once per incident.
 When a prompt in the routed session has waited 15 minutes, the owner receives
 one notice for that prompt, including its recorded tool or prompt name when
-available. The configured `dialog_wait` still controls notices to the listed recipients.
+available. When an open, posted, remotely answerable dialog exists for that
+exact prompt, the owner's notice also offers a one-step answer: the Buzz
+channel name, the remote dialog id, and the exact answer hint, alongside the
+`--locate-seat` inspection command. Notices to the other listed recipients, and
+prompts without that explicit dialog linkage, keep `--locate-seat` only.
+The configured `dialog_wait` still controls notices to the listed recipients.
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
 wakes dead. One incident per affected handle set stays deduplicated while the
@@ -992,8 +997,11 @@ A crash between send and record may repeat one attempt.
 
 PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
 `pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and
-head. Merge readiness needs the current head's GitHub `reviewDecision` to be
-APPROVED, a green rollup, MERGEABLE state, and linked work. A new head gets
+head. Merge readiness needs a green rollup, MERGEABLE state, and linked work,
+plus approval on the current head: either the GitHub `reviewDecision` is
+APPROVED or an exact-head AMQ GO approves it. A current-head AMQ hold or
+changes-requested verdict suppresses readiness until a later GO on that head.
+A new head gets
 a new incident; approval on old work is not reused. GitHub authors use one
 account for their own seats' PRs and reviews, so those usually show no
 recorded approval. Green work then gets `pr_green_needs_approval`, with the
