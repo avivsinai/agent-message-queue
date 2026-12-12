@@ -697,14 +697,41 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		// A full 64-hex head GO must also be recognized, not left unreviewed.
 		head64 := headA + headA[:24]
 		req64 := requestMessage("req-2088-64", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
-		go64 := shortGo
-		go64.ID, go64.Key = "resp-2088-go64", "s1#resp-2088-go64"
-		go64.Thread = req64.Thread
-		go64.Refs = []string{req64.ID}
+		go64 := requestMessage("resp-2088-go64", format.KindReviewResponse, req64.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req64.ID)
+		go64.Subject = "Re: Review PR #2088"
 		go64.Body = "GO on " + head64
 		m64 := buildSnapshot(head64, req64, go64).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, m64); len(got) != 0 {
 			t.Fatalf("full 64-hex head GO fired pr_unreviewed: got=%+v", got)
+		}
+	})
+
+	t.Run("explicit short reply token does not inherit the parent prose head", func(t *testing.T) {
+		// Parent and reply share the /base namespace so the parent join actually
+		// happens. The parent subject names the full current head; the reply
+		// explicitly says "GO on <short>". The explicit short token is unknown,
+		// so the reply must not inherit the parent's full head and be promoted.
+		req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
+		reply := requestMessage("resp-2088p", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: Review PR #2088"
+		reply.Body = "GO on deadbee12345"
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
+		if len(unreviewed) != 1 {
+			t.Fatalf("explicit short reply token inherited the parent head and suppressed pr_unreviewed: got=%+v", unreviewed)
+		}
+		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+			t.Fatalf("explicit short reply token marked the current head reviewed: %+v", reviewed)
+		}
+		// A reply with no commit reference of its own does inherit the parent's
+		// full prose head and is recognized.
+		noRef := requestMessage("resp-2088n", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		noRef.Subject = "Re: Review PR #2088"
+		noRef.Body = "GO"
+		mInherit := buildSnapshot(headA, req, noRef).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mInherit); len(got) != 0 {
+			t.Fatalf("reply with no commit reference did not inherit the parent prose head: got=%+v", got)
 		}
 	})
 
