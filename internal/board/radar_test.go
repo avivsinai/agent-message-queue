@@ -613,14 +613,11 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
 			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
 			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
-			// A short prose token is not the full head: it must never be promoted
-			// to current, and the full-head transfer (a different commit) must not
-			// retire it. The short hold survives only as a non-current prior.
-			if reviewed.reviewedHead || len(reviewed.bySeat) != 0 {
-				t.Fatalf("short-head hold became current review evidence: %+v", reviewed)
-			}
-			if reviewed.priorHead == nil || reviewed.priorHead.verdict != format.ReviewVerdictHold {
-				t.Fatalf("short-head hold was not retained as a non-current prior: %+v", reviewed)
+			// A short prose token is unknown, not a distinct historical commit:
+			// it is dropped before indexing, so it produces no observation and no
+			// prior, and the full-head transfer still retires the seat's review.
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
 			}
 		}
 		oldHeadTransfer := transfer
@@ -670,12 +667,24 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
 		}
 		m := buildSnapshot(headA, req, shortGo).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 {
-			t.Fatalf("short prose token suppressed pr_unreviewed (promoted to current): got=%+v", got)
+		unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
+		if len(unreviewed) != 1 {
+			t.Fatalf("short prose token suppressed pr_unreviewed (promoted to current): got=%+v", unreviewed)
 		}
 		reviewed := m.reviewedPRs["github.com/demo/project#2088"]
 		if reviewed.reviewedHead {
 			t.Fatalf("short prose token marked the current head reviewed: %+v", reviewed)
+		}
+		// A short token is unknown, not a distinct historical commit: it leaves
+		// no prior observation, so the pr_unreviewed notice is the ordinary
+		// re-review request, not a false "head moved" routed to the reviewer.
+		if reviewed.priorHead != nil {
+			t.Fatalf("short prose token left a prior observation (would fire head-moved): %+v", reviewed)
+		}
+		for _, p := range unreviewed {
+			if strings.Contains(p.Text, "has moved to head") || p.Handle == "reviewer" {
+				t.Fatalf("short prose token produced a false head-moved notice to the reviewer: %+v", p)
+			}
 		}
 		// A full-head GO on the same messages does mark it reviewed.
 		fullGo := shortGo
@@ -684,6 +693,18 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		mFull := buildSnapshot(headA, req, fullGo).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mFull); len(got) != 0 {
 			t.Fatalf("full-head GO fired pr_unreviewed: got=%+v", got)
+		}
+		// A full 64-hex head GO must also be recognized, not left unreviewed.
+		head64 := headA + headA[:24]
+		req64 := requestMessage("req-2088-64", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		go64 := shortGo
+		go64.ID, go64.Key = "resp-2088-go64", "s1#resp-2088-go64"
+		go64.Thread = req64.Thread
+		go64.Refs = []string{req64.ID}
+		go64.Body = "GO on " + head64
+		m64 := buildSnapshot(head64, req64, go64).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m64); len(got) != 0 {
+			t.Fatalf("full 64-hex head GO fired pr_unreviewed: got=%+v", got)
 		}
 	})
 

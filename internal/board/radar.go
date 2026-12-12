@@ -384,7 +384,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		// owners) must never let a same-login review clear review.
 		sharedLoginReview := false
 		for seat, commit := range pr.sharedLoginReviews {
-			if !strings.EqualFold(commit, pr.head) || pr.builder.Handle == "" || pr.builder.Handle == seat {
+			if !format.CommitIDsEqual(commit, pr.head) || pr.builder.Handle == "" || pr.builder.Handle == seat {
 				continue
 			}
 			sharedLoginReview = true

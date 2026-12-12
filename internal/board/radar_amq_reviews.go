@@ -418,8 +418,7 @@ var (
 	githubPullURLRe = regexp.MustCompile(`(?i)https://github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[^0-9]|$)`)
 	repoHashPRRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])([a-z0-9_.-]+/[a-z0-9_.-]+)#([1-9][0-9]*)(?:[^a-z0-9]|$)`)
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
-	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{40})(?:[^0-9a-fA-F]|$)`)
-	prefixedCommit  = regexp.MustCompile(`(?i)\b(?:on|at|head|commit|sha)\s+([0-9a-f]{7,40})\b`)
+	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?:[^0-9a-fA-F]|$)`)
 )
 
 func matchReviewResponsePRs(
@@ -565,36 +564,21 @@ func firstNonEmptyLine(body, summary string) string {
 	return ""
 }
 
+// extractCommitToken returns the first full 40- or 64-hex commit id in the
+// text. A short token is not a full commit id and yields "": a short prose
+// reference is an unknown head, never a distinct historical commit, so it must
+// not be indexed or promoted. Bounded alternation tries 64 before 40 so a
+// 64-hex id is not truncated to its first 40 characters.
 func extractCommitToken(texts ...string) string {
 	for _, text := range texts {
-		if m := fullCommitRe.FindStringSubmatch(text); len(m) == 2 {
-			return strings.ToLower(m[1])
-		}
-	}
-	for _, text := range texts {
-		for _, m := range prefixedCommit.FindAllStringSubmatch(text, -1) {
-			tok := strings.ToLower(m[1])
-			if looksLikeCommitPrefix(tok) {
-				return tok
+		for _, m := range fullCommitRe.FindAllStringSubmatch(text, -1) {
+			tok := m[1]
+			if id, err := format.ParseCommitID(tok); err == nil {
+				return id.String()
 			}
 		}
 	}
 	return ""
-}
-
-func looksLikeCommitPrefix(tok string) bool {
-	if len(tok) == 40 {
-		return true
-	}
-	hasDigit, hasAlpha := false, false
-	for _, r := range tok {
-		if r >= '0' && r <= '9' {
-			hasDigit = true
-		} else if r >= 'a' && r <= 'f' {
-			hasAlpha = true
-		}
-	}
-	return hasDigit && hasAlpha
 }
 
 func hasWordPrefix(s, word string) bool {
@@ -619,10 +603,5 @@ func hasWordPrefix(s, word string) bool {
 // and length-aware: a 40-hex head never matches a 64-hex id with the same
 // prefix.
 func reviewCommitMatchesHead(commit, head string) bool {
-	cid, cerr := format.ParseCommitID(commit)
-	hid, herr := format.ParseCommitID(head)
-	if cerr != nil || herr != nil {
-		return false
-	}
-	return cid.Equal(hid)
+	return format.CommitIDsEqual(commit, head)
 }

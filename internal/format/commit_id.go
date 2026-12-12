@@ -1,48 +1,52 @@
 package format
 
 import (
-	"fmt"
+	"errors"
 	"strings"
 )
+
+// ErrInvalidCommitID is the typed refusal returned when a value cannot be
+// parsed as a full commit object id. Callers match it with errors.Is; the
+// wrapped detail never echoes the raw malformed value.
+var ErrInvalidCommitID = errors.New("invalid commit id")
 
 // CommitID is a validated full git commit object id. Its representation is
 // unexported and it can only be constructed by ParseCommitID, so a short or
 // malformed token can never become a CommitID. The zero value is unset and
 // never equals any CommitID, including another zero value.
 //
-// Comparison is exact: a 40-hex SHA-1 never matches a 64-hex SHA-256 with the
-// same prefix, and no prefix matching is performed.
+// Comparison is exact and length-aware: a 40-hex SHA-1 never matches a 64-hex
+// SHA-256 with the same prefix, and no prefix matching is performed.
 type CommitID struct {
 	oid string
 }
 
-// ParseCommitID validates s as a full hex commit id (SHA-1 40 or SHA-256 64)
-// and returns its canonical lowercase form. Hex letters may be upper- or
-// lowercase on input; they are normalized to lowercase. Any other input —
-// empty, a short token, or non-hex — returns a typed refusal and the zero
-// CommitID.
-func ParseCommitID(s string) (CommitID, error) {
+// validCommitOID reports whether s is a full hex object id (SHA-1 40 or
+// SHA-256 64). It is the shared length-and-charset check used by both the
+// case-insensitive parser and the strict lowercase wire validator.
+func validCommitOID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
-		return CommitID{}, fmt.Errorf("commit id must be a full 40- or 64-hex object id, got %d characters", len(s))
+		return false
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return CommitID{}, fmt.Errorf("commit id must be hexadecimal, got %q", s)
+			return false
 		}
 	}
-	return CommitID{oid: strings.ToLower(s)}, nil
+	return true
 }
 
-// CommitIDFromOID returns the CommitID for a wire-validated full lowercase OID.
-// It is the identity when s already satisfies IsValidCommitOID and a typed
-// refusal otherwise, so call sites that hold a strict wire string need not
-// re-validate case.
-func CommitIDFromOID(s string) (CommitID, error) {
-	if !IsValidCommitOID(s) {
-		return CommitID{}, fmt.Errorf("commit id must be a full lowercase hex object id, got %q", s)
+// ParseCommitID validates s as a full hex commit id and returns its canonical
+// lowercase form. Hex letters may be upper- or lowercase on input; they are
+// normalized to lowercase. Any other input — empty, a short token, or non-hex —
+// returns the zero CommitID and an error wrapping ErrInvalidCommitID. The raw
+// malformed value is not echoed.
+func ParseCommitID(s string) (CommitID, error) {
+	if !validCommitOID(s) {
+		return CommitID{}, ErrInvalidCommitID
 	}
-	return CommitID{oid: s}, nil
+	return CommitID{oid: strings.ToLower(s)}, nil
 }
 
 // String returns the canonical lowercase full object id, or "" when unset.
@@ -59,4 +63,21 @@ func (c CommitID) Equal(other CommitID) bool {
 		return false
 	}
 	return c.oid == other.oid
+}
+
+// CommitIDsEqual reports whether two raw strings are the same full commit
+// object id. Both sides are parsed as CommitIDs; a short or malformed token on
+// either side yields false, so an unvalidated or abbreviated value never counts
+// as the reviewed or landing head. Comparison is exact and length-aware.
+//
+// Use this at every exact-head comparison instead of == on raw strings: it is
+// case-insensitive on input (prose may carry either case) and refuses to match
+// when either value is not a full object id.
+func CommitIDsEqual(a, b string) bool {
+	ca, errA := ParseCommitID(a)
+	cb, errB := ParseCommitID(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return ca.Equal(cb)
 }
