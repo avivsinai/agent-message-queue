@@ -713,8 +713,8 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		// head, and its body explicitly names a short token. The explicit short
 		// body token is unknown, so the reply must not inherit the quoted subject
 		// head (or the parent prose head) and be promoted. Cover keyword-led,
-		// Markdown-backtick-wrapped, and bare token forms.
-		for _, body := range []string{"GO on deadbee12345", "GO on `deadbee12345`", "GO on abc123", "GO deadbee12345"} {
+		// Markdown-backtick-wrapped, bare, and punctuation-terminated token forms.
+		for _, body := range []string{"GO on deadbee12345", "GO on `deadbee12345`", "GO on abc123", "GO deadbee12345", "GO abc123", "GO deadbee12345."} {
 			req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
 			req.Subject = "Review PR #2088 at " + headA
 			reply := requestMessage("resp-2088p", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
