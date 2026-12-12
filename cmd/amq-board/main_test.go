@@ -165,8 +165,11 @@ func TestMain(m *testing.M) {
 	}
 	// Only the parent test runner gets a plain owner identity. Forwarded AMQ
 	// helpers re-exec above and must keep the route pins supplied by the board.
-	testenv.ClearSessionRouting()
-	_ = os.Unsetenv("AM_ME")
+	// The team fake command runs as a test below, so its marker is the opt-out.
+	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
+		testenv.ClearSessionRouting()
+		_ = os.Unsetenv("AM_ME")
+	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
 	// Parallel tests cannot call t.Setenv, so the package isolates the homes
