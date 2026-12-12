@@ -1151,8 +1151,12 @@ reasons include `repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`,
 and event IDs. `reviewed_at` is when the review was recorded at land.
 `approved_at`, when known, is the actual final-GO approval time, which
 precedes the merge and the land-time record; it separates the approval-to-merge
-wait from the landing record. It is null when not recorded, never zero or a
-passing value, and never after `reviewed_at`. Review reasons include
+wait from the landing record. It is sourced from the real typed `review_verdict`
+GO message bound to the delivery's task, namespace, reviewer and exact pre-merge
+head — never from a self-reported field on the landing record, and never from
+delivery or merge time. It is null when that typed evidence is missing,
+conflicting, ambiguous, or after `reviewed_at`, and never zero or a passing
+value. Review reasons include
 `not_reviewed`, `ambiguous_review`,
 `ambiguous_delivery`, `task_link_unavailable`, and
 `task_namespace_unavailable`. Unknown CI or review objects are JSON null,

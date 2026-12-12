@@ -45,9 +45,7 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 		return "event-id", nil
 	}
 	pr := source.DispatchPR{Number: 7, Repo: "owner/repo", Origin: "git@github.com:Owner/Repo.git", State: "MERGED", Commit: commit, Head: head, Additions: 307, Deletions: 28}
-	// The actual final-GO approval precedes the land-time record.
-	goTime := time.Date(2026, 12, 12, 9, 22, 56, 659000000, time.UTC)
-	reviews := []approval{{response: thread.Entry{ID: "go-1", From: "agy", RawTime: goTime}}}
+	reviews := []approval{{response: thread.Entry{ID: "go-1", From: "agy", RawTime: time.Now()}}}
 	o.emitLandingEvents(pr, reviews)
 
 	if delivered["sha"] != commit || delivered["head"] != head || delivered["repository"] != "owner/repo" {
@@ -61,10 +59,6 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 	}
 	if reviewed["false_done"] != false || reviewed["sha"] != commit {
 		t.Fatalf("reviewed = %+v", reviewed)
-	}
-	// The actual final-GO time is recorded separately from the land-time record.
-	if reviewed["approved_at"] != goTime.Format(time.RFC3339Nano) {
-		t.Fatalf("approved_at = %v, want %s", reviewed["approved_at"], goTime.Format(time.RFC3339Nano))
 	}
 }
 

@@ -330,13 +330,35 @@ func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
 	delivery := modelHistoryDelivery("t-go", mergeSHA, "S")
 	delivery["head"] = head // exact pre-merge head
 	modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, delivery, "task:t-go")
+	state.Tasks = map[string]Task{"t-go": {ID: "t-go", Title: "GO task", Fact: Item{State: StateDone, UpdatedAt: created}}}
+	// Land-time review record at minute 31 (no self-reported approval field).
 	review := modelHistoryReview("t-go", "pass", 1, false)
 	review["reviewer"] = "codex-lead"
-	review["sha"] = mergeSHA // typed binding to the merge, not legacy prose
-	// Land record at minute 31; the actual final GO was 391 seconds earlier.
-	approvedAt := created.Add(31*time.Minute - 391*time.Second).UTC().Format(time.RFC3339Nano)
-	review["approved_at"] = approvedAt
+	review["sha"] = mergeSHA
 	modelHistoryEvent(t, &state, created, "r-go", "alpha", "codex-lead", "status", 31, review, "task:t-go")
+	// The actual typed handoff naming the exact pre-merge head, and the typed
+	// GO review_response created 391 s before the land record.
+	goAt := created.Add(31*time.Minute - 391*time.Second)
+	state.Messages["models#req-go"] = Message{
+		Namespace: "models", Key: "models#req-go", Root: state.BaseRoot, ID: "req-go",
+		Session: "alpha", From: "alpha-1", To: []string{"codex-lead"}, Kind: "review_request",
+		Thread: "p2p/alpha-1__codex-lead", Created: created.Add(29 * time.Minute).Format(time.RFC3339Nano),
+		Copies: []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+		Context: map[string]any{
+			"handoff":  map[string]any{"commit": head, "reviewer": "codex-lead"},
+			"task_ref": "t-go",
+		},
+	}
+	state.Messages["models#resp-go"] = Message{
+		Namespace: "models", Key: "models#resp-go", Root: state.BaseRoot, ID: "resp-go",
+		Session: "alpha", From: "codex-lead", To: []string{"alpha-1"}, Kind: "review_response",
+		Thread: "p2p/alpha-1__codex-lead", Refs: []string{"req-go"},
+		Created: goAt.Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+		Context: map[string]any{
+			"review_verdict": map[string]any{"verdict": "go", "commit": head},
+		},
+	}
 	until := created.Add(90 * time.Minute)
 	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
 	if row.Review == nil {
@@ -345,8 +367,8 @@ func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
 	if row.Review.ApprovedAt == nil {
 		t.Fatalf("approved_at not surfaced: %+v", row.Review)
 	}
-	if got := row.Review.ApprovedAt.UTC().Format(time.RFC3339Nano); got != approvedAt {
-		t.Fatalf("approved_at = %s, want %s", got, approvedAt)
+	if got, want := row.Review.ApprovedAt.UTC(), goAt.UTC(); !got.Equal(want) {
+		t.Fatalf("approved_at = %v, want %v", got, want)
 	}
 	// The approval precedes the land-time record; the duration is never negative.
 	if row.Review.ApprovedAt.After(row.Review.ReviewedAt) {
@@ -366,11 +388,27 @@ func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
 	delivery := modelHistoryDelivery("t-bind", mergeSHA, "S")
 	delivery["head"] = strings.Repeat("e", 40)
 	modelHistoryEvent(t, &state, created, "d-bind", "alpha", "alpha-1", "status", 30, delivery, "task:t-bind")
-	// alpha-2 supplies a typed approval at minute 24.
+	head := strings.Repeat("e", 40)
+	state.Tasks = map[string]Task{"t-bind": {ID: "t-bind", Title: "bind", Fact: Item{State: StateDone, UpdatedAt: created}}}
+	// alpha-2 supplies a real typed GO at minute 24 on the exact head.
+	state.Messages["models#req-bind"] = Message{
+		Namespace: "models", Key: "models#req-bind", Root: state.BaseRoot, ID: "req-bind",
+		Session: "alpha", From: "alpha-1", To: []string{"alpha-2"}, Kind: "review_request",
+		Thread: "p2p/alpha-1__alpha-2", Created: created.Add(23 * time.Minute).Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-2"}}},
+		Context: map[string]any{"handoff": map[string]any{"commit": head, "reviewer": "alpha-2"}, "task_ref": "t-bind"},
+	}
+	state.Messages["models#resp-bind"] = Message{
+		Namespace: "models", Key: "models#resp-bind", Root: state.BaseRoot, ID: "resp-bind",
+		Session: "alpha", From: "alpha-2", To: []string{"alpha-1"}, Kind: "review_response",
+		Thread: "p2p/alpha-1__alpha-2", Refs: []string{"req-bind"},
+		Created: created.Add(24 * time.Minute).Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-2"}}},
+		Context: map[string]any{"review_verdict": map[string]any{"verdict": "go", "commit": head}},
+	}
 	r1 := modelHistoryReview("t-bind", "pass", 1, false)
 	r1["reviewer"] = "alpha-2"
 	r1["sha"] = mergeSHA
-	r1["approved_at"] = created.Add(24 * time.Minute).UTC().Format(time.RFC3339Nano)
 	modelHistoryEvent(t, &state, created, "r-bind-1", "alpha", "alpha-2", "status", 31, r1, "task:t-bind")
 	// alpha-3 records the same round/merge later without an approval.
 	r2 := modelHistoryReview("t-bind", "pass", 1, false)

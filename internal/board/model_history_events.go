@@ -43,7 +43,6 @@ type modelEvent struct {
 	round      int
 	findings   []modelEventFinding
 	falseDone  bool
-	approvedAt time.Time
 }
 
 type modelEventFinding struct {
@@ -66,7 +65,6 @@ type modelEventContext struct {
 	Round      *int                     `json:"round"`
 	FalseDone  *bool                    `json:"false_done"`
 	Findings   *[]modelEventFindingJSON `json:"findings"`
-	ApprovedAt string                   `json:"approved_at"`
 }
 
 type modelEventFindingJSON struct {
@@ -294,14 +292,6 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 			// regardless of timestamp order; older reviews omit it.
 			if wire.SHA != "" && validModelSHA(wire.SHA) == nil {
 				result.sha = wire.SHA
-			}
-			// An optional approved_at records the actual final-GO time, distinct
-			// from this land-time record. A malformed value stays unknown (zero);
-			// it never becomes a fabricated approval time.
-			if wire.ApprovedAt != "" {
-				if at, perr := time.Parse(time.RFC3339Nano, wire.ApprovedAt); perr == nil {
-					result.approvedAt = at
-				}
 			}
 			result.findings, err = parseModelEventFindings(wire.Findings)
 		}
