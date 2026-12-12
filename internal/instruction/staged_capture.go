@@ -26,7 +26,10 @@ func stageCaptureMessage(root *fsq.DeliveryRoot, eventID string, data []byte) er
 		}
 		name := fmt.Sprintf("%s%x-%x.md", stagedCapturePrefix, digest[:8], token)
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-		if _, err := root.WriteFileAtomic(dir, name, data, 0o600); err != nil {
+		if err := root.WriteFileWholeExclusive(dir, name, data, 0o600); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
 			return err
 		}
 		readback, err := root.ReadRegularNoFollow(filepath.Join(dir, name))
