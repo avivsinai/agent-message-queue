@@ -163,6 +163,12 @@ func TestCoopSessionStartShowsActiveStandingOrders(t *testing.T) {
 			t.Errorf("preamble = %q, must omit %q", context, unwanted)
 		}
 	}
+	cached, stderr := captureOutput(t, func() error {
+		return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now().Add(15*24*time.Hour))
+	})
+	if stderr != "" || !strings.Contains(cached, "Standing order: Use the release checklist.") {
+		t.Fatalf("cached preamble = %q, stderr = %q", cached, stderr)
+	}
 }
 
 func TestCoopSessionStartAttendedPreamble(t *testing.T) {

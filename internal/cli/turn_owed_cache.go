@@ -41,14 +41,23 @@ type turnOwedHeaderCache struct {
 	session  string
 	handle   string
 	records  map[string]turnOwedCacheRecord
+	loaded   bool
 }
 
 func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle string) *turnOwedHeaderCache {
+	return loadTurnOwedHeaderCacheFile(root, rootPath, session, handle, "v1.json")
+}
+
+func loadStandingOrderHeaderCache(root *fsq.DeliveryRoot, rootPath string) *turnOwedHeaderCache {
+	return loadTurnOwedHeaderCacheFile(root, rootPath, "", thread.HumanHandle, "standing-orders-v1.json")
+}
+
+func loadTurnOwedHeaderCacheFile(root *fsq.DeliveryRoot, rootPath, session, handle, name string) *turnOwedHeaderCache {
 	cache := &turnOwedHeaderCache{root: root, rootPath: rootPath, session: session, handle: handle, records: map[string]turnOwedCacheRecord{}}
 	if fsq.ValidateHandle(handle) != nil {
 		return cache
 	}
-	cache.path = filepath.ToSlash(filepath.Join("extensions", "thread-turn-cache", handle, "v1.json"))
+	cache.path = filepath.ToSlash(filepath.Join("extensions", "thread-turn-cache", handle, name))
 	cache.rootID, _ = resolveTreeIdentityToken(rootPath)
 	if cache.rootID == "" || verifyTreeIdentityToken(rootPath, cache.rootID) != TreeRelationSame {
 		cache.rootID = ""
@@ -83,6 +92,7 @@ func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle s
 		document.Records[path] = record
 	}
 	cache.records = document.Records
+	cache.loaded = true
 	return cache
 }
 
