@@ -99,6 +99,7 @@ type retroDeliveryRepoKey struct {
 type retroDeliveryRepoIndex struct {
 	snapshot Snapshot
 	listing  team.ListResult
+	err      error
 }
 
 func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
@@ -106,22 +107,30 @@ func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
 	if snapshot.BaseRoot == "" {
 		return index
 	}
-	listing, err := team.ReadAll(snapshot.BaseRoot)
-	if err == nil {
-		index.listing = listing
-	}
+	index.listing, index.err = team.ReadAll(snapshot.BaseRoot)
 	return index
 }
 
 func (i retroDeliveryRepoIndex) lookup(seat usage.RosterKey, at time.Time) retroDeliveryRepo {
+	if i.err != nil {
+		return retroDeliveryRepo{reason: "team_record_unavailable"}
+	}
 	if at.IsZero() || seat.Handle == "" {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
+		return retroDeliveryRepo{reason: "repo_not_declared"}
 	}
-	record, _, found, _ := modelSeatDeclarationAt(i.listing, seat, at)
-	if !found {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
+	record, _, found, missingHistory := modelSeatDeclarationAt(i.listing, seat, at)
+	if found {
+		return i.snapshot.retroDeliveryRepoRoot(record.Repo)
 	}
-	return i.snapshot.retroDeliveryRepoRoot(record.Repo)
+	if missingHistory {
+		return retroDeliveryRepo{reason: "repo_history_missing"}
+	}
+	for _, skipped := range i.listing.Skipped {
+		if strings.EqualFold(skipped.Name, seat.Session+".json") {
+			return retroDeliveryRepo{reason: "team_record_unreadable"}
+		}
+	}
+	return retroDeliveryRepo{reason: "repo_not_declared"}
 }
 
 type retroDeliveryReviewState struct {
@@ -397,7 +406,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 
 func (s Snapshot) retroDeliveryRepoRoot(root string) retroDeliveryRepo {
 	if root == "" || filepath.Clean(root) == "." {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
+		return retroDeliveryRepo{reason: "repo_not_declared"}
 	}
 	label := modelRepoName(&root)
 	repository, reason := s.retroRepositoryName(root)
@@ -452,7 +461,8 @@ func (s *RetroDeliverySeat) add(row RetroDeliveryRow) {
 	}
 	for _, reason := range row.Reasons {
 		switch reason {
-		case "repo_unavailable", "repo_ambiguous", "repo_not_tracked", "sha_unavailable", "sha_not_observed",
+		case "repo_not_declared", "repo_history_missing", "team_record_unavailable", "team_record_unreadable",
+			"repo_ambiguous", "repo_not_tracked", "sha_unavailable", "sha_not_observed",
 			"no_checks", "checks_truncated", "check_run_id_unavailable", "ci_unavailable", "ci_stale", "ambiguous_checks":
 			s.CI.Reasons[reason]++
 		case "task_link_unavailable", "task_namespace_unavailable", "ambiguous_delivery", "ambiguous_review", "not_reviewed":

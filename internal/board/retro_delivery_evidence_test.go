@@ -621,7 +621,7 @@ func TestRetroDeliveryReportsUndeclaredRepository(t *testing.T) {
 	modelHistoryEvent(t, &state, created, "d-undeclared-repo", "alpha", "other-worker", "handoff", 30, modelHistoryDelivery("t-undeclared-repo", strings.Repeat("a", 40), "S"), "task:t-undeclared-repo")
 	until := created.Add(90 * time.Minute)
 	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-undeclared-repo")
-	if row.RepoLabel != nil || row.Repository != nil || row.CI != nil || !slices.Contains(row.Reasons, "repo_unavailable") {
+	if row.RepoLabel != nil || row.Repository != nil || row.CI != nil || !slices.Contains(row.Reasons, "repo_not_declared") {
 		t.Fatalf("undeclared repository was inferred: %+v", row)
 	}
 }
