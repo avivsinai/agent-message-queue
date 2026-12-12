@@ -95,7 +95,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	inbox := ViewSpec{ID: "inbox", Title: "Inbox", nav: primaryNav, page: func(_ *pageData, model Model) any { return buildInboxPage(model.Inbox, model.GeneratedAt) }}
 	data := buildPage(Model{}, "")
 	var page bytes.Buffer
-	if err := writePage(&page, Model{}, data, viewRegistry{inbox, spec}, pageTemplate); err != nil {
+	if err := writePage(&page, Model{}, data, viewRegistry{inbox, spec}, pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	out := page.String()
@@ -136,7 +136,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal("only the waiting question should link to Inbox")
 	}
 	var withoutInbox bytes.Buffer
-	if err := writePage(&withoutInbox, Model{}, data, viewRegistry{spec}, pageTemplate); err != nil {
+	if err := writePage(&withoutInbox, Model{}, data, viewRegistry{spec}, pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(withoutInbox.String(), ">Answer in the Inbox</a>") {

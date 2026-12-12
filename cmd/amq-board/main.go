@@ -479,6 +479,11 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	program := argv[0]
 	if program == "amq" && r.amqExe != "" {
 		program = r.amqExe
+	} else if program == "amq-remote" && r.amqExe != "" {
+		sibling := filepath.Join(filepath.Dir(r.amqExe), "amq-remote"+filepath.Ext(r.amqExe))
+		if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() {
+			program = sibling
+		}
 	}
 	cmd := exec.CommandContext(ctx, program, argv[1:]...)
 	cmd.Dir = dir
@@ -556,6 +561,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	program := argv[0]
 	if program == "amq" && r.amqExe != "" {
 		program = r.amqExe
+	} else if program == "amq-remote" && r.amqExe != "" {
+		sibling := filepath.Join(filepath.Dir(r.amqExe), "amq-remote"+filepath.Ext(r.amqExe))
+		if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() {
+			program = sibling
+		}
 	}
 	cmd := exec.CommandContext(ctx, program, argv[1:]...)
 	cmd.Dir = dir

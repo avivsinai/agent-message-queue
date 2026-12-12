@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -44,8 +45,40 @@ func TestRetroDeliveryRepoRequiresSessionForUndeclaredSeat(t *testing.T) {
 		t.Fatalf("declared seat lost its repo CI: %+v", alpha)
 	}
 	undeclared := retroDeliveryRow(t, *view.Delivery, "d-repo-undeclared")
-	if undeclared.Repository != nil || undeclared.CI != nil || !slices.Contains(undeclared.Reasons, "repo_unavailable") {
+	if undeclared.Repository != nil || undeclared.CI != nil || !slices.Contains(undeclared.Reasons, "repo_not_declared") {
 		t.Fatalf("undeclared session reused another session's repo CI: %+v", undeclared)
+	}
+}
+
+func TestRetroDeliveryRepoNamesTeamReadFailures(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	seat := usage.RosterKey{Session: "alpha", Handle: "alpha-1"}
+	for _, test := range []struct {
+		name, reason string
+		corrupt      func(*testing.T, Snapshot)
+	}{
+		{name: "unreadable record", reason: "team_record_unreadable", corrupt: func(t *testing.T, state Snapshot) {
+			path := filepath.Join(state.BaseRoot, "extensions", "amq-team", "teams", "alpha.json")
+			if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "unavailable records", reason: "team_record_unavailable", corrupt: func(t *testing.T, state Snapshot) {
+			path := filepath.Join(state.BaseRoot, "extensions", "amq-team")
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("not a directory"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.corrupt(t, state)
+			if got := newRetroDeliveryRepoIndex(state).lookup(seat, created.Add(time.Minute)); got.reason != test.reason {
+				t.Fatalf("repository reason = %q, want %q", got.reason, test.reason)
+			}
+		})
 	}
 }
 
@@ -68,7 +101,7 @@ func TestRetroDeliveryRepoRequiresActiveTeamAtDeliveryTime(t *testing.T) {
 	until := created.Add(90 * time.Minute)
 	view := state.Retro(created.Add(10*time.Minute), until, DefaultConfig())
 	row := retroDeliveryRow(t, *view.Delivery, "d-closed-repo")
-	if row.Repository != nil || row.CI != nil || !slices.Contains(row.Reasons, "repo_unavailable") {
+	if row.Repository != nil || row.CI != nil || !slices.Contains(row.Reasons, "repo_history_missing") {
 		t.Fatalf("closed team supplied repository evidence: %+v", row)
 	}
 }
