@@ -52,6 +52,17 @@ type factsDigestHead struct {
 	UsageSt string              `json:"usage_state,omitempty"`
 }
 
+// ObservedHistory describes the observed message set of an incremental watch
+// pass without materializing a full []Message slice. Base holds the prior
+// published history, Delta holds newly added or copy-changed rows (overriding
+// Base on key collision), and Omitted names Base keys not observed in this
+// pass.
+type ObservedHistory struct {
+	Base    HistoryReader
+	Delta   []Message
+	Omitted map[string]bool
+}
+
 // DigestFacts returns the canonical digest of an acquisition: the identity
 // the commit's no-change check compares (W2). Two passes over the same
 // sources, with the same configuration, have the same digest no matter
@@ -59,7 +70,19 @@ type factsDigestHead struct {
 //
 // It streams the exact JSON encoding of factsDigestInput directly into SHA-256
 // without copying the message slice or materializing the full JSON buffer.
+// When a.Observed is set, it streams directly from the incremental view.
 func DigestFacts(a Acquisition) string {
+	return digestFacts(a, a.Observed)
+}
+
+// DigestFactsObserved computes the exact same SHA-256 digest as DigestFacts,
+// streaming messages from observed instead of a.Messages when observed is
+// non-nil.
+func DigestFactsObserved(a Acquisition, observed *ObservedHistory) string {
+	return digestFacts(a, observed)
+}
+
+func digestFacts(a Acquisition, observed *ObservedHistory) string {
 	head := factsDigestHead{
 		Schema:  "amq/board-facts-digest/v1",
 		Config:  a.Input.Config,
@@ -114,7 +137,83 @@ func DigestFacts(a Acquisition) string {
 
 	const flushThreshold = 32 << 10
 	buf := make([]byte, 0, flushThreshold+1024)
-	if len(a.Messages) == 0 {
+	var scratchCopies []MessageCopy
+	if observed != nil {
+		delta := observed.Delta
+		var deltaOrder []int
+		if len(delta) > 1 {
+			sorted := true
+			for i := 1; i < len(delta); i++ {
+				if delta[i-1].Key > delta[i].Key {
+					sorted = false
+					break
+				}
+			}
+			if !sorted {
+				deltaOrder = make([]int, len(delta))
+				for i := range deltaOrder {
+					deltaOrder[i] = i
+				}
+				sort.SliceStable(deltaOrder, func(i, j int) bool {
+					return delta[deltaOrder[i]].Key < delta[deltaOrder[j]].Key
+				})
+			}
+		}
+		deltaAt := func(i int) *Message {
+			if deltaOrder != nil {
+				return &delta[deltaOrder[i]]
+			}
+			return &delta[i]
+		}
+		emitted := 0
+		emit := func(m *Message) {
+			if emitted == 0 {
+				buf = append(buf, `,"messages":[`...)
+			} else {
+				buf = append(buf, ',')
+			}
+			emitted++
+			buf = appendFactsDigestMessage(buf, m, &scratchCopies)
+			if len(buf) >= flushThreshold {
+				_, _ = h.Write(buf)
+				buf = buf[:0]
+			}
+		}
+		di := 0
+		if observed.Base != nil {
+			observed.Base.HistoryRange(func(bm Message) bool {
+				overridden := false
+				for di < len(delta) {
+					dm := deltaAt(di)
+					if dm.Key < bm.Key {
+						emit(dm)
+						di++
+						continue
+					}
+					if dm.Key == bm.Key {
+						emit(dm)
+						di++
+						overridden = true
+						continue
+					}
+					break
+				}
+				if !overridden && !observed.Omitted[bm.Key] {
+					emit(&bm)
+				}
+				return true
+			})
+		}
+		for di < len(delta) {
+			emit(deltaAt(di))
+			di++
+		}
+		if emitted == 0 {
+			buf = append(buf, `,"messages":null`...)
+		} else {
+			buf = append(buf, ']')
+		}
+	} else if len(a.Messages) == 0 {
 		buf = append(buf, `,"messages":null`...)
 	} else {
 		buf = append(buf, `,"messages":[`...)
@@ -135,7 +234,6 @@ func DigestFacts(a Acquisition) string {
 				return a.Messages[order[i]].Key < a.Messages[order[j]].Key
 			})
 		}
-		var scratchCopies []MessageCopy
 		for i := range a.Messages {
 			if i > 0 {
 				buf = append(buf, ',')
@@ -282,15 +380,28 @@ func canonicalItems(items []Item) []Item {
 		return append([]Item(nil), items...)
 	}
 	type sortKey struct {
-		index   int
-		encoded []byte
+		index int
+		start int
+		end   int
 	}
 	keys := make([]sortKey, len(items))
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	arena := make([]byte, 0, len(items)*128)
 	for i := range items {
-		encoded, _ := json.Marshal(items[i])
-		keys[i] = sortKey{index: i, encoded: encoded}
+		buf.Reset()
+		_ = enc.Encode(items[i])
+		b := buf.Bytes()
+		if len(b) > 0 && b[len(b)-1] == '\n' {
+			b = b[:len(b)-1]
+		}
+		start := len(arena)
+		arena = append(arena, b...)
+		keys[i] = sortKey{index: i, start: start, end: len(arena)}
 	}
-	slices.SortStableFunc(keys, func(a, b sortKey) int { return bytes.Compare(a.encoded, b.encoded) })
+	slices.SortStableFunc(keys, func(a, b sortKey) int {
+		return bytes.Compare(arena[a.start:a.end], arena[b.start:b.end])
+	})
 	out := make([]Item, len(items))
 	for i, key := range keys {
 		out[i] = items[key.index]

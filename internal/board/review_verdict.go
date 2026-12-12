@@ -18,6 +18,7 @@ import (
 type ReviewVerdict struct {
 	Verdict     string      `json:"verdict"`
 	Commit      string      `json:"commit"`
+	TransferTo  string      `json:"transfer_to,omitempty"`
 	PullRequest string      `json:"pull_request,omitempty"`
 	Seat        Participant `json:"seat"`
 	ResponseID  string      `json:"response_id"`
@@ -62,6 +63,7 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 		cand := ReviewVerdict{
 			Verdict:    v.Verdict,
 			Commit:     v.Commit,
+			TransferTo: v.TransferTo,
 			Seat:       rec.participant(),
 			ResponseID: rm.ID,
 			OpenerID:   opener.ID,
@@ -303,12 +305,20 @@ func formatCardVerdictFact(v ReviewVerdict) string {
 			prSuffix = fmt.Sprintf(" for PR #%s (%s)", num, slug)
 		}
 	}
-	return fmt.Sprintf("%s: %s by %s on %s%s (msg %s)", prefix, v.Verdict, participantLabel(v.Seat), shortCommitOID(v.Commit), prSuffix, v.ResponseID)
+	transferSuffix := ""
+	if v.TransferTo != "" {
+		transferSuffix = " to " + v.TransferTo
+	}
+	return fmt.Sprintf("%s: %s by %s%s on %s%s (msg %s)", prefix, v.Verdict, participantLabel(v.Seat), transferSuffix, shortCommitOID(v.Commit), prSuffix, v.ResponseID)
 }
 
 func formatRequestVerdictFact(v *ReviewVerdict) string {
 	if v == nil {
 		return "replied, verdict unspecified"
 	}
-	return fmt.Sprintf("reviewer verdict (AMQ): %s on %s (msg %s)", v.Verdict, shortCommitOID(v.Commit), v.ResponseID)
+	transferSuffix := ""
+	if v.TransferTo != "" {
+		transferSuffix = " to " + v.TransferTo
+	}
+	return fmt.Sprintf("reviewer verdict (AMQ): %s%s on %s (msg %s)", v.Verdict, transferSuffix, shortCommitOID(v.Commit), v.ResponseID)
 }

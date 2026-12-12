@@ -95,19 +95,21 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 		return fmt.Errorf("read the board request projection: %w; run amq-board sync to refresh it", err)
 	}
 	now := time.Now().UTC()
+	boardCfg := board.DefaultConfig()
+	if loaded, warnings := board.LoadConfig(filepath.Join(home, board.ConfigFile), ""); len(warnings) == 0 {
+		boardCfg = loaded.Board
+	} else if !dryRun {
+		return fmt.Errorf("board configuration cannot authorize settlement: %s", strings.Join(warnings, "; "))
+	}
 	if !dryRun {
-		cfg, warnings := board.LoadConfig(filepath.Join(home, board.ConfigFile), "")
-		if len(warnings) > 0 {
-			return fmt.Errorf("board configuration cannot authorize settlement: %s", strings.Join(warnings, "; "))
-		}
-		if err := board.CheckFreshnessAt(snapshot, cfg.Board, now, store.Freshness()); err != nil {
+		if err := board.CheckFreshnessAt(snapshot, boardCfg, now, store.Freshness()); err != nil {
 			return fmt.Errorf("refuse stale-resolved settlement: %w", err)
 		}
 		if err := snapshot.EvidenceError(); err != nil {
 			return fmt.Errorf("refuse stale-resolved settlement from unreadable board evidence: %w; run amq-board sync", err)
 		}
 	}
-	selected := board.SettledRequests(snapshot.RequestView(now), me, session, root, owedBy)
+	selected := board.SettledRequests(snapshot.RequestViewWithConfig(boardCfg, now), me, session, root, owedBy)
 	result := staleSettleResult{Schema: staleSettledSchema, GeneratedAt: now.Format(time.RFC3339), DryRun: dryRun, Settled: []staleSettleEntry{}}
 	var firstErr error
 	for _, candidate := range selected {
@@ -142,6 +144,7 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 			entry.Status = "settled"
 			caller := *common
 			caller.Root = root
+			caller.Me = me
 			entry.MessageID, err = deliverStaleSettlement(&caller, candidate.Settlement)
 			if err != nil {
 				entry.Status = "failed"
@@ -199,9 +202,15 @@ func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (
 	if finalRoot != absPath(common.Root) {
 		return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
 	}
+	actor := settlement.OwedBy
+	if common.Me != "" {
+		if norm, normErr := normalizeHandle(common.Me); normErr == nil && norm != settlement.OwedBy && settlement.Requester != "" && norm == settlement.Requester {
+			actor = settlement.Requester
+		}
+	}
 	err = runReplyStep([]string{
 		"--root", finalRoot,
-		"--me", settlement.OwedBy,
+		"--me", actor,
 		"--id", settlement.RequestID,
 		"--kind", "status",
 		"--labels", "done",

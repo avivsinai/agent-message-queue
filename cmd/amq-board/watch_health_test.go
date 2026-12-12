@@ -14,6 +14,7 @@ import (
 // Regression for the observed fallback storm: three fallbacks in one hour
 // become one visible source fact with the log reason, not repeated health rows.
 func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
+	t.Parallel()
 	var log bytes.Buffer
 	run, loader := watchFixture(t)
 	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)

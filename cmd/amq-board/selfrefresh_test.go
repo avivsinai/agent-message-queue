@@ -21,6 +21,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
+func TestServeAdoptionErrorOmitsRecordPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	_, reason := readServeRecordForAdoption(dir, os.Getpid(), launch.HolderIdentity{}, "127.0.0.1:1")
+	if reason != "record could not be opened" || strings.Contains(reason, dir) {
+		t.Fatalf("adoption reason = %q", reason)
+	}
+}
+
 // fakeRefreshClock is a mutable time source for the boardRefreshDriver.
 type fakeRefreshClock struct{ t time.Time }
 

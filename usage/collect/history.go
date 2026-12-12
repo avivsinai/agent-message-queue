@@ -46,7 +46,7 @@ func (r Request) historyEnabled() bool { return r.History.Enabled() }
 
 func logHistoryFailures(result usage.Result) {
 	for _, failure := range result.Failures {
-		log.Printf("usage history: %s: %s", failure.Value.Code, failure.Value.Detail)
+		log.Printf("usage history: %s", failure.Value.Code)
 	}
 }
 

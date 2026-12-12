@@ -224,7 +224,7 @@ func TestHistoryUnreadableFileKeepsCoverageWhileConverging(t *testing.T) {
 	log.SetOutput(&logs)
 	defer log.SetOutput(previous)
 	collect.Run(context.Background(), req, fx)
-	if !strings.Contains(logs.String(), "transcript reads could not finish") {
+	if !strings.Contains(logs.String(), "usage history: cache_unreadable") {
 		t.Fatalf("genuine unreadable transcript lost its coverage warning: %s", logs.String())
 	}
 	resolvedReadable, err := filepath.EvalSymlinks(readable)

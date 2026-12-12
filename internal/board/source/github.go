@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -229,7 +230,8 @@ func (g GitHub) failedRecently(login CacheKey, repos []string, now time.Time) (b
 			return board.Result{}, false
 		}
 	}
-	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+f.Detail), true
+	detail := board.PublicSourceDetail("github", f.Detail)
+	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+detail), true
 }
 
 // lastAs is the last entry for login at any age, degraded with detail, or a
@@ -269,7 +271,8 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 			}
 		}
 		if recErr != nil {
-			res.Detail += "; failure not recorded: " + recErr.Error()
+			log.Printf("amq-board: GitHub failure record: %q", recErr.Error())
+			res.Detail += "; " + board.PublicCommandDetail("failure not recorded", recErr)
 		}
 		return res
 	}
@@ -285,7 +288,8 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 		err = g.putRecord(login, githubViewerSchema, now, githubViewerRecord{Viewer: viewer})
 	}
 	if err != nil {
-		res.Detail = "cache not written: " + err.Error()
+		log.Printf("amq-board: GitHub cache write: %q", err.Error())
+		res.Detail = board.PublicCommandDetail("cache not written", err)
 	}
 	return res
 }
@@ -300,7 +304,7 @@ func (g GitHub) fetch(ctx context.Context, env board.Env, repos []string) (board
 	out, pageErr := githubAttentionPages(ctx, env, repos, out)
 	res := g.Build(out, repos, now, nil)
 	if pageErr != nil && res.Status == board.StatusOK {
-		res.Status, res.Detail = board.StatusDegraded, "review request search: "+errLine(pageErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("review request search failed", pageErr)
 	}
 	return res, out
 }
@@ -333,16 +337,21 @@ func GitHubRemoteRepo(url string) (string, bool) {
 	return m[1] + "/" + m[2], true
 }
 
+// githubHeadChecks selects the head commit's check rollup. Open and merged
+// PRs both need it: the retro joins a landed PR's CI by its reviewed head, so
+// merged PRs must carry their head commit's checks, not just the merge commit.
+const githubHeadChecks = `commits(last: 1) { nodes { commit { oid statusCheckRollup {
+          state
+          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
+            ... on StatusContext { context targetUrl state createdAt } } }
+        } } } }`
+
 const githubPRFields = `number title body url headRefName baseRefName isDraft mergeable mergeStateStatus reviewDecision createdAt updatedAt
         author { login }
         reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
           nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
         reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId body author { login } commit { oid } } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup {
-          state
-          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
-            ... on StatusContext { context targetUrl state createdAt } } }
-        } } } }`
+        ` + githubHeadChecks
 
 // GitHubQueryArgv builds the one query: one alias per repo plus the search
 // for PRs that request the viewer's review. Owner and repo names reach the
@@ -367,7 +376,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } }
+      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } %s }
     }
     closed: issues(states: CLOSED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -375,7 +384,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     latestRelease { tagName publishedAt }
     defaultBranchRef { name }
-  }`, i, i, i, githubPRFields)
+  }`, i, i, i, githubPRFields, githubHeadChecks)
 		argv = append(argv, "-f", fmt.Sprintf("owner%d=%s", i, owner), "-f", fmt.Sprintf("name%d=%s", i, name))
 	}
 	query := fmt.Sprintf(`query Board($attention: String!%s) {
@@ -631,24 +640,24 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 	res := board.Result{Status: board.StatusOK, ObservedAt: fetchedAt, Feeds: githubFeeds, Version: GitHubQuerySchema}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "gh api graphql failed: "+errLine(runErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("gh api graphql failed", runErr)
 		return res
 	}
 	var r ghResponse
 	if err := json.Unmarshal(resp, &r); err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	if len(r.Errors) > 0 {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL error: "+r.Errors[0].Message
+		res.Status, res.Detail = board.StatusDegraded, "GitHub GraphQL query failed"
 		return res
 	}
 	results, err := githubRepos(resp, repos)
 	if err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	m := githubMapper{g: g, viewer: strings.ToLower(r.Data.Viewer.Login), attention: map[board.Ref]bool{}}

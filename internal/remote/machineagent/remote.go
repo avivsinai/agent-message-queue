@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -121,6 +122,11 @@ func createExclusive(path string, raw []byte) (bool, error) {
 		return false, err
 	}
 	return fsq.CreateNewFile(path, raw, 0o600)
+}
+
+// timestampLine is a marker's content: the time it was created.
+func timestampLine() []byte {
+	return []byte(time.Now().UTC().Format(time.RFC3339Nano) + "\n")
 }
 
 // readSmallRegular reads a small regular file, refusing a symlink leaf.

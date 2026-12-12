@@ -63,7 +63,7 @@ func TestHistorySymlinkedHomeConvergesAndRecovers(t *testing.T) {
 		log.SetOutput(&logs)
 		collect.Run(context.Background(), req, fx)
 		log.SetOutput(os.Stderr)
-		if !strings.Contains(logs.String(), "transcript reads could not finish") {
+		if !strings.Contains(logs.String(), "usage history: cache_unreadable") {
 			t.Fatalf("pass %d lost genuine unreadable coverage: %s", pass+1, logs.String())
 		}
 		record, found, err := history.LoadRecord(path)
@@ -97,7 +97,7 @@ func TestHistorySymlinkedHomeConvergesAndRecovers(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	collect.Run(context.Background(), req, fx)
 	log.SetOutput(os.Stderr)
-	if !strings.Contains(logs.String(), "transcript reads could not finish") {
+	if !strings.Contains(logs.String(), "usage history: cache_unreadable") {
 		t.Fatal("genuinely unreadable transcript lost its coverage failure")
 	}
 }

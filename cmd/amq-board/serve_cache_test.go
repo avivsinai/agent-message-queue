@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +17,63 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(t.TempDir(), "private-store")
+	if err := os.MkdirAll(filepath.Join(private, "snapshot.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store.Dir = private
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	var logs, privateLogs bytes.Buffer
+	previousLog, previousFlags := log.Writer(), log.Flags()
+	log.SetOutput(&privateLogs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previousLog); log.SetFlags(previousFlags) })
+	logf := func(format string, args ...any) { fmt.Fprintf(&logs, format+"\n", args...) }
+	model := cache.load(ctx, board.DefaultFileConfig(), logf, func() {})
+	if !strings.Contains(privateLogs.String(), private) {
+		t.Fatalf("private snapshot reload log lost the raw path: %q", privateLogs.String())
+	}
+	const want = "Published snapshot could not be reloaded"
+	modelJSON, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneJSON, err := board.PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for face, data := range map[string][]byte{"model.json": modelJSON, "pane.json": paneJSON, "log": logs.Bytes()} {
+		if bytes.Contains(data, []byte(private)) {
+			t.Errorf("%s exposes private path %q", face, private)
+		}
+	}
+	if !bytes.Contains(modelJSON, []byte(want)) || !bytes.Contains(paneJSON, []byte(want)) {
+		t.Fatalf("fixed reload reason missing from public faces: %s", modelJSON)
+	}
+}
+
 // Peer review, 2026-11-29: an unchanged cached model skipped the generation
 // probe, hiding a publication in the same clock bucket.
 func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +133,7 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 // Gate review, 2026-11-29: an error publication must not remain after the
 // failure clears in the same bucket; retained degraded bytes are not fresh.
 func TestServeReadRecoversWithinClockBucket(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -114,8 +173,16 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var privateLogs bytes.Buffer
+	previousLog, previousFlags := log.Writer(), log.Flags()
+	log.SetOutput(&privateLogs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previousLog); log.SetFlags(previousFlags) })
 	if m := get(); !hasDegradedBoardSource(m) {
 		t.Fatal("interrupted publication was not shown as degraded")
+	}
+	if !strings.Contains(privateLogs.String(), "board publication interrupted") {
+		t.Fatalf("private generation probe log lost the raw cause: %q", privateLogs.String())
 	}
 	if err := os.Remove(writePending); err != nil {
 		t.Fatal(err)
@@ -137,6 +204,7 @@ func hasDegradedBoardSource(m board.Model) bool {
 // Review, 2026-11-29: serve's cached model kept a stale unread age and missed
 // the stalled-seat threshold on a refresh with an unchanged generation.
 func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

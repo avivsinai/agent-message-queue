@@ -8,6 +8,7 @@ import (
 )
 
 func TestQuietFloorUsesThePinnedNamedSession(t *testing.T) {
+	t.Parallel()
 	base := filepath.Join(string(filepath.Separator), "project", ".agent-mail")
 	root := filepath.Join(base, "session1")
 	state := board.Snapshot{Input: board.Input{Results: []board.NamedResult{{

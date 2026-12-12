@@ -10,6 +10,7 @@ import (
 // is agent-message-queue-32u3; agy review bead cb9 four-point contract
 // covered here.
 func TestRemovedVerbsExitUsageWithReason(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		"classify",
 		"consolidate",

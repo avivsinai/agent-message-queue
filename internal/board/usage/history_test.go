@@ -3,8 +3,11 @@ package usage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"math"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,5 +407,173 @@ func TestHistoryMergeResolvesOnlySessionFamilies(t *testing.T) {
 		if seen[tc.key] != tc.total {
 			t.Errorf("%s = %d, want %d; all=%v", tc.key, seen[tc.key], tc.total, seen)
 		}
+	}
+}
+
+// Regression for agent-message-queue-2677: streaming Bloom + partitioned merge
+// must preserve exact dedup winners, post-dedup alias resolution, unique row
+// counts, and list/recorded costs across both candidate and bare-alias caps.
+func TestHistoryMergeStreamingMatchesPartitionedAndBareOverflow(t *testing.T) {
+	store := historyTestStore(t)
+	start := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+
+	// Build two files with 33,000 overlapping hashes (> historyMaxDupCandidates)
+	// plus 17,000 unique bare-alias rows (> historyMaxBareBuffer), and verify
+	// a losing duplicate's model cannot win session family resolution.
+	const dupCount = historyMaxDupCandidates + 256
+	const bareCount = historyMaxBareBuffer + 128
+
+	recA := usagecache.HistoryRecord{
+		Path:        "/work/a.jsonl",
+		Fingerprint: "fp-a",
+		File:        usagecache.HistoryFile{Harness: "claude", Session: "s1", Cwd: "/work/demo", Fingerprint: "fp-a", Cursor: usagecache.HistoryCursor{Size: 1, Offset: 1}},
+		Strings:     []string{"s1", "/work/demo", "claude-opus-4-5", "claude-opus-5-5", "opus"},
+		Rows:        make([]usagecache.HistoryRow, 0, dupCount+bareCount+1),
+	}
+	recB := usagecache.HistoryRecord{
+		Path:        "/work/b.jsonl",
+		Fingerprint: "fp-b",
+		File:        usagecache.HistoryFile{Harness: "claude", Session: "s1", Cwd: "/work/demo", Fingerprint: "fp-b", Cursor: usagecache.HistoryCursor{Size: 1, Offset: 1}},
+		Strings:     []string{"s1", "/work/demo", "claude-opus-4-5", "claude-opus-5-5", "opus"},
+		Rows:        make([]usagecache.HistoryRow, 0, dupCount+1),
+	}
+	// Hash 1: recA has claude-opus-5-5 at start+1000 (loses), recB has claude-opus-4-5 at start+2000 (wins).
+	// Bare "opus" rows in s1 must resolve to claude-opus-4-5, NOT the losing claude-opus-5-5.
+	recA.Rows = append(recA.Rows, usagecache.HistoryRow{
+		Hash: 1, At: start + 1000, Refs: [3]uint32{0, 1, 3}, Prompt: 100, Counts: [5]int64{100, 10, 0, 0, 0},
+	})
+	recorded := 0.125
+	recB.Rows = append(recB.Rows, usagecache.HistoryRow{
+		Hash: 1, At: start + 2000, Refs: [3]uint32{0, 1, 2}, Prompt: 200, Counts: [5]int64{200, 20, 0, 0, 0},
+		Cost: &recorded, CostKind: 2,
+	})
+	for i := 0; i < dupCount; i++ {
+		// Use k*historyMaxPartitionMod strided hashes to verify splitmix64
+		// partitioning distributes aligned hashes without exceeding the hard cap.
+		h := uint64(i+1) * historyMaxPartitionMod
+		// Equal-time tie goes to greater path (/work/b.jsonl) on even i; newer time in /work/a.jsonl on odd i.
+		atA := start + int64(i)
+		atB := atA
+		if i%2 == 1 {
+			atA = atB + 1
+		}
+		recA.Rows = append(recA.Rows, usagecache.HistoryRow{
+			Hash: h, At: atA, Refs: [3]uint32{0, 1, 2}, Prompt: 10, Counts: [5]int64{10, 1, 0, 0, 0},
+		})
+		recB.Rows = append(recB.Rows, usagecache.HistoryRow{
+			Hash: h, At: atB, Refs: [3]uint32{0, 1, 2}, Prompt: 20, Counts: [5]int64{20, 2, 0, 0, 0},
+		})
+	}
+	for i := 0; i < bareCount; i++ {
+		h := uint64(1<<40) + uint64(i)
+		recA.Rows = append(recA.Rows, usagecache.HistoryRow{
+			Hash: h, At: start + 50, Refs: [3]uint32{0, 1, 4}, Prompt: 5, Counts: [5]int64{5, 1, 0, 0, 0},
+		})
+	}
+	for _, rec := range []usagecache.HistoryRecord{recA, recB} {
+		if err := store.SaveRecord(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{
+		Revision: 1,
+		Files:    map[string]usagecache.HistoryFile{recA.Path: recA.File, recB.Path: recB.File},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wantRows := 1 + dupCount + bareCount
+	// Even i (dupCount/2): recB wins with In=20; odd i (dupCount/2): recA wins with In=10; bareCount: In=5.
+	wantListIn := int64(dupCount/2)*20 + int64(dupCount/2)*10 + int64(bareCount)*5
+	merger := NewHistoryMerger(store)
+	recordedMerge, err := merger.Merge(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recordedMerge.Stats.Rows != wantRows {
+		t.Fatalf("unique rows = %d, want %d", recordedMerge.Stats.Rows, wantRows)
+	}
+	if len(recordedMerge.Buckets) != 2 {
+		t.Fatalf("recorded buckets = %d, want 2 (list-price + provider-billed): %+v", len(recordedMerge.Buckets), recordedMerge.Buckets)
+	}
+	var gotProvider, gotList *HistoryBucket
+	for i := range recordedMerge.Buckets {
+		b := &recordedMerge.Buckets[i]
+		if b.Model != "claude-opus-4-5" {
+			t.Fatalf("alias resolved to losing duplicate or wrong model: %+v", *b)
+		}
+		switch b.CostKind {
+		case "provider-billed":
+			gotProvider = b
+		case ListPrice:
+			gotList = b
+		}
+	}
+	if gotProvider == nil || gotProvider.Counts.In != 200 || gotProvider.Counts.Cost == nil || math.Abs(*gotProvider.Counts.Cost-0.125) > 1e-12 {
+		t.Fatalf("provider bucket = %+v", gotProvider)
+	}
+	if gotList == nil || gotList.Counts.In != wantListIn {
+		t.Fatalf("list bucket = %+v, want In=%d", gotList, wantListIn)
+	}
+
+	listMerge, err := merger.MergeListPrices(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listMerge.Stats.Rows != wantRows || len(listMerge.Buckets) != 1 {
+		t.Fatalf("list-price merge = %+v (rows=%d)", listMerge.Buckets, listMerge.Stats.Rows)
+	}
+	if listMerge.Buckets[0].Counts.In != wantListIn+200 || listMerge.Buckets[0].Model != "claude-opus-4-5" {
+		t.Fatalf("list-price bucket = %+v, want In=%d model=claude-opus-4-5", listMerge.Buckets[0], wantListIn+200)
+	}
+}
+
+type mutatingHistoryStore struct {
+	edge.HistoryPersistence
+	mutatePath string
+	loads      int
+}
+
+func (s *mutatingHistoryStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	rec, ok, err := s.HistoryPersistence.LoadRecord(path)
+	if err != nil || !ok || path != s.mutatePath {
+		return rec, ok, err
+	}
+	s.loads++
+	if s.loads == 2 && len(rec.Rows) > 0 {
+		rec.Rows[0].Counts[0] += 999
+	}
+	return rec, ok, nil
+}
+
+// Regression for agent-message-queue-2677: multi-pass merge must fail closed
+// when the history lock is busy or a record mutates between passes.
+func TestHistoryMergeFailsClosedOnBusyLockAndMidMergeMutation(t *testing.T) {
+	store := historyTestStore(t)
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+	rec := mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 7, at, 100)
+	if err := store.SaveRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{
+		Revision: 1,
+		Files:    map[string]usagecache.HistoryFile{rec.Path: rec.File},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	release, locked, err := store.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("TryLock = %v, %v", locked, err)
+	}
+	_, busyErr := NewHistoryMerger(store).Merge(shipped)
+	release()
+	if !errors.Is(busyErr, ErrHistoryBusy) {
+		t.Fatalf("busy merge err = %v, want ErrHistoryBusy", busyErr)
+	}
+
+	mut := &mutatingHistoryStore{HistoryPersistence: store, mutatePath: rec.Path}
+	if _, err := NewHistoryMerger(mut).Merge(shipped); err == nil || !strings.Contains(err.Error(), "changed during merge") {
+		t.Fatalf("mid-merge mutation err = %v, want changed-during-merge refusal", err)
 	}
 }

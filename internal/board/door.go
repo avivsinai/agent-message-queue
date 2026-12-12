@@ -63,3 +63,20 @@ func (s Snapshot) recordAnsweredDoor(answered map[string]bool, key string, ob *t
 		answered[ref] = true
 	}
 }
+
+// answeredDoorRef returns the task ref of an answered one-way-door question
+// given its verified opener message and closed obligation.
+func answeredDoorRef(m Message, ob *thread.Obligation) (string, bool) {
+	if !ob.Closed || ob.ClosedBy == nil || ob.Owner.Handle != reservedHuman || ob.ClosedBy.From != reservedHuman {
+		return "", false
+	}
+	d, ok, _ := readDecision(m)
+	if !ok || !d.IsOneWayDoor() {
+		return "", false
+	}
+	ref, ok := questionTaskRef(m)
+	if !ok || ref == "" {
+		return "", false
+	}
+	return ref, true
+}

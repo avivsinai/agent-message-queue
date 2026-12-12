@@ -1,10 +1,15 @@
 package board
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"reflect"
 	"sort"
 	"strconv"
 )
@@ -292,56 +297,99 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// acquisitionJournal compares the normal wire representation of the board
-// apart from its two history maps. A source acquisition can add messages or
-// update their copy lists. An observation can also change on first bootstrap.
-// Compaction and pruning use the full document writer.
-func acquisitionJournal(before, after Snapshot) ([]byte, int, error) {
-	oldSmall, newSmall := before, after
-	oldSmall.Messages, newSmall.Messages = nil, nil
-	oldSmall.Observations, newSmall.Observations = nil, nil
-	oldJSON, err := json.Marshal(oldSmall)
-	if err != nil {
-		return nil, 0, err
-	}
-	newJSON, err := json.Marshal(newSmall)
-	if err != nil {
-		return nil, 0, err
-	}
-	ops, err := diffRaw(oldJSON, newJSON, nil, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	size := before.layout.encodedSize + len(newJSON) - len(oldJSON)
-	// Both old maps are nonempty. A new member therefore costs its quoted
-	// key, colon, value and comma. Updates change only the value's size.
-	member := func(field, key string, oldOK bool, oldValue, newValue any) error {
-		path := []string{field, key}
-		b, err := json.Marshal(newValue)
+// Each field uses its Snapshot tag, including omission and custom encoders.
+// A member added to or removed from the hot object also changes one comma.
+func diffHotFields(before, after Snapshot) (ops []journalOp, delta int, err error) {
+	a, b := reflect.ValueOf(&before).Elem(), reflect.ValueOf(&after).Elem()
+	for _, field := range compactFields {
+		if field.name == "messages" || field.name == "message_observations" {
+			continue
+		}
+		x, y := a.Field(field.index), b.Field(field.index)
+		if reflect.DeepEqual(x.Interface(), y.Interface()) {
+			continue
+		}
+		encode := func(v reflect.Value) ([]byte, error) {
+			wrapper := reflect.New(field.wrapper).Elem()
+			wrapper.Field(0).Set(v)
+			return json.Marshal(wrapper.Interface())
+		}
+		oldBytes, err := encode(x)
 		if err != nil {
-			return err
-		}
-		if !oldOK {
-			k, _ := json.Marshal(key)
-			size += len(k) + 2 + len(b)
-			ops = append(ops, journalOp{Path: path, Value: b})
-			return nil
-		}
-		a, err := json.Marshal(oldValue)
-		if err != nil {
-			return err
-		}
-		size += len(b) - len(a)
-		ops, err = diffRaw(a, b, path, ops)
-		return err
-	}
-	for _, key := range sortedKeys(after.changedMessages) {
-		old, ok := before.Messages[key]
-		next := after.Messages[key]
-		old.Body, next.Body = "", ""
-		if err := member("messages", key, ok, old, next); err != nil {
 			return nil, 0, err
 		}
+		newBytes, err := encode(y)
+		if err != nil {
+			return nil, 0, err
+		}
+		if bytes.Equal(oldBytes, newBytes) {
+			continue
+		}
+		delta += len(newBytes) - len(oldBytes)
+		if len(oldBytes) == 2 {
+			delta++
+		}
+		if len(newBytes) == 2 {
+			delta--
+		}
+		ops, err = diffRaw(oldBytes, newBytes, nil, ops)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return ops, delta, nil
+}
+
+// stageAcquisition keeps a single private descriptor for hashing and appending.
+// The publish lock still revalidates the old base and journal before the swap.
+func (s Store) stageAcquisition(ctx context.Context, before, after Snapshot, doc *document) (func(), error) {
+	dir, err := compactTempRoot(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+	name, err := randomID(".journal.jsonl.tmp-")
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	f, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	// Unlink the open file where supported. Else remove it after close.
+	unlinked := dir.Remove(name) == nil
+	release := func() {
+		_ = f.Close()
+		if !unlinked {
+			_ = dir.Remove(name)
+		}
+		_ = dir.Close()
+	}
+	size, err := writeAcquisitionJournal(ctx, f, before, after)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	length, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	doc.record = io.NewSectionReader(f, 0, length)
+	doc.encodedSize = size
+	return release, nil
+}
+
+// writeAcquisitionJournal emits hot fields and changed history members in the
+// same order as diffRaw. Only one history member's encoded values are live.
+func writeAcquisitionJournal(ctx context.Context, dst io.Writer, before, after Snapshot) (int, error) {
+	ops, delta, err := diffHotFields(before, after)
+	if err != nil {
+		return 0, err
+	}
+	for _, key := range sortedKeys(after.changedMessages) {
+		ops = append(ops, journalOp{Path: []string{"messages", key}})
 	}
 	var changed []string
 	for key, next := range after.Observations {
@@ -351,13 +399,8 @@ func acquisitionJournal(before, after Snapshot) ([]byte, int, error) {
 	}
 	sort.Strings(changed)
 	for _, key := range changed {
-		old, ok := before.Observations[key]
-		if err := member("message_observations", key, ok, old, after.Observations[key]); err != nil {
-			return nil, 0, err
-		}
+		ops = append(ops, journalOp{Path: []string{"message_observations", key}})
 	}
-	// diffRaw emits removed top-level fields first and then visits each
-	// surviving field by key. Keep its existing order within each field.
 	sort.SliceStable(ops, func(i, j int) bool {
 		a, b := ops[i], ops[j]
 		ad, bd := a.Delete && len(a.Path) == 1, b.Delete && len(b.Path) == 1
@@ -366,6 +409,83 @@ func acquisitionJournal(before, after Snapshot) ([]byte, int, error) {
 		}
 		return a.Path[0] < b.Path[0]
 	})
-	record, err := json.Marshal(journalRecord{Generation: after.Generation, Ops: ops})
-	return append(record, '\n'), size, err
+
+	out := bufio.NewWriter(dst)
+	_, _ = fmt.Fprintf(out, `{"generation":%d,"ops":`, after.Generation)
+	size := before.layout.encodedSize + delta
+	first := true
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	writeOp := func(op journalOp) error {
+		buf.Reset()
+		if err := enc.Encode(op); err != nil {
+			return err
+		}
+		if first {
+			_ = out.WriteByte('[')
+			first = false
+		} else {
+			_ = out.WriteByte(',')
+		}
+		_, err := out.Write(bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
+		return err
+	}
+	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		var oldValue, newValue any
+		var exists bool
+		switch op.Path[0] {
+		case "messages":
+			key := op.Path[1]
+			old, ok := before.Messages[key]
+			next := after.Messages[key]
+			old.Body, next.Body = "", ""
+			oldValue, newValue, exists = old, next, ok
+		case "message_observations":
+			key := op.Path[1]
+			old, ok := before.Observations[key]
+			oldValue, newValue, exists = old, after.Observations[key], ok
+		default:
+			if err := writeOp(op); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		raw, err := json.Marshal(newValue)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
+			// Both old maps are nonempty. Count the new member's comma and colon.
+			size += len(appendJSONString(nil, op.Path[1])) + 2 + len(raw)
+			op.Value = raw
+			if err := writeOp(op); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		old, err := json.Marshal(oldValue)
+		if err != nil {
+			return 0, err
+		}
+		size += len(raw) - len(old)
+		changes, err := diffRaw(old, raw, op.Path, nil)
+		if err != nil {
+			return 0, err
+		}
+		for _, change := range changes {
+			if err := writeOp(change); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if first {
+		_, _ = out.WriteString("null")
+	} else {
+		_ = out.WriteByte(']')
+	}
+	_, _ = out.WriteString("}\n")
+	return size, out.Flush()
 }
