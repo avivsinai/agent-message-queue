@@ -186,60 +186,73 @@ func TestCloseLayoutRemoveWorktreesSanitizesGitEnvironmentRealGit(t *testing.T) 
 }
 
 // Review F4: a worktree named by another open session's ticket was removed.
+// A seat whose cwd lies inside that worktree owns it too.
 func TestCloseLayoutKeepsWorktreeUsedByOtherSession(t *testing.T) {
-	req := newVacantRexCloseRequest(t)
-	project := closeWorktreeTempDir(t)
-	path := filepath.Join(project, "seat")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	seedCloseWorktreeTicket(t, req, "claude", project, path)
-	other := newExecutionFixture(t)
-	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
-		Handle: "claude", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
-		Provider: ClaudeProvider, ConversationID: testLaunchNonce,
-		ProjectRoot: project, SessionRoot: other.session, Cwd: path,
-		ProviderExecutable: other.provider, AMQExecutable: other.amq, TargetArgv: []string{other.provider},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := AcquireLease(other.root, testLaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.LockHandles("claude"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteExecutionTicket(other.root, lease, ticket); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	rootIdentity, err := stableTreeIdentity(other.root.Base())
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectIdentity, err := stableTreeIdentity(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hint := LaunchRoot{
-		Session: "session", Project: project, Root: other.root.Base(),
-		ProjectIdentity: projectIdentity, RootIdentity: rootIdentity,
-	}
-	enableCloseWorktrees(&req, project)
-	req.LaunchRoots = func() ([]LaunchRoot, error) { return []LaunchRoot{hint}, nil }
-	auditCalls := 0
-	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
-		auditCalls++
-		return workspace.WorktreeAudit{}, nil
-	}
-	got := CloseLayout(req)
-	assertCloseWorktree(t, got, path, "kept", "used_by_other_session")
-	if auditCalls != 0 {
-		t.Fatalf("shared worktree reached audit %d times", auditCalls)
+	for _, nested := range []bool{false, true} {
+		name := "exact"
+		if nested {
+			name = "nested cwd"
+		}
+		t.Run(name, func(t *testing.T) {
+			req := newVacantRexCloseRequest(t)
+			project := closeWorktreeTempDir(t)
+			path := filepath.Join(project, "seat")
+			otherCwd := path
+			if nested {
+				otherCwd = filepath.Join(path, "pkg")
+			}
+			if err := os.MkdirAll(otherCwd, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			seedCloseWorktreeTicket(t, req, "claude", project, path)
+			other := newExecutionFixture(t)
+			ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+				Handle: "claude", LaunchNonce: testLaunchNonce, Mode: AdapterModeMint,
+				Provider: ClaudeProvider, ConversationID: testLaunchNonce,
+				ProjectRoot: project, SessionRoot: other.session, Cwd: otherCwd,
+				ProviderExecutable: other.provider, AMQExecutable: other.amq, TargetArgv: []string{other.provider},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := AcquireLease(other.root, testLaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.LockHandles("claude"); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteExecutionTicket(other.root, lease, ticket); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			rootIdentity, err := stableTreeIdentity(other.root.Base())
+			if err != nil {
+				t.Fatal(err)
+			}
+			projectIdentity, err := stableTreeIdentity(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hint := LaunchRoot{
+				Session: "session", Project: project, Root: other.root.Base(),
+				ProjectIdentity: projectIdentity, RootIdentity: rootIdentity,
+			}
+			enableCloseWorktrees(&req, project)
+			req.LaunchRoots = func() ([]LaunchRoot, error) { return []LaunchRoot{hint}, nil }
+			auditCalls := 0
+			req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
+				auditCalls++
+				return workspace.WorktreeAudit{}, nil
+			}
+			got := CloseLayout(req)
+			assertCloseWorktree(t, got, path, "kept", "used_by_other_session")
+			if auditCalls != 0 {
+				t.Fatalf("shared worktree reached audit %d times", auditCalls)
+			}
+		})
 	}
 }
 

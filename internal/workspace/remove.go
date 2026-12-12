@@ -31,22 +31,6 @@ func RemoveWorktree(ctx context.Context, projectDir string, entry WorktreeAuditE
 		}
 	}
 
-	status, err := runWorktreeGitWithOverrides(ctx, entry.Path, gitWorkspaceConfig, false, overrides,
-		"--no-optional-locks", "status", "--ignore-submodules=none", "--porcelain",
-		"--ignored=matching", "--untracked-files=all")
-	if err != nil {
-		return "", err
-	}
-	if reason := removalStatusReason(string(status)); reason != "" {
-		return reason, nil
-	}
-	hidden, err := runWorktreeGitWithOverrides(ctx, entry.Path, gitWorkspaceConfig, false, overrides, "ls-files", "-v")
-	if err != nil {
-		return "", err
-	}
-	if hasHiddenWorktreeChanges(string(hidden)) {
-		return "hidden_changes", nil
-	}
 	head, err := runWorktreeGitWithOverrides(ctx, entry.Path, gitWorkspaceConfig, false, overrides,
 		"rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
@@ -55,15 +39,46 @@ func RemoveWorktree(ctx context.Context, projectDir string, entry WorktreeAuditE
 	if !validWorktreeCommit(entry.Commit) || strings.TrimSpace(string(head)) != entry.Commit {
 		return "head_moved", nil
 	}
+	hidden, err := runWorktreeGitWithOverrides(ctx, entry.Path, gitWorkspaceConfig, false, overrides, "ls-files", "-v")
+	if err != nil {
+		return "", err
+	}
+	if hasHiddenWorktreeChanges(string(hidden)) {
+		return "hidden_changes", nil
+	}
+	status, err := runWorktreeGitWithOverrides(ctx, entry.Path, gitWorkspaceConfig, false, overrides,
+		"--no-optional-locks", "status", "--ignore-submodules=none", "--porcelain=v2", "--branch",
+		"--ignored=matching", "--untracked-files=all")
+	if err != nil {
+		return "", err
+	}
+	if removalStatusHead(string(status)) != entry.Commit {
+		return "head_moved", nil
+	}
+	if reason := removalStatusReason(string(status)); reason != "" {
+		return reason, nil
+	}
 	if _, err := runWorktreeGitWithOverrides(ctx, projectDir, gitWorkspaceConfig, false, overrides, argv[1:]...); err != nil {
 		return "", err
 	}
 	return "", nil
 }
 
+func removalStatusHead(status string) string {
+	for line := range strings.Lines(status) {
+		if oid, ok := strings.CutPrefix(line, "# branch.oid "); ok {
+			return strings.TrimSpace(oid)
+		}
+	}
+	return ""
+}
+
 func removalStatusReason(status string) (reason string) {
 	for line := range strings.Lines(status) {
-		if strings.HasPrefix(line, "!! ") {
+		if strings.HasPrefix(line, "# ") {
+			continue
+		}
+		if strings.HasPrefix(line, "!! ") || strings.HasPrefix(line, "! ") {
 			if reason == "" {
 				reason = "ignored_files"
 			}

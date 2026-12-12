@@ -107,6 +107,14 @@ func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult, candidat
 	if removeFn == nil {
 		removeFn = runCloseWorktreeRemove
 	}
+	var used map[string]bool
+	var otherSessionErr error
+	if !req.DryRun && len(actions) > 0 {
+		used, otherSessionErr = otherSessionWorktreePaths(req)
+		if otherSessionErr != nil {
+			r.WorktreeError = otherSessionErr.Error()
+		}
+	}
 	for _, action := range actions {
 		entry := action.entry
 		if !entry.Removable() {
@@ -115,6 +123,14 @@ func finishCloseWorktrees(req LayoutCloseRequest, r *LayoutCloseResult, candidat
 		}
 		if req.DryRun {
 			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "would_remove"})
+			continue
+		}
+		if otherSessionErr != nil {
+			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "other_session_unverified"})
+			continue
+		}
+		if closeWorktreePathUsed(entry.Path, used) {
+			r.Worktrees = append(r.Worktrees, LayoutCloseWorktree{Path: entry.Path, Outcome: "kept", Reason: "used_by_other_session"})
 			continue
 		}
 		reason, err := removeFn(context.Background(), action.project, entry)
@@ -173,11 +189,21 @@ func closeWorktreeCandidates(req LayoutCloseRequest, targets []LayoutCloseTarget
 		return candidates, err
 	}
 	for i := range candidates {
-		if candidates[i].reason == "" && used[candidates[i].path] {
+		if candidates[i].reason == "" && closeWorktreePathUsed(candidates[i].path, used) {
 			candidates[i].reason = "used_by_other_session"
 		}
 	}
 	return candidates, nil
+}
+
+func closeWorktreePathUsed(candidate string, used map[string]bool) bool {
+	for path := range used {
+		rel, err := filepath.Rel(candidate, path)
+		if err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return true
+		}
+	}
+	return false
 }
 
 func otherSessionWorktreePaths(req LayoutCloseRequest) (map[string]bool, error) {

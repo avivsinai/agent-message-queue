@@ -173,8 +173,9 @@ Add `--remove-worktrees` to audit the exact working directories in the closed
 seats' execution tickets after the close and lease release succeed. A linked
 worktree is considered only when the audit proves it merged into origin's
 default branch, clean of modified and untracked files, unlocked, present, and
-error-free. The ticket's project must match the close project, and a path named
-by another registered session stays. The primary checkout and unmerged,
+error-free. The ticket's project must match the close project. A path named by
+another registered session, or containing another session's working directory,
+stays. The primary checkout and unmerged,
 unpushed, dirty, locked, or unrelated worktrees stay too.
 
 Immediately before each removal, AMQ uses its hardened Git runner to reject
