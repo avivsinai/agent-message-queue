@@ -60,7 +60,7 @@ func runThreadSettle(args []string) error {
 	requesterFlag := fs.String("requester", "", "Withdraw this requester's asks; requires --me user")
 	allRequestersFlag := fs.Bool("all-requesters", false, "Withdraw every requester's asks to one --owed-by handle; requires --me user")
 	yesFlag := fs.Bool("yes", false, "Write the withdrawals selected by --all-requesters; otherwise preview only")
-	successorID := fs.String("superseded-by", "", "Newer request replacing the selected request")
+	successorID := fs.String("superseded-by", "", "Newer request or owner chat message replacing the selected request")
 	reasonFlag := fs.String("reason", "", "Reason for a withdrawal or replacement")
 	jsonSchemaFlag := fs.Int("json-schema", 0, "JSON schema 1")
 	// --me is provided by addCommonFlags.
@@ -197,11 +197,12 @@ func runThreadSettle(args []string) error {
 	mine := thread.Participant{Session: scanRoots[0].Session, Handle: requesterHandle}
 	now := time.Now().UTC()
 	// Settle within the default window used by thread open.
-	_, red, err := thread.ScanObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	scan, red, err := thread.ScanObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
 	if err != nil {
 		return err
 	}
 	var successor *thread.Entry
+	chatSettlement := false
 	if replacing {
 		for _, ob := range red.Obligations {
 			if ob.Opener.ID == *successorID && ob.Requester == mine {
@@ -209,8 +210,17 @@ func runThreadSettle(args []string) error {
 				break
 			}
 		}
+		if successor == nil && ownerWithdrawal {
+			for i := range scan.Entries {
+				if scan.Entries[i].ID == *successorID && scan.Entries[i].From == thread.HumanHandle {
+					successor = &scan.Entries[i]
+					chatSettlement = true
+					break
+				}
+			}
+		}
 		if successor == nil {
-			return UsageError("--superseded-by must name a request from %s in this root", requesterHandle)
+			return UsageError("--superseded-by must name a request from %s or, for an owner withdrawal, an owner chat message in this root", requesterHandle)
 		}
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(root)
@@ -255,7 +265,10 @@ func runThreadSettle(args []string) error {
 			continue
 		}
 		if successor != nil {
-			if !thread.ValidSuccessor(ob.Opener, successor) {
+			if chatSettlement && (ob.Owner.Handle != thread.HumanHandle || !thread.ValidChatSettlement(ob.Opener, successor)) {
+				return UsageError("--superseded-by must name a newer owner chat message for a question owed to user")
+			}
+			if !chatSettlement && !thread.ValidSuccessor(ob.Opener, successor) {
 				return UsageError("--superseded-by must name a newer request from the same requester")
 			}
 			if originalID != "" && originalID != ob.Opener.ID {
@@ -310,9 +323,14 @@ func runThreadSettle(args []string) error {
 		var context map[string]any
 		if ownerWithdrawal {
 			body = fmt.Sprintf("Owner withdrawn by user: %s\n\n%s", reason, body)
+			if chatSettlement {
+				body = fmt.Sprintf("Owner settled in chat: %s\n\n%s", reason, body)
+			}
 			context = map[string]any{thread.SettledForContextKey: g.Requester, "settlement_reason": reason}
 		}
-		if successor != nil {
+		if chatSettlement {
+			context[thread.SettledInChat] = successor.ID
+		} else if successor != nil {
 			if context == nil {
 				context = map[string]any{"settlement_reason": reason}
 			}
