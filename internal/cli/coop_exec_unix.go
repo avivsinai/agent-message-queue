@@ -1890,6 +1890,11 @@ func splitDashDash(args []string) ([]string, []string) {
 // start.
 func publishAgentIdentity(root, rootID, handle string, invocation harness.Invocation) {
 	err := func() error {
+		admission, err := admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
 		identity, err := fsq.SnapshotDeliveryRoot(root)
 		if err != nil {
 			return err

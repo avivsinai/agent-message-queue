@@ -198,12 +198,21 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		if err != nil {
 			return err
 		}
-		defer admission.Release()
+		defer func() { admission.Release() }()
 	}
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
 		reader := launchInput()
+		// A person can leave a prompt open indefinitely. Recheck the gate
+		// before reconciliation continues, even after a declined prompt.
+		confirm := func(question string) (bool, error) {
+			ok, err := setupConfirm(reader, question)
+			if err == nil && admission != nil {
+				admission, err = admitZapGate(root)
+			}
+			return ok, err
+		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
 			data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
 			if err != nil {
@@ -212,19 +221,21 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			if err := writeStdout("Launch plan (%s):\n%s\n", digest, data); err != nil {
 				return false, err
 			}
-			return setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
+			admission.Release()
+			return confirm("Trust this declaration and its fresh and resume commands for this session?")
 		}
 		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool) (launch.RebindDisposition, bool, error) {
 			defaultDisposition := string(launch.RebindClose)
 			if foreign {
 				defaultDisposition = string(launch.RebindLeave)
 			}
+			admission.Release()
 			value, err := setupPromptLine(reader, "Old resource disposition (close or leave)", defaultDisposition)
 			if err != nil {
 				return "", false, err
 			}
 			disposition := launch.RebindDisposition(value)
-			confirmed, err := setupConfirm(reader, fmt.Sprintf("Rebind from %s with disposition %s?", binding.Backend, disposition))
+			confirmed, err := confirm(fmt.Sprintf("Rebind from %s with disposition %s?", binding.Backend, disposition))
 			return disposition, confirmed, err
 		}
 	}

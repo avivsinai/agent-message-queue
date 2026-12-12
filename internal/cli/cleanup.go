@@ -458,6 +458,11 @@ func cleanupLaunchJournal(root string, jsonOutput, dryRun, yes bool) error {
 			return writeStdoutLine("Aborted.")
 		}
 	}
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	lease, err := launch.AcquireLease(deliveryRoot, record.LaunchNonce)
 	if err != nil {
 		return err
