@@ -27,7 +27,11 @@ func TestGateDialogExitDeniesPendingReservation(t *testing.T) {
 			home, dir, _, input := approvalFixture(t, cwd, "gh pr merge 42")
 			clock := &atomic.Int64{}
 			clock.Store(time.Now().UnixNano())
+			var parentEnded atomic.Bool
 			h := permissionHook{now: func() time.Time { return time.Unix(0, clock.Load()).UTC() }, poll: 5 * time.Millisecond, parentGone: test.parentGone}
+			if test.parentGone != nil {
+				h.parentGone = parentEnded.Load
+			}
 			done := make(chan struct{})
 			var output bytes.Buffer
 			finished := make(chan struct{})
@@ -36,6 +40,7 @@ func TestGateDialogExitDeniesPendingReservation(t *testing.T) {
 				close(finished)
 			}()
 			_ = openRequest(t, dir)
+			parentEnded.Store(true)
 			test.driver(done, &h, clock)
 			select {
 			case <-finished:

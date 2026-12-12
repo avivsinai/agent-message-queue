@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,20 +86,51 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var permissionOut bytes.Buffer
+	var permissionOut, permissionErr bytes.Buffer
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = stderrWriter
+	stderrDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&permissionErr, stderrReader)
+		close(stderrDone)
+	}()
 	ended := make(chan int, 1)
 	go func() {
-		ended <- claudeSubcommand([]string{"permission-hook"}, strings.NewReader(string(permission)), &permissionOut)
+		code := claudeSubcommand([]string{"permission-hook"}, strings.NewReader(string(permission)), &permissionOut)
+		_ = stderrWriter.Close()
+		os.Stderr = oldStderr
+		ended <- code
 	}()
+	stderrText := func(wait bool) string {
+		if wait {
+			<-stderrDone
+		} else {
+			select {
+			case <-stderrDone:
+			default:
+				return "hook still running"
+			}
+		}
+		return permissionErr.String()
+	}
 	var request dialog.Request
 	for deadline := time.Now().Add(5 * time.Second); ; {
+		select {
+		case code := <-ended:
+			t.Fatalf("permission hook ended before publishing: exit=%d stdout=%q stderr=%q", code, permissionOut.String(), stderrText(true))
+		default:
+		}
 		requests, err := dialog.Requests(dir)
 		if err == nil && len(requests) == 1 {
 			request = requests[0]
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no permission dialog: %v", err)
+			t.Fatalf("no permission dialog: %v; stdout=%q stderr=%q", err, permissionOut.String(), stderrText(false))
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -116,7 +148,7 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	select {
 	case code := <-ended:
 		if code != 0 {
-			t.Fatalf("permission exit = %d", code)
+			t.Fatalf("permission exit = %d; stdout=%q stderr=%q", code, permissionOut.String(), stderrText(true))
 		}
 	case <-timer.C:
 		open, requestErr := dialog.Requests(dir)
