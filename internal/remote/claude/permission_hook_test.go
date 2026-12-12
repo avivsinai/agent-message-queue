@@ -177,6 +177,11 @@ func TestPermissionHookAppliesBuzzOption(t *testing.T) {
 	if !req.Complete {
 		t.Fatal("an uncut Bash dialog is not marked complete")
 	}
+	// Real Claude PermissionRequest currently omits tool_use_id; without a
+	// per-invocation event identity, PromptID must stay empty (fail closed).
+	if req.PromptID != "" {
+		t.Fatalf("prompt_id without tool_use_id = %q; want empty", req.PromptID)
+	}
 	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: req.ID, Option: 2, By: dialog.ByBuzz}); err != nil {
 		t.Fatal(err)
 	}

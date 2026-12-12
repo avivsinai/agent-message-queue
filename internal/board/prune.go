@@ -454,7 +454,15 @@ type ObligationState struct {
 	// streak exceeds Config.StaleAfter the floor reports board_stale
 	// (read_timeout); the delivered ledger deduplicates the alert and prunes
 	// it on clean recovery, so a stuck store never stays dark.
-	readTimeoutSince time.Time
+	readTimeoutSince  time.Time
+	readinessRefusals map[string]readinessRefusal
+}
+
+const readinessNegativeProbeInterval = time.Minute
+
+type readinessRefusal struct {
+	observation string
+	at          time.Time
 }
 
 // NewObligationState returns an empty incremental obligation state for one
