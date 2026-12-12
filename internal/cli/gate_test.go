@@ -77,6 +77,26 @@ func TestGateCheckUsesTheNativePolicy(t *testing.T) {
 	if result.Decision != gate.Ask {
 		t.Fatalf("agent text was read as a decision: %+v", result)
 	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".amq", "gate-decisions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("gate log lines = %d, want 4: %s", len(lines), data)
+	}
+	for i, want := range []struct{ decision, rule string }{{"ask", "pr_merge"}, {"allow", ""}, {"deny", "pr_merge"}, {"ask", "pr_merge"}} {
+		var record map[string]string
+		if err := json.Unmarshal([]byte(lines[i]), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["decision"] != want.decision || record["rule_id"] != want.rule || record["tool_name"] != "Bash" || record["time"] == "" {
+			t.Errorf("record %d = %+v, want %s/%s", i, record, want.decision, want.rule)
+		}
+	}
+	if strings.Contains(string(data), "gh pr merge 11") || strings.Contains(string(data), cwd) || strings.Contains(string(data), "owner_approval") {
+		t.Fatalf("gate log contains arguments or paths: %s", data)
+	}
 }
 
 func TestGateCheckFailsClosedOnInvalidPolicy(t *testing.T) {

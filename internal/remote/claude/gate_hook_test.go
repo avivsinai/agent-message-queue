@@ -54,7 +54,24 @@ func gateResponse(t *testing.T, output string) (event, decision, reason string) 
 	return raw.HookSpecificOutput.Event, raw.HookSpecificOutput.Decision, raw.HookSpecificOutput.Reason
 }
 
-func TestGateHookUsesClaudePromptWithoutRecording(t *testing.T) {
+func gateDecisionsForTest(t *testing.T, home string) []map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ".amq", "gate-decisions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []map[string]string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var record map[string]string
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("invalid gate log line %q: %v", line, err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func TestGateHookUsesClaudePromptAndRecordsDecision(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
 	var output bytes.Buffer
@@ -65,12 +82,16 @@ func TestGateHookUsesClaudePromptWithoutRecording(t *testing.T) {
 	if event != "PreToolUse" || decision != "ask" || !strings.Contains(reason, "gh pr merge 42") {
 		t.Fatalf("response = %q, %q, %q", event, decision, reason)
 	}
-	files, err := os.ReadDir(filepath.Join(home, ".amq"))
+	records := gateDecisionsForTest(t, home)
+	if len(records) != 1 || records[0]["decision"] != "ask" || records[0]["rule_id"] != "pr_merge" || records[0]["tool_name"] != "Bash" {
+		t.Fatalf("decision log = %+v", records)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".amq", "gate-decisions.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0].Name() != "one-way-actions.json" {
-		t.Fatalf("hook wrote state: %+v", files)
+	if strings.Contains(string(data), "gh pr merge 42") || strings.Contains(string(data), cwd) {
+		t.Fatalf("decision log contains arguments or paths: %s", data)
 	}
 }
 
@@ -86,6 +107,10 @@ func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
 	}
 	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 || output.Len() != 0 {
 		t.Fatalf("missing policy: exit = %d, output = %q", code, output.String())
+	}
+	records := gateDecisionsForTest(t, home)
+	if len(records) != 2 || records[0]["decision"] != "allow" || records[1]["decision"] != "allow" {
+		t.Fatalf("ordinary and disabled decisions = %+v", records)
 	}
 }
 

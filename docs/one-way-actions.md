@@ -2,8 +2,17 @@
 
 AMQ can make a harness ask the owner before selected one-way tool calls. It is
 local policy evaluation, not a second permission system. It stores no
-fingerprint, approval, cooldown, or audit record. The harness's dialog decides
-every individual call, and a changed call asks again.
+fingerprint, approval, or cooldown. The harness's dialog decides every
+individual call, and a changed call asks again.
+
+Every gate decision appends one JSON line to `~/.amq/gate-decisions.jsonl`.
+The record contains only `time`, `decision`, `rule_id`, and `tool_name`. It
+never contains tool input, arguments, targets, reasons, or session paths. The
+file is mode `0600`. When the next record would exceed 1 MiB, AMQ moves the
+complete current log to `gate-decisions.jsonl.1` and starts a new current log.
+A stable `gate-decisions.jsonl.lock` serializes concurrent appends and rotation.
+A log write or rotation failure is reported privately once per process and
+never changes the gate decision.
 
 ## Enable Claude
 

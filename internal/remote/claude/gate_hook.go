@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
+	"github.com/avivsinai/agent-message-queue/internal/gatelog"
 )
 
 const maxGateHookInput = 1 << 20
@@ -34,20 +35,27 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 		err = fmt.Errorf("PreToolUse requires tool_name and cwd")
 	}
 	if err != nil {
-		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()})
+		result := gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()}
+		gatelog.Log(home, in.ToolName, result)
+		return writeGateDecision(stdout, result)
 	}
 	policy, err := gateconfig.ForHook(home)
 	if err != nil {
-		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate policy: " + err.Error()})
+		result := gate.Result{Decision: gate.Deny, Reason: "gate policy: " + err.Error()}
+		gatelog.Log(home, in.ToolName, result)
+		return writeGateDecision(stdout, result)
 	}
 	if !policy.Enabled {
+		gatelog.Log(home, in.ToolName, gate.Result{Decision: gate.Allow})
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	repository, err := gatefacts.Discover(ctx, in.Cwd)
 	if err != nil {
-		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()})
+		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
+		gatelog.Log(home, in.ToolName, result)
+		return writeGateDecision(stdout, result)
 	}
 	result, _ := gate.Decide(policy, gate.Facts{
 		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
@@ -55,6 +63,7 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 		// available, mirrors that dialog; neither reads agent approval text.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput, Repository: repository,
 	})
+	gatelog.Log(home, in.ToolName, result)
 	if result.Decision == gate.Allow {
 		return 0
 	}
