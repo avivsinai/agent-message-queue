@@ -96,8 +96,7 @@ func (s *Snapshot) pruneHistory(excess int, cost func(Message) int) bool {
 			}
 			delete(s.RequestLabels, label)
 		}
-		delete(s.Messages, c.key)
-		delete(s.Observations, c.key)
+		s.dropWatchMessage(c.key)
 		delete(s.Dismissed, c.key)
 		delete(s.ActionCancelled, c.key)
 		s.PrunedIDs[m.ID] = c.created

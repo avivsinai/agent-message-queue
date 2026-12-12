@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strconv"
@@ -177,29 +178,38 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 
 	reviewed := map[string]amqPRReview{}
-	for key, raw := range s.Messages {
-		if raw.Kind != format.KindReviewResponse {
-			continue
-		}
+	for key := range s.reviewResponseKeys(byRef) {
 		msg := s.messageEnvelope(key)
+		if s.watch != nil && msg.ID == "" {
+			return
+		}
 		if msg.ContextError != "" || msg.From == "" || msg.FromProject != "" || msg.ReplyProject != "" || msg.ReplyTo != "" {
 			continue
 		}
 		var parent Message
 		hasParent := false
 		if len(msg.Refs) > 0 {
-			if pKey, ok := byMsgID[msgIDKey{ns: msg.Namespace, id: msg.Refs[len(msg.Refs)-1]}]; ok {
+			id := msg.Refs[len(msg.Refs)-1]
+			pKey, found := byMsgID[msgIDKey{ns: msg.Namespace, id: id}]
+			if s.watch != nil {
+				pKey = msg.Namespace + "#" + id
+				_, found = s.HistoryMeta(pKey)
+			}
+			if found {
 				parent = s.messageEnvelope(pKey)
+				if s.watch != nil && parent.ID == "" {
+					return
+				}
 				hasParent = parent.ID != "" && parent.ContextError == ""
 			}
 		}
 		if hasParent && parent.From == msg.From {
 			continue
 		}
-		derived := s.messageDerived(key)
+		derived := msg.derivedFields()
 		var parentDerived MessageDerived
 		if hasParent {
-			parentDerived = s.messageDerived(parent.Key)
+			parentDerived = parent.derivedFields()
 		}
 		targets := matchReviewResponsePRs(msg, derived, parent, hasParent, parentDerived, byRef, byNumber, byTask, byAttached)
 		if len(targets) == 0 {
@@ -224,6 +234,85 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 	if len(reviewed) > 0 {
 		m.reviewedPRs = reviewed
+	}
+}
+
+// A verdict can only contribute when the response or its last parent names
+// the current PR head. Keep those short commit references during admission.
+// PR binding, reviewer identity and verdict still use the complete messages.
+type watchReviewIndex struct {
+	parents   map[string]string
+	responses map[string]watchReviewRef
+}
+
+type watchReviewRef struct{ commit, parent string }
+
+func (x *watchReviewIndex) update(m Message) {
+	summary := m.derivedFields().Summary
+	textCommit := extractCommitToken(m.Subject, firstNonEmptyLine("", summary))
+	parentCommit, _, _ := format.ParseHandoffCommit(m.Context)
+	if parentCommit == "" {
+		parentCommit = textCommit
+	}
+	if parentCommit == "" {
+		delete(x.parents, m.Key)
+	} else {
+		if x.parents == nil {
+			x.parents = make(map[string]string)
+		}
+		x.parents[m.Key] = strings.Clone(parentCommit)
+	}
+	delete(x.responses, m.Key)
+	if m.Kind != format.KindReviewResponse {
+		return
+	}
+	ref := watchReviewRef{commit: textCommit}
+	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
+		ref.commit = v.Commit
+	} else if len(m.Refs) > 0 {
+		ref.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
+	}
+	if ref.commit != "" || ref.parent != "" {
+		if x.responses == nil {
+			x.responses = make(map[string]watchReviewRef)
+		}
+		ref.commit = strings.Clone(ref.commit)
+		x.responses[m.Key] = ref
+	}
+}
+
+func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if s.watch != nil && len(s.Messages) == 0 && len(s.droppedMessages) == 0 {
+			matches := func(commit string) bool {
+				if commit != "" {
+					for _, pr := range prs {
+						if reviewCommitMatchesHead(commit, pr.head) {
+							return true
+						}
+					}
+				}
+				return false
+			}
+			index := &s.watch.reviews
+			for key, ref := range index.responses {
+				if (matches(ref.commit) || matches(index.parents[ref.parent])) && !yield(key) {
+					return
+				}
+			}
+			return
+		}
+		if s.watch != nil {
+			s.HistoryRange(func(m Message) bool {
+				return m.Kind != format.KindReviewResponse || yield(m.Key)
+			})
+			return
+		}
+		for key, raw := range s.Messages {
+			if raw.Kind == format.KindReviewResponse && !yield(key) {
+				return
+			}
+		}
 	}
 }
 

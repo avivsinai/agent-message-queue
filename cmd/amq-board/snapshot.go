@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -134,6 +135,8 @@ func boardServeLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
+const watchMemoryLimit = 35 << 20 // Go runtime soft memory limit, in bytes.
+
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
@@ -174,6 +177,10 @@ func runSync(args []string) int {
 	if *watch {
 		if err := boardRunFromStore(version); err != nil {
 			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
+		}
+		if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+			previous := debug.SetMemoryLimit(watchMemoryLimit)
+			defer debug.SetMemoryLimit(previous)
 		}
 	}
 	dir, err := os.Getwd()
