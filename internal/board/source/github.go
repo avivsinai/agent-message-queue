@@ -337,16 +337,21 @@ func GitHubRemoteRepo(url string) (string, bool) {
 	return m[1] + "/" + m[2], true
 }
 
+// githubHeadChecks selects the head commit's check rollup. Open and merged
+// PRs both need it: the retro joins a landed PR's CI by its reviewed head, so
+// merged PRs must carry their head commit's checks, not just the merge commit.
+const githubHeadChecks = `commits(last: 1) { nodes { commit { oid statusCheckRollup {
+          state
+          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
+            ... on StatusContext { context targetUrl state createdAt } } }
+        } } } }`
+
 const githubPRFields = `number title body url headRefName baseRefName isDraft mergeable mergeStateStatus reviewDecision createdAt updatedAt
         author { login }
         reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
           nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
         reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId body author { login } commit { oid } } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup {
-          state
-          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
-            ... on StatusContext { context targetUrl state createdAt } } }
-        } } } }`
+        ` + githubHeadChecks
 
 // GitHubQueryArgv builds the one query: one alias per repo plus the search
 // for PRs that request the viewer's review. Owner and repo names reach the
@@ -371,7 +376,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     merged: pullRequests(states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } }
+      nodes { number title body url headRefName baseRefName isCrossRepository createdAt updatedAt mergedAt mergeCommit { oid } author { login } %s }
     }
     closed: issues(states: CLOSED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -379,7 +384,7 @@ func GitHubQueryArgv(repos []string) []string {
     }
     latestRelease { tagName publishedAt }
     defaultBranchRef { name }
-  }`, i, i, i, githubPRFields)
+  }`, i, i, i, githubPRFields, githubHeadChecks)
 		argv = append(argv, "-f", fmt.Sprintf("owner%d=%s", i, owner), "-f", fmt.Sprintf("name%d=%s", i, name))
 	}
 	query := fmt.Sprintf(`query Board($attention: String!%s) {
