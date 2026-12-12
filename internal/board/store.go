@@ -144,6 +144,7 @@ type Snapshot struct {
 	bodyless        bool
 	layout          watchLayout
 	changedMessages map[string]bool
+	sharedTasks     bool
 	// newBase asks the next publication for a new base and a sweep of unnamed evidence.
 	newBase     bool
 	publication publicationIdentity
@@ -159,12 +160,20 @@ func (s *Snapshot) ReleaseMessageBodies() {
 	}
 	for k, m := range s.Messages {
 		if m.Body != "" {
-			m.Body = ""
-			m.bodyReleased = true
+			m.ReleaseBody()
 			s.Messages[k] = m
 		}
 	}
 	s.bodyless = true
+}
+
+// ReleaseBody drops the decoded copy when the canonical evidence is retained.
+// Publication still verifies the hash and derives metadata from that evidence.
+func (m *Message) ReleaseBody() {
+	if m.Body != "" {
+		m.Body = ""
+		m.bodyReleased = true
+	}
 }
 
 type Task struct {
@@ -577,8 +586,12 @@ func (s Store) readUnlocked(ctx context.Context) (Snapshot, document, error) {
 func (s Snapshot) acquisitionCopy() Snapshot {
 	s.Messages = maps.Clone(s.Messages)
 	s.Observations = maps.Clone(s.Observations)
-	s.Tasks = maps.Clone(s.Tasks)
-	s.Facts = maps.Clone(s.Facts)
+	// Mail-only watch passes reuse the already hydrated tasks. Copy both
+	// maps together before a source change can affect either generation.
+	s.sharedTasks = true
+	if s.watch == nil {
+		s.ownTaskFacts()
+	}
 	s.Anchors = maps.Clone(s.Anchors)
 	s.Aliases = maps.Clone(s.Aliases)
 	s.RetiredEvidence = maps.Clone(s.RetiredEvidence)
@@ -589,6 +602,14 @@ func (s Snapshot) acquisitionCopy() Snapshot {
 	s.changedMessages = make(map[string]bool)
 	s.bodyless = false
 	return s
+}
+
+func (s *Snapshot) ownTaskFacts() {
+	if s.sharedTasks {
+		s.Tasks = maps.Clone(s.Tasks)
+		s.Facts = maps.Clone(s.Facts)
+		s.sharedTasks = false
+	}
 }
 
 func (s Store) readForUpdate(ctx context.Context, held Snapshot) (Snapshot, document, error) {
@@ -839,7 +860,10 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		if err = state.validateIdentityRecords(); err != nil {
 			return err
 		}
-		state.hydrateAuthorities()
+		if !state.sharedTasks {
+			state.hydrateAuthorities()
+		}
+		state.sharedTasks = false
 		if state.changedMessages != nil {
 			var buffer []byte
 			for key := range state.changedMessages {
@@ -850,6 +874,7 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 				var m Message
 				if state.watch != nil {
 					m, err = s.verifyWatchRow(ctx, row, &buffer)
+					m.ReleaseBody()
 				} else {
 					m, err = s.verifyMessage(ctx, state.Messages, key, nil)
 				}
@@ -1846,6 +1871,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					}
 					state.Anchors[alias] = id
 					state.Aliases[alias] = id
+					state.ownTaskFacts()
 					state.Tasks[id] = Task{ID: id, Title: it.Title, Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias}}
 				}
 				canonical, err := state.ResolveTaskID(id)
@@ -1860,6 +1886,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					continue
 				}
 				if !nr.Result.ObservedAt.Before(old.ObservedAt) {
+					state.ownTaskFacts()
 					state.Facts[alias] = AliasFact{Alias: alias, Fact: it, ObservedAt: nr.Result.ObservedAt}
 				}
 			}
@@ -1872,13 +1899,14 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 						continue
 					}
 					switch {
-					case scope.Complete && !present[alias]:
+					case scope.Complete && !present[alias] && !fact.Missing:
 						fact.Missing = true
 					case !scope.Complete && present[alias] && fact.ObservedAt.Before(nr.Result.ObservedAt):
 						fact.ObservedAt = nr.Result.ObservedAt
 					default:
 						continue
 					}
+					state.ownTaskFacts()
 					state.Facts[alias] = fact
 				}
 			}
@@ -1893,6 +1921,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		for alias, fact := range state.Facts {
 			if at := checked[alias]; at.After(state.checkedAt(fact)) {
 				fact.ObservedAt = at
+				state.ownTaskFacts()
 				state.Facts[alias] = fact
 			}
 		}

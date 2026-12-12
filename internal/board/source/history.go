@@ -374,6 +374,7 @@ func lookupDrainedAnswerReceipt(ctx context.Context, env board.Env, message boar
 // historyBatchExporter owns the shared per-root batch export, size-bound,
 // thread/ID, and SHA-256 content-conflict rules for one-shot and watch reads.
 type historyBatchExporter struct {
+	watch        bool
 	base         string
 	used         int
 	contentByID  map[string]string
@@ -465,6 +466,9 @@ func (e *historyBatchExporter) exportRoot(
 			if !exists {
 				message = board.MessageFromEntry(e.base, root.Root, root.Session, entry, contentHash)
 				message.Copies = nil
+				if e.watch {
+					message.ReleaseBody()
+				}
 			}
 			message.Copies = copiesForID[entry.ID]
 			e.exportedByID[entry.ID] = message
@@ -772,6 +776,7 @@ func (w *WatchHistory) Read(
 	var blobs [][]byte
 	if len(pendingExports) > 0 {
 		exporter := newHistoryBatchExporter(base, used, 0, gap)
+		exporter.watch = true
 		exporting := 0
 	acquire:
 		for n, record := range pendingExports {
