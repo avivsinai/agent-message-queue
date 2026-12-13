@@ -161,7 +161,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
 		"record unreadable; hierarchy unavailable.", "data-team-org-error>", `href="#` + inboxAnchor("q1") + `"`,
-		".team-org-tree li li::before", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
+		".team-org-tree li li::before", ".team-org-root::before", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("served page lacks %q", want)
@@ -261,6 +261,35 @@ func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {
 	}
 }
 
+func TestTeamOrgFillTeamKeepsRecordOnlyOpenAndBrokenTeams(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "empty", "", "2026-12-01T09:00:00Z")
+	if err := os.WriteFile(filepath.Join(root, "extensions", "amq-team", "teams", "broken.json"), []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := Model{BaseRoot: root, GeneratedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig()}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if len(m.TeamPage.Sessions) != 2 || m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 2 {
+		t.Fatalf("record-only sessions = %+v", m.TeamPage)
+	}
+	broken, empty := m.TeamPage.Org.Teams[0], m.TeamPage.Org.Teams[1]
+	if broken.Session != "broken" || !broken.RecordReadError {
+		t.Fatalf("seatless broken record = %+v", broken)
+	}
+	if empty.Session != "empty" || empty.SeatNote != "no seats" || empty.LeadNote != "no lead recorded" || len(empty.Leads)+len(empty.Coders)+len(empty.Consultants)+len(empty.Others) != 0 {
+		t.Fatalf("seatless open record = %+v", empty)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`data-team-org-session="broken"`, `data-team-org-session="empty"`, "data-team-org-error>", "no seats", "no lead recorded"} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("record-only page lacks %q", want)
+		}
+	}
+}
+
 func TestTeamOrgCoordinatorWithoutStationIsUnknown(t *testing.T) {
 	m := Model{
 		Roster: []RosterSession{{Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "hq", Handle: "hub", Role: "coordinator"}}}}},
@@ -314,14 +343,19 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 			{Session: "hq", Handle: "hub", State: StationWorking},
 			{Session: "alpha", Handle: "hub", State: StationWorking},
 		},
-		Asks: []Ask{{Key: "q25", Kind: "question", Human: true, From: Participant{Session: "hq", Handle: "hub"}, Opened: now}},
+		Asks: []Ask{
+			{Key: "q25", Kind: "question", Human: true, From: Participant{Session: "hq", Handle: "hub"}, Opened: now},
+			{Key: "qa", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "hub"}, Opened: now},
+		},
 	}
+	m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: "qa", Kind: "question"})
 	for i := 0; i <= viewLimit; i++ {
 		id := "q" + strconv.Itoa(i)
 		m.Inbox.Items = append(m.Inbox.Items, OwnerItem{ID: id, Kind: "question"})
 	}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
 		"q25": {Key: "q25", ID: "q25", Session: "hq", From: "hub", Kind: "question"},
+		"qa":  {Key: "qa", ID: "qa", Session: "alpha", From: "hub", Kind: "question"},
 	}}
 	snapshot.fillTeam(&m)
 	org := m.TeamPage.Org
@@ -329,17 +363,25 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 		t.Fatalf("root question or bounded Inbox link = %+v", org)
 	}
 	for _, team := range m.TeamPage.Sessions {
-		if team.Conversation.WaitingForOwner {
-			t.Fatalf("coordinator wait leaked into team %s", team.Session)
+		if team.Session == "beta" && team.Conversation.WaitingForOwner {
+			t.Fatal("another team's wait leaked into beta")
 		}
 		for _, agent := range team.Agents {
-			if agent.Waiting != nil {
-				t.Fatalf("coordinator wait leaked to %s/%s", team.Session, agent.Handle)
+			want := team.Session == "alpha" && agent.Handle == "hub"
+			if want && (len(agent.Waiting) != 1 || agent.Waiting[0].ID != "qa") {
+				t.Fatalf("same-named coder question = %+v", agent)
+			}
+			if !want && agent.Waiting != nil {
+				t.Fatalf("question leaked to %s/%s", team.Session, agent.Handle)
 			}
 		}
 	}
-	if len(org.Teams) != 2 || len(org.Teams[0].Coders) != 1 || org.Teams[0].Coders[0].Target != stationPlateID("alpha", "hub") {
+	if len(org.Teams) != 2 || len(org.Teams[0].Coders) != 1 {
 		t.Fatalf("same-named team seat = %+v", org.Teams)
+	}
+	coder := org.Teams[0].Coders[0]
+	if coder.WaitingCount != 1 || coder.Target != inboxAnchor("qa") {
+		t.Fatalf("same-named coder chart target = %+v", coder)
 	}
 }
 

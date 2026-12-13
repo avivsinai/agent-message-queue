@@ -3,6 +3,7 @@ package board
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -29,6 +30,20 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 	}
+	present := make(map[string]bool, len(seats.Sessions))
+	for _, session := range seats.Sessions {
+		present[session.Session] = true
+	}
+	var recordOnly []string
+	for session, record := range records {
+		if !present[session] && !record.closed {
+			recordOnly = append(recordOnly, session)
+		}
+	}
+	slices.Sort(recordOnly)
+	for _, session := range recordOnly {
+		seats.Sessions = append(seats.Sessions, TeamSession{Session: session, Agents: []TeamSeat{}})
+	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0}
 	if err != nil {
 		out.RecordReadError = true
@@ -52,9 +67,6 @@ func (s Snapshot) fillTeam(m *Model) {
 			if seat.Role != "coordinator" {
 				teamSeats = append(teamSeats, seat)
 			}
-		}
-		if len(teamSeats) == 0 {
-			continue
 		}
 		record, hasRecord := records[group.Session]
 		launchView := sessionLaunchView{LeadHandle: publishedLeads[group.Session]}
