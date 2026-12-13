@@ -1,8 +1,11 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,15 +69,16 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.evidence == nil || second.evidence != first.evidence {
-		t.Fatal("same-generation view did not reuse its evidence reader")
+	if first.evidence == nil || second.evidence == nil || second.evidence == first.evidence {
+		t.Fatal("same-generation view retained the earlier call's evidence reader")
 	}
 	e := thread.Entry{ID: "next", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n"}
 	wire, err := json.Marshal(e)
 	if err != nil {
 		t.Fatal(err)
 	}
-	held, err = store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire))}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
+	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire))
+	held, err = store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{message}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +88,43 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 	}
 	if third.Generation == second.Generation || third.evidence == second.evidence {
 		t.Fatalf("new generation did not read again: old %d new %d", second.Generation, third.Generation)
+	}
+	ctx1, cancel1 := context.WithCancel(ctx)
+	old, err := store.ReadHeldView(ctx1, third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel1()
+	reused, err := store.ReadHeldView(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reused.HistoryLoad(ctx, message.Key); err != nil || got.Body != e.Body {
+		t.Fatalf("reuse after cancel returned body %q, err %v", got.Body, err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			view, err := store.ReadHeldView(ctx, old)
+			if err == nil {
+				var got Message
+				got, err = view.HistoryLoad(ctx, message.Key)
+				if err == nil && got.Body != e.Body {
+					err = fmt.Errorf("body %q", got.Body)
+				}
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent reuse: %v", err)
+		}
 	}
 }
 

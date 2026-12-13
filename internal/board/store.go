@@ -456,7 +456,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
-		if held.Generation != 0 {
+		if held.Generation != 0 && (held.evidence == nil || !verify) {
 			current, err := s.pendingContent()
 			if err != nil {
 				return err
@@ -484,7 +484,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 		return Snapshot{}, err
 	}
 	if reused {
-		if held.bodyless && !verify {
+		if !verify && (held.bodyless || held.evidence != nil) {
 			held.evidence = newMessageSource(ctx, s)
 			held.evidence.publicKeys = publicMessageKeyIndex(held.Messages)
 		}
