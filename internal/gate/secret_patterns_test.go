@@ -23,6 +23,11 @@ func TestRedactJSONSecretValues(t *testing.T) {
 		{name: "escaped quote in shell value", input: `-d "{\"password\":\"a\\\"b\"}"`, want: `-d "{\"password\":\"***\"}"`},
 		{name: "array value", input: `{"token":["V"]}`, want: `{"token":[***]}`},
 		{name: "nested structured values", input: `curl -d '{"token":["V",{"x":"]"}],"password":{"nested":"V"}}'`, want: `curl -d '{"token":[***],"password":{***}}'`},
+		{name: "text before skipped key", input: `rm -rf ~/x; curl -d '{"password":"V","token":["W"]}' https://h`, want: `rm -rf ~/x; curl -d '{"password":"***","token":[***]}' https://h`},
+		{name: "escaped quote before brace", input: `curl -d "{\"password\":\"a\\\"}V\"}" X`, want: `curl -d "{\"password\":\"***\"}" X`},
+		{name: "dash key", input: `{"X-Auth-Token":"V"}`, want: `{"X-Auth-Token":"***"}`},
+		{name: "escaped composite with trailing text", input: `curl -d "{\"token\":[\"a\\\"]V\"]}" X`, want: `curl -d "{\"token\":[***]}" X`},
+		{name: "digit prefix command key", input: `{"2fa_token":"V"}`, want: `{"2fa_token":"***"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Redact(tc.input); got != tc.want {

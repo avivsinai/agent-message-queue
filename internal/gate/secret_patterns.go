@@ -9,15 +9,11 @@ type secretPattern struct {
 	pattern     *regexp.Regexp
 	replacement string
 	kind        string
-	detectOnly  bool
 }
 
 func replaceSecretPatterns(value, marker string, patterns []secretPattern) string {
-	value = redactStructuredJSONValues(value, marker)
+	value, _ = redactJSONSecrets(value, marker)
 	for _, item := range patterns {
-		if item.detectOnly {
-			continue
-		}
 		replacement := item.replacement
 		if replacement == "" {
 			replacement = marker
@@ -29,74 +25,129 @@ func replaceSecretPatterns(value, marker string, patterns []secretPattern) strin
 	return value
 }
 
-func redactStructuredJSONValues(value, marker string) string {
+// quotedJSONKeyPattern finds syntax only. secretJSONKey is the single secret
+// name predicate for both structured display and command text.
+var quotedJSONKeyPattern = regexp.MustCompile(`(?s)(\\?")([^"\\]+)(\\?")\s*:`)
+
+// SHORTCUT: shell quotes split inside a JSON key are not rejoined; join shell
+// words first if that form must be supported.
+func redactJSONSecrets(value, marker string) (string, int) {
 	var out strings.Builder
-	cursor := 0
-	for cursor < len(value) {
-		loc := secretJSONKeyPrefixPattern.FindStringIndex(value[cursor:])
+	cursor, search, first := 0, 0, -1
+	for search < len(value) {
+		loc := quotedJSONKeyPattern.FindStringSubmatchIndex(value[search:])
 		if loc == nil {
 			break
 		}
-		start, valueStart := cursor+loc[0], cursor+loc[1]
-		if valueStart >= len(value) || value[valueStart] != '[' && value[valueStart] != '{' {
-			cursor = valueStart
+		start := search + loc[0]
+		key := value[search+loc[4] : search+loc[5]]
+		if value[search+loc[2]:search+loc[3]] != value[search+loc[6]:search+loc[7]] {
+			search = search + loc[1]
 			continue
 		}
-		end := scanJSONComposite(value, valueStart, value[start] == '\\')
-		out.WriteString(value[cursor:valueStart])
-		out.WriteByte(value[valueStart])
-		out.WriteString(marker)
-		if value[valueStart] == '[' {
-			out.WriteByte(']')
-		} else {
-			out.WriteByte('}')
+		valueStart := search + loc[1]
+		for valueStart < len(value) && isJSONSpace(value[valueStart]) {
+			valueStart++
 		}
-		cursor = end
+		if !secretJSONKey(key) {
+			search = valueStart
+			continue
+		}
+		escaped := value[start] == '\\'
+		end, open, closing, ok := scanJSONSecretValue(value, valueStart, escaped)
+		if !ok {
+			search = valueStart
+			continue
+		}
+		if first < 0 {
+			first = start
+		}
+		out.WriteString(value[cursor:valueStart])
+		out.WriteString(open)
+		out.WriteString(marker)
+		out.WriteString(closing)
+		cursor, search = end, end
 	}
-	if out.Len() == 0 {
-		return value
+	if first < 0 {
+		return value, -1
 	}
 	out.WriteString(value[cursor:])
-	return out.String()
+	return out.String(), first
+}
+
+func scanJSONSecretValue(text string, start int, escaped bool) (end int, open, closing string, ok bool) {
+	if start >= len(text) {
+		return start, "", "", false
+	}
+	switch {
+	case text[start] == '[' || text[start] == '{':
+		end = scanJSONComposite(text, start, escaped)
+		open = text[start : start+1]
+		closing = "]"
+		if open == "{" {
+			closing = "}"
+		}
+		return end, open, closing, true
+	case escaped && strings.HasPrefix(text[start:], `\"`):
+		end, closed := scanJSONString(text, start+2, true)
+		open = `\"`
+		if closed {
+			closing = `\"`
+		}
+		return end, open, closing, true
+	case !escaped && text[start] == '"':
+		end, closed := scanJSONString(text, start+1, false)
+		open = `"`
+		if closed {
+			closing = `"`
+		}
+		return end, open, closing, true
+	default:
+		end, ok = scanJSONBareValue(text, start)
+		return end, "", "", ok
+	}
+}
+
+// scanJSONString returns the index after the closing quote. In escaped shell
+// JSON, \\ is one literal backslash and \" is one quote. jsonEscape tracks the
+// JSON layer separately from the shell layer.
+func scanJSONString(text string, i int, escaped bool) (int, bool) {
+	jsonEscape := false
+	for i < len(text) {
+		c := text[i]
+		if escaped && c == '\\' && i+1 < len(text) && (text[i+1] == '\\' || text[i+1] == '"') {
+			quote := text[i+1] == '"'
+			i += 2
+			switch {
+			case jsonEscape:
+				jsonEscape = false
+			case quote:
+				return i, true
+			default:
+				jsonEscape = true
+			}
+			continue
+		}
+		if !escaped && !jsonEscape && c == '"' {
+			return i + 1, true
+		}
+		jsonEscape = !escaped && !jsonEscape && c == '\\'
+		i++
+	}
+	return len(text), false
 }
 
 func scanJSONComposite(text string, start int, escaped bool) int {
 	stack := make([]byte, 0, 4)
-	inString := false
-	for i := start; i < len(text); i++ {
+	for i := start; i < len(text); {
 		c := text[i]
-		if inString {
-			if escaped {
-				if c == '\\' && i+1 < len(text) {
-					if text[i+1] == '"' {
-						j := i + 2
-						for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') {
-							j++
-						}
-						if j == len(text) || text[j] == ',' || text[j] == ':' || text[j] == ']' || text[j] == '}' {
-							inString = false
-							i = j - 1
-						} else {
-							i++
-						}
-					} else {
-						i++
-					}
-				}
-			} else if c == '\\' {
-				i++
-			} else if c == '"' {
-				inString = false
-			}
+		if escaped && c == '\\' && i+1 < len(text) && text[i+1] == '"' {
+			i, _ = scanJSONString(text, i+2, true)
 			continue
 		}
-		if escaped {
-			if c == '\\' && i+1 < len(text) && text[i+1] == '"' {
-				inString = true
-				i++
-			}
-		} else if c == '"' {
-			inString = true
+		if !escaped && c == '"' {
+			i, _ = scanJSONString(text, i+1, false)
+			continue
 		}
 		switch c {
 		case '[', '{':
@@ -110,27 +161,42 @@ func scanJSONComposite(text string, start int, escaped bool) int {
 				return i + 1
 			}
 		}
+		i++
 	}
 	return len(text)
 }
 
-const secretJSONName = `(?:authorization|token|secret|password|passwd|pin|api[_-]?key|cookie|private[_-]?key|access[_-]?key|session[_-]?key|[^"\\:]+_(?:token|secret|password|api[_-]?key|authorization|cookie))`
+func scanJSONBareValue(text string, start int) (int, bool) {
+	if text[start] == '-' && start+1 < len(text) && text[start+1] >= '0' && text[start+1] <= '9' || text[start] >= '0' && text[start] <= '9' {
+		end := start
+		for end < len(text) && !isJSONValueDelimiter(text[end]) {
+			end++
+		}
+		return end, true
+	}
+	for _, literal := range []string{"true", "false", "null"} {
+		if strings.HasPrefix(text[start:], literal) {
+			end := start + len(literal)
+			if end == len(text) || isJSONValueDelimiter(text[end]) {
+				return end, true
+			}
+		}
+	}
+	return start, false
+}
 
-var secretJSONNamePattern = regexp.MustCompile(`(?i)^` + secretJSONName + `$`)
-var secretJSONValuePattern = regexp.MustCompile(`(?i)("` + secretJSONName + `"\s*:\s*")(?:\\.|[^"\\])*`)
-var secretJSONEscapedValuePattern = regexp.MustCompile(`(?is)(\\"` + secretJSONName + `\\"\s*:\s*\\")(.*?)(\\"(?:\s*(?:,|\}|\])|$)|$)`)
-var secretJSONCompositeValuePattern = regexp.MustCompile(`(?i)\\?"` + secretJSONName + `\\?"\s*:\s*[\[{]`)
-var secretJSONKeyPrefixPattern = regexp.MustCompile(`(?i)\\?"` + secretJSONName + `\\?"\s*:\s*`)
-var secretJSONBareValuePattern = regexp.MustCompile(`(?i)(\\?"` + secretJSONName + `\\?"\s*:\s*)(?:-?[0-9][^,}\s]*|true\b|false\b|null\b)`)
+func isJSONSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+func isJSONValueDelimiter(c byte) bool {
+	return isJSONSpace(c) || c == ',' || c == '}' || c == ']'
+}
 
 // secretTokenPatterns is shared by the gate and board text redactors and by
 // outgoing-body warnings. Callers choose their own replacement marker; capture-aware replacements preserve
 // non-secret structure such as an Authorization label or webhook host.
 var secretTokenPatterns = []secretPattern{
-	{pattern: secretJSONValuePattern, replacement: `${1}$marker`, kind: "JSON secret"},
-	{pattern: secretJSONEscapedValuePattern, replacement: `${1}$marker${3}`, kind: "JSON secret"},
-	{pattern: secretJSONCompositeValuePattern, detectOnly: true, kind: "JSON secret"},
-	{pattern: secretJSONBareValuePattern, replacement: `${1}$marker`, kind: "JSON secret"},
 	{pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`), kind: "private key"},
 	{pattern: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[A-Za-z0-9_-]{35})`), kind: "token"},
 	{pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`), kind: "JWT"},
@@ -156,7 +222,10 @@ func RedactSharedSecrets(value, marker string) string {
 // FindSharedSecret returns the kind and one-based line of the first match
 // from the same shared pattern set used by RedactSharedSecrets.
 func FindSharedSecret(value string) (kind string, line int, ok bool) {
-	start := -1
+	_, start := redactJSONSecrets(value, "***")
+	if start >= 0 {
+		kind = "JSON secret"
+	}
 	for _, item := range secretPatterns {
 		match := item.pattern.FindStringIndex(value)
 		if match != nil && (start < 0 || match[0] < start) {

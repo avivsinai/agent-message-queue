@@ -77,7 +77,8 @@ func DisplayToolInput(input json.RawMessage) string {
 func secretJSONKey(key string) bool {
 	key = strings.ToLower(strings.TrimSpace(key))
 	key = strings.ReplaceAll(key, "-", "_")
-	if secretJSONNamePattern.MatchString(key) {
+	switch key {
+	case "authorization", "token", "secret", "password", "passwd", "pin", "api_key", "apikey", "cookie", "private_key", "access_key", "session_key":
 		return true
 	}
 	for _, suffix := range []string{"_token", "_secret", "_password", "_api_key", "_authorization", "_cookie"} {
