@@ -184,8 +184,9 @@ root. Install `amq-zap` beside the remote bridge executable.
 Each incoming mailbox needs a current self-sent status message labelled
 `zap-handoff`. Repeat `--no-handoff SEAT` to waive a base-root mailbox, or
 use `--no-handoff session/NAME:SEAT` for a child session. The plan prints
-the selected message IDs and explicit waivers. Preparation rechecks the
-same handoffs after closing the source gate.
+advisory message IDs and explicit waivers. Push selects again after closing
+the source gate and may seal a newer note. Destination preparation verifies
+the sealed IDs against incoming mail.
 
 Commit a version 1 `.amq/zap.json` in the registered workspace. For example,
 a single repository at the workspace root can declare this scope.
