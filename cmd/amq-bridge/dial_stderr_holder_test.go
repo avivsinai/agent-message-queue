@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,16 +25,32 @@ func TestDialTimeoutBoundsStderrHolderOutsideTheGroup(t *testing.T) {
 	script := filepath.Join(dir, "transport")
 	pidPath := filepath.Join(dir, "pid")
 	// The holder calls setsid, so the group kill cannot reach it: only the
-	// stderr close bounds the wait. perl ships on darwin and linux CI.
-	body := `#!/bin/sh
-perl -e 'use POSIX qw(setsid); open my $f, ">", $ENV{FAKE_PID}; print $f $$; close $f; setsid(); exec "sleep", "30"' &
-while [ ! -s "$FAKE_PID" ]; do sleep 0.01; done
-exec sleep 30
-`
+	// stderr close bounds the wait. Start it synchronously so the timeout
+	// cannot race helper startup. Regression for run 49035913340, where the
+	// exchange returned correctly before the asynchronous helper wrote its
+	// pid. Perl ships on darwin and linux CI.
+	holder := exec.Command("perl", "-e", `use POSIX qw(setsid); open my $f, ">", $ENV{FAKE_PID}; print $f $$; close $f; setsid(); exec "sleep", "30"`)
+	holder.Stderr = os.Stderr
+	t.Setenv("FAKE_PID", pidPath)
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = holder.Process.Kill()
+		_, _ = holder.Process.Wait()
+	}()
+	for {
+		if raw, err := os.ReadFile(pidPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	body := "#!/bin/sh\nexec sleep 30\n"
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_PID", pidPath)
 	root := newBridgeRoot(t, "local")
 	writeHostID(t, root, "mac")
 	if err := bridge.WriteIdentity(root, testHostKey("mac", "1")); err != nil {
