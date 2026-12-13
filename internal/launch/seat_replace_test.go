@@ -49,10 +49,6 @@ func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *s
 	t.Helper()
 	f := &seatReplaceFixture{t: t}
 	baseReq := reconcileFixture(t, &reconcileBackend{name: LauncherTMux})
-	t.Cleanup(func() {
-		f.releaseAcknowledgement()
-		f.ackWG.Wait()
-	})
 	holder, err := HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +223,10 @@ func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *s
 		f.startAcknowledgement(v.handle, pane, nonce, siblingPID)
 		return "dispatched"
 	}
+	t.Cleanup(func() {
+		f.releaseAcknowledgement()
+		f.ackWG.Wait()
+	})
 	return f
 }
 

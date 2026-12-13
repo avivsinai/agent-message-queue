@@ -302,7 +302,7 @@ func TestReplaceSeatModelSwapRestoresPreDispatchCmuxRefusal(t *testing.T) {
 
 func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *testing.T) {
 	var f *seatReplaceFixture
-	t.Run("acknowledgement", func(t *testing.T) {
+	ok := t.Run("acknowledgement", func(t *testing.T) {
 		f = newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 		f.ackDelay, f.ackDone, f.ackAfterCleanup = make(chan struct{}), make(chan struct{}), make(chan struct{})
 		f.backend.healthTimeout, f.backend.healthPoll = 50*time.Millisecond, time.Millisecond
@@ -328,6 +328,9 @@ func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *test
 			t.Fatalf("progressed declaration wrongly rolled back: %s", got)
 		}
 	})
+	if !ok {
+		return
+	}
 	f.releaseAcknowledgement()
 	select {
 	case <-f.ackDone:
