@@ -9,7 +9,9 @@ package workspace
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -124,6 +126,34 @@ func zapExportOne(t *testing.T) (repo, wt, artifact string) {
 	return repo, wt, artifact
 }
 
+// zapAssertRefusal requires a typed zap refusal with the expected code.
+func zapAssertRefusal(t *testing.T, err error, wantCode string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected %s refusal, got nil", wantCode)
+	}
+	var refusal *zapActionRequired
+	if !errors.As(err, &refusal) {
+		t.Fatalf("refusal must be typed %s, got %v", wantCode, err)
+	}
+	if refusal.Code != wantCode {
+		t.Fatalf("expected refusal code %s, got %s (%v)", wantCode, refusal.Code, err)
+	}
+}
+
+// zapAssertNoSourceZapRefs fails when the source repository has any zap ref,
+// or when the ref listing itself fails.
+func zapAssertNoSourceZapRefs(t *testing.T, ctx context.Context, repo string) {
+	t.Helper()
+	refs, err := runZapGit(ctx, repo, "for-each-ref", "--format=%(refname)")
+	if err != nil {
+		t.Fatalf("listing source refs: %v", err)
+	}
+	if strings.Contains(refs.String(), "amq-zap/") {
+		t.Fatalf("source gained zap refs: %s", refs.String())
+	}
+}
+
 func TestZapVerifyClosureAcceptsCompleteArtifact(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo, _, artifact := zapExportOne(t)
@@ -145,11 +175,7 @@ func TestZapVerifyClosureAcceptsCompleteArtifact(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("verification scratch was not removed: %v", entries)
 	}
-	if refs, err := runZapGit(ctx, repo, "for-each-ref", "--format=%(refname)"); err != nil {
-		t.Fatal(err)
-	} else if strings.Contains(refs.String(), "amq-zap/") {
-		t.Fatalf("source gained zap refs: %s", refs.String())
-	}
+	zapAssertNoSourceZapRefs(t, ctx, repo)
 }
 
 func TestZapVerifyClosureRefusesDigestMismatch(t *testing.T) {
@@ -162,15 +188,8 @@ func TestZapVerifyClosureRefusesDigestMismatch(t *testing.T) {
 		m.BundleSHA = strings.Repeat("0", 64)
 	})
 	_, err := ZapVerifyClosure(ctx, t.TempDir(), tampered)
-	if err == nil {
-		t.Fatal("a digest mismatch must refuse")
-	}
-	if !ZapActionRequired(err) || !strings.Contains(err.Error(), "DIGEST_MISMATCH") {
-		t.Fatalf("expected typed DIGEST_MISMATCH, got %v", err)
-	}
-	if refs, refErr := runZapGit(ctx, repo, "for-each-ref", "--format=%(refname)"); refErr == nil && strings.Contains(refs.String(), "amq-zap/") {
-		t.Fatalf("source gained zap refs: %s", refs.String())
-	}
+	zapAssertRefusal(t, err, "DIGEST_MISMATCH")
+	zapAssertNoSourceZapRefs(t, ctx, repo)
 }
 
 func TestZapVerifyClosureRefusesMismatchedIndexRef(t *testing.T) {
@@ -184,12 +203,7 @@ func TestZapVerifyClosureRefusesMismatchedIndexRef(t *testing.T) {
 		m.Worktrees[0].IndexTree = strings.Repeat("ab", 20)
 	})
 	_, err := ZapVerifyClosure(ctx, t.TempDir(), tampered)
-	if err == nil {
-		t.Fatal("a mismatched index ref must refuse")
-	}
-	if !ZapActionRequired(err) {
-		t.Fatalf("refusal must be typed: %v", err)
-	}
+	zapAssertRefusal(t, err, "DIGEST_MISMATCH")
 }
 
 func TestZapVerifyClosureRefusesMissingContent(t *testing.T) {
@@ -208,14 +222,8 @@ func TestZapVerifyClosureRefusesMissingContent(t *testing.T) {
 		m.BundleLen = int64(len(headOnly))
 	}, headOnly)
 	_, err = ZapVerifyClosure(ctx, t.TempDir(), tampered)
-	if err == nil {
-		t.Fatal("a bundle missing the index object must refuse")
-	}
-	if !ZapActionRequired(err) {
-		t.Fatalf("refusal must be typed: %v", err)
-	}
+	// A head-only bundle omits the index ref, so the fetch of that ref fails.
+	zapAssertRefusal(t, err, "IMPORT_FAILED")
 	// The source's temporary head ref is cleaned up.
-	if refs, refErr := runZapGit(ctx, repo, "for-each-ref", "--format=%(refname)"); refErr == nil && strings.Contains(refs.String(), "amq-zap/") {
-		t.Fatalf("source gained zap refs: %s", refs.String())
-	}
+	zapAssertNoSourceZapRefs(t, ctx, repo)
 }
