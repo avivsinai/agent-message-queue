@@ -263,7 +263,9 @@ func loadConfigFiles(dir, home string) (board.FileConfig, []string) {
 	}
 	st, err := boardusage.LoadSettings(userPath, home)
 	if err == nil {
-		err = board.RetireLegacyAccountHomeAliases(userPath, &st)
+		var deprecations []string
+		deprecations, err = board.RetireLegacyAccountHomeAliases(userPath, &st)
+		cfg.Deprecations = append(cfg.Deprecations, deprecations...)
 	}
 	warnings = append(warnings, st.Warnings...)
 	if err != nil {

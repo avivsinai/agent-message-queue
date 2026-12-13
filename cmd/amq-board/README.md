@@ -745,8 +745,8 @@ user's home print as `provider@~/relative`; other homes print as
 the home-relative form does not round-trip through settings. Both forms are
 accepted and declare the same account without publishing its absolute path.
 Opaque aliases are scoped to this install's `board-label-key`. An alias from
-an older, pre-keyed board version is ignored with a warning that names the
-current replacement. A declared
+an older, pre-keyed board version is ignored with a non-fatal migration notice
+that names the current replacement. A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged

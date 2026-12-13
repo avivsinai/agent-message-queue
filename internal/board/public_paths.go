@@ -132,38 +132,40 @@ func legacyAccountHomeAlias(provider, home string) string {
 
 type accountHomeAliasRetirement struct{ legacy, current string }
 
-// RetireLegacyAccountHomeAliases ignores exact pre-keyed aliases with an
-// actionable warning. Other opaque declarations remain untouched.
-func RetireLegacyAccountHomeAliases(path string, settings *usage.Settings) error {
+// RetireLegacyAccountHomeAliases ignores exact pre-keyed aliases with a
+// non-fatal migration notice. Other opaque declarations remain untouched.
+func RetireLegacyAccountHomeAliases(path string, settings *usage.Settings) ([]string, error) {
 	if len(settings.Config.Accounts) == 0 {
-		return nil
+		return nil, nil
 	}
 	labelKey, err := loadBoardLabelKey()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	seen := map[string]bool{}
 	var rows []accountHomeAliasRetirement
-	for harness, homes := range settings.Config.Homes {
-		provider := usage.ProviderForHarness(harness)
-		for _, home := range homes {
-			legacy := legacyAccountHomeAlias(provider, home)
-			if seen[legacy] {
-				continue
+	for declared := range settings.Config.Accounts {
+		provider, selector, ok := strings.Cut(declared, "@")
+		if !ok || !strings.HasPrefix(selector, "container:") {
+			continue
+		}
+		for _, homes := range settings.Config.Homes {
+			for _, home := range homes {
+				if legacyAccountHomeAlias(provider, home) != declared || seen[declared] {
+					continue
+				}
+				seen[declared] = true
+				rows = append(rows, accountHomeAliasRetirement{legacy: declared, current: AccountHomeAlias(labelKey, provider, home)})
 			}
-			if _, ok := settings.Config.Accounts[legacy]; !ok {
-				continue
-			}
-			seen[legacy] = true
-			rows = append(rows, accountHomeAliasRetirement{legacy: legacy, current: AccountHomeAlias(labelKey, provider, home)})
 		}
 	}
 	slices.SortFunc(rows, func(a, b accountHomeAliasRetirement) int { return strings.Compare(a.legacy, b.legacy) })
+	var notices []string
 	for _, row := range rows {
 		delete(settings.Config.Accounts, row.legacy)
-		settings.Warnings = append(settings.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: from an older board version; use %s; ignored", path, row.legacy, row.current))
+		notices = append(notices, fmt.Sprintf("%s: usage.accounts[%q]: from an older board version; use %s; ignored", path, row.legacy, row.current))
 	}
-	return nil
+	return notices, nil
 }
 
 func publicAccountKey(labelKey []byte, key string) string {

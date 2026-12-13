@@ -456,6 +456,22 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	}
 }
 
+func TestOwnerAnswerAllowsLegacyAccountAliasNotice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeLegacyAccountAliasConfig(t, "openai", filepath.Join(home, ".codex"))
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("answer with retired alias notice status = %d: %s", w.Code, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 1 {
+		t.Fatalf("retired alias notice blocked owner delivery: %d answers", got)
+	}
+}
+
 func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = thread.HumanHandle })
