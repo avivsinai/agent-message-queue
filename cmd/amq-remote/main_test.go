@@ -883,10 +883,9 @@ func (b *syncBuffer) String() string {
 }
 
 // startServeCaptured is startServe with the serve goroutine's stdout/stderr
-// retained (review ruling 19:53Z: the reap diagnosis needs the tick loop's
-// own reports - drain/import/tick errors - at failure time). Test-local to
-// this regression; other tests keep startServe.
-func startServeCaptured(t *testing.T) (string, *syncBuffer, *syncBuffer) {
+// and the accepted sessions response retained for the reap failure report.
+// Test-local to this regression; other tests keep startServe.
+func startServeCaptured(t *testing.T) (string, *syncBuffer, *syncBuffer, string) {
 	t.Helper()
 	root, err := os.MkdirTemp("", "amqr")
 	if err != nil {
@@ -911,25 +910,34 @@ func startServeCaptured(t *testing.T) (string, *syncBuffer, *syncBuffer) {
 	for time.Now().Before(deadline) {
 		var probeOut, probeErr bytes.Buffer
 		if run([]string{"sessions", "--root", root, "--json"}, strings.NewReader(""), &probeOut, &probeErr) == 0 {
-			return root, out, errBuf
+			return root, out, errBuf, probeOut.String()
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("endpoint did not start serving within 5s")
-	return "", nil, nil
+	return "", nil, nil, ""
+}
+
+func diagnosticTail(s string) string {
+	const limit = 4 * 1024
+	if len(s) > limit {
+		return s[len(s)-limit:]
+	}
+	return s
 }
 
 // TestSenderB7ReapWithoutDrain is the B4 regression: Reap runs on its own
 // serve cadence, independent of Drain activity.
 func TestSenderB7ReapWithoutDrain(t *testing.T) {
-	root, serveOut, serveErr := startServeCaptured(t)
+	root, serveOut, serveErr, sessionsOut := startServeCaptured(t)
 	stateDir := filepath.Join(root, "extensions", "remote")
 
 	code, out, errOut := cli(t, "", "submit", "fake", "--text", "reap me",
 		"--root", root, "--request-id", "11111111-1111-4111-8111-1111111117b4",
 		"--epoch", "e_1", "--json")
 	if code != 0 {
-		t.Fatalf("submit exit=%d out=%s err=%s\nserve stdout=%s\nserve stderr=%s", code, out, errOut, serveOut.String(), serveErr.String())
+		t.Fatalf("submit exit=%d out=%s err=%s\nserve stdout=%s\nserve stderr=%s\nsessions stdout=%s",
+			code, diagnosticTail(out), diagnosticTail(errOut), diagnosticTail(serveOut.String()), diagnosticTail(serveErr.String()), diagnosticTail(sessionsOut))
 	}
 	spool, err := sender.Open(stateDir)
 	if err != nil {
