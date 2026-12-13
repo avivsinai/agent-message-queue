@@ -49,7 +49,7 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: root, Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond}
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: t.TempDir(), Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond}
 	completed := make(chan struct{})
 	ready := make(chan struct{})
 	refresh := &settleEventRefresher{bridgeRefresher: newBridgeRefresher(cfg), ready: ready, completed: completed, cancel: cancel}
@@ -91,8 +91,8 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("delivered transitions with unavailable refresh state = %d, want reset and completion", len(entries))
+	if len(entries) != 1 {
+		t.Fatalf("delivered transitions with unavailable refresh state = %d, want one completion", len(entries))
 	}
 	var bodies []string
 	for _, entry := range entries {
@@ -103,8 +103,8 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 		bodies = append(bodies, string(body))
 	}
 	joined := strings.Join(bodies, "\n")
-	if !strings.Contains(joined, "task_completed") || !strings.Contains(joined, "bridge_state_reset") {
-		t.Fatalf("task messages = %q, want state reset and actual completion after startup", joined)
+	if !strings.Contains(joined, "task_completed") {
+		t.Fatalf("task messages = %q, want actual completion after startup", joined)
 	}
 }
 

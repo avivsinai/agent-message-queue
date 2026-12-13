@@ -438,6 +438,46 @@ func TestBridgeResetNoticeRetriesAfterDeliveryFailure(t *testing.T) {
 	}
 }
 
+// PR #2463: a crash after delivery and a failed save must not reset the baseline.
+func TestReviewCrashAfterDeliveryBeforeSaveDoesNotDuplicate(t *testing.T) {
+	_, tasks := setupTasksDir(t, t.Name())
+	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "crash recovery", "status": TaskStatusInProgress, "assigned_to": "codex"})
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	clearBridgeSessionPinForTest(t)
+	baselineBridgeForTest(t, cfg)
+	store, states, deps, resume, err := openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("load baseline: resume = %v, err = %v", resume, err)
+	}
+	if err := CompleteTask(t.Name(), "one", "codex", "", map[string]any{"ci_status": "green"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(store.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(store.path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.state = store
+	processPollEvents(cfg, states, deps)
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != 1 || !strings.Contains(messages[0], "task_completed") {
+		t.Fatalf("delivered messages = %q, want the original completion", messages)
+	}
+
+	reopened, _, _, resume, err := openBridgeState(cfg)
+	if err == nil || resume || reopened != nil {
+		t.Fatalf("unreadable state reopened: store = %v, resume = %v, err = %v; want a fail-closed error", reopened, resume, err)
+	}
+	if after := bridgeMessagesForTest(t, root, "codex"); len(after) != 1 || after[0] != messages[0] {
+		t.Fatalf("crash recovery changed delivered evidence: before = %q, after = %q", messages, after)
+	}
+}
+
 func TestBridgeResumeDeliversChangedStatesOnlyOnce(t *testing.T) {
 	_, tasks := setupTasksDir(t, t.Name())
 	writeTasksJSON(t, tasks, []map[string]any{

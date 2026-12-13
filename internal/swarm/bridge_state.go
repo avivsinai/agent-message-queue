@@ -85,6 +85,9 @@ func openBridgeState(cfg BridgeConfig) (*bridgeStateStore, map[string]string, ma
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil, nil, false, nil
 	}
+	if err != nil {
+		return nil, nil, nil, false, fmt.Errorf("read bridge state: %w", err)
+	}
 	valid := false
 	var state bridgeStateFile
 	if err == nil && json.Unmarshal(data, &state) == nil && state.Version == bridgeStateVersion &&
