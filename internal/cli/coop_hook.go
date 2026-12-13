@@ -200,7 +200,8 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		b.WriteByte('\n')
 		b.WriteString(strings.TrimSuffix(owedRequestLines(owed, now), "\n"))
 	}
-	if read, err := readStandingOrders(root, me, session, now, false); err != nil {
+	// Only the owner initializes a missing cache, including after an upgrade.
+	if read, err := readStandingOrders(root, me, session, now, me == thread.HumanHandle); err != nil {
 		fmt.Fprintf(&b, "\nCould not read standing orders: %s", sanitizeForTTY(err.Error()))
 	} else {
 		if read.warning != nil {
@@ -299,7 +300,9 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 			absolute := filepath.Join(base, filepath.FromSlash(path))
 			current, stable, err := fsq.LstatVersion(absolute, now)
 			if os.IsNotExist(err) {
-				continue
+				cutoff = time.Time{}
+				cached = nil
+				break
 			}
 			if err != nil {
 				return standingOrderRead{}, err
@@ -334,13 +337,18 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 		seen[entry.ID] = true
 		entries = append(entries, entry)
 	}
+	cacheComplete := len(scanErrors) == 0
+	for _, entry := range entries {
+		if len(entry.Occurrences) == 0 || !entry.Occurrences[0].Version.Fields().Complete() || !entry.Occurrences[0].Version.Fields().Exists {
+			cacheComplete = false
+			break
+		}
+	}
 	advanceScan := previousScan.IsZero() || !now.Before(previousScan) && now.Sub(previousScan) >= standingOrderCacheScanMargin
-	if len(scanErrors) == 0 {
+	if cacheComplete {
 		if advanceScan {
 			cache.scannedAt = scanStarted.Format(time.RFC3339Nano)
 		}
-		// Store writes only changed records. Unsettled files are retried inside
-		// the overlap instead of blocking a cache snapshot for every other file.
 		cache.Store(thread.ScanResult{Entries: entries})
 	}
 	result := standingOrderRead{headerReads: scan.HeaderReads}

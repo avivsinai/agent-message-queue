@@ -70,6 +70,10 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
 - **Wait** (on SessionStart and Stop). It is the doorbell of a session that no
   wake rings; see [Claude Code desktop app](#claude-code-desktop-app).
 
+An owner SessionStart or the next owner order send creates the standing-order
+cache after an upgrade or deletion. Seats do not scan the owner mailbox when
+that cache is missing.
+
 The hooks run `amq` only in sessions that take part: sessions with `AM_ME`
 set, which `amq coop exec` and `amq launch` do, and sessions bound with
 `amq coop join`. A plain `claude` that did neither gets no preamble and no

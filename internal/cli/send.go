@@ -656,11 +656,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if deliver != nil {
 		return deliver(m)
 	}
-	err = deliverOutgoing(m)
-	if err == nil && common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
+	// Create the owner cache before the new message can make its scan unsettled.
+	if common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
 		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now(), true)
 	}
-	return err
+	return deliverOutgoing(m)
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

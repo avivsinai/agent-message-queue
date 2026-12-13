@@ -313,6 +313,50 @@ func TestCoopStandingOrderScanIncludesDelayedRename(t *testing.T) {
 	}
 }
 
+func TestCoopStandingOrderScanKeepsUnsettledMove(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	created := time.Now().Add(-time.Hour).UTC()
+	id, err := format.NewMessageID(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "standing-orders", Kind: "decision", Labels: []string{"standing-order"}, Created: created.Format(time.RFC3339Nano)}, Body: "keep me\n"}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(fsq.AgentBase(base, "user"), "inbox", "new", id+".md")
+	if err := os.WriteFile(newPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	now := time.Now()
+	initial, err := readStandingOrders(base, "claude", "", now, true)
+	if err != nil || len(initial.orders) != 1 {
+		t.Fatalf("initial read = %+v, err=%v", initial, err)
+	}
+	curPath := filepath.Join(fsq.AgentBase(base, "user"), "inbox", "cur", id+".md")
+	if err := os.Rename(newPath, curPath); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := readStandingOrders(base, "claude", "", now.Add(time.Second), false)
+	if err != nil || len(moved.orders) != 1 {
+		t.Fatalf("unsettled move read = %+v, err=%v", moved, err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	settled, err := readStandingOrders(base, "claude", "", now.Add(2*time.Second), false)
+	if err != nil || len(settled.orders) != 1 || settled.orders[0].Body != "keep me\n" {
+		t.Fatalf("settled move read = %+v, err=%v", settled, err)
+	}
+}
+
 func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	dir := t.TempDir()

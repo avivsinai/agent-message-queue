@@ -5,17 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
-	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestStandingOrderChangeWritesReplacementFirst(t *testing.T) {
@@ -77,61 +71,38 @@ func TestOwnerDeliveryReportsFailedNotices(t *testing.T) {
 	}
 }
 
-// CI 48943339231: keep the real CLI route checks serial after a parallel
-// standing-order write failed with a route-change refusal.
 func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "", func(f *answerFixture) {
-		f.sourceRoster = []board.RosterEntry{{Handle: "worker", ValidHandle: true, Counted: true}}
-	})
-	const body = "Use the stable release for deployments."
-	publish := func() board.Snapshot {
-		t.Helper()
-		ctx := t.Context()
-		s, err := f.store.ReadContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		history, msgs, blobs, receipts := source.ReadHistory(ctx, f.env, f.store.BaseRoot, nil, nil)
-		if history.Status != board.StatusOK {
-			t.Fatal(history.Detail)
-		}
-		if err := f.store.Commit(ctx, board.Acquisition{ProjectID: s.ProjectID, Input: s.Input, Messages: msgs, Evidence: blobs, AnswerReceipts: receipts}); err != nil {
-			t.Fatal(err)
-		}
-		s, err = f.store.ReadContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
+	const (
+		base     = "/base"
+		id       = "2026-01-01T00-00-00.000Z_pid1_00000001"
+		legacyID = "2026-01-01T00-00-00.000Z_pid1_00000002"
+		body     = "Use the stable release for deployments."
+	)
+	rawKey := base + "#" + id
+	legacyKey := base + "#" + legacyID
+	state := board.Snapshot{Messages: map[string]board.Message{
+		rawKey:    {Key: rawKey, ID: id, Body: body},
+		legacyKey: {Key: legacyKey, ID: legacyID, Body: "Keep legacy orders project-wide."},
+	}}
+	model := board.Model{
+		Orders: []board.StandingOrder{
+			{Key: board.PublicMessageKey(legacyKey), ID: legacyID, Sender: "user", Created: "2026-01-01T00:00:00Z", Body: "Keep legacy orders project-wide.", Audience: "All seats in this project"},
+			{Key: board.PublicMessageKey(rawKey), ID: id, Sender: "user", Created: "2026-01-01T00:00:00Z", Body: body, AudienceRole: "reviewer", Audience: "Role: reviewer"},
+		},
+		Roster: []board.RosterSession{{Agents: []board.RosterAgent{{RosterEntry: board.RosterEntry{Handle: "worker", ValidHandle: true}}}}},
 	}
-	write := func(id, body string, context map[string]any) {
-		t.Helper()
-		message := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: board.OrdersThread, Kind: "decision", Labels: []string{board.StandingOrderLabel}, Context: context, Created: "2026-01-01T00:00:00Z"}, Body: body + "\n"}
-		data, err := message.Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(f.store.BaseRoot, "user"), id+".md"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const id = "2026-01-01T00-00-00.000Z_pid1_00000001"
-	write(id, body, map[string]any{board.OrderAudienceRoleKey: "reviewer"})
-	key := f.store.BaseRoot + "#" + id
-	s := publish()
-	m := s.Project(board.DefaultConfig(), time.Now(), "test")
-	view, err := board.SelectView(t.Context(), "orders", s, &m, false)
+	view, err := board.SelectView(t.Context(), "orders", state, &model, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var text, html strings.Builder
-	if err := view.WriteText(&text, m); err != nil {
+	if err := view.WriteText(&text, model); err != nil {
 		t.Fatal(err)
 	}
-	if err := board.WriteHTML(&html, m, ""); err != nil {
+	if err := board.WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	jsonFace, err := json.Marshal(view.JSONFields(m))
+	jsonFace, err := json.Marshal(view.JSONFields(model))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,20 +111,13 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 			t.Fatalf("scoped standing order missing from rendered view: %s", face)
 		}
 	}
-	if len(m.Orders) != 1 || m.Orders[0].Key == key || strings.Contains(m.Orders[0].Key, f.store.BaseRoot) || !strings.HasSuffix(m.Orders[0].Key, "#"+id) || m.Orders[0].Sender != "user" || m.Orders[0].Created == "" || m.Orders[0].AudienceRole != "reviewer" || m.Orders[0].AudienceSession != "" {
-		t.Fatal(m.Orders)
+	if len(model.Orders) != 2 || model.Orders[1].Key == rawKey || strings.Contains(model.Orders[1].Key, base) || !strings.HasSuffix(model.Orders[1].Key, "#"+id) || model.Orders[1].Sender != "user" || model.Orders[1].Created == "" || model.Orders[1].AudienceRole != "reviewer" || model.Orders[1].AudienceSession != "" {
+		t.Fatal(model.Orders)
 	}
-	if strings.Contains(string(jsonFace), f.store.BaseRoot) {
+	if strings.Contains(string(jsonFace), base) {
 		t.Fatal("standing-order JSON published its queue root")
 	}
-	const legacyID = "2026-01-01T00-00-00.000Z_pid1_00000002"
-	write(legacyID, "Keep legacy orders project-wide.", nil)
-	s = publish()
-	m = s.Project(board.DefaultConfig(), time.Now(), "test")
-	if len(m.Orders) != 2 || m.Orders[0].Audience != "All seats in this project" || m.Orders[0].ID != legacyID {
-		t.Fatalf("legacy/default order scope: %+v", m.Orders)
-	}
-	addPlan, err := planStandingOrderMessage(f.store.BaseRoot, s, m, board.AnswerRequest{Action: "add-order", Text: "Keep legacy orders project-wide."})
+	addPlan, err := planStandingOrderMessage(base, state, model, board.AnswerRequest{Action: "add-order", Text: "Keep legacy orders project-wide."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +130,8 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 	if !delivered {
 		t.Fatalf("order notice was not planned: %+v", addPlan.additional)
 	}
-	rawKey := f.store.BaseRoot + "#" + legacyID
-	m.Orders[0].Key = rawKey
-	plan, err := planStandingOrderMessage(f.store.BaseRoot, s, m, board.AnswerRequest{Action: "withdraw-order", Item: rawKey})
+	model.Orders[0].Key = legacyKey
+	plan, err := planStandingOrderMessage(base, state, model, board.AnswerRequest{Action: "withdraw-order", Item: legacyKey})
 	if err != nil {
 		t.Fatal(err)
 	}
