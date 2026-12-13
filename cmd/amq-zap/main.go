@@ -175,7 +175,7 @@ func zapUsageText() string {
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
   amq-zap abort --root R TX       (read-only advice)
-  amq-zap recover --root R TX     (read-only advice)
+  amq-zap recover --root R TX     (resume prepared activation)
   amq-zap serve --stdio --root R
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE

@@ -13,16 +13,11 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
-
-// errNotActivated is returned by the activation-direction methods. Prepare
-// delivers the durable prepared record and the canonical plan; activation is a
-// separate concern. These methods never fake a success: they refuse until the
-// one-way door is wired.
-var errNotActivated = errors.New("NOT_SUPPORTED: destination activation is not part of prepare")
 
 // destinationPreparer is the prepare seam. It runs
 // only when the receiver reads the Prepared request, never during Offer. Given
@@ -315,15 +310,39 @@ func (d *destination) Grant(grant zaptx.Grant) error {
 	return zaptx.Append(d.slot.Root, d.tx, zaptx.Record{Phase: "granted", GrantHash: grant.GrantHash})
 }
 
-// Activated is the one-way door. Prepare never installs; it refuses until
-// activation is wired.
+// Activated is the one-way door (INSTALLER.md section 6). Durable evidence is
+// re-read under the transaction lock before any prepared bytes are moved.
 func (d *destination) Activated(act zaptx.Activated) (zaptx.Activated, error) {
-	return zaptx.Activated{}, errNotActivated
+	if d.tx == "" || act.Tx != d.tx || act.Epoch != d.begin.Epoch {
+		return zaptx.Activated{}, zaptx.ErrConflict
+	}
+	phase, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
+	if err != nil {
+		return zaptx.Activated{}, err
+	}
+	if begin != d.begin || prepared != d.prepared || phase != "granted" && phase != "active" {
+		return zaptx.Activated{}, zaptx.ErrConflict
+	}
+	if err := zaptx.Activate(d.ctx, d.slot.Root, d.tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees}); err != nil {
+		return zaptx.Activated{}, err
+	}
+	return act, nil
 }
 
-// Ack is part of the return/ack direction handled with activation.
+// Ack confirms that the source received activation. The source owns the acked
+// transition; the destination retains its active record and open gate.
 func (d *destination) Ack(tx string) error {
-	return errNotActivated
+	if tx == "" || tx != d.tx {
+		return zaptx.ErrConflict
+	}
+	phase, begin, _, _, err := zaptx.DestinationEvidence(d.slot.Root, tx)
+	if err != nil {
+		return err
+	}
+	if begin != d.begin || phase != "active" {
+		return zaptx.ErrConflict
+	}
+	return nil
 }
 
 // Abort before a grant is valid; after a grant (or when the grant outcome is
