@@ -6,7 +6,7 @@ import (
 )
 
 func TestClassifyLiveSeatsKeepsLiveAndCreatesMissing(t *testing.T) {
-	rows := ClassifyLiveSeats([]SeatFacts{
+	rows := classifyLiveSeats([]SeatFacts{
 		keepable("claude"),
 		missing("codex"),
 	})
@@ -22,7 +22,7 @@ func TestClassifyLiveSeatsKeepsLiveAndCreatesMissing(t *testing.T) {
 func TestClassifyLiveSeatsForeignRefusesAndCohortBlocksMissing(t *testing.T) {
 	foreign := keepable("claude")
 	foreign.Foreign = true
-	rows := ClassifyLiveSeats([]SeatFacts{foreign, missing("codex")})
+	rows := classifyLiveSeats([]SeatFacts{foreign, missing("codex")})
 	want := []SeatDisposition{
 		{Handle: "claude", Decision: SeatRefused, ReasonCode: ReasonLiveParticipantRefused},
 		{Handle: "codex", Decision: SeatRefused, ReasonCode: ReasonCohortRefused},
