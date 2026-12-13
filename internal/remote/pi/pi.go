@@ -251,10 +251,10 @@ func Factory(_ context.Context, cfg registry.FactoryConfig) (core.Attachment, er
 	return build(cfg, piWire)
 }
 
-// ACPFactory builds a kind "acp" Attachment: the same seam, served by an
+// acpFactory builds a kind "acp" Attachment: the same seam, served by an
 // amq-acp host for its ACP agent
 // (`{"kind":"acp","target":"grok","config":{"handle":"grok"}}`).
-func ACPFactory(_ context.Context, cfg registry.FactoryConfig) (core.Attachment, error) {
+func acpFactory(_ context.Context, cfg registry.FactoryConfig) (core.Attachment, error) {
 	return build(cfg, acpWire)
 }
 
@@ -322,7 +322,7 @@ func build(cfg registry.FactoryConfig, names wireNames) (core.Attachment, error)
 
 func init() {
 	registry.Register("pi", Factory)
-	registry.Register("acp", ACPFactory)
+	registry.Register("acp", acpFactory)
 }
 
 // clientRef is the request identity: protocol.EncodeRef of the record key,

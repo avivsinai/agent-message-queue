@@ -177,7 +177,7 @@ func drainForTurnPinned(deliveryRoot *fsq.DeliveryRoot, root, me string, limit i
 func readUnreadForTurn(deliveryRoot *fsq.DeliveryRoot, me string, filenames []string, validator *headerValidator) []inboxItem {
 	unread := make([]inboxItem, 0, len(filenames))
 	for _, filename := range filenames {
-		item, err := readInboxItem(deliveryRoot, filepath.Join("agents", me, "inbox", "new", filename), filename, false, validator)
+		item, err := readInboxItem(deliveryRoot, filepath.Join(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew), filename), filename, false, validator)
 		if os.IsNotExist(err) {
 			continue
 		}

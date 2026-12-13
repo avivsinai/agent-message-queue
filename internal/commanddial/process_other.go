@@ -1,6 +1,6 @@
 //go:build !unix
 
-package main
+package commanddial
 
 import (
 	"errors"
@@ -10,9 +10,9 @@ import (
 
 // Platforms without process groups retain the command timeout but cannot
 // promise descendant cleanup.
-func setDialProcessGroup(*exec.Cmd) {}
+func setProcessGroup(*exec.Cmd) {}
 
-func killDialProcessGroup(*exec.Cmd) error { return nil }
+func KillGroup(*exec.Cmd) error { return nil }
 
 // foregroundDialTTY is the no-terminal-platform stub: foreground children
 // keep the caller's group and only the direct child is killed.
@@ -35,7 +35,7 @@ func setForegroundDialProcess(cmd *exec.Cmd) {
 	}
 }
 
-func killDialProcess(cmd *exec.Cmd) error {
+func killProcess(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -121,8 +120,8 @@ type outgoingOutcome struct {
 	WaitErr  error
 }
 
-// deliverOutgoing builds, delivers, records, and reports one authorized
-// message.
+// deliverWithOwnerReferenceLock serializes a user-bound delivery with pruning
+// when its refs name owner evidence.
 func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessage) error) error {
 	if !slices.Contains(m.recipients, thread.HumanHandle) {
 		return deliver(m)
@@ -341,7 +340,7 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	// The sender's outbox copy is written after delivery: the opposite order
 	// would record a send that never happened.
 	// It is an audit record in the source root.
-	outboxDir := filepath.Join("agents", m.me, "outbox", "sent")
+	outboxDir := fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent)
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
 	}

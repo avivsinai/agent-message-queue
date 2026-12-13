@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
@@ -339,6 +340,9 @@ func Pause(root string) error {
 
 // pauseLocked is the body of Pause, called under C/control.lock.
 func pauseLocked(base string, m Marker) error {
+	if err := requireNoStage(m); err != nil {
+		return err
+	}
 	g, err := m.readGate()
 	if err != nil {
 		return err
@@ -350,6 +354,29 @@ func pauseLocked(base string, m Marker) error {
 	if g.State == StateClosed && g.Reason == ReasonManualPause {
 		return nil // idempotent
 	}
+	return closeAdmission(base, m, g, ReasonManualPause)
+}
+
+// FenceLocked drains admitted operations while the transaction owns
+// control.lock. Only an exact, still-current gate may be fenced.
+func FenceLocked(m Marker, expected Gate) error {
+	g, now, err := Status(m.RootPath)
+	if err != nil {
+		return err
+	}
+	if now != m || g != expected {
+		return ErrClosed
+	}
+	if err := requireNoStage(m); err != nil {
+		return err
+	}
+	if g.State != StateOpen || g.Reason != "" {
+		return ErrClosed
+	}
+	return closeAdmission(m.RootPath, m, g, ReasonTransferFence)
+}
+
+func closeAdmission(base string, m Marker, g Gate, reason string) error {
 	// Take LOCK_EX non-blocking on the family writer lock FIRST.
 	// If the try fails, refuse WRITERS_ACTIVE and change nothing.
 	writerLockPath := filepath.Join(base, "meta", WritersLockName)
@@ -371,8 +398,11 @@ func pauseLocked(base string, m Marker) error {
 	}()
 	// Now write closing.
 	if g.State != StateClosing {
+		if g.Generation == ^uint64(0) {
+			return ErrClosed
+		}
 		g.State = StateClosing
-		g.Reason = ReasonManualPause
+		g.Reason = reason
 		g.Generation++
 		if err := WriteGate(m.Control, g); err != nil {
 			return err
@@ -408,6 +438,9 @@ func Resume(root string) error {
 
 // resumeLocked is the body of Resume, called under C/control.lock.
 func resumeLocked(root string, m Marker) error {
+	if err := requireNoStage(m); err != nil {
+		return err
+	}
 	return lock.WithExclusiveFileLock(filepath.Join(m.Control, AdmissionLockName), func() error {
 		g, err := m.readGate()
 		if err != nil {
@@ -451,6 +484,20 @@ func Status(root string) (Gate, Marker, error) {
 // It writes the binding marker only at B; children created later inherit the
 // slot through FamilyBase without stamping.
 func SlotAdd(root, control, env, incarnation string) error {
+	return SlotAddWithPublication(root, control, env, incarnation, nil)
+}
+
+// SlotPublication prepares durable slot state before the binding commit,
+// then publishes its host-visible registration after that commit.
+type SlotPublication struct {
+	Prepare func(Marker) error
+	Publish func(Marker) error
+}
+
+// SlotAddWithPublication runs both publication phases while the same
+// control, idle-writer and registration locks are held. Prepare prevents a
+// binding without its slot record; Publish completes the host registry.
+func SlotAddWithPublication(root, control, env, incarnation string, publication *SlotPublication) error {
 	if runtime.GOOS == "windows" {
 		return ErrUnsupportedOS
 	}
@@ -489,6 +536,18 @@ func SlotAdd(root, control, env, incarnation string) error {
 		return err
 	}
 	return lock.WithExclusiveFileLock(filepath.Join(control, ControlLockName), func() error {
+		// Prepare can overwrite durable slot state. Recheck the gate under
+		// this control's lock before permitting any publication callback.
+		if _, err := os.Lstat(filepath.Join(control, GateName)); err == nil {
+			if _, markerErr := os.Lstat(BindingPath(base)); markerErr == nil {
+				return ErrAlreadyBound
+			} else if !os.IsNotExist(markerErr) {
+				return markerErr
+			}
+			return fmt.Errorf("zapgate: control already has a gate")
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		return withIdleWriters(base, func() error {
 			return lock.WithExclusiveFileLock(filepath.Join(base, "meta", RegisterLockName), func() error {
 				if _, err := os.Lstat(BindingPath(base)); err == nil {
@@ -501,7 +560,18 @@ func SlotAdd(root, control, env, incarnation string) error {
 					return err
 				}
 				m := Marker{Env: env, Incarnation: incarnation, Control: control, RootPath: base, RootToken: token}
-				return publishSlot(m)
+				if publication != nil && publication.Prepare != nil {
+					if err := publication.Prepare(m); err != nil {
+						return err
+					}
+				}
+				if err := publishSlot(m); err != nil {
+					return err
+				}
+				if publication != nil && publication.Publish != nil {
+					return publication.Publish(m)
+				}
+				return nil
 			})
 		})
 	})
@@ -789,4 +859,164 @@ func AdmitAll(roots ...string) (_ []*Handle, admissionErr error) {
 		handles = append(handles, h)
 	}
 	return handles, nil
+}
+
+// WithClosedFamily serializes offline operations against gate transitions,
+// companion leases and admitted writes, in that order. No write hold is issued.
+func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot, Marker, Gate, *Stage) error) error {
+	return withLockedFamily(root, false, run)
+}
+
+// WithTransferFamily pins the closed family for a transfer only. Offline
+// commands cannot export or import through a transaction fence.
+func WithTransferFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot, Marker, Gate) error) error {
+	return withLockedFamily(root, true, func(b, c *fsq.DeliveryRoot, m Marker, g Gate, stage *Stage) error {
+		if stage != nil {
+			return ErrClosed
+		}
+		return run(b, c, m, g)
+	})
+}
+
+func withLockedFamily(root string, transfer bool, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot, Marker, Gate, *Stage) error) error {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return ErrUnsupportedOS
+	}
+	base, err := canonical(root)
+	if err != nil {
+		return err
+	}
+	family, err := FamilyBase(base)
+	if err != nil {
+		return err
+	}
+	if family != base {
+		return ErrNotFamilyBase
+	}
+	_, m, err := Status(base)
+	if err != nil {
+		return err
+	}
+	control, err := canonical(m.Control)
+	if err != nil || control != m.Control {
+		return fmt.Errorf("UNSUPPORTED_STATE: keep the physical control and queue directories separate")
+	}
+	pin := func(path string) (*fsq.DeliveryRoot, error) {
+		id, err := fsq.SnapshotDeliveryRoot(path)
+		if err != nil {
+			return nil, err
+		}
+		return fsq.OpenDeliveryRoot(path, id)
+	}
+	b, err := pin(base)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = b.Close() }()
+	c, err := pin(control)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	if err := CheckOutside(base, c.FileInfo()); err != nil {
+		return err
+	}
+	if err := CheckOutside(control, b.FileInfo()); err != nil {
+		return err
+	}
+
+	if !c.FileInfo().IsDir() || c.FileInfo().Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("UNSUPPORTED_STATE: use a private control directory")
+	}
+	for _, l := range []struct {
+		dir  *fsq.DeliveryRoot
+		name string
+	}{
+		{c, ControlLockName}, {b, filepath.Join("meta", WritersLockName)}, {c, AdmissionLockName},
+	} {
+		f, info, err := l.dir.OpenRegularNoFollow(l.name)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if !fsq.SingleLink(info) {
+			return fmt.Errorf("UNSUPPORTED_STATE: inspect aliased lock %s", l.name)
+		}
+		if l.dir == b {
+			ok, err := lock.TryLock(f)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return writersActive(base)
+			}
+		} else if err := lock.Lock(f); err != nil {
+			return err
+		}
+	}
+	if err := b.VerifyBase(); err != nil {
+		return err
+	}
+	if err := c.VerifyBase(); err != nil {
+		return err
+	}
+	var now Marker
+	var g Gate
+	for _, rec := range []struct {
+		dir   *fsq.DeliveryRoot
+		name  string
+		value any
+	}{
+		{c, GateName, &g}, {b, filepath.Join("meta", MarkerName), &now},
+	} {
+		raw, err := rec.dir.ReadRegularNoFollow(rec.name)
+		if err != nil {
+			return err
+		}
+		if format.RejectDuplicateJSONKeysFold(raw, "") != nil || json.Unmarshal(raw, rec.value) != nil {
+			return fmt.Errorf("UNSETTLED_STATE: inspect ambiguous slot metadata in %s", rec.name)
+		}
+	}
+	if now != m || g.Env != m.Env || g.Incarnation != m.Incarnation {
+		return &BindingCopiedError{Root: base}
+	}
+	if err := VerifyBinding(base, now); err != nil {
+		return err
+	}
+	if transfer {
+		if g.State != StateClosed || g.Reason != ReasonTransferFence {
+			return ErrClosed
+		}
+	} else if g.State != StateClosed || (g.Reason != ReasonManualPause && g.Reason != ReasonStaged) {
+		return &Refusal{Root: base, State: g.State, Reason: g.Reason, Remedy: "stop writers and pause the family first"}
+	}
+	stage, err := ReadStage(m, g)
+	if err != nil {
+		return err
+	}
+	return run(b, c, m, g, stage)
+}
+
+// CheckOutside compares physical ancestors of a resolved directory. Distinct
+// spellings can name the same directory on a case-insensitive volume.
+func CheckOutside(dir string, excluded ...os.FileInfo) error {
+	for {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("UNSUPPORTED_STATE: use a physical directory")
+		}
+		for _, base := range excluded {
+			if os.SameFile(base, info) {
+				return fmt.Errorf("UNSUPPORTED_STATE: keep the queue, control directory and archive separate")
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }

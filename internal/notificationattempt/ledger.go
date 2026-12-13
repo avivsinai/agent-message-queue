@@ -773,7 +773,7 @@ func foldLifecycle(prepared Record, events []Record, legacyResult *Record) Attem
 // history around it. (An audit log that refuses to read because one line is
 // bad would hide evidence of every other attempt.)
 func readRecords(root *fsq.DeliveryRoot, agent string) ([]Record, error) {
-	dir := filepath.Join("agents", agent, "receipts")
+	dir := fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts)
 	if LedgerSupported {
 		lockFile, err := openExistingLockFile(root, dir)
 		if err != nil {
@@ -807,7 +807,7 @@ func openExistingLockFile(root *fsq.DeliveryRoot, dir string) (*os.File, error) 
 }
 
 func readRecordsUnlocked(root *fsq.DeliveryRoot, agent string) ([]Record, error) {
-	dir := filepath.Join("agents", agent, "receipts")
+	dir := fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts)
 	var records []Record
 	// Read .1 (older) first, then the current file, so records are in
 	// append order across the rotation boundary.
@@ -834,7 +834,7 @@ func readRecordsUnlocked(root *fsq.DeliveryRoot, agent string) ([]Record, error)
 				// must not blank out the rest of the history.
 				continue
 			}
-			if err := validateRecord(record, agent); err != nil {
+			if err := ValidateRecord(record, agent); err != nil {
 				continue
 			}
 			records = append(records, record)
@@ -1158,7 +1158,7 @@ func marshalRecords(records []Record) ([]byte, error) {
 // a defect.
 func validateCompactedRecords(records []Record, original map[string][]Record, agent string) error {
 	for _, record := range records {
-		if err := validateRecord(record, agent); err != nil {
+		if err := ValidateRecord(record, agent); err != nil {
 			return err
 		}
 	}
@@ -1287,7 +1287,8 @@ func foldRecordGroup(group []Record) (Attempt, bool) {
 // is checked so a future schema bump with a migration branch is explicit; an
 // unknown schema is rejected (fail-closed on history we cannot interpret
 // rather than rendering a wrong answer).
-func validateRecord(record Record, agent string) error {
+// ValidateRecord checks one journal record against its mailbox owner.
+func ValidateRecord(record Record, agent string) error {
 	if record.Schema != SchemaVersion && record.Schema != legacySchemaVersion {
 		return fmt.Errorf("notification attempt schema %d is not %d or legacy %d", record.Schema, SchemaVersion, legacySchemaVersion)
 	}
