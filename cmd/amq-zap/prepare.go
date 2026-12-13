@@ -104,6 +104,11 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err := refuseUnsettledParked(b); err != nil {
 			return err
 		}
+		if seal != nil {
+			if err := verifyReturnedWorktreeSet(seal.Artifacts, artifacts[1:]); err != nil {
+				return err
+			}
+		}
 
 		plan, err := buildRootPlan(b, c, id, parked, incoming, rootArtifact)
 		if err != nil {
