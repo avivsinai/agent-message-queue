@@ -202,6 +202,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	reviews := map[int]*retroDeliveryReviewState{}
+	priorReviews := map[retroDeliveryTaskKey]*retroDeliveryReviewState{}
 	lastReviews := map[string]time.Time{}
 	seats := map[usage.RosterKey]*RetroDeliverySeat{}
 	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
@@ -274,6 +275,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			lastDeliveries[key] = event
 			current[key] = -1
 			if event.at.Before(since) || !event.at.Before(until) {
+				// Keep an out-of-window review state so its timestamp can bound the
+				// next in-window delivery's change-request cohort.
+				priorReviews[key] = &retroDeliveryReviewState{joinable: true, deliveredAt: event.at, namespace: event.namespace, task: event.task, rounds: map[int]*retroDeliveryReviewRound{}}
 				continue
 			}
 			row := RetroDeliveryRow{
@@ -375,6 +379,10 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 						reviews[index].add(event)
 						break
 					}
+					if prior := priorReviews[scopeKey]; prior != nil {
+						prior.add(event)
+						break
+					}
 					// No delivery in this scope matches the SHA: try the next
 					// scope, never the time-scoped fallback.
 					continue
@@ -385,9 +393,18 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				}
 				if index >= 0 {
 					reviews[index].add(event)
+				} else if prior := priorReviews[scopeKey]; prior != nil {
+					prior.add(event)
 				}
 				break
 			}
+		}
+	}
+	// Seed lower bounds from pre-window deliveries, including reviews whose
+	// exact merge SHA was bound during the event pass.
+	for key, prior := range priorReviews {
+		if prior.latestRound > 0 {
+			lastReviews[key.namespace+"\x00"+key.task] = prior.rounds[prior.latestRound].at
 		}
 	}
 	// Build the typed final-GO evidence once, separate from the counted model
@@ -406,7 +423,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Review = review.public()
 			taskKey := review.namespace + "\x00" + review.task
 			review.previousReviewedAt = lastReviews[taskKey]
-			lastReviews[taskKey] = row.Review.ReviewedAt
+			if row.Review.ReviewedAt.After(lastReviews[taskKey]) {
+				lastReviews[taskKey] = row.Review.ReviewedAt
+			}
 			count := review.changesRequested()
 			row.ChangesRequested = &count
 		case review.joinable:

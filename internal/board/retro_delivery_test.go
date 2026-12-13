@@ -180,7 +180,9 @@ func TestRetroDeliveryChangeRequestsStayInTheirDeliveryWindow(t *testing.T) {
 	d2 := modelHistoryDelivery("t-window", strings.Repeat("c", 40), "S")
 	d2["head"] = strings.Repeat("d", 40)
 	modelHistoryEvent(t, &state, created, "d-window-1", "alpha", "alpha-1", "handoff", 20, d1, "task:t-window")
-	modelHistoryEvent(t, &state, created, "r-window-1", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-window", "pass", 1, false), "task:t-window")
+	review1 := modelHistoryReview("t-window", "pass", 1, false)
+	review1["sha"] = strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "r-window-1", "alpha", "alpha-lead", "review_response", 31, review1, "task:t-window")
 	modelHistoryEvent(t, &state, created, "d-window-2", "alpha", "alpha-1", "handoff", 50, d2, "task:t-window")
 	modelHistoryEvent(t, &state, created, "r-window-2", "alpha", "alpha-lead", "review_response", 61, modelHistoryReview("t-window", "pass", 1, false), "task:t-window")
 	if state.Tasks == nil {
@@ -213,6 +215,16 @@ func TestRetroDeliveryChangeRequestsStayInTheirDeliveryWindow(t *testing.T) {
 	}
 	if got := report.ChangeRequests.Count; got == nil || *got != 1 {
 		t.Fatalf("report changes_requested = %v, want 1", got)
+	}
+	windowed := state.deliveryHistory(created.Add(40*time.Minute), until, until)
+	if len(windowed.Rows) != 1 {
+		t.Fatalf("windowed rows = %d, want 1", len(windowed.Rows))
+	}
+	if got := windowed.Rows[0].ChangesRequested; got == nil || *got != 0 {
+		t.Fatalf("windowed delivery 2 changes_requested = %v, want 0", got)
+	}
+	if got := windowed.ChangeRequests.Count; got == nil || *got != 0 {
+		t.Fatalf("windowed report changes_requested = %v, want 0", got)
 	}
 }
 

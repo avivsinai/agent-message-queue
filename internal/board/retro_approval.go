@@ -126,7 +126,7 @@ func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string, after
 			continue
 		}
 		for _, response := range evidence {
-			if response.verdict == format.ReviewVerdictChangesRequested &&
+			if response.verdict == format.ReviewVerdictChangesRequested && !response.created.IsZero() &&
 				(after.IsZero() || response.created.After(after)) && !response.created.After(through) {
 				count++
 			}
