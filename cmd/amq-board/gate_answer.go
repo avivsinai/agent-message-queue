@@ -21,6 +21,16 @@ type toolApprovalsForOwner func(context.Context, *board.Model, time.Time) error
 
 func ownerGate(ctx context.Context, store board.Store, env board.Env, approvals toolApprovalsForOwner) board.SubmitGateDecision {
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+		if reason, refused := boardOwnerWriteRefusal(store); refused {
+			result := board.AnswerResult{Reason: reason}
+			result.MarkOwnerIdentityRefusal()
+			return result
+		}
+		if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+			result := board.AnswerResult{Reason: boardOwnerIdentityRefusal}
+			result.MarkOwnerIdentityRefusal()
+			return result
+		}
 		ctx, cancel := context.WithTimeout(ctx, answerTimeout)
 		defer cancel()
 		var result board.AnswerResult

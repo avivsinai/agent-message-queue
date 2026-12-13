@@ -530,12 +530,6 @@ func runOwner(kind string, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return exitcode.GetExitCode(err)
 	}
-	if kind != "catalogue" {
-		if err := guardBoardOwnerWrite(store); err != nil {
-			fmt.Fprintln(os.Stderr, "amq-board:", err)
-			return exitcode.GetExitCode(err)
-		}
-	}
 	switch kind {
 	case "catalogue":
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

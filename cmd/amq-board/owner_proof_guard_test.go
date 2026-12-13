@@ -170,6 +170,7 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 		{"action": board.ActionDispatchReopen, "action_id": id, "item": "proj-1", "handle": "worker", "text": "must not reopen"},
 		{"action": board.ActionDispatchMove, "action_id": id, "item": "proj-1", "handle": "worker", "reason": "must not move"},
 		{"action": board.ActionDispatchFinish, "action_id": id, "item": "proj-1", "disposition": "done", "reason": "must not finish"},
+		{"action": board.ActionGateDeny, "action_id": id, "item": "g-0123456789abcdef0123456789abcdef"},
 	}
 	for _, identity := range boardOwnerIdentities(fixture.store.BaseRoot) {
 		for _, fields := range actions {

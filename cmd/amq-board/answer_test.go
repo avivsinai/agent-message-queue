@@ -286,7 +286,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 	f.key = store.BaseRoot + "#" + sent.ID
-	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(ctx, store, pinned), Now: time.Now,
+	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(ctx, store, pinned), Gate: ownerGate(ctx, store, pinned, nil), Now: time.Now,
 		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model },
 		Logf:  func(format string, args ...any) { fmt.Fprintf(&f.log, format, args...) }}
