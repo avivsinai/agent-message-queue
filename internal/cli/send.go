@@ -658,7 +658,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	}
 	err = deliverOutgoing(m)
 	if err == nil && common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
-		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now())
+		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now(), true)
 	}
 	return err
 }

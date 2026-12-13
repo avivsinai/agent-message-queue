@@ -457,8 +457,12 @@
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json();
         if (response.ok && reply.id) {
-          status.textContent = add ? "Order added." : change ? "Order changed." : "Order withdrawn.";
-          if (reply.reason) { status.textContent += " Saved; " + reply.reason; }
+          if (change && reply.reason === "replacement saved; withdrawal not recorded") {
+            status.textContent = "Replacement saved; old order still active.";
+          } else {
+            status.textContent = add ? "Order added." : change ? "Order changed." : "Order withdrawn.";
+            if (reply.reason) { status.textContent += " Saved; " + reply.reason; }
+          }
           if (add) { form.reset(); button.disabled = false; }
         } else if (response.status >= 400 && response.status < 500 && reply.reason) {
           status.textContent = reply.reason;
