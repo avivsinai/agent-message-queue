@@ -116,7 +116,7 @@ func TestPopupAnswerUsesOwnerAnswerPath(t *testing.T) {
 		}
 		return 2, true, nil
 	}
-	state, err := f.store.ReadContext(t.Context())
+	state, err := f.store.ReadWatchState(t.Context(), board.Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -48,7 +48,15 @@ func (p *questionPopup) pass(ctx context.Context, state board.Snapshot, passErr 
 		p.offer(ctx, nil, false)
 		return
 	}
-	model := state.ProjectFresh(cfg, p.run.loader.Now(), version, p.run.store.Freshness())
+	// A watch-held snapshot is bodyless; owner questions need the verified view.
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	view, err := p.run.store.ReadView(readCtx)
+	cancel()
+	if err != nil {
+		p.report("amq-board: popup question view: %v\n", err)
+		return
+	}
+	model := view.ProjectFresh(cfg, p.run.loader.Now(), version, p.run.store.Freshness())
 	items := append([]board.OwnerItem(nil), model.Inbox.Items...)
 	if model.Inbox.Older != nil {
 		items = append(items, model.Inbox.Older.Owner...)
@@ -99,9 +107,13 @@ func (p *questionPopup) offer(ctx context.Context, items []board.OwnerItem, enab
 		p.mu.Unlock()
 		return
 	}
-	p.pending = append(p.pending, popupCandidates(items, p.seen)...)
+	candidates := popupCandidates(items, p.seen)
+	p.pending = append(p.pending, candidates...)
 	queued := len(p.pending) > 0
 	p.mu.Unlock()
+	for _, item := range candidates {
+		p.report("amq-board: queued popup question %s\n", item.ID)
+	}
 	if !queued {
 		return
 	}
