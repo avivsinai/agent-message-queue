@@ -189,6 +189,16 @@ func (c *layoutDirCapability) sync() error {
 	return err
 }
 
+const layoutModeAuditSupported = true
+
 func layoutModeSupported(mode os.FileMode) bool {
 	return mode.Perm() == 0o700
+}
+
+// MailboxModeAuditNote is empty where the per-directory 0700 audit runs.
+func MailboxModeAuditNote() string {
+	if layoutModeAuditSupported {
+		return ""
+	}
+	return "mailbox mode audit is not available on this platform"
 }

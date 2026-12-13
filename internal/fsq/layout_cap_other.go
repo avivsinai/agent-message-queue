@@ -178,6 +178,20 @@ func (c *layoutDirCapability) sync() error {
 	return c.syncPlatform()
 }
 
+// layoutModeAuditSupported is false where the platform has no Unix permission
+// bits to audit, so the doctor mailbox audit says it did not run instead of
+// reporting every directory as compliant.
+const layoutModeAuditSupported = false
+
 func layoutModeSupported(_ os.FileMode) bool {
 	return true
+}
+
+// MailboxModeAuditNote tells the user the per-directory mode audit did not run
+// on this platform. It is a note, not an issue: the audit cannot fail here.
+func MailboxModeAuditNote() string {
+	if layoutModeAuditSupported {
+		return ""
+	}
+	return "mailbox mode audit is not available on this platform"
 }
