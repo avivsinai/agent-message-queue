@@ -311,7 +311,7 @@ func syncEventClaim(root *fsq.DeliveryRoot, me, eventID string) error {
 	if err := root.SyncDir(filepath.Dir(journalPath)); err != nil {
 		return fmt.Errorf("sync the event claim directory: %w", err)
 	}
-	if err := root.SyncDir(fsq.MailboxRootRelativePath(me, fsq.MailboxLeaf("outbox"))); err != nil {
+	if err := root.SyncDir(filepath.Dir(fsq.MailboxRootRelativePath(me, fsq.MailboxOutboxSent))); err != nil {
 		return fmt.Errorf("sync the outbox directory: %w", err)
 	}
 	if err := root.SyncDir(fsq.AgentBase("", me)); err != nil {

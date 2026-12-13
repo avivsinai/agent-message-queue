@@ -94,5 +94,5 @@ func resolveEventID(meta json.RawMessage) (string, *rpcError) {
 }
 
 func eventJournalPath(me, eventID string) string {
-	return filepath.Join(fsq.AgentBase("", me), "outbox", "acp-events", eventID+".json")
+	return filepath.Join(filepath.Dir(fsq.MailboxRootRelativePath(me, fsq.MailboxOutboxSent)), "acp-events", eventID+".json")
 }
