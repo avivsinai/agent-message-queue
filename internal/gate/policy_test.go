@@ -75,6 +75,21 @@ func TestDecisionDefaults(t *testing.T) {
 	}
 }
 
+func TestPushRefExpansionRequiresApproval(t *testing.T) {
+	for _, tc := range []struct{ name, command, action string }{
+		{name: "parameter destination", command: "B=main; git push origin HEAD:refs/heads/$B", action: "push_unverified_ref"},
+		{name: "brace destination", command: "git push origin HEAD:refs/heads/{main,x}", action: "push_unverified_ref"},
+		{name: "quoted literal", command: "git push origin 'HEAD:refs/heads/main'", action: "protected_branch_push"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
+			if err != nil || result.Decision != Ask || !strings.Contains(result.Action, tc.action) {
+				t.Fatalf("Decide() = %+v, %v; want ask containing %q", result, err, tc.action)
+			}
+		})
+	}
+}
+
 func TestDecisionAllowsOrdinaryAndOwnedWork(t *testing.T) {
 	for _, command := range []string{
 		"go test ./...", "gh pr create --title test", "gh api repos/example/project",
