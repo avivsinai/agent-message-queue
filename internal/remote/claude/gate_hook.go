@@ -110,10 +110,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	facts, err = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, scope.policy, facts, scope.factScope())
-	if err != nil {
-		return writeDecision(gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()})
-	}
+	// Let Decide classify malformed Bash input so its denied request keeps
+	// the normal invalid-input audit trail.
+	facts, _ = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, scope.policy, facts, scope.factScope())
 	result, _ := gate.Decide(scope.policy, facts)
 	matched = true
 	if result.Decision == gate.Allow {
