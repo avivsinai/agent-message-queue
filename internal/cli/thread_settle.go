@@ -151,6 +151,9 @@ func runThreadSettle(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
 	ownerWrite := !*dryRunFlag && (!*allRequestersFlag || *yesFlag)
 	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
@@ -192,6 +195,16 @@ func runThreadSettle(args []string) error {
 	}
 	if me == reservedHumanHandle && ownerWrite {
 		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
+	// thread settle writes decision markers: admit once for the whole run.
+	// --dry-run mutates nothing and skips admission.
+	var admission *zapgate.Handle
+	if !*dryRunFlag {
+		var err error
+		admission, err = admitZapGate(root)
+		if err != nil {
 			return err
 		}
 		defer admission.Release()

@@ -54,20 +54,24 @@ type AnswerRequest struct {
 }
 
 type AnswerResult struct {
-	Recipient     string `json:"recipient,omitempty"`
-	ID            string `json:"id,omitempty"`
-	Thread        string `json:"thread,omitempty"`
-	ActionID      string `json:"action_id,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
-	CheckThread   string `json:"check_thread,omitempty"`
-	Replayed      bool   `json:"replayed,omitempty"`
-	Indeterminate bool   `json:"indeterminate,omitempty"`
-	Item          string `json:"item,omitempty"`
-	Assignee      string `json:"assignee,omitempty"`
-	Tracker       string `json:"tracker,omitempty"`
-	BusClosed     bool   `json:"bus_closed,omitempty"`
-	OK            bool   `json:"ok,omitempty"`
+	Recipient     string             `json:"recipient,omitempty"`
+	Session       string             `json:"session,omitempty"`
+	ID            string             `json:"id,omitempty"`
+	Thread        string             `json:"thread,omitempty"`
+	ActionID      string             `json:"action_id,omitempty"`
+	Reason        string             `json:"reason,omitempty"`
+	Outcome       string             `json:"outcome,omitempty"`
+	CheckThread   string             `json:"check_thread,omitempty"`
+	Replayed      bool               `json:"replayed,omitempty"`
+	Indeterminate bool               `json:"indeterminate,omitempty"`
+	Item          string             `json:"item,omitempty"`
+	Assignee      string             `json:"assignee,omitempty"`
+	Tracker       string             `json:"tracker,omitempty"`
+	BusClosed     bool               `json:"bus_closed,omitempty"`
+	OK            bool               `json:"ok,omitempty"`
+	Choices       []TeamCreateChoice `json:"choices,omitempty"`
+	LogStep       string             `json:"-"`
+	LogCause      string             `json:"-"`
 	forbidden     bool
 }
 
@@ -307,7 +311,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
 	status := http.StatusOK
-	if result.forbidden {
+	if result.forbidden || result.Outcome == "owner_proof_refused" {
 		status = http.StatusForbidden
 	} else if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
