@@ -178,8 +178,12 @@ func MailboxRootRelativePath(agent string, leaf MailboxLeaf) string {
 
 // Path helpers for standard mailbox directories.
 
+func AgentsRoot(root string) string {
+	return filepath.Join(root, "agents")
+}
+
 func AgentBase(root, agent string) string {
-	return filepath.Join(root, "agents", agent)
+	return filepath.Join(AgentsRoot(root), agent)
 }
 
 // AgentRemoteFiles holds the files an agent fetched for a remote prompt,
@@ -187,6 +191,14 @@ func AgentBase(root, agent string) string {
 // removes them by age and size like read mail.
 func AgentRemoteFiles(root, agent string) string {
 	return filepath.Join(AgentBase(root, agent), "remote-files")
+}
+
+func AgentInbox(root, agent string) string {
+	return filepath.Join(AgentBase(root, agent), "inbox")
+}
+
+func AgentOutbox(root, agent string) string {
+	return filepath.Join(AgentBase(root, agent), "outbox")
 }
 
 func AgentInboxTmp(root, agent string) string {
