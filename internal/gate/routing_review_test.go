@@ -24,6 +24,10 @@ func TestForgeAliasesExtensionsAndUnknownCommandsAsk(t *testing.T) {
 		{`gh pr --repo $REPO view 42`, "unverified_shell"},
 		{`gh pr -R$REPO view 42`, "unverified_shell"},
 		{`gh pr --repo=$REPO view 42`, "unverified_shell"},
+		// #2398 review: repository options must not split into a new MR verb.
+		{`glab mr --repo $REPO view 42`, "unverified_shell"},
+		{`glab mr -R$REPO view 42`, "unverified_shell"},
+		{`glab mr --repo=$REPO view 42`, "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -55,6 +59,10 @@ func TestGitConfigFileWritesAsk(t *testing.T) {
 		{"Edit", "/workspace/seat/.git/config.worktree", ""},
 		{"Write", "/workspace/seat/.git/worktrees/feature/config", ""},
 		{"Write", "/workspace/seat/.git/worktrees/feature/config.worktree", ""},
+		{"Write", ".git/modules/cache/config", ""},
+		{"Edit", "project/.git/modules/cache/config", ""},
+		{"Write", `.git\modules\cache\config`, ""},
+		{"Write", "config", "/home/example/repo/.git/modules/cache"},
 		{"Write", "~/.gitconfig", ""},
 		{"Edit", "~/.config/git/config", ""},
 		{"Write", "/home/example/.gitconfig", ""},
@@ -92,6 +100,10 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 		{"Edit", `.claude\settings.local.json`, ""},
 		{"Write", ".codex/config.toml", ""},
 		{"Edit", "/home/example/.codex/config.toml", ""},
+		{"Write", ".codex/rules/default.rules", ""},
+		{"Edit", "project/.codex/rules/default.rules", ""},
+		{"Write", `.codex\rules\default.rules`, ""},
+		{"Edit", "default.rules", "/home/example/.codex/rules"},
 		{"Write", `C:\Users\example\.codex\config.toml`, ""},
 		{"Edit", ".CLAUDE/Settings.JSON", ""},
 		{"Write", "~/.Codex/CONFIG.toml", ""},

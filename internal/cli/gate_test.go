@@ -111,36 +111,15 @@ func TestGateCheckAsksForAddedDefaultRules(t *testing.T) {
 		{"ready", "Bash", map[string]string{"command": "gh pr ready 11"}, "pr_ready"},
 		{"edit", "Bash", map[string]string{"command": "gh pr edit 11 --title 'Ready'"}, "pr_edit"},
 		{"review body", "Bash", map[string]string{"command": "gh pr review 11 --comment --body 'needs work'"}, "pr_review"},
+		{"glab ready", "Bash", map[string]string{"command": "glab mr ready 11"}, "mr_ready"},
+		{"glab edit", "Bash", map[string]string{"command": "glab mr edit 11 --description 'Ready'"}, "mr_edit"},
+		{"glab review body", "Bash", map[string]string{"command": "glab mr review 11 --comment --body 'needs work'"}, "mr_review"},
 		{"forced worktree removal", "Bash", map[string]string{"command": "git worktree remove --force ../old-seat"}, "worktree_remove_force"},
 		{"recursive clean", "Bash", map[string]string{"command": "git clean -fd -- 'build dir'"}, "clean_destructive"},
 		{"Claude settings", "Edit", map[string]string{"file_path": ".claude/settings.local.json"}, "agent_config_change"},
 		{"Codex config", "Write", map[string]string{"file_path": "/home/example/.codex/config.toml"}, "agent_config_change"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result := checkGateForTest(t, gateCall(cwd, tc.tool, tc.input), "terminal")
-			if result.Decision != gate.Ask || result.Action != tc.action {
-				t.Fatalf("gate check = %+v, want %s ask", result, tc.action)
-			}
-		})
-	}
-}
-
-func TestGateCheckAsksForAddedDefaultRules(t *testing.T) {
-	nativeGatePolicy(t, `{"enabled":true}`)
-	cwd := t.TempDir()
-	for _, tc := range []struct {
-		name   string
-		tool   string
-		input  map[string]string
-		action string
-	}{
-		{"ready", "Bash", map[string]string{"command": "gh pr ready 11"}, "pr_ready"},
-		{"edit", "Bash", map[string]string{"command": "gh pr edit 11 --title 'Ready'"}, "pr_edit"},
-		{"review body", "Bash", map[string]string{"command": "gh pr review 11 --comment --body 'needs work'"}, "pr_review"},
-		{"forced worktree removal", "Bash", map[string]string{"command": "git worktree remove --force ../old-seat"}, "worktree_remove_force"},
-		{"recursive clean", "Bash", map[string]string{"command": "git clean -fd -- 'build dir'"}, "clean_destructive"},
-		{"Claude settings", "Edit", map[string]string{"file_path": ".claude/settings.local.json"}, "agent_config_change"},
-		{"Codex config", "Write", map[string]string{"file_path": "/home/example/.codex/config.toml"}, "agent_config_change"},
+		{"Codex rule", "Write", map[string]string{"file_path": ".codex/rules/default.rules"}, "agent_config_change"},
+		{"submodule config", "Edit", map[string]string{"file_path": ".git/modules/cache/config"}, "repository_routing_change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := checkGateForTest(t, gateCall(cwd, tc.tool, tc.input), "terminal")

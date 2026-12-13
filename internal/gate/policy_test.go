@@ -134,6 +134,14 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"gh pr review 42 -ab 'good'", "pr_approve"},
 		{"glab mr -R o/r merge 1", "mr_merge"},
 		{"glab mr --repo=o/r merge 1", "mr_merge"},
+		{"glab mr ready 42", "mr_ready"},
+		{"glab mr --repo example/project ready 42", "mr_ready"},
+		{"glab mr edit 42 --description \"Ready\"", "mr_edit"},
+		{"glab mr -R example/project edit 42 --title \"Ready\"", "mr_edit"},
+		{"glab mr review 42 --comment --body \"needs work\"", "mr_review"},
+		{"glab mr --repo=example/project review 42 --body-file=review.md", "mr_review"},
+		{"glab mr review 42 --approve=false --body \"needs work\"", "mr_review"},
+		{"glab mr review 42 --approve --body \"good\"", "mr_approve"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -151,6 +159,9 @@ func TestForgeReviewWithoutBodyKeepsOrdinaryHandling(t *testing.T) {
 		"gh pr review 42 --request-changes",
 		"gh pr review 42 --approve=false",
 		"gh pr review 42 -- --body literal",
+		"glab mr review 42",
+		"glab mr review 42 --comment",
+		"glab mr review 42 -- --body literal",
 	} {
 		t.Run(command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(command))

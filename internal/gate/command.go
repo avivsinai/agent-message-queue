@@ -623,11 +623,11 @@ repoFlags:
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
 		return []match{{"pr_" + verb, target}}
 	}
-	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen") {
+	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
 		return []match{{"mr_" + verb, target}}
 	}
-	if noun == "pr" && verb == "review" {
-		return forgeReview(words[verbIndex+1:], target)
+	if (noun == "pr" || noun == "mr") && verb == "review" {
+		return forgeReview(words[verbIndex+1:], target, noun)
 	}
 	if noun == "pr" && verb == "comment" || noun == "issue" && verb == "comment" {
 		return []match{{"external_message", target}}
@@ -662,14 +662,14 @@ func knownForgeVerb(unit, noun, verb string) bool {
 	if unit == "glab" && noun == "mr" {
 		switch verb {
 		case "approve", "checkout", "close", "comment", "create", "diff", "edit", "list", "lock",
-			"merge", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
+			"merge", "ready", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
 			return true
 		}
 	}
 	return false
 }
 
-func forgeReview(args []string, target string) []match {
+func forgeReview(args []string, target, actionPrefix string) []match {
 	approve, body := false, false
 	for index := 0; index < len(args); index++ {
 		word := args[index]
@@ -760,10 +760,10 @@ func forgeReview(args []string, target string) []match {
 		}
 	}
 	if approve {
-		return []match{{"pr_approve", target}}
+		return []match{{actionPrefix + "_approve", target}}
 	}
 	if body {
-		return []match{{"pr_review", target}}
+		return []match{{actionPrefix + "_review", target}}
 	}
 	return nil
 }
@@ -1268,6 +1268,13 @@ func normalizeConfigPath(path string) string {
 
 func gitConfigPath(path string) bool {
 	gitMetadata := strings.HasPrefix(path, ".git/") || strings.Contains(path, "/.git/")
+	const modules = ".git/modules/"
+	if index := strings.Index(path, modules); index >= 0 && (index == 0 || path[index-1] == '/') {
+		remainder := path[index+len(modules):]
+		if strings.HasSuffix(remainder, "/config") {
+			return true
+		}
+	}
 	if path == ".git/config" || strings.HasSuffix(path, "/.git/config") ||
 		path == ".git/config.worktree" || strings.HasSuffix(path, "/.git/config.worktree") ||
 		(path == "config.worktree" || strings.HasSuffix(path, "/config.worktree")) && gitMetadata {
@@ -1292,6 +1299,8 @@ func agentConfigPath(path string) bool {
 		return strings.HasPrefix(name, "settings") && strings.HasSuffix(name, ".json")
 	case ".codex":
 		return name == "config.toml"
+	case "rules":
+		return len(parts) >= 3 && parts[len(parts)-3] == ".codex" && strings.HasSuffix(name, ".rules")
 	}
 	return false
 }
