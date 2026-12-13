@@ -1287,8 +1287,9 @@ list contains no message bodies. Text retro does not add these rows.
 question dialogs left in chat, per session and seat. `amq_questions` uses the question's
 creation time and the sender's routing evidence, not a recipient copy's session;
 `dialog_questions` uses the dialog's resolution time. New history records have a
-typed `question` or `permission` kind. Pi action-gate and trust requests declare
-permission; generic Pi prompts stay untyped. Permissions are excluded. Older records
+typed `question` or `permission` kind. Pi Buzz action-gate dialogs and the trust
+prompt declare permission. Terminal prompts mirrored to Buzz, including terminal
+action-gate and granted-task approvals, stay untyped. Permissions are excluded. Older records
 without a kind, including pre-upgrade free-text-only evidence, add to
 `unknown_kind_dialogs`, never questions. History readers replace unrecognized kinds
 with unknown.
