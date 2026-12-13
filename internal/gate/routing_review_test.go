@@ -22,6 +22,8 @@ func TestForgeAliasesExtensionsAndUnknownCommandsAsk(t *testing.T) {
 		{`gh issue "$V" 1 --body x`, "unverified_shell"},
 		{`gh pr review 42 -$R`, "unverified_shell"},
 		{`gh pr --repo $REPO view 42`, "unverified_shell"},
+		{`gh pr -R$REPO view 42`, "unverified_shell"},
+		{`gh pr --repo=$REPO view 42`, "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))

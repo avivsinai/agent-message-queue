@@ -601,6 +601,9 @@ repoFlags:
 			}
 			verbIndex += 2
 		case strings.HasPrefix(word, "-R") && !strings.HasPrefix(word, "--") || strings.HasPrefix(word, "--repo="):
+			if splittingExpansion(word) {
+				return []match{{"unverified_shell", target}}
+			}
 			verbIndex++
 		default:
 			break repoFlags
