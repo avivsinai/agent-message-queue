@@ -241,3 +241,34 @@ func TestReconcileForeignJournalWithoutDestinationProofRefuses(t *testing.T) {
 		t.Fatalf("old backend was touched: creates=%d closes=%d", backend.creates, backend.closes)
 	}
 }
+
+// Review found that a moved journal let a failed local adoption skip rebind.
+func TestMovedHistoryCannotBypassLocalInstanceDrift(t *testing.T) {
+	req, backend := foreignJournalFixture(t)
+	b, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.HostIdentity = req.HostIdentity
+	b.InstanceIdentity = "instance:previous"
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(req.Root, lease, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	activateDestination(t, req.Root)
+	admission, err := zapgate.Admit(req.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	result, err := Reconcile(req)
+	if err != nil || backend.creates != 0 || result.Outcome != OutcomeActionRequired || result.Reason != "foreign_binding" {
+		t.Fatalf("host=%q outcome=%v reason=%s creates=%d err=%v", b.HostIdentity, result.Outcome, result.Reason, backend.creates, err)
+	}
+}

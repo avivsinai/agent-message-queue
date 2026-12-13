@@ -355,6 +355,11 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 }
 
 func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
+	for i := range result.Agents {
+		if result.Agents[i].PiBridgeNotice != "" {
+			result.Agents[i].PiBridgeNotice += launch.PiBridgeRemedy(cliVersion)
+		}
+	}
 	if jsonOutput {
 		return writeJSON(os.Stdout, result)
 	}
@@ -389,6 +394,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 	for _, agent := range result.Agents {
 		if agent.TerminalOnlyReason != "" {
 			if err := writeStdout("  %s: Buzz approvals: terminal only: %s\n", agent.Handle, agent.TerminalOnlyReason); err != nil {
+				return err
+			}
+		}
+		if agent.PiBridgeNotice != "" {
+			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
 				return err
 			}
 		}

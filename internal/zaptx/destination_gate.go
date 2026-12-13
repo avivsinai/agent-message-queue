@@ -92,6 +92,9 @@ func RecoverDestination(root, tx string) error {
 		if err != nil {
 			return err
 		}
+		if s.phase == "superseded" {
+			return ErrSuperseded
+		}
 		if s.prior == nil {
 			return ErrConflict
 		}

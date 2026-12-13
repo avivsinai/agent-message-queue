@@ -145,6 +145,7 @@ type AgentReconcileResult struct {
 	ConversationDisposition ConversationDisposition `json:"conversation_disposition"`
 	Reason                  string                  `json:"reason"`
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
+	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
 }
 
@@ -561,6 +562,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if hasJournal {
 		historyJournal = &journal
 	}
+	addPiBridgeNotices(request, result.Agents, historyBinding, historyJournal)
 	if request.Config.HasConsultants() {
 		closed, closeErr := readConsultantClose(request.Root)
 		if closeErr != nil {
@@ -1967,13 +1969,13 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	if currentHost == "" {
 		currentHost = boundDetect.HostIdentity
 	}
-	foreign := currentHost != "" && binding.HostIdentity != currentHost
-	if request.RebootGeneration != "" && (foreign || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
+	foreignHost := currentHost != "" && binding.HostIdentity != currentHost
+	if request.RebootGeneration != "" && (foreignHost || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
 		result.Outcome, result.Reason = OutcomeActionRequired, "backend_identity_changed"
 		return selected, backend, detect, false, nil
 	}
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		if !foreign {
+		if !foreignHost {
 			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
 			if err != nil {
 				return selected, backend, detect, false, err
@@ -1983,10 +1985,9 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			}
 			result.Evidence = evidence
 		}
-		foreign = binding.InstanceIdentity != boundDetect.InstanceIdentity
 	}
-	if foreign {
-		if foreignJournal {
+	if foreignHost || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
+		if foreignHost && foreignJournal {
 			// The moved whole-layout record is history. Do not inspect or close
 			// resources that belong to the former host; Create a local generation.
 			return selected, backend, detect, true, nil
