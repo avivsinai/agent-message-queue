@@ -75,6 +75,7 @@ func runDoctor(args []string) error {
 		"  - Extension metadata manifests and diagnostics",
 		"  - Skill installation (Claude Code / Codex / Grok Build / agy)",
 		"  - Claude Code and Codex co-op hooks (missing, incomplete or old)",
+		"  - Installed Claude gate hook: six canned read-only self-test calls",
 		"",
 		"With --ops, also checks runtime health:",
 		"  - Queue depth and oldest unread per agent",
@@ -245,6 +246,9 @@ func runDoctor(args []string) error {
 	result.Checks = append(result.Checks, checkHookConfigs())
 	if check, ok := checkClaudeDialogHook(); ok {
 		result.Checks = append(result.Checks, check)
+	}
+	if gateSelfTestRelevant() {
+		result.Checks = append(result.Checks, checkGateHookSelfTest())
 	}
 	if check, ok := checkCodexDialogHook(); ok {
 		result.Checks = append(result.Checks, check)
