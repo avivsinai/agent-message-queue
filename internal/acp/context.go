@@ -12,19 +12,20 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 // Environment variables that select the routing context. The pin variables are
 // the same ones amq itself honors. This companion authenticates them and
 // refuses on a mismatch instead of restating the CLI's routing policy.
 const (
-	EnvRoot              = sessionguard.EnvRoot
-	EnvMe                = "AM_ME"
+	EnvRoot              = sessionpin.EnvRoot
+	EnvMe                = sessionpin.EnvMe
 	EnvTo                = "AMQ_ACP_TO"
-	EnvBaseRoot          = sessionguard.EnvBaseRoot
-	EnvSession           = sessionguard.EnvSession
-	EnvRootID            = sessionguard.EnvRootID
-	EnvBaseRootID        = sessionguard.EnvBaseRootID
+	EnvBaseRoot          = sessionpin.EnvBaseRoot
+	EnvSession           = sessionpin.EnvSession
+	EnvRootID            = sessionpin.EnvRootID
+	EnvBaseRootID        = sessionpin.EnvBaseRootID
 	EnvStateDir          = "AMQ_ACP_STATE_DIR"
 	EnvTurnTimeout       = "AMQ_ACP_TURN_TIMEOUT"
 	EnvPollInterval      = "AMQ_ACP_POLL_INTERVAL"

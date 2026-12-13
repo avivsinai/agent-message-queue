@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 func TestParseDropsWrongTypeLaunchFacts(t *testing.T) {
@@ -117,11 +118,11 @@ func TestReadPinnedRefusesAChangedRootAfterAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(sessionguard.EnvRoot, root)
-	t.Setenv(sessionguard.EnvBaseRoot, base)
-	t.Setenv(sessionguard.EnvSession, "session1")
-	t.Setenv(sessionguard.EnvRootID, rootID)
-	t.Setenv(sessionguard.EnvBaseRootID, baseID)
+	t.Setenv(sessionpin.EnvRoot, root)
+	t.Setenv(sessionpin.EnvBaseRoot, base)
+	t.Setenv(sessionpin.EnvSession, "session1")
+	t.Setenv(sessionpin.EnvRootID, rootID)
+	t.Setenv(sessionpin.EnvBaseRootID, baseID)
 	// Open and pin before changing the ambient path. The read must stay
 	// bound to this root even if the path now names another mailbox.
 	identity, err := fsq.SnapshotDeliveryRoot(root)
