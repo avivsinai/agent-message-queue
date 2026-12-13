@@ -1422,7 +1422,8 @@ Settlement and answer publication are serialized per request: whichever
 publishes first determines the request history. Lock waits are bounded at
 five seconds. If the live request state cannot be read, the reply still
 arrives once as ordinary owner mail, and Buzz says the state could not be
-read.
+read. An unavailable lock also falls back to exact ordinary mail rather than
+dropping the owner's words.
 
 Reactions do not answer these requests. Each post belongs to the requesting
 session's channel. There is no machine-wide channel, and requests from other
