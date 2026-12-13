@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/avivsinai/agent-message-queue/internal/commanddial"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapprocess"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapwire"
+)
+
+func zapRunPlan(args []string, jsonOut bool) int {
+	env, peer, waivers, err := parseTransferArgs("plan", args)
+	if err != nil {
+		return reportRootError(err, exitcode.ExitUsage, jsonOut)
+	}
+	p, err := planTransfer(context.Background(), env, peer, waivers)
+	if err != nil {
+		code := exitcode.ExitActionRequired
+		if errors.Is(err, context.DeadlineExceeded) || commanddial.IsIdleTimeout(err) {
+			code = exitcode.ExitTimeout
+		}
+		return reportRootError(err, code, jsonOut)
+	}
+	if jsonOut {
+		return zapPrintJSON(p)
+	}
+	fmt.Printf("plan %s to %s, version %s, source %s, destination %s, root %q\n",
+		p.Scope.Env, p.Peer, p.Version, p.Source.State, p.Destination.Gate.State, p.Scope.Root)
+	for _, repo := range p.Scope.Repositories {
+		for _, wt := range p.Repositories[repo.ID] {
+			fmt.Printf("%q %q HEAD %s branch %q changed %d ignored %q\n", repo.ID, wt.Path, wt.Head, wt.Branch, wt.Changed, wt.Ignored)
+		}
+	}
+	for _, handoff := range p.Handoffs {
+		if handoff.Waived {
+			fmt.Printf("handoff %s:%s waived\n", handoff.Root, handoff.Seat)
+		} else {
+			fmt.Printf("handoff %s:%s %s\n", handoff.Root, handoff.Seat, handoff.ID)
+		}
+	}
+	fmt.Printf("sessions %q seats %q tracker %s records %v\n", p.Scope.Sessions, p.Scope.Seats, p.Scope.Tracker.Kind, p.Classes)
+	return 0
+}
+
+func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Handoff]bool) (planReport, error) {
+	p := planReport{Peer: peer, Version: version}
+	slot, err := zapslot.Load(env)
+	if err != nil {
+		return p, err
+	}
+	g, m, err := zapgate.Status(slot.Root)
+	if err != nil {
+		return p, err
+	}
+	if slot.PeerHostID != peer || m.Control != slot.Control || m.Env != env || m.Incarnation != slot.Incarnation || m.RootPath != slot.Root {
+		return p, fmt.Errorf("NOT_AUTHORIZED: destination or source binding differs from the registered slot")
+	}
+	p.Source = g
+	if g.State != zapgate.StateOpen || g.Reason != "" {
+		return p, fmt.Errorf("UNSETTLED_STATE: source gate is not open")
+	}
+	if stage, err := zapgate.ReadStage(m, g); err != nil || stage != nil {
+		return p, unsettled("offline stage")
+	}
+	history, err := zaptx.Observe(m, g)
+	if err != nil {
+		return p, err
+	}
+	if !history.Fenced {
+		if err := zapprocess.CheckWriters(ctx, slot.Created); err != nil {
+			return p, err
+		}
+	}
+	p.Scope, err = loadPlanScope(ctx, slot.Workspace, env, slot.Root)
+	if err != nil {
+		return p, err
+	}
+	if err := p.inspectQueue(m); err != nil {
+		return p, err
+	}
+	if err := p.inspectGit(ctx, slot.Workspace, slot.Control); err != nil {
+		return p, err
+	}
+	if err := p.Scope.checkTracker(ctx, slot.Workspace); err != nil {
+		return p, err
+	}
+	p.Handoffs, err = planHandoffs(slot.Root, p.roots, waivers)
+	if err != nil {
+		return p, err
+	}
+	probe := zaptx.Probe{Proto: 1, Env: env, SrcSlot: slot.Incarnation, TrackerRemote: p.Scope.Tracker.Remote}
+	var dst zaptx.ProbeOK
+	err = zapwire.DialConfigured(ctx, slot.Root, peer, func(ctx context.Context, conn zaptx.Peer) error {
+		var probeErr error
+		dst, probeErr = conn.Probe(ctx, probe)
+		return probeErr
+	})
+	if err != nil {
+		return p, err
+	}
+	if err := p.checkDestination(m, dst); err != nil {
+		return p, err
+	}
+	return p, nil
+}

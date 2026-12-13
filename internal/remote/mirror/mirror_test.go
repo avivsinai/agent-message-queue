@@ -170,8 +170,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 		events: []string{Opened, Progress},
 		posts:  []string{"▶ run the suite\n✗ interrupted · 1 tool (Bash) · 2s"},
 	}, {
-		name:   "an auto-continuation",
-		person: []bool{true, false},
+		name: "an auto-continuation",
 		lines: []string{
 			prompt("o1", "p1", 0, "write the report"),
 			assistant("m1", "end_turn", 1, nil, text("Part one.")),
@@ -320,8 +319,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 	}, {
 		// Review of the mirror: a task notification with the ended turn's
 		// promptId reopened that turn and folded the new turn into its post.
-		name:   "a task notification after an ended turn",
-		person: []bool{true, false},
+		name: "a task notification after an ended turn",
 		lines: []string{
 			prompt("o1", "p1", 0, "ship it"),
 			assistant("m1", "end_turn", 1, nil, text("Shipped.")),
@@ -333,8 +331,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 	}, {
 		// Review of the mirror: a doorbell turn that took a Buzz frame
 		// still showed "AMQ message", so the owner could not find the answer.
-		name:   "a Buzz frame absorbed into a doorbell turn",
-		person: []bool{false},
+		name: "a Buzz frame absorbed into a doorbell turn",
 		lines: []string{
 			prompt("o1", "p1", 0, harness.Doorbell),
 			assistant("m1", "tool_use", 1, nil, tool("Bash")),
@@ -360,7 +357,6 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			var st State
 			var kinds, order []string
 			posts := map[string]string{}
-			person := map[string]bool{}
 			for _, raw := range row.lines {
 				l, ok := claude.ParseTranscriptLine(raw)
 				if !ok {
@@ -369,7 +365,6 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				var evs []Event
 				st, evs = Fold(st, l, isCarried)
 				for _, ev := range evs {
-					person[ev.Turn.ID] = ev.Turn.Person
 					kinds = append(kinds, ev.Kind)
 					if _, seen := posts[ev.Turn.ID]; !seen {
 						order = append(order, ev.Turn.ID)
@@ -381,13 +376,8 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				t.Fatalf("events = %q; want %q", kinds, row.events)
 			}
 			var got []string
-			var people []bool
 			for _, id := range order {
 				got = append(got, posts[id])
-				people = append(people, person[id])
-			}
-			if row.person != nil && !slices.Equal(people, row.person) {
-				t.Fatalf("Person = %v; want %v", people, row.person)
 			}
 			if !slices.Equal(got, row.posts) {
 				t.Fatalf("posts =\n%q\nwant\n%q", got, row.posts)
@@ -423,17 +413,125 @@ func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
 	}
 }
 
-func TestMirrorModeFailureKeepsAnExclusion(t *testing.T) {
+// Review F1: a repeated on switch must not expose a
+// protective off to a mirror tick. An unwritable decision timestamp makes the
+// old sequence stop after its protective off, without scheduling or sleeps.
+func TestRepeatedMirrorOnNeverReadsOff(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMode("alpha", ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, switchedFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, switchedFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMode("alpha", ModeOn); err == nil {
+		t.Fatal("repeated on with an unwritable decision time succeeded")
+	}
+	if got := ModeOf(dir); got != ModeOn {
+		t.Fatalf("failed repeated on switch exposed %s; want on", got)
+	}
+}
+
+func TestMirrorModeDefaultsOffAndKeepsAStoredChoice(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeMarker(dir, offFile, true); err != nil {
+	if got := ModeOf(dir); got != ModeOff {
+		t.Fatalf("mode with no stored choice = %s; want %s", got, ModeOff)
+	}
+	if err := writeMode(dir, ModeOn); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, peopleFile), 0o700); err != nil {
+	if got := ModeOf(dir); got != ModeOn {
+		t.Fatalf("stored on mode = %s; want %s", got, ModeOn)
+	}
+	legacy := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacy, switchedFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = writeMode(dir, ModePeople) // a directory is not a usable people marker
-	if got := ModeOf(dir); got == ModeOn {
-		t.Fatal("failed off to people transition exposed on mode")
+	if got := ModeOf(legacy); got != ModeOn {
+		t.Fatalf("legacy explicit on mode = %s; want %s", got, ModeOn)
+	}
+}
+
+func TestMirrorModeReadsLegacyPeopleOffAndClearsItOnWrite(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeMarker(dir, legacyPeopleFile, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := ModeOf(dir); got != ModeOff {
+		t.Fatalf("legacy people mode = %s; want off", got)
+	}
+	if !marker(dir, legacyPeopleFile) {
+		t.Fatal("reading legacy people removed its marker")
+	}
+	if err := writeMode(dir, ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	if marker(dir, legacyPeopleFile) || ModeOf(dir) != ModeOn {
+		t.Fatal("the next mode write did not replace legacy people with on")
+	}
+}
+
+// agent-message-queue-6yqj review: an off decision could install its marker
+// after ModeOf's exclusion reads, making legacy switched evidence look like on.
+func TestMirrorModeRechecksExclusionsAfterLegacyOn(t *testing.T) {
+	for _, exclusion := range []string{offFile, legacyPeopleFile} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, switchedFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMarker(dir, exclusion, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := ModeOf(dir); got != ModeOff {
+			t.Fatalf("legacy switched plus %s = %s; want off", exclusion, got)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, switchedFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, offFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ModeOf(dir); got != ModeOff {
+		t.Fatalf("unreadable exclusion marker = %s; want off", got)
+	}
+}
+
+// agent-message-queue-6yqj review: exposing on before its decision timestamp
+// was durable let the same signed decision enable the mirror after a retry.
+func TestFailedOnSwitchFencesItsDecision(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, switchedFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	decided := time.Now()
+	if _, err := setSwitch("alpha", ModeOn, time.Time{}); err == nil {
+		t.Fatal("on switch with an unwritable decision time succeeded")
+	}
+	if got := ModeOf(dir); got != ModeOff {
+		t.Fatalf("failed on switch exposed %s; want off", got)
+	}
+	if err := os.Remove(filepath.Join(dir, switchedFile)); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := SwitchMode("alpha", ModeOn, decided)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied || ModeOf(dir) != ModeOff {
+		t.Fatal("the decision whose timestamp write failed enabled on after repair")
 	}
 }
 
@@ -465,7 +563,7 @@ func TestClearStateKeepsOnlyTheMode(t *testing.T) {
 		}
 	}
 
-	for _, m := range []Mode{ModeOff, ModePeople, ModeOn} {
+	for _, m := range []Mode{ModeOff, ModeOn} {
 		name := "chose-" + string(m)
 		if err := SetMode(name, m); err != nil {
 			t.Fatal(err)
@@ -488,60 +586,5 @@ func TestClearStateKeepsOnlyTheMode(t *testing.T) {
 	}
 	if _, err := os.Stat(never); !os.IsNotExist(err) {
 		t.Fatalf("a directory with no mode stayed: %v", err)
-	}
-}
-
-func TestClaudeFoldSetsPersonOrigin(t *testing.T) {
-	for _, tt := range []struct {
-		name, prompt string
-		want         bool
-	}{
-		{name: "typed teammate label", prompt: causeTeammate, want: true},
-		{name: "typed continued", prompt: "continued", want: true},
-		{name: "typed Buzz", prompt: "Buzz", want: true},
-		{name: "teammate", prompt: "<teammate-message>hello</teammate-message>"},
-		{name: "teammate after leading space", prompt: "\n  <teammate-message>hello</teammate-message>"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			raw := prompt("o1", "p1", 0, tt.prompt)
-			var st State
-			for _, raw := range []string{raw, assistant("m1", "end_turn", 1, nil, text("done"))} {
-				l, ok := claude.ParseTranscriptLine(raw)
-				if !ok {
-					t.Fatal("line does not parse")
-				}
-				st, _ = Fold(st, l, nil)
-			}
-			if st.Last == nil || st.Last.Person != tt.want {
-				t.Fatalf("Person = %+v; want %t", st.Last, tt.want)
-			}
-		})
-	}
-	var st State
-	for _, raw := range []string{user("p1", 0, nil, text("<bash-input>ls</bash-input>")), assistant("m1", "end_turn", 1, nil, text("done"))} {
-		l, _ := claude.ParseTranscriptLine(raw)
-		st, _ = Fold(st, l, nil)
-	}
-	if st.Last == nil || !st.Last.Person {
-		t.Fatal("shell command was not marked person-started")
-	}
-}
-
-func TestPersonStarted(t *testing.T) {
-	tests := []struct {
-		name string
-		turn Turn
-		want bool
-	}{
-		{name: "person", turn: Turn{Person: true}, want: true},
-		{name: "not person or old state", turn: Turn{Cause: "fix the parser"}},
-		{name: "answered person keeps its origin", turn: Turn{Person: true, Answered: true}, want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.turn.PersonStarted(); got != tt.want {
-				t.Fatalf("PersonStarted() = %t; want %t", got, tt.want)
-			}
-		})
 	}
 }
