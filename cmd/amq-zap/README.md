@@ -154,7 +154,6 @@ of 32 lowercase hexadecimal digits.
 ```sh
 amq-zap status --root "$root" --tx "$tx" --json
 amq-zap abort --root "$root" "$tx" --json
-amq-zap recover --root "$root" "$tx" --json
 ```
 
 `status` and `abort` are read-only. They inspect the local journal and gate.
@@ -168,13 +167,21 @@ contacts a peer. Omit `--json` for text output.
 - `abort` reports whether the source can still abort. If a grant is already
   recorded or abort is unsafe, the command exits 6. Use `status --tx` to
   inspect the next step.
-- `recover` resumes the prepared destination activation after a grant or an
-  interrupted activation. It installs the recorded plan and opens the
-  destination gate. Use `status --tx` for read-only inspection.
+Successful `status --tx` and `abort` commands return `read_only: true` and
+`next` in JSON.
 
-Successful `status` and `abort` commands return `read_only: true` and `next`
-in JSON. A successful `recover` returns the resulting transaction view and
-may have installed files, worktrees, or opened the destination gate.
+## Resume destination activation
+
+After inspecting the transaction, resume a granted or interrupted active
+destination activation explicitly:
+
+```sh
+amq-zap recover --root "$root" "$tx" --json
+```
+
+`recover` installs the recorded plan and may install files and worktrees and
+open the destination gate. It returns the resulting transaction view, not
+read-only advice.
 
 ## Check a transfer
 
