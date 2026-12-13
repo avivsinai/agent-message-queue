@@ -34,6 +34,12 @@ type planRepository struct {
 }
 
 func loadPlanScope(ctx context.Context, dirPath, env, root string) (planScope, error) {
+	return loadPlanScopeMode(ctx, dirPath, env, root, true)
+}
+
+// loadPlanScopeMode validates the committed scope. Destination preparation
+// permits selected fresh worktree targets that do not exist yet.
+func loadPlanScopeMode(ctx context.Context, dirPath, env, root string, requireExisting bool) (planScope, error) {
 	var scope planScope
 	id, err := fsq.SnapshotDeliveryRoot(dirPath)
 	if err != nil {
@@ -76,9 +82,11 @@ func loadPlanScope(ctx context.Context, dirPath, env, root string) (planScope, e
 				return scope, fmt.Errorf("INVALID_SCOPE: invalid or duplicate worktree")
 			}
 			paths[path] = true
-			abs := filepath.Join(dirPath, filepath.FromSlash(path))
-			if resolved, err := filepath.EvalSymlinks(abs); err != nil || resolved != abs {
-				return scope, fmt.Errorf("UNSAFE_PATH: worktree %q is missing or uses a symlink", path)
+			if requireExisting {
+				abs := filepath.Join(dirPath, filepath.FromSlash(path))
+				if resolved, err := filepath.EvalSymlinks(abs); err != nil || resolved != abs {
+					return scope, fmt.Errorf("UNSAFE_PATH: worktree %q is missing or uses a symlink", path)
+				}
 			}
 		}
 	}

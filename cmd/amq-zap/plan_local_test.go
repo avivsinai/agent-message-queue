@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -64,5 +66,27 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	}
 	if report.Source.State != zapgate.StateOpen || !reflect.DeepEqual(before, tree(t, dir)) {
 		t.Fatal("plan did not preserve the open family")
+	}
+}
+
+func TestPlanScopeDestinationAllowsFreshTargets(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	mustOK(t, os.MkdirAll(root, 0o700))
+	put(t, filepath.Join(dir, ".amq", "zap.json"), []byte(`{"version":1,"env":"demo","root":"root","sessions":[],"repositories":[{"id":"app","worktrees":["fresh"]}],"seats":[],"tracker":{"kind":"none","remote":""}}`))
+	for _, args := range [][]string{{"init", "-q"}, {"add", ".amq/zap.json"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "declare scope"}} {
+		if out, err := zapTestGit(append([]string{"-C", dir}, args...)...); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	scope, err := loadPlanScopeMode(context.Background(), dir, "demo", root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scope.Repositories) != 1 || scope.Repositories[0].ID != "app" {
+		t.Fatalf("scope = %+v", scope)
+	}
+	if _, err := loadPlanScope(context.Background(), dir, "demo", root); err == nil {
+		t.Fatal("source scope accepted a missing selected worktree")
 	}
 }
