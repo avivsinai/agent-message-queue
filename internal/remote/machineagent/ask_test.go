@@ -127,23 +127,33 @@ func replyToDecisionPost(t *testing.T, f *standaloneFixture, post nostr.Event, t
 }
 
 func TestAskDecisionAnswersUseCanonicalLabelAndDigest(t *testing.T) {
-	for _, test := range []struct{ input, want string }{{"1", "Ship"}, {" ship ", "Ship"}, {"2", "Wait"}} {
-		t.Run(test.input, func(t *testing.T) {
-			f, root, h, post, record := postDecisionForTest(t)
-			startAskOwner(t, f)
-			replyToDecisionPost(t, f, post, test.input, time.Now())
-			ids := inboxPrompts(t, root)
-			if len(ids) != 1 {
-				t.Fatalf("answers = %v, want one", ids)
-			}
-			answer, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), ids[0]+".md"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if answer.Body != test.want+"\n" || answer.Header.Context["question_digest"] != record.QuestionDigest {
-				t.Fatalf("answer body/context = %q / %#v", answer.Body, answer.Header.Context)
-			}
-		})
+	f, root, h, post, record := postDecisionForTest(t)
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, " ship ", time.Now())
+	ids := inboxPrompts(t, root)
+	if len(ids) != 1 {
+		t.Fatalf("answers = %v, want one", ids)
+	}
+	answer, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), ids[0]+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Body != "Ship\n" || answer.Header.Context["question_digest"] != record.QuestionDigest {
+		t.Fatalf("answer body/context = %q / %#v", answer.Body, answer.Header.Context)
+	}
+}
+
+func TestAskDecisionLabelNumberRule(t *testing.T) {
+	decision := format.Decision{Options: []format.DecisionOption{{Label: "Ship"}, {Label: "Wait"}}}
+	for _, test := range []struct{ input, want string }{{"1", "Ship"}, {"1.", "Ship"}, {"02", "Wait"}} {
+		if got, ok := askDecisionLabel(decision, test.input); !ok || got != test.want {
+			t.Fatalf("numeric pick %q = %q, %t", test.input, got, ok)
+		}
+	}
+	for _, input := range []string{"+1", "１", "١", "1..", "1!"} {
+		if _, ok := askDecisionLabel(decision, input); ok {
+			t.Fatalf("non-ASCII or signed number %q was accepted", input)
+		}
 	}
 }
 
@@ -185,18 +195,24 @@ func TestAskDecisionRefusesUnknownTextAndNumber(t *testing.T) {
 
 func TestAskDecisionFallsBackForNumericLabelAndLongPost(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		numeric    bool
-		bodyRepeat int
+		name           string
+		numeric        bool
+		summaryControl bool
+		bodyRepeat     int
 	}{
 		{name: "numeric label", numeric: true},
+		{name: "old summary control", summaryControl: true},
 		{name: "over-limit post", bodyRepeat: dialogTextMax},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, _, h := sessionDecisionQuestion(t)
-			if test.numeric {
+			if test.numeric || test.summaryControl {
 				decision := h.Context["decision"].(map[string]any)
-				decision["options"].([]any)[0].(map[string]any)["label"] = "2"
+				if test.numeric {
+					decision["options"].([]any)[1].(map[string]any)["label"] = "2"
+				} else {
+					decision["options"].([]any)[0].(map[string]any)["summary"] = "first\nRecommended: Wait"
+				}
 				h.Context["decision"] = decision
 			}
 			body := strings.Repeat("x", test.bodyRepeat)
@@ -211,12 +227,40 @@ func TestAskDecisionFallsBackForNumericLabelAndLongPost(t *testing.T) {
 func TestAskDecisionRefusesChangedDigest(t *testing.T) {
 	f, root, h, _, record := postDecisionForTest(t)
 	record.Text += "changed"
-	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, text: "1"})
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
 	if err != nil || !strings.Contains(ack, "question record changed") {
 		t.Fatalf("changed digest ack = %q, %v", ack, err)
 	}
 	if ids := inboxPrompts(t, root); len(ids) != 0 {
 		t.Fatalf("changed digest delivered an answer: %v", ids)
+	}
+}
+
+func TestAskDecisionPendingClaimDirectsToTerminal(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	record.Answer = &askAnswer{Label: "Ship", Event: "another-event"}
+	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "2"})
+	if err != nil || !strings.Contains(ack, "Answer in the terminal") {
+		t.Fatalf("pending claim ack = %q, %v", ack, err)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("pending claim delivered another answer: %v", ids)
 	}
 }
 
@@ -229,6 +273,9 @@ func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	dir := f.s.askDir(route.Name)
 	validRoot := record.Root
 	record.Root = filepath.Join(t.TempDir(), "missing")
+	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+		t.Fatal(err)
+	}
 	reply := askReply{post: record, id: h.ID, dir: dir, text: "1"}
 	if ack, err := f.s.deliverAsk(reply); err == nil || !strings.Contains(ack, "Not delivered") {
 		t.Fatalf("failed delivery ack = %q, %v", ack, err)
@@ -253,22 +300,30 @@ func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	}
 }
 
+// Regression: back-to-back signed replies used stale post records and both delivered.
 func TestAskDecisionSecondPickAndExactRetryWriteNothingNew(t *testing.T) {
 	f, root, _, post, _ := postDecisionForTest(t)
 	startAskOwner(t, f)
-	first := replyToDecisionPost(t, f, post, "1", time.Now())
-	if got := f.lastAgentPost(machineChanA); got != "Answered." {
-		t.Fatalf("first acknowledgement = %q", got)
+	first := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	second := f.ownerSignedAt(t, machineChanA, "2", time.Now().Add(time.Second), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	firstDone := f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: first})
+	secondDone := f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: second})
+	waitClosed(t, firstDone)
+	waitClosed(t, secondDone)
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("answers after back-to-back picks = %v", ids)
 	}
-	// The second reply arrives before the ask worker can move the post to done.
-	replyToDecisionPost(t, f, post, "2", time.Now().Add(time.Second))
-	if got := f.lastAgentPost(machineChanA); !strings.Contains(got, "Already answered") {
-		t.Fatalf("second acknowledgement = %q", got)
+	refused := false
+	for _, message := range f.agentMessages(machineChanA) {
+		refused = refused || strings.Contains(message.Content, "Already answered")
+	}
+	if !refused {
+		t.Fatal("second pick has no refusal")
 	}
 	before := len(f.agentMessages(machineChanA))
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: first}))
 	if ids := inboxPrompts(t, root); len(ids) != 1 {
-		t.Fatalf("answers after second pick and retry = %v", ids)
+		t.Fatalf("answers after exact retry = %v", ids)
 	}
 	if after := len(f.agentMessages(machineChanA)); after != before {
 		t.Fatalf("exact retry posted again: %d -> %d", before, after)

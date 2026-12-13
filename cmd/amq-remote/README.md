@@ -1415,8 +1415,10 @@ differences when the match is unique. The AMQ answer carries the exact canonical
 label and a digest of the question text shown in the post. Unknown text,
 an invalid number, a changed post, or a second pick is refused without an AMQ
 answer. An exact retry of the same signed event writes nothing new. A question
-without a valid decision keeps free-text replies. A numeric-looking label or
-a decision post over the text bound uses the plain-question form instead.
+without a valid decision keeps free-text replies. A numeric-looking label,
+a summary with a control character, or a decision post over the text bound
+uses the plain-question form instead. New sends and replies reject summary
+control characters; older messages remain readable.
 
 The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 `→ Answered` for another AMQ answer from the owner, `→ Closed by <handle>`

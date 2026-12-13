@@ -903,6 +903,23 @@ func AnswerHint(r Request) string {
 	return strings.Join(how, ", ")
 }
 
+// OptionNumber parses the phone's numeric pick: ASCII digits with one
+// optional trailing dot. Other digits, signs, and punctuation are not numbers.
+func OptionNumber(reply string) (int, bool) {
+	text := strings.TrimSpace(reply)
+	text = strings.TrimSuffix(text, ".")
+	if text == "" {
+		return 0, false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	number, err := strconv.Atoi(text)
+	return number, err == nil
+}
+
 // ParseAnswer maps a Buzz reply to an answer: "N" picks option N;
 // "yes"/"y"/"approve"/"✅" picks the narrowest approval scope; "no"/"n"/"reject"/"❌" picks the
 // Deny option; any other non-empty text is a free-text answer when
@@ -913,7 +930,7 @@ func ParseAnswer(r Request, reply string) (Answer, bool) {
 	pick := func(n int) (Answer, bool) {
 		return Answer{ID: r.ID, Option: n, By: ByBuzz, At: time.Now().UTC()}, true
 	}
-	if n, err := strconv.Atoi(word); err == nil {
+	if n, ok := OptionNumber(text); ok {
 		for _, o := range r.Options {
 			if o.N == n {
 				return pick(n)
