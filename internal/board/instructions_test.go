@@ -12,8 +12,8 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	m := Build(Input{Now: now, Config: DefaultConfig(), Results: []NamedResult{{Name: "amq", Result: Result{
 		Status: StatusOK,
 		Instructions: []OwnerInstruction{
-			{ID: "open-1", Type: "instruction", State: "open", Created: now.Add(-25 * time.Hour).Format(time.RFC3339), Assignee: "kit-7", Words: "Review the release evidence."},
-			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "kit-8", Words: "Use the safe option.", Reason: "Evidence is attached."},
+			{ID: "open-1", Type: "instruction", State: "open", Created: now.Add(-25 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: "Review the release evidence."},
+			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
 		},
 	}}}})
 	if len(m.Instructions) != 2 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
@@ -58,7 +58,7 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 func TestCheckFlagsOnlyOpenOwnerInstructionsOverdue(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	m := Model{Generation: 1, PublishedAt: now, GeneratedAt: now, Instructions: []OwnerInstruction{
-		{ID: "open-old", State: "open", Created: now.Add(-24 * time.Hour).Format(time.RFC3339), Assignee: "kit-7", Words: "Review the release evidence."},
+		{ID: "open-old", State: "open", Created: now.Add(-24 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: "Review the release evidence."},
 		{ID: "open-new", State: "open", Created: now.Add(-24*time.Hour + time.Second).Format(time.RFC3339)},
 		{ID: "done-old", State: "done", Created: now.Add(-72 * time.Hour).Format(time.RFC3339)},
 		{ID: "conflicted-old", State: "open", ErrorCode: "conflict", Created: now.Add(-72 * time.Hour).Format(time.RFC3339)},
@@ -78,7 +78,7 @@ func TestCheckFlagsOnlyOpenOwnerInstructionsOverdue(t *testing.T) {
 		t.Fatalf("overdue problems = %#v", overdue)
 	}
 	problem := overdue[0]
-	if problem.Request != "open-old" || problem.Handle != "kit-7" || !strings.Contains(problem.Text, "Review the release evidence.") {
+	if problem.Request != "open-old" || problem.Handle != "worker-a" || !strings.Contains(problem.Text, "Review the release evidence.") {
 		t.Fatalf("problem = %#v", problem)
 	}
 }
