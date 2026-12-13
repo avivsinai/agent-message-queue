@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
@@ -106,7 +107,7 @@ func (p Plan) Validate() error {
 				return errors.New("PLAN_MISMATCH: keep requires one unchanged identity and no staging paths")
 			}
 		case "place":
-			if entry.Stage == "" || entry.Final == planAbsent || entry.Prior == planAbsent && entry.Displaced != "" || entry.Prior != planAbsent && entry.Displaced == "" {
+			if entry.Stage == "" || entry.Prior == entry.Final || entry.Final == planAbsent || entry.Prior == planAbsent && entry.Displaced != "" || entry.Prior != planAbsent && entry.Displaced == "" {
 				return errors.New("PLAN_MISMATCH: place staging and displacement do not match prior identity")
 			}
 		case "delete":
@@ -116,6 +117,9 @@ func (p Plan) Validate() error {
 		default:
 			return fmt.Errorf("PLAN_MISMATCH: invalid entry operation")
 		}
+		if entry.Prior != planAbsent && !hexID(entry.Prior, 64) || entry.Final != planAbsent && !hexID(entry.Final, 64) {
+			return errors.New("PLAN_MISMATCH: entry identities must be SHA-256 or absent")
+		}
 		previous = entry.Target
 	}
 	previous = ""
@@ -123,7 +127,34 @@ func (p Plan) Validate() error {
 		if worktree.Target == "" || i > 0 && worktree.Target <= previous {
 			return fmt.Errorf("PLAN_MISMATCH: worktrees are not ordered by unique target")
 		}
+		if !absolutePlanPath(worktree.Target) || !absolutePlanPath(worktree.Stage) || !absolutePlanPath(worktree.FinalCommonDir) || !absolutePlanPath(worktree.FinalAdminDir) {
+			return errors.New("PLAN_MISMATCH: worktree target, stage and incoming administration must be absolute")
+		}
+		if !hexID(worktree.FinalContentDigest, 64) || !planOID(worktree.FinalIndexDigest) || !planOID(worktree.Head) {
+			return errors.New("PLAN_MISMATCH: invalid incoming worktree identity")
+		}
+		if worktree.PriorContentDigest != planAbsent && !hexID(worktree.PriorContentDigest, 64) || worktree.PriorIndexDigest != planAbsent && !planOID(worktree.PriorIndexDigest) || worktree.BranchOld != planAbsent && !planOID(worktree.BranchOld) {
+			return errors.New("PLAN_MISMATCH: invalid parked worktree identity")
+		}
+		if worktree.PriorContentDigest == planAbsent {
+			if worktree.PriorIndexDigest != planAbsent || worktree.Displaced != "" || worktree.CommonDir != "" || worktree.AdminDir != "" {
+				return errors.New("PLAN_MISMATCH: new worktree has parked evidence")
+			}
+		} else if !absolutePlanPath(worktree.Displaced) || !absolutePlanPath(worktree.CommonDir) || !absolutePlanPath(worktree.AdminDir) {
+			return errors.New("PLAN_MISMATCH: replacement worktree needs parked administration")
+		}
+		if worktree.Branch == "" && worktree.BranchOld != planAbsent {
+			return errors.New("PLAN_MISMATCH: detached worktree cannot have a branch identity")
+		}
 		previous = worktree.Target
 	}
 	return nil
+}
+
+func absolutePlanPath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path
+}
+
+func planOID(value string) bool {
+	return hexID(value, 40) || hexID(value, 64)
 }
