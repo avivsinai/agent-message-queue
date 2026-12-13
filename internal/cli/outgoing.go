@@ -179,11 +179,6 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	return out, err
 }
 
-func deliverOutgoing(m outgoingMessage) error {
-	out, err := sendOutgoingAuthorized(m)
-	return reportOutgoing(m, out, err)
-}
-
 func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 	if err != nil {
 		if m.json && !m.silent {
