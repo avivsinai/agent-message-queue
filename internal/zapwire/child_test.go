@@ -32,32 +32,12 @@ func TestRealCompanionProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	binary := filepath.Join(home, "amq-zap")
+	cmd := exec.Command("go", "build", "-o", binary, filepath.Join(moduleRoot(t), "cmd", "amq-zap"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build companion: %v: %s", err, output)
+	}
 	t.Setenv("HOME", home)
-	// Go's CI HOME can be the test TempDir. Keep read-only module caches out
-	// of that directory so TempDir cleanup never removes module content.
-	cacheRoot, err := os.MkdirTemp("", "amq-zap-test-cache-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(cacheRoot) })
-	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
-		value := os.Getenv(key)
-		if value == "" {
-			t.Fatalf("%s must be configured in CI", key)
-		}
-		relative, err := filepath.Rel(home, value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if relative == "." || relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			t.Setenv(key, filepath.Join(cacheRoot, key))
-		}
-	}
-	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
-		if err := os.MkdirAll(os.Getenv(key), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	serverRoot := filepath.Join(home, "server")
 	clientRoot := filepath.Join(home, "client")
 	for _, root := range []string{serverRoot, clientRoot} {
@@ -121,11 +101,6 @@ func TestRealCompanionProbe(t *testing.T) {
 	}
 	if err := zapgate.Pause(serverRoot); err != nil {
 		t.Fatal(err)
-	}
-	binary := filepath.Join(home, "amq-zap")
-	cmd := exec.Command("go", "build", "-o", binary, filepath.Join(moduleRoot(t), "cmd", "amq-zap"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build companion: %v: %s", err, output)
 	}
 	wrapper := filepath.Join(home, "dial-transport")
 	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec \"$@\" 2>/dev/null\n"), 0o700); err != nil {

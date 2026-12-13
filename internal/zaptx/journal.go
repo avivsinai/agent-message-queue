@@ -134,7 +134,7 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 		return err
 	}
 	defer func() { _ = control.Close() }()
-	_, idx, err := scan(control, gate, h.Tx)
+	current, idx, err := scan(control, gate, h.Tx)
 	if err != nil {
 		return err
 	}
@@ -142,7 +142,7 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 	if idx.epoch == 0 {
 		history.GrantHash = "0000000000000000000000000000000000000000000000000000000000000000"
 	}
-	if idx.pending != "" && idx.terminal == nil {
+	if idx.pending != "" && !current.terminal() {
 		if idx.pending != h.Tx {
 			return ErrBusy
 		}
@@ -152,14 +152,16 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 		}
 		history.PendingTx = h.Tx
 		history.Pending = &pending.begin
-		history.GrantHash = pending.begin.Predecessor
+		if idx.epoch == 0 {
+			history.GrantHash = pending.begin.Predecessor
+		}
 	}
-	if idx.terminal != nil {
+	if current.terminal() {
 		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
-		if (idx.pending != "" && idx.pending != h.Tx) || idx.terminal.begin != b || h.Predecessor != idx.terminal.begin.Predecessor {
+		if (idx.pending != "" && idx.pending != h.Tx) || current.begin != b || h.Predecessor != current.begin.Predecessor {
 			return ErrConflict
 		}
-		history = History{Epoch: idx.terminal.begin.Epoch - 1, GrantHash: idx.terminal.begin.Predecessor}
+		history = History{Epoch: current.begin.Epoch - 1, GrantHash: current.begin.Predecessor}
 	}
 	return Authorize(authenticatedPeer, h, slot, history)
 }
@@ -168,7 +170,6 @@ type index struct {
 	fenced    bool
 	activated bool
 	pending   string
-	terminal  *state
 	epoch     uint64
 	grant     string
 }
@@ -222,10 +223,6 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		}
 		if id == tx {
 			s = item
-			if item.terminal() && item.view(g).Next == "inspect" {
-				terminal := item
-				idx.terminal = &terminal
-			}
 		}
 	}
 	return s, idx, nil
