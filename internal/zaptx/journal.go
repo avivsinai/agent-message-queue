@@ -286,7 +286,7 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 			}
 			switch item.begin.local() {
 			case r.begin.local():
-				if item.phase != "aborted" && !item.terminal() {
+				if item.generation > r.generation || (item.phase != "aborted" && !item.terminal()) {
 					return journalSet{}, ErrJournal
 				}
 				set.retired[id] = item

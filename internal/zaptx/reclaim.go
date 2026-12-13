@@ -63,6 +63,9 @@ func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
 	}
 	var latest state
 	for _, item := range set.states {
+		if _, retired := set.retired[item.tx]; retired {
+			continue
+		}
 		if (item.phase == "active" || item.phase == "acked") && (latest.tx == "" || item.begin.Epoch > latest.begin.Epoch) {
 			latest = item
 		}
