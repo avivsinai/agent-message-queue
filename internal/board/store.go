@@ -2518,6 +2518,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	buildFlow(&m, forge, input, measurements)
 	attachCardReviewVerdicts(&m)
 	addRadarFlowCards(&m, now)
+	for i := range m.Asks {
+		if m.Asks[i].Human {
+			m.Asks[i].ReplyBy = pausedDeadline(m.Asks[i].Opened, m.Asks[i].ReplyBy, s.AwayPeriods)
+		}
+	}
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	s.attachOpenReviews(&m)
 	s.attachAMQPRReviews(&m)

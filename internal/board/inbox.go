@@ -177,6 +177,8 @@ type Inbox struct {
 	// DecidedWindow is the window the list was built with, so a face can
 	// label it without reading the configuration.
 	DecidedWindow time.Duration     `json:"-"`
+	AwayUntil     *time.Time        `json:"away_until,omitzero"`
+	DecidedAway   []DecidedRecord   `json:"decided_away,omitempty"`
 	Mail          []OwnerMail       `json:"mail,omitempty"`
 	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
 	Older         *OlderObligations `json:"older_obligations,omitempty"`
@@ -321,7 +323,19 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
 	inbox.Answered = answeredItems(messages, answerReceipts, now)
-	inbox.Decided = s.decidedRecords(now, decidedWindow, peers, sessionPaths)
+	decided := s.decidedRecords(now, decidedWindow, peers, sessionPaths)
+	period, away := activeAwayPeriod(s.AwayPeriods, now)
+	if away {
+		until := period.end()
+		inbox.AwayUntil = &until
+	}
+	for _, record := range decided {
+		if !away && decisionDuringAway(record.Since, s.AwayPeriods) {
+			inbox.DecidedAway = append(inbox.DecidedAway, record)
+		} else {
+			inbox.Decided = append(inbox.Decided, record)
+		}
+	}
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
 }
@@ -466,7 +480,6 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 	if window <= 0 {
 		return nil
 	}
-	cutoff := now.Add(-window)
 	var out []DecidedRecord
 	messages := s.Messages
 	replies := ownerReplyIndex(messages)
@@ -478,7 +491,7 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, m.Created)
-		if err != nil || created.Before(cutoff) {
+		if err != nil || pausedDeadline(created, created.Add(window), s.AwayPeriods).Before(now) {
 			continue
 		}
 		d, ok, _ := s.messageDecision(key)

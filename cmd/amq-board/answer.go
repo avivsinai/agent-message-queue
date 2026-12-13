@@ -95,6 +95,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		result.MarkOwnerIdentityRefusal()
 		return result
 	}
+	if q.Action == board.ActionStartAway || q.Action == board.ActionReturnAway {
+		return submitAway(ctx, store, q)
+	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}

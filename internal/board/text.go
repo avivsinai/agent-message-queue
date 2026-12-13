@@ -151,6 +151,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 	if inbox.ToolApprovalsUnavailable {
 		fmt.Fprintf(b, "  %s\n", toolApprovalsUnavailableNotice())
 	}
+	if inbox.AwayUntil != nil {
+		fmt.Fprintf(b, "  Away until %s\n", inbox.AwayUntil.Format(time.RFC3339))
+	}
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		var facts []string
@@ -252,6 +255,14 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 			}
 			if it.Read != nil {
 				fmt.Fprintf(b, "    read: %s\n", it.Read.commandWithHint())
+			}
+		}
+	}
+	if len(inbox.DecidedAway) > 0 {
+		fmt.Fprintf(b, "  Decided while you were away · %d in the paused window\n", len(inbox.DecidedAway))
+		if detail {
+			for _, rec := range inbox.DecidedAway {
+				fmt.Fprintf(b, "    %s · %s chose %q\n", cleanTitle(rec.Title), clean(rec.From), clean(rec.Decided))
 			}
 		}
 	}
