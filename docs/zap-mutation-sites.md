@@ -54,8 +54,10 @@ outside portable mailbox state.
 | handoff | Plan both legs, admit their roots, lock the sender and check for prior deliveries | TestHandoffAdmitsBeforeLock |
 | thread settle --stale-resolved | Admit both roots of each independent board reply | TestThreadSettleStaleResolvedUsesBoardAuthority, TestThreadSettleStaleResolvedAcceptsPinnedChild |
 | dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
-| drain, read, monitor | Each collection including claims, receipts, presence and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause, TestRegisteredDrainPresence |
-| wake | Admit presence before the lifecycle lock and mailbox creation before mkdir | TestWakeQueuePause |
+| drain, read, monitor | Admit each collection through claims, receipts and follow-ups. Drain refreshes presence. Monitor leaves presence unchanged and waits outside admission. | TestQueueCommandsRespectPause, TestRegisteredDrainPresence, TestMonitor_ExistingMessages |
+| Approval state | Admit each actiongate transaction before the config lock for the pre-tool hook, board denial and external approval. A paused slot denies the action. | TestRegisteredSlotPrepare |
+| Rules-change notices | Admit before the seat lock. Hold the same admission through the self-send and version record update. | TestRegisteredRulesChangeOnce |
+| wake | Admit periodic presence refreshes before the lifecycle lock and mailbox creation before mkdir. Defer refreshes during a pause. | TestWakeQueuePause, TestPausedWakeStartup |
 | wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
 | init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
 | setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |
@@ -74,11 +76,12 @@ outside portable mailbox state.
 
 These files remain writable so the host can maintain wake and recovery state.
 Creating a missing mailbox or receipts directory still requires admission.
-Presence updates also require admission.
+Ordinary presence refreshes still require admission.
 
 | Files outside admission | Reason |
 | --- | --- |
 | Coop hook snapshots | host-local, not exported (Z3 skip class) |
+| Notifier and doorbell status in `presence.json` | Wake publishes local status on startup and restart during a pause. Export skips this file. |
 | Wake dialog, lock, owner and repair metadata | host-local, not exported (Z3 skip class) |
 | Notification attempt ledger and rotations | host-local, not exported (Z3 skip class) |
 | Lock files and zap metadata | host-local, not exported (Z3 skip class) |
