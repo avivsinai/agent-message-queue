@@ -22,26 +22,26 @@ import (
 // The controller proof replaces only typed launch operations. Queue init,
 // session creation, setup, setup apply, and owner delivery use the real CLI.
 // No provider or terminal process is started.
-func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken string) {
+func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (serverURL, readToken string) {
 	t.Helper()
 	f := newTeamRealCLIFixture(t)
 	f.state.Input.Results[0].Result.AMQ = &board.AMQContext{Sessions: []board.SessionInfo{{Name: "operations"}}}
 	f.state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}
-	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.state.ProjectID, Input: f.state.Input}); err != nil {
+	if err := f.store.Commit(ctx, board.Acquisition{ProjectID: f.state.ProjectID, Input: f.state.Input}); err != nil {
 		t.Fatal(err)
 	}
-	f.state, _ = f.store.ReadContext(t.Context())
-	startVersion := string(runRealTeamCLI(t, f, "--version"))
+	f.state, _ = f.store.ReadContext(ctx)
+	startVersion := string(runRealTeamCLI(ctx, t, f, "--version"))
 	versionMatches := func(ctx context.Context) bool {
 		out, err := f.env.Run.Run(ctx, f.base, []string{"amq", "--version"})
 		return err == nil && len(out) > 0 && bytes.Equal(out, []byte(startVersion))
 	}
 	invalid := board.AnswerRequest{Action: board.ActionTeamCreate, Payload: `{}`}
-	if got := submitAnswer(t.Context(), f.store, f.env, f.state, invalid, versionMatches); got.Reason != "invalid team request" {
+	if got := submitAnswer(ctx, f.store, f.env, f.state, invalid, versionMatches); got.Reason != "invalid team request" {
 		t.Fatalf("production team.create dispatch = %+v", got)
 	}
 	live := board.Live{
-		Ctx: t.Context(), WriteToken: "fixture-write-authority",
+		Ctx: ctx, WriteToken: "fixture-write-authority",
 		Submit: func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
 			var selection struct{ Repository string }
 			_ = json.Unmarshal([]byte(q.Payload), &selection)
@@ -64,7 +64,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 		},
 		Now: f.env.Now, Logf: func(string, ...any) {},
 	}
-	live.Refresh(t.Context(), false)
+	live.Refresh(ctx, false)
 	_, warnings := live.Load()
 	if len(warnings) == 0 {
 		t.Fatal("fixture needs an independent, unrelated board warning")
@@ -92,7 +92,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 		if err != nil {
 			t.Fatal(err)
 		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/"+readToken+"/actions", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/"+readToken+"/actions", bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 		var result board.AnswerResult
 		if response.StatusCode != wantStatus || json.Unmarshal(raw, &result) != nil {
 			if fixtureDir != "" {
-				inspectRealMissionFailure(t, f, q)
+				inspectRealMissionFailure(ctx, t, f, q)
 			}
 			t.Fatalf("%s %s: status=%d, body=%s", q.Action, q.ActionID, response.StatusCode, raw)
 		}
@@ -145,7 +145,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 		t.Fatal(err)
 	}
 	brief, _ := json.Marshal(teamLeadBrief(firstRequest, board.TeamCoordinator{Session: "operations", Handle: "dispatch"}))
-	mission, err := f.env.Run.Run(t.Context(), f.base, []string{"amq", "read", "--root", filepath.Join(f.base, "alpha-real"), "--me", "alpha-real-lead", "--id", firstResult.ID, "--json"})
+	mission, err := f.env.Run.Run(ctx, f.base, []string{"amq", "read", "--root", filepath.Join(f.base, "alpha-real"), "--me", "alpha-real-lead", "--id", firstResult.ID, "--json"})
 	if err != nil || !bytes.Contains(mission, brief[1:len(brief)-1]) {
 		t.Fatalf("real Mission read = %s, error=%v", mission, err)
 	}
@@ -173,7 +173,10 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 	if err != nil {
 		t.Fatalf("decode the saved private plan: %v", err)
 	}
-	faces := collectTeamCreatePublicFaces(t, f, client, ts.URL, readToken, &live, actionResponses)
+	faces, err := collectTeamCreatePublicFaces(ctx, t, f, client, ts.URL, readToken, &live, actionResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertTeamCreatePublicFaces(t, plan, faces)
 
 	stored, err := team.List(f.base)
@@ -203,7 +206,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 	return ts.URL, readToken
 }
 
-func inspectRealMissionFailure(t *testing.T, f teamRealCLIFixture, q board.AnswerRequest) {
+func inspectRealMissionFailure(ctx context.Context, t *testing.T, f teamRealCLIFixture, q board.AnswerRequest) {
 	t.Helper()
 	var request board.TeamCreateRequest
 	if err := json.Unmarshal([]byte(q.Payload), &request); err != nil {
@@ -212,7 +215,7 @@ func inspectRealMissionFailure(t *testing.T, f teamRealCLIFixture, q board.Answe
 	child := filepath.Join(f.base, request.Name)
 	cfg, cfgErr := os.ReadFile(filepath.Join(child, "meta", "config.json"))
 	threadID := ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"})
-	mission, err := f.env.Run.Run(t.Context(), f.base, []string{"amq", "thread", "--root", child, "--id", threadID, "--include-body", "--json"})
+	mission, err := f.env.Run.Run(ctx, f.base, []string{"amq", "thread", "--root", child, "--id", threadID, "--include-body", "--json"})
 	var outbox []string
 	entries, _ := os.ReadDir(filepath.Join(f.base, "agents", "user", "outbox", "sent"))
 	for _, entry := range entries {
@@ -222,9 +225,9 @@ func inspectRealMissionFailure(t *testing.T, f teamRealCLIFixture, q board.Answe
 	writeTeamProof(t, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"), "failure-evidence.json", evidence)
 }
 
-func runRealTeamCLI(t *testing.T, f teamRealCLIFixture, args ...string) []byte {
+func runRealTeamCLI(ctx context.Context, t *testing.T, f teamRealCLIFixture, args ...string) []byte {
 	t.Helper()
-	out, err := f.env.Run.Run(t.Context(), f.base, append([]string{"amq"}, args...))
+	out, err := f.env.Run.Run(ctx, f.base, append([]string{"amq"}, args...))
 	if err != nil {
 		t.Fatalf("amq %s: %v", strings.Join(args, " "), err)
 	}
@@ -235,7 +238,10 @@ func TestTeamCreateRealCLIAndHTTP(t *testing.T) {
 	if os.Getenv("AMQ_NEWTEAM_BROWSER_FIXTURE_ONLY") == "1" {
 		t.Skip("serving an already-proven real controller fixture for the browser")
 	}
-	realTeamCreateProof(t, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
+	// Fail inside the real fixture before the package timeout loses the step.
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
+	t.Cleanup(cancel)
+	realTeamCreateProof(ctx, t, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
 }
 
 func writeTeamProof(t *testing.T, dir, name string, data []byte) {
