@@ -1391,9 +1391,10 @@
       var returnButton = current.querySelector("[data-away-return]");
       if (!startButton && !returnButton) { return; }
       [startButton, returnButton].forEach(function (button) {
-        if (!button) { return; }
+        if (!button || button.dataset.awayBound === "true") { return; }
         button.hidden = false;
-        button.onclick = function () { changeAway(button); };
+        button.dataset.awayBound = "true";
+        button.addEventListener("click", function () { changeAway(button); });
       });
       var startField = current.querySelector("[data-away-start-at]");
       var untilField = current.querySelector("[data-away-until]");
