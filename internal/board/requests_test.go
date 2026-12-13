@@ -30,7 +30,7 @@ func requestMessage(id, kind, thread, from string, to []string, session string, 
 
 func requestMessageAtRoot(message Message, root string) Message {
 	message.Namespace = filepath.Dir(root)
-	message.Key = root + "#" + message.ID
+	message.Key = message.Namespace + "#" + message.ID
 	message.Root = root
 	for i := range message.Copies {
 		message.Copies[i].Root = root
