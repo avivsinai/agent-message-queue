@@ -1,0 +1,197 @@
+package permlearn
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
+)
+
+var (
+	ErrDecisionExists  = errors.New("permission pattern already has a different decision")
+	ErrInvalidDecision = errors.New("invalid permission decision")
+)
+
+const ownerDecisionClockSkew = 5 * time.Minute
+
+// Store reads patterns and records owner-terminal block decisions beneath one
+// authenticated AMQ home. Events and decisions share the same lock and file.
+type Store struct {
+	root *fsq.DeliveryRoot
+}
+
+// OpenStore opens an existing AMQ home. It never accepts a symlinked home.
+func OpenStore(home string) (*Store, error) {
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		return nil, err
+	}
+	return &Store{root: root}, nil
+}
+
+func (s *Store) Close() error {
+	if s == nil || s.root == nil {
+		return nil
+	}
+	return s.root.Close()
+}
+
+// List returns all records in stable key order without creating state or lock files.
+func (s *Store) List() ([]PatternState, error) {
+	state, err := readRecordedState(s.root)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PatternState, 0, len(state.Records))
+	for _, record := range state.Records {
+		out = append(out, record)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+// Show returns one record without creating state or lock files.
+func (s *Store) Show(key PatternKey) (PatternState, error) {
+	state, err := readRecordedState(s.root)
+	if err != nil {
+		return PatternState{}, err
+	}
+	record, ok := state.Records[string(key)]
+	if !ok {
+		return PatternState{}, fs.ErrNotExist
+	}
+	return record, nil
+}
+
+// Seen returns the first decision for a key, if one exists.
+func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
+	record, err := s.Show(key)
+	if err != nil {
+		return Decision{}, false, err
+	}
+	if record.Status != Decided || record.Decision == nil {
+		return Decision{}, false, nil
+	}
+	return *record.Decision, true, nil
+}
+
+// Record applies the first verified owner decision. It never claims that a
+// settings fix, allow, or tool was applied.
+func (s *Store) Record(decision Decision) error {
+	decision.At = decision.At.UTC().Round(0)
+	if decision.At.After(time.Now().Add(ownerDecisionClockSkew)) {
+		return ErrInvalidDecision
+	}
+	if err := validateDecision(decision); err != nil {
+		return err
+	}
+	evicted, err := updateRecordedState(s.root, decision.Key, func(state *recordedState) (bool, error) {
+		record, ok := state.Records[string(decision.Key)]
+		if !ok {
+			return false, fs.ErrNotExist
+		}
+		if record.Decision != nil {
+			existing := *record.Decision
+			existing.At = existing.At.UTC().Round(0)
+			if reflect.DeepEqual(existing, decision) {
+				return false, nil
+			}
+			return false, ErrDecisionExists
+		}
+		if !kindOffered(record.Event, decision.Kind) {
+			return false, ErrInvalidDecision
+		}
+		copy := decision
+		if decision.Proof.Channel == "buzz" {
+			for _, other := range state.Records {
+				if other.Key != record.Key && other.Decision != nil &&
+					(other.Decision.Proof.EventID == decision.Proof.EventID || other.Decision.Proof.AnswerMessageID == decision.Proof.AnswerMessageID) {
+					return false, ErrInvalidDecision
+				}
+			}
+			if record.Question == nil || !record.Published || record.Question.ID != decision.Proof.QuestionID ||
+				record.Question.Digest != decision.Proof.QuestionDigest || decision.At.Before(record.Question.PublishedAt) {
+				return false, ErrInvalidDecision
+			}
+		}
+		record.Decision = &copy
+		record.Status = Decided
+		record.SuppressUntil = time.Time{}
+		if decision.At.After(record.LastSeen) {
+			record.LastSeen = decision.At
+		}
+		state.Records[string(decision.Key)] = record
+		return true, nil
+	})
+	LogEvictions(evicted)
+	return err
+}
+
+func validateDecision(decision Decision) error {
+	label, ok := DecisionLabel(decision.Kind)
+	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied {
+		return ErrInvalidDecision
+	}
+	switch decision.Proof.Channel {
+	case "terminal":
+		if decision.Kind != KindBlock || decision.Proof.QuestionID != "" || decision.Proof.QuestionDigest != "" ||
+			decision.Proof.OptionLabel != "" || decision.Proof.AnswerMessageID != "" || decision.Proof.EventID != "" {
+			return ErrInvalidDecision
+		}
+	case "buzz":
+		if decision.Proof.OptionLabel != label || !validMessageID(decision.Proof.QuestionID) ||
+			!validDigest(decision.Proof.QuestionDigest) || !validMessageID(decision.Proof.AnswerMessageID) ||
+			!validDigest(decision.Proof.EventID) {
+			return ErrInvalidDecision
+		}
+	default:
+		return ErrInvalidDecision
+	}
+	return nil
+}
+
+// Reset preserves the current file, even when corrupt, and then removes it.
+// Only an owner-terminal CLI caller should invoke it.
+func (s *Store) Reset(now time.Time) (bool, error) {
+	if now.IsZero() {
+		return false, fmt.Errorf("permission learning reset requires a time")
+	}
+	file, _, err := s.root.OpenRegularNoFollow(filepath.Join(recordStateDir, "state.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_ = file.Close()
+	return true, withRecordedLock(s.root, func() error {
+		file, _, err := s.root.OpenRegularNoFollow(filepath.Join(recordStateDir, "state.json"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		raw, err := io.ReadAll(io.LimitReader(file, maxRecordedState+1))
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxRecordedState {
+			return fmt.Errorf("permission learning state exceeds %d bytes", maxRecordedState)
+		}
+		name := "state.json.bad-" + now.UTC().Format("20060102T150405.000000000Z")
+		if _, err := s.root.WriteFileExclusive(recordStateDir, name, raw, 0o600); err != nil {
+			return err
+		}
+		return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+	})
+}

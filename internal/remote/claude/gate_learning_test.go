@@ -2,8 +2,10 @@ package claude
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -303,6 +305,61 @@ func TestGateLearningGitFailureCreatesNoState(t *testing.T) {
 	runLearningHook(t, home, t.TempDir())
 	if _, err := os.Stat(gateLearningStatePath(home)); !os.IsNotExist(err) {
 		t.Fatalf("Git failure created state: %v", err)
+	}
+}
+
+func TestGateLearningEvictsOldestDecidedAndKeepsGateOutput(t *testing.T) {
+	home := t.TempDir()
+	enableGateForTest(t, home)
+	records := map[string]any{}
+	for i := 0; i < 1000; i++ {
+		key := fmt.Sprintf("key-%04d", i)
+		records[key] = map[string]any{
+			"key": key, "sources": []string{"prompt"}, "status": "decided",
+			"decision": map[string]any{"key": key, "kind": "block", "at": "2026-12-13T12:00:00Z", "proof": map[string]any{"channel": "terminal"}},
+		}
+	}
+	data, err := json.Marshal(map[string]any{"version": 1, "records": records})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(gateLearningStatePath(home)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gateLearningStatePath(home), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = writer
+	var output bytes.Buffer
+	code := RunGateHook(home, strings.NewReader(gatePayload(t.TempDir(), "gh pr merge 42")), &output)
+	os.Stderr = oldStderr
+	_ = writer.Close()
+	diagnostic, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if _, decision, _ := gateResponse(t, output.String()); decision != "ask" {
+		t.Fatalf("decision = %q", decision)
+	}
+	digest := sha256.Sum256([]byte("key-0000"))
+	if count := strings.Count(string(diagnostic), fmt.Sprintf("permission learning: evicted %x", digest)); count != 1 {
+		t.Fatalf("diagnostic count = %d, text %q", count, diagnostic)
+	}
+	_, state := readGateLearningState(t, home)
+	if len(state.Records) != 1000 {
+		t.Fatalf("records = %d", len(state.Records))
+	}
+	if _, exists := state.Records["key-0000"]; exists {
+		t.Fatal("oldest decided record was retained")
 	}
 }
 

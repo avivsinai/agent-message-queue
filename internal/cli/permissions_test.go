@@ -1,0 +1,218 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+)
+
+func permissionTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(amqhome.Under(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home
+}
+
+func permissionTestEvent(t *testing.T) permlearn.Event {
+	t.Helper()
+	event, err := permlearn.ParseAtRoot([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"/work/project","tool_input":{"command":"go test ./..."}}`), permissionTestTime(), "/work/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
+
+func permissionTestTime() (now time.Time) { return time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC) }
+
+func permissionRecordEvent(t *testing.T, home string, event permlearn.Event) {
+	t.Helper()
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := permlearn.RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func permissionOpenStore(t *testing.T, home string) *permlearn.Store {
+	t.Helper()
+	store, err := permlearn.OpenStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestPermissionsOwnerBlockAndRecordOnlyStatus(t *testing.T) {
+	home := permissionTestHome(t)
+	store := permissionOpenStore(t, home)
+	event := permissionTestEvent(t)
+	permissionRecordEvent(t, home, event)
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+		Records       int  `json:"records"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions || status.Records != 1 {
+		t.Fatalf("status = %s, %v", output, err)
+	}
+	key := string(permlearn.Key(event))
+	if _, err := captureStdout(t, func() error { return runPermissions([]string{"decide", key, "block"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runPermissions([]string{"decide", key, "block"}) }); err != nil {
+		t.Fatalf("identical decision replay: %v", err)
+	}
+	if decision, seen, err := store.Seen(permlearn.Key(event)); err != nil || !seen || decision.Kind != permlearn.KindBlock {
+		t.Fatalf("decision = %+v, %t, %v", decision, seen, err)
+	}
+	output, err = captureStdout(t, func() error { return runPermissions([]string{"show", "--json", key}) })
+	var shown permlearn.PatternState
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &shown); err != nil || shown.Status != permlearn.Decided {
+		t.Fatalf("show = %s, %v", output, err)
+	}
+}
+
+func TestPermissionsAgentCannotDecideOrReset(t *testing.T) {
+	home := permissionTestHome(t)
+	store := permissionOpenStore(t, home)
+	event := permissionTestEvent(t)
+	permissionRecordEvent(t, home, event)
+	t.Setenv("AM_ME", "agent")
+	key := string(permlearn.Key(event))
+	if err := runPermissions([]string{"decide", key, "block"}); err == nil {
+		t.Fatal("agent decision succeeded")
+	}
+	if err := runPermissions([]string{"reset"}); err == nil {
+		t.Fatal("agent reset succeeded")
+	}
+	if _, seen, err := store.Seen(permlearn.Key(event)); err != nil || seen {
+		t.Fatalf("agent changed decision: %t, %v", seen, err)
+	}
+}
+
+func TestPermissionsCorruptionWarnsAndOwnerResetPreserves(t *testing.T) {
+	home := permissionTestHome(t)
+	permissionRecordEvent(t, home, permissionTestEvent(t))
+	statePath := filepath.Join(amqhome.Under(home), "extensions", "permlearn", "state.json")
+	if err := os.WriteFile(statePath, []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool   `json:"owns_questions"`
+		Warning       string `json:"warning"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions || status.Warning == "" {
+		t.Fatalf("corrupt status = %s, %v", output, err)
+	}
+	if _, err := captureStdout(t, func() error { return runPermissions([]string{"reset"}) }); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(statePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backups := 0
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "state.json.bad-") {
+			backups++
+			raw, err := os.ReadFile(filepath.Join(filepath.Dir(statePath), entry.Name()))
+			if err != nil || string(raw) != "bad" {
+				t.Fatalf("backup = %q, %v", raw, err)
+			}
+		}
+	}
+	if backups != 1 {
+		t.Fatalf("backups = %d", backups)
+	}
+}
+
+func TestPermissionsDecideNamesDifferentStoredChoice(t *testing.T) {
+	home := permissionTestHome(t)
+	event := permissionTestEvent(t)
+	permissionRecordEvent(t, home, event)
+	store := permissionOpenStore(t, home)
+	record, err := store.Show(permlearn.Key(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := &permlearn.Question{ID: "2026-12-13T12-00-00.000Z_pid1_abcd1234", Thread: "permlearn/test",
+		Digest: strings.Repeat("a", 64), PublishedAt: permissionTestTime()}
+	record.Question, record.Published, record.Status = question, true, permlearn.Decided
+	record.Decision = &permlearn.Decision{Key: record.Key, Kind: permlearn.KindAllow, At: permissionTestTime().Add(time.Second), Proof: permlearn.OwnerProof{
+		Channel: "buzz", QuestionID: question.ID, QuestionDigest: question.Digest, OptionLabel: permlearn.LabelAllow,
+		AnswerMessageID: "2026-12-13T12-01-00.000Z_pid2_abcd1235", EventID: strings.Repeat("b", 64),
+	}}
+	data, err := json.Marshal(map[string]any{"version": 1, "records": map[string]permlearn.PatternState{string(record.Key): record}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = captureStdout(t, func() error { return runPermissions([]string{"decide", string(record.Key), "block"}) })
+	if err == nil || !strings.Contains(err.Error(), "allow already recorded") {
+		t.Fatalf("conflicting decision = %v", err)
+	}
+}
+
+func TestPermissionsResetEmptyCreatesNoLock(t *testing.T) {
+	permissionTestHome(t)
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
+	if err != nil || !strings.Contains(output, "already empty") {
+		t.Fatalf("reset output = %q, %v", output, err)
+	}
+	lockPath := filepath.Join(amqhome.Under(os.Getenv("HOME")), "extensions", "permlearn", "state.lock")
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("empty reset created lock: %v", err)
+	}
+}
+
+func TestPermissionsStatusWithoutHomeDoesNotClaimOwnership(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+		t.Fatalf("status = %s, %v", output, err)
+	}
+}

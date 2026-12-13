@@ -32,15 +32,17 @@ func recordGateLearning(scope *gateScope, data []byte, result gate.Result, proje
 		return
 	}
 	event, err := permlearn.ParseAtRoot(data, time.Now(), projectRoot)
+	var evicted []permlearn.PatternKey
 	if err == nil {
 		event.Denied = result.Decision == gate.Deny
 		if scope == nil {
 			err = fmt.Errorf("permission learning store is unavailable")
 		} else {
-			err = permlearn.RecordEvent(scope.root, event)
+			evicted, err = permlearn.RecordEvent(scope.root, event)
 		}
 	}
 	if err == nil {
+		permlearn.LogEvictions(evicted)
 		return
 	}
 	message := []rune(gate.Redact(err.Error()))

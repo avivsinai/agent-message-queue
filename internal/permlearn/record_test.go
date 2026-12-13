@@ -101,7 +101,7 @@ func TestRecordEventRefusesMissingProjectIdentity(t *testing.T) {
 	event := recordedEvent(t, "project")
 	event.ProjectID = ""
 	root := openRecordRoot(t)
-	if err := RecordEvent(root, event); err == nil {
+	if _, err := RecordEvent(root, event); err == nil {
 		t.Fatal("record with no project identity was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(root.Base(), recordStateDir, "state.json")); !os.IsNotExist(err) {
@@ -112,11 +112,11 @@ func TestRecordEventRefusesMissingProjectIdentity(t *testing.T) {
 func TestRecordEventCoalescesSources(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "project")
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	event.Denied = true
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	state, err := readRecordedState(root)
@@ -132,7 +132,7 @@ func TestRecordEventCoalescesSources(t *testing.T) {
 func TestRecordEventRecentRepeatSkipsWrite(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "project")
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root.Base(), recordStateDir, "state.json")
@@ -140,7 +140,7 @@ func TestRecordEventRecentRepeatSkipsWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)
@@ -154,13 +154,13 @@ func TestRecordEventZapAdmission(t *testing.T) {
 	if err := zapgate.SlotAdd(root.Base(), filepath.Join(root.Base(), "control"), "env", "inc"); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordEvent(root, recordedEvent(t, "project")); err != nil {
+	if _, err := RecordEvent(root, recordedEvent(t, "project")); err != nil {
 		t.Fatalf("registered slot: %v", err)
 	}
 	if err := zapgate.Pause(root.Base()); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordEvent(root, recordedEvent(t, "other")); err == nil {
+	if _, err := RecordEvent(root, recordedEvent(t, "other")); err == nil {
 		t.Fatal("paused slot accepted a write")
 	}
 }
@@ -179,7 +179,7 @@ func TestRecordEventConcurrentCallsAccountForEveryWriter(t *testing.T) {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			switch err := RecordEvent(root, events[worker]); {
+			switch _, err := RecordEvent(root, events[worker]); {
 			case err == nil:
 				recorded.Add(1)
 			case errors.Is(err, errRecordLockBusy):
@@ -228,12 +228,12 @@ func TestRecordEventDropsOldestAtCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	hot.At = t0.Add(23 * time.Hour)
-	if err := RecordEvent(root, hot); err != nil {
+	if _, err := RecordEvent(root, hot); err != nil {
 		t.Fatal(err)
 	}
 	newEvent := recordedEvent(t, "new-project")
 	newEvent.At = t0.Add(23*time.Hour + 30*time.Minute)
-	if err := RecordEvent(root, newEvent); err != nil {
+	if _, err := RecordEvent(root, newEvent); err != nil {
 		t.Fatal(err)
 	}
 	state, err = readRecordedState(root)
@@ -264,7 +264,10 @@ func TestRecordEventBusyLockSkipsWithinDeadline(t *testing.T) {
 	}
 	defer func() { _ = lock.Unlock(file) }()
 	result := make(chan error, 1)
-	go func() { result <- RecordEvent(root, recordedEvent(t, "project")) }()
+	go func() {
+		_, err := RecordEvent(root, recordedEvent(t, "project"))
+		result <- err
+	}()
 	select {
 	case err := <-result:
 		if !errors.Is(err, errRecordLockBusy) {
