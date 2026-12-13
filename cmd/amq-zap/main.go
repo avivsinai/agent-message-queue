@@ -18,6 +18,7 @@
 //	amq-zap abort --root R TX
 //	amq-zap recover --root R TX
 //	amq-zap reclaim ENV
+//	amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
 //
 //	   amq-zap serve --stdio --root R
 //	   amq-zap root export --root B FILE
@@ -70,6 +71,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "reconcile":
+		return zapRunReconcile(args[1:])
 	case "reclaim":
 		return zapRunReclaim(args[1:])
 	case "root":
@@ -176,6 +179,7 @@ func zapUsageText() string {
   amq-zap abort --root R TX       (read-only advice)
   amq-zap recover --root R TX     (resume prepared activation)
   amq-zap reclaim ENV             (two terminal confirmations)
+  amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
   amq-zap serve --stdio --root R
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE

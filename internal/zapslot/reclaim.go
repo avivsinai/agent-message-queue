@@ -108,3 +108,35 @@ func Reclaim(env string, expected zaptx.ReclaimEvidence, candidate string, first
 	})
 	return result, err
 }
+
+// Reconcile verifies the exact successor of the retired transaction before
+// granting access to the closed queue. Only a durable discharge may reopen it.
+func Reconcile(env string, run func(base, control *fsq.DeliveryRoot, marker zapgate.Marker, tx string) (bool, error)) error {
+	return amqhome.LockZapSlot(env, func() error {
+		s, err := Load(env)
+		if err != nil {
+			return err
+		}
+		return zaptx.WithReclaimControl(s.Root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+			current, m, err := zapgate.Status(s.Root)
+			if err != nil || current != g || m.Control != s.Control || m.Env != s.Env || m.Incarnation != s.Incarnation || m.RootToken != s.RootIdentity {
+				return zapgate.ErrClosed
+			}
+			e, err := zaptx.InspectReclaimLocked(c, g)
+			if err != nil {
+				return err
+			}
+			if !e.Reclaimed || e.Peer != s.PeerHostID {
+				return zaptx.ErrConflict
+			}
+			_, next, err := zaptx.ReclaimLocked(c, g, e, "", time.Time{}, time.Time{})
+			if err != nil {
+				return err
+			}
+			if next != g {
+				return zaptx.ErrConflict
+			}
+			return zapgate.WithRecoveryLocked(c, m, g, func(b *fsq.DeliveryRoot) (bool, error) { return run(b, c, m, e.Tx) })
+		})
+	})
+}
