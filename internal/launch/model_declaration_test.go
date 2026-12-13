@@ -155,7 +155,7 @@ func TestReplaceSeatModelSwapWritesDeclarationAndRetainsAcknowledgedEdit(t *test
 		}
 		v := f.panes[pane]
 		v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
-		go f.ackReplacement(v.handle, pane, nonce, 2147483645)
+		f.startAcknowledgement(v.handle, pane, nonce, 2147483645)
 		return "dispatched"
 	}
 	result := ReplaceSeat(f.req)
@@ -253,7 +253,7 @@ func TestReplaceSeatModelSwapUsesRoleReloadCandidate(t *testing.T) {
 		}
 		v := f.panes[pane]
 		v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
-		go f.ackReplacement(v.handle, pane, nonce, 2147483645)
+		f.startAcknowledgement(v.handle, pane, nonce, 2147483645)
 		return "dispatched"
 	}
 	res := ReplaceSeat(f.req)
@@ -301,28 +301,46 @@ func TestReplaceSeatModelSwapRestoresPreDispatchCmuxRefusal(t *testing.T) {
 }
 
 func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *testing.T) {
-	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
-	f.backend.healthTimeout, f.backend.healthPoll = 50*time.Millisecond, time.Millisecond
-	path := filepath.Join(t.TempDir(), "launch.json")
-	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.req.DeclarationPath, f.req.Model = path, "new-model"
-	f.req.Config = mustParseProjectConfig(t, path)
-	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
-		if state == SeatReplacement {
-			return "seat_replace_unconfirmed", errors.New("runtime unconfirmed")
+	var f *seatReplaceFixture
+	ok := t.Run("acknowledgement", func(t *testing.T) {
+		f = newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+		f.ackDelay, f.ackDone, f.ackAfterCleanup = make(chan struct{}), make(chan struct{}), make(chan struct{})
+		f.backend.healthTimeout, f.backend.healthPoll = 50*time.Millisecond, time.Millisecond
+		path := filepath.Join(t.TempDir(), "launch.json")
+		data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
 		}
-		return "wake/" + ticket.LaunchNonce, nil
+		f.req.DeclarationPath, f.req.Model = path, "new-model"
+		f.req.Config = mustParseProjectConfig(t, path)
+		f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+			if state == SeatReplacement {
+				return "seat_replace_unconfirmed", errors.New("runtime unconfirmed")
+			}
+			return "wake/" + ticket.LaunchNonce, nil
+		}
+		f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+		result := ReplaceSeat(f.req)
+		if result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" || !result.DeclarationReplaced || result.SeatGeneration == "" {
+			t.Fatalf("post-dispatch declaration = %+v", result)
+		}
+		if got, _ := os.ReadFile(path); !bytes.Contains(got, []byte(`new-model`)) {
+			t.Fatalf("progressed declaration wrongly rolled back: %s", got)
+		}
+	})
+	if !ok {
+		return
 	}
-	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
-	result := ReplaceSeat(f.req)
-	if result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" || !result.DeclarationReplaced || result.SeatGeneration == "" {
-		t.Fatalf("post-dispatch declaration = %+v", result)
+	f.releaseAcknowledgement()
+	select {
+	case <-f.ackDone:
+	case <-time.After(time.Second):
+		t.Fatal("replace-seat acknowledgement writer did not finish")
 	}
-	if got, _ := os.ReadFile(path); !bytes.Contains(got, []byte(`new-model`)) {
-		t.Fatalf("progressed declaration wrongly rolled back: %s", got)
+	select {
+	case <-f.ackAfterCleanup:
+		t.Fatal("replace-seat acknowledgement writer ran after TempDir cleanup")
+	default:
 	}
 }
 

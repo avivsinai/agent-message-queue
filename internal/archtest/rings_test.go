@@ -20,7 +20,7 @@ var layerMembers = map[string]string{
 		internal/zapfence internal/zapgate internal/zapstate internal/zaptx`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
-		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity
+		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity internal/commanddial
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
 		internal/gate internal/gateconfig internal/gatefacts internal/gatelog
@@ -39,7 +39,7 @@ var layerMembers = map[string]string{
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/selfupgrade internal/semver internal/sessionguard
 		internal/ownerproof internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
-		internal/remote/adoption
+		internal/remote/adoption internal/zapprocess
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
 		launchapi usage usage/collect usage/edge usage/taskcost`,
