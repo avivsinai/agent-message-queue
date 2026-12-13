@@ -267,8 +267,12 @@ func (f *follower) locateCopy(root, handle, id string) (followRecipient, error) 
 	if err != nil {
 		return out, err
 	}
-	for _, box := range []string{fsq.BoxNew, fsq.BoxCur} {
-		file, _, err := r.OpenRegularNoFollow(filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxLeaf(filepath.Join("inbox", box))), id+".md"))
+	for _, item := range []struct {
+		box  string
+		leaf fsq.MailboxLeaf
+	}{{fsq.BoxNew, fsq.MailboxInboxNew}, {fsq.BoxCur, fsq.MailboxInboxCur}} {
+		box := item.box
+		file, _, err := r.OpenRegularNoFollow(filepath.Join(fsq.MailboxRootRelativePath(handle, item.leaf), id+".md"))
 		if err == nil {
 			_ = file.Close()
 			out.Delivery = box
