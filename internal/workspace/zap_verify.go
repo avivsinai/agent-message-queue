@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"os"
-	"strings"
 )
 
 // ZapVerifyClosure proves a worktree artifact is complete in a private
@@ -62,14 +61,11 @@ func ZapVerifyClosure(ctx context.Context, dir, artifact string) (*ZapWorktreeMa
 	if err := zapFetchBundle(ctx, scratch, scratch, bundle, manifest); err != nil {
 		return nil, err
 	}
-	// Bind each manifest entry to the fetched refs: the ref's own object id
-	// must equal the manifest's, and the object type must be the declared
-	// one. rev-parse without a peel operator returns the ref's direct target,
-	// so a commit stored under the index ref cannot satisfy the tree check.
-	for _, entry := range manifest.Worktrees {
-		if err := zapVerifyEntryRefs(ctx, scratch, manifest, entry); err != nil {
-			return nil, err
-		}
+	// Bind every manifest entry to the fetched refs in one batched check: each
+	// ref's own object id and type must equal the manifest's (no peeling, so a
+	// commit stored under the index ref cannot satisfy the tree check).
+	if err := zapVerifyBundledRefs(ctx, scratch, zapManifestTx(manifest), manifest); err != nil {
+		return nil, err
 	}
 	// One connectivity check over the fetched refs proves the whole object
 	// closure is present, including the blobs the index trees reference;
@@ -94,38 +90,6 @@ func zapManifestObjectFormat(manifest *ZapWorktreeManifest) string {
 		}
 	}
 	return ""
-}
-
-// zapVerifyEntryRefs checks one manifest entry against the fetched refs: the
-// head ref's own object id must equal HeadOID and be a commit, and the index
-// ref's own object id must equal IndexTree and be a tree.
-func zapVerifyEntryRefs(ctx context.Context, scratch string, manifest *ZapWorktreeManifest, entry ZapWorktreeEntry) error {
-	tx := zapManifestTx(manifest)
-	if err := zapVerifyRefType(ctx, scratch, zapRefHead(tx, entry.ID), entry.HeadOID, "commit", entry.Path); err != nil {
-		return err
-	}
-	return zapVerifyRefType(ctx, scratch, zapRefIndex(tx, entry.ID), entry.IndexTree, "tree", entry.Path)
-}
-
-// zapVerifyRefType resolves ref to its direct object id, requires it to equal
-// wantOID, and requires the object's type to be wantType.
-func zapVerifyRefType(ctx context.Context, scratch, ref, wantOID, wantType, path string) error {
-	oid, err := runZapGit(ctx, scratch, "rev-parse", "--verify", ref)
-	if err != nil {
-		return zapRefuse("DIGEST_MISMATCH", "worktree %s: bundled ref %s did not resolve: %v", path, ref, err)
-	}
-	gotOID := strings.TrimSpace(oid.String())
-	if gotOID != wantOID {
-		return zapRefuse("DIGEST_MISMATCH", "worktree %s: bundled ref %s is %s, not the manifest's %s", path, ref, gotOID, wantOID)
-	}
-	typ, err := runZapGit(ctx, scratch, "cat-file", "-t", wantOID)
-	if err != nil {
-		return zapRefuse("ARTIFACT_CORRUPT", "worktree %s: object %s is not present: %v", path, wantOID, err)
-	}
-	if gotType := strings.TrimSpace(typ.String()); gotType != wantType {
-		return zapRefuse("DIGEST_MISMATCH", "worktree %s: object %s is a %s, not the expected %s", path, wantOID, gotType, wantType)
-	}
-	return nil
 }
 
 // zapVerifyConnectivity runs one fsck connectivity check over the fetched
