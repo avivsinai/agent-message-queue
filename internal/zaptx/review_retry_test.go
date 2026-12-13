@@ -1,6 +1,7 @@
 package zaptx
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -57,4 +58,24 @@ func TestReviewReclaimAfterAbort(t *testing.T) {
 	if _, err := NextHistory(root); err != nil {
 		t.Errorf("history under successor: %v", err)
 	}
+	successor := strings.Repeat("3", 32)
+	must(WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		begin := Begin{Env: "demo", SrcSlot: strings.Repeat("f", 32), DstSlot: "b", Peer: "other", Role: Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: successor}
+		line, err := json.Marshal(entry{Tx: successor, Generation: g.Generation, Record: Record{Phase: "begin", At: time.Now().UTC(), Begin: &begin}})
+		if err != nil {
+			return err
+		}
+		if _, err := c.AppendLedgerLine("tx", successor+".jsonl", append(line, '\n')); err != nil {
+			return err
+		}
+		last, err := reclaimLast(c, g)
+		if err != nil {
+			return err
+		}
+		evidence := ReclaimEvidence{Tx: last.tx, Reclaimed: last.phase == "superseded"}
+		if evidence.Tx != successor || evidence.Reclaimed {
+			t.Fatalf("successor work hidden by historical reclaim: %+v", evidence)
+		}
+		return nil
+	}))
 }
