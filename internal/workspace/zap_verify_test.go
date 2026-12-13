@@ -17,9 +17,10 @@ import (
 	"testing"
 )
 
-// zapTamperManifest rewrites the artifact's manifest.json through mutate and
-// writes a new artifact at out, leaving the bundle and sidecars untouched.
-func zapTamperManifest(t *testing.T, artifact, out string, mutate func(*ZapWorktreeManifest)) {
+// zapRewriteArtifact rewrites an artifact, optionally mutating the manifest
+// and/or replacing the bundle, and writes the result at out. A nil mutate or
+// nil bundle leaves that entry untouched.
+func zapRewriteArtifact(t *testing.T, artifact, out string, mutate func(*ZapWorktreeManifest), bundle []byte) {
 	t.Helper()
 	raw, err := os.ReadFile(artifact)
 	if err != nil {
@@ -40,14 +41,21 @@ func zapTamperManifest(t *testing.T, artifact, out string, mutate func(*ZapWorkt
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.TrimPrefix(hdr.Name, "./") == "manifest.json" {
-			manifest := &ZapWorktreeManifest{}
-			if err := json.Unmarshal(body, manifest); err != nil {
-				t.Fatal(err)
+		switch strings.TrimPrefix(hdr.Name, "./") {
+		case "manifest.json":
+			if mutate != nil {
+				manifest := &ZapWorktreeManifest{}
+				if err := json.Unmarshal(body, manifest); err != nil {
+					t.Fatal(err)
+				}
+				mutate(manifest)
+				if body, err = json.Marshal(manifest); err != nil {
+					t.Fatal(err)
+				}
 			}
-			mutate(manifest)
-			if body, err = json.Marshal(manifest); err != nil {
-				t.Fatal(err)
+		case "bundle.pack":
+			if bundle != nil {
+				body = bundle
 			}
 		}
 		outHdr := *hdr
@@ -65,6 +73,38 @@ func zapTamperManifest(t *testing.T, artifact, out string, mutate func(*ZapWorkt
 	if err := os.WriteFile(out, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// zapTamperManifest rewrites only the artifact's manifest.json through mutate.
+func zapTamperManifest(t *testing.T, artifact, out string, mutate func(*ZapWorktreeManifest)) {
+	t.Helper()
+	zapRewriteArtifact(t, artifact, out, mutate, nil)
+}
+
+// zapHeadOnlyBundle builds a bundle from repo that carries only the head ref
+// of the artifact's single worktree, omitting the index ref. The manifest is
+// unchanged, so the bundle digest is recomputed to match: the result is a
+// self-consistent artifact whose bundle genuinely lacks the index object.
+func zapHeadOnlyBundle(t *testing.T, repo string, manifest *ZapWorktreeManifest) []byte {
+	t.Helper()
+	ctx := zapTestContext(t)
+	tx := zapManifestTx(manifest)
+	entry := manifest.Worktrees[0]
+	headRef := zapRefHead(tx, entry.ID)
+	// Recreate the head ref in the source and bundle only it.
+	if _, err := runZapGit(ctx, repo, "update-ref", headRef, entry.HeadOID); err != nil {
+		t.Fatalf("stage head ref: %v", err)
+	}
+	defer func() { _, _ = runZapGit(ctx, repo, "update-ref", "-d", headRef) }()
+	bundlePath := filepath.Join(t.TempDir(), "headonly.bundle")
+	if _, err := runZapGit(ctx, repo, "bundle", "create", bundlePath, headRef); err != nil {
+		t.Fatalf("head-only bundle: %v", err)
+	}
+	raw, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 // zapExportOne builds a repo with one registered worktree carrying a dirty
@@ -133,21 +173,49 @@ func TestZapVerifyClosureRefusesDigestMismatch(t *testing.T) {
 	}
 }
 
-func TestZapVerifyClosureRefusesMissingObject(t *testing.T) {
+func TestZapVerifyClosureRefusesMismatchedIndexRef(t *testing.T) {
 	ctx := zapTestContext(t)
 	_, _, artifact := zapExportOne(t)
 	tampered := filepath.Join(t.TempDir(), "tampered.tar")
 	zapTamperManifest(t, artifact, tampered, func(m *ZapWorktreeManifest) {
-		// A well-formed index tree id that the bundle does not carry: the
-		// digest still matches, so the failure is the missing object, found
+		// A well-formed index tree id that does not match the fetched ref:
+		// the digest still matches, so the failure is the OID mismatch found
 		// when the index ref is resolved after the fetch.
 		m.Worktrees[0].IndexTree = strings.Repeat("ab", 20)
 	})
 	_, err := ZapVerifyClosure(ctx, t.TempDir(), tampered)
 	if err == nil {
-		t.Fatal("a missing index object must refuse")
+		t.Fatal("a mismatched index ref must refuse")
 	}
 	if !ZapActionRequired(err) {
 		t.Fatalf("refusal must be typed: %v", err)
+	}
+}
+
+func TestZapVerifyClosureRefusesMissingContent(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo, _, artifact := zapExportOne(t)
+	// Read the manifest, build a head-only bundle that genuinely omits the
+	// index object, and rewrite the artifact with it plus a matching digest.
+	manifest, _, _, err := zapReadArtifact(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headOnly := zapHeadOnlyBundle(t, repo, manifest)
+	tampered := filepath.Join(t.TempDir(), "tampered.tar")
+	zapRewriteArtifact(t, artifact, tampered, func(m *ZapWorktreeManifest) {
+		m.BundleSHA = zapSHA256Hex(headOnly)
+		m.BundleLen = int64(len(headOnly))
+	}, headOnly)
+	_, err = ZapVerifyClosure(ctx, t.TempDir(), tampered)
+	if err == nil {
+		t.Fatal("a bundle missing the index object must refuse")
+	}
+	if !ZapActionRequired(err) {
+		t.Fatalf("refusal must be typed: %v", err)
+	}
+	// The source's temporary head ref is cleaned up.
+	if refs, refErr := runZapGit(ctx, repo, "for-each-ref", "--format=%(refname)"); refErr == nil && strings.Contains(refs.String(), "amq-zap/") {
+		t.Fatalf("source gained zap refs: %s", refs.String())
 	}
 }
