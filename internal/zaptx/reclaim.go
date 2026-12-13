@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -55,71 +54,26 @@ func WithReclaimControl(root string, fn func(*fsq.DeliveryRoot, zapgate.Gate) er
 }
 
 func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
-	entries, err := c.ReadDir("tx")
+	set, err := validateJournalSet(c, g)
 	if err != nil {
 		return state{}, err
 	}
-	var pending *state
-	var consumed *state
-	var reclaimed *state
-	consumedEpochs := make(map[uint64]bool)
-	for _, file := range entries {
-		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
-		if !ok || !hexID(id, 32) {
-			return state{}, ErrJournal
-		}
-		item, err := loadJournal(c, g, id, true)
-		if err != nil && !errors.Is(err, ErrSuperseded) {
-			return state{}, err
-		}
-		if item.phase == "superseded" {
-			if reclaimed != nil {
-				return state{}, ErrJournal
-			}
-			copy := item
-			reclaimed = &copy
-			continue
-		}
-		if item.phase == "active" || item.phase == "acked" {
-			if consumedEpochs[item.begin.Epoch] {
-				return state{}, ErrJournal
-			}
-			consumedEpochs[item.begin.Epoch] = true
-			if consumed == nil || item.begin.Epoch > consumed.begin.Epoch {
-				copy := item
-				consumed = &copy
-			}
-		}
-		if !item.terminal() && item.phase != "aborted" {
-			if reclaimed != nil {
-				return *reclaimed, nil
-			}
-			if pending != nil {
-				return state{}, ErrJournal
-			}
-			copy := item
-			pending = &copy
+	if set.reclaimed != nil {
+		return *set.reclaimed, nil
+	}
+	if set.idx.pending != "" {
+		return set.states[set.idx.pending], nil
+	}
+	var latest state
+	for _, item := range set.states {
+		if (item.phase == "active" || item.phase == "acked") && (latest.tx == "" || item.begin.Epoch > latest.begin.Epoch) {
+			latest = item
 		}
 	}
-	if reclaimed != nil {
-		return *reclaimed, nil
+	if latest.tx == "" {
+		return state{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
 	}
-	if pending != nil {
-		if pending.begin.Env != g.Env || pending.begin.local() != g.Incarnation {
-			return state{}, ErrConflict
-		}
-		if consumed != nil && consumed.begin.Epoch >= pending.begin.Epoch {
-			return state{}, ErrJournal
-		}
-		return *pending, nil
-	}
-	if consumed != nil {
-		if consumed.begin.Env != g.Env || consumed.begin.local() != g.Incarnation {
-			return state{}, ErrConflict
-		}
-		return *consumed, nil
-	}
-	return state{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
+	return latest, nil
 }
 
 func reclaimRecordTime(s state) time.Time {

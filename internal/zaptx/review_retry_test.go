@@ -1,11 +1,13 @@
 package zaptx
 
 import (
+	"errors"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // An aborted transfer does not consume its epoch.
@@ -38,6 +40,21 @@ func TestReviewReclaimAfterAbort(t *testing.T) {
 		if err != nil || ev.Tx != tx {
 			t.Fatalf("fenced retry: want %s got %+v err=%v", tx, ev, err)
 		}
-		return nil
+		now := time.Now().UTC()
+		_, next, err := ReclaimLocked(c, g, ev, strings.Repeat("f", 32), now, now)
+		if err != nil {
+			return err
+		}
+		_, err = zapgate.ReclaimLocked(m, g, next.Incarnation)
+		return err
 	}))
+	if _, err := Read(root, tx); !errors.Is(err, ErrSuperseded) {
+		t.Errorf("read retired transfer: %v", err)
+	}
+	if err := FinishSource(root, tx); !errors.Is(err, ErrSuperseded) {
+		t.Errorf("late finish: %v", err)
+	}
+	if _, err := NextHistory(root); err != nil {
+		t.Errorf("history under successor: %v", err)
+	}
 }
