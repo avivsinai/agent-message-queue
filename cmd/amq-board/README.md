@@ -1283,8 +1283,8 @@ list contains no message bodies. Text retro does not add these rows.
 
 ### Ask routes
 
-`ask_routes` counts owner questions sent through AMQ and resolved question
-dialogs left in chat, per session and seat. `amq_questions` uses the question's
+`ask_routes` counts owner questions sent through AMQ and retained, resolved
+question dialogs left in chat, per session and seat. `amq_questions` uses the question's
 creation time; `dialog_questions` uses the dialog's resolution time. Exact
 bindings and ready conversation records join a dialog to its seat. A missing
 or ambiguous seat keeps the count in a row with `binding` and
