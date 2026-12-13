@@ -114,6 +114,32 @@ func TestSharedStallTable(t *testing.T) {
 	}
 }
 
+func TestSharedStallTableKeepsIncidentKeyAsMajorityGrows(t *testing.T) {
+	cfg := DefaultConfig()
+	start := time.Date(2026, time.December, 12, 18, 34, 0, 0, time.UTC)
+	var previous string
+	for _, elapsed := range []time.Duration{30 * time.Second, 80 * time.Second} {
+		now := start.Add(cfg.LivenessWindow + elapsed)
+		model := Model{GeneratedAt: now, PublishedAt: now, Config: cfg}
+		for i, handle := range []string{"builder", "lead", "reviewer", "operator"} {
+			at := start.Add(time.Duration(i*i*7) * time.Second)
+			state := StationStalled
+			if now.Sub(at) < cfg.LivenessWindow {
+				state = StationWorking
+			}
+			model.Stations = append(model.Stations, Station{Session: "s1", Handle: handle, LastActivity: at, Counted: true, State: state})
+		}
+		problems, err := CheckDispatch(model, cfg, now, false)
+		if err != nil || len(problems) != 1 || problems[0].Kind != ProblemFleetStalled {
+			t.Fatalf("problems = %+v, err = %v", problems, err)
+		}
+		if previous != "" && problems[0].Incident() != previous {
+			t.Fatalf("growing outage changed delivery key %q to %q", previous, problems[0].Incident())
+		}
+		previous = problems[0].Incident()
+	}
+}
+
 func TestSharedStallTableUncountedSeatDoesNotMeetMinimum(t *testing.T) {
 	now := time.Date(2026, time.December, 12, 22, 20, 0, 0, time.UTC)
 	for _, state := range []StationState{StationStalled, StationModelError} {

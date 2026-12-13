@@ -13,6 +13,50 @@ const (
 	diskFreeFloorBytes      = uint64(1 << 30)
 )
 
+type sharedStallCandidate struct {
+	session string
+	cause   string
+	handle  string
+	at      time.Time
+	station Station
+	problem Problem
+}
+
+type sharedStallGroup struct {
+	session string
+	cause   string
+	seats   []sharedStallCandidate
+}
+
+// selectSharedStallWindows applies the common counted-seat, majority, rolling
+// window and claiming rules. Cause keeps model-error text and other families
+// separate. The identity stays stable when another seat joins the outage.
+func selectSharedStallWindows(candidates []sharedStallCandidate, counted map[string]int) []sharedStallGroup {
+	slices.SortStableFunc(candidates, func(a, b sharedStallCandidate) int { return a.at.Compare(b.at) })
+	claimed := map[string]bool{}
+	var groups []sharedStallGroup
+	for start, first := range candidates {
+		if claimed[first.session+"\x00"+first.handle] {
+			continue
+		}
+		var group sharedStallGroup
+		group.session, group.cause = first.session, first.cause
+		for _, candidate := range candidates[start:] {
+			if candidate.session == first.session && candidate.cause == first.cause && !claimed[candidate.session+"\x00"+candidate.handle] && candidate.at.Sub(first.at) <= sharedStallWindow {
+				group.seats = append(group.seats, candidate)
+			}
+		}
+		if len(group.seats) < sharedStallMinimumSeats || len(group.seats)*2 <= counted[first.session] {
+			continue
+		}
+		for _, candidate := range group.seats {
+			claimed[candidate.session+"\x00"+candidate.handle] = true
+		}
+		groups = append(groups, group)
+	}
+	return groups
+}
+
 // groupSharedStalls replaces only the stall-family findings for a majority
 // of a session's counted seats that stopped inside one short window. Every
 // original reason and activity time remains in the grouped text. Dead wakes,
@@ -26,7 +70,7 @@ func groupSharedStalls(m Model, cfg Config, now time.Time, problems []Problem, d
 			eligible[p.Session+"\x00"+p.Handle] = true
 		}
 	}
-	var candidates []Station
+	var candidates []sharedStallCandidate
 	for _, st := range m.Stations {
 		if st.Counted {
 			counted[st.Session]++
@@ -35,42 +79,28 @@ func groupSharedStalls(m Model, cfg Config, now time.Time, problems []Problem, d
 		if !st.Counted || !eligible[st.Session+"\x00"+st.Handle] || at.IsZero() || at.After(now) || now.Sub(at) < cfg.LivenessWindow {
 			continue
 		}
-		candidates = append(candidates, st)
+		candidates = append(candidates, sharedStallCandidate{session: st.Session, cause: "stall", handle: st.Handle, at: at, station: st})
 	}
-	slices.SortStableFunc(candidates, func(a, b Station) int { return a.LastActivity.Compare(b.LastActivity) })
-	claimed := map[string]bool{}
-	for start, first := range candidates {
-		if claimed[first.Session+"\x00"+first.Handle] {
-			continue
-		}
-		var stations []Station
-		for _, st := range candidates[start:] {
-			if st.Session == first.Session && !claimed[st.Session+"\x00"+st.Handle] && st.LastActivity.Sub(first.LastActivity) <= sharedStallWindow {
-				stations = append(stations, st)
-			}
-		}
-		if len(stations) < sharedStallMinimumSeats || len(stations)*2 <= counted[first.Session] {
-			continue
-		}
+	for _, group := range selectSharedStallWindows(candidates, counted) {
 		handles := map[string]bool{}
-		for _, st := range stations {
-			handles[st.Handle] = true
-			claimed[st.Session+"\x00"+st.Handle] = true
+		var stations []Station
+		for _, candidate := range group.seats {
+			handles[candidate.handle] = true
+			stations = append(stations, candidate.station)
 		}
 		var out []Problem
 		for _, p := range problems {
-			if p.Session == first.Session && handles[p.Handle] && isSharedStallProblem(p) {
+			if p.Session == group.session && handles[p.Handle] && isSharedStallProblem(p) {
 				continue
 			}
 			out = append(out, p)
 		}
-		grouped := sharedStallProblem(stations, problems, diskFreeBytes)
-		problems = append(out, grouped)
+		problems = append(out, sharedStallProblem(group.session, group.cause, stations, problems, diskFreeBytes))
 	}
 	return problems
 }
 
-func sharedStallProblem(stations []Station, problems []Problem, diskFreeBytes *uint64) Problem {
+func sharedStallProblem(session, cause string, stations []Station, problems []Problem, diskFreeBytes *uint64) Problem {
 	first, last := stations[0].LastActivity, stations[0].LastActivity
 	var text strings.Builder
 	for _, st := range stations[1:] {
@@ -94,7 +124,7 @@ func sharedStallProblem(stations []Station, problems []Problem, diskFreeBytes *u
 			}
 		}
 	}
-	return Problem{Kind: ProblemFleetStalled, Session: stations[0].Session, CardID: "stall:" + last.UTC().Format(time.RFC3339), Text: text.String()}
+	return Problem{Kind: ProblemFleetStalled, Session: session, CardID: cause, Text: text.String()}
 }
 
 func isSharedStallProblem(p Problem) bool {
@@ -110,7 +140,7 @@ func groupSharedModelErrors(m Model, problems []Problem) []Problem {
 			counted[st.Session]++
 		}
 	}
-	var candidates []Problem
+	var candidates []sharedStallCandidate
 	for _, p := range problems {
 		if p.Kind != ProblemSeatModelError || p.modelStop.Detail == "" || p.modelStop.At.IsZero() {
 			continue
@@ -119,40 +149,28 @@ func groupSharedModelErrors(m Model, problems []Problem) []Problem {
 			return st.Session == p.Session && st.Handle == p.Handle && st.Counted
 		})
 		if countedSeat {
-			candidates = append(candidates, p)
+			candidates = append(candidates, sharedStallCandidate{session: p.Session, cause: "model:" + normalizedModelError(p.modelStop.Detail), handle: p.Handle, at: p.modelStop.At, problem: p})
 		}
 	}
-	slices.SortStableFunc(candidates, func(a, b Problem) int { return a.modelStop.At.Compare(b.modelStop.At) })
-	claimed := map[string]bool{}
-	for start, first := range candidates {
-		if claimed[first.Session+"\x00"+first.Handle] {
-			continue
-		}
-		cause := normalizedModelError(first.modelStop.Detail)
+	for _, group := range selectSharedStallWindows(candidates, counted) {
 		var selected []Problem
-		for _, p := range candidates[start:] {
-			if p.Session == first.Session && normalizedModelError(p.modelStop.Detail) == cause && !claimed[p.Session+"\x00"+p.Handle] && p.modelStop.At.Sub(first.modelStop.At) <= sharedStallWindow {
-				selected = append(selected, p)
-			}
-		}
-		if len(selected) < sharedStallMinimumSeats || len(selected)*2 <= counted[first.Session] {
-			continue
+		for _, candidate := range group.seats {
+			selected = append(selected, candidate.problem)
 		}
 		slices.SortFunc(selected, func(a, b Problem) int { return strings.Compare(a.Handle, b.Handle) })
 		var text strings.Builder
 		fmt.Fprintf(&text, "%d seats share one model error: %s", len(selected), selected[0].modelStop.Detail)
 		for _, p := range selected {
-			claimed[p.Session+"\x00"+p.Handle] = true
 			individual := strings.TrimSpace(strings.ReplaceAll(p.Text, p.modelStop.Detail, "shared error above"))
 			fmt.Fprintf(&text, "\n- %s/%s: model error at %s; %s", p.Session, p.Handle, p.modelStop.At.UTC().Format(time.RFC3339), individual)
 		}
 		var out []Problem
 		for _, p := range problems {
-			if p.Kind != ProblemSeatModelError || !claimed[p.Session+"\x00"+p.Handle] {
+			if p.Kind != ProblemSeatModelError || p.Session != group.session || !slices.ContainsFunc(selected, func(selected Problem) bool { return selected.Handle == p.Handle }) {
 				out = append(out, p)
 			}
 		}
-		problems = append(out, Problem{Kind: ProblemFleetStalled, Session: first.Session, CardID: "model:" + cause, Text: text.String(), groupedRetryEvidence: slices.Clone(selected)})
+		problems = append(out, Problem{Kind: ProblemFleetStalled, Session: group.session, CardID: group.cause, Text: text.String(), groupedRetryEvidence: slices.Clone(selected)})
 	}
 	return problems
 }
