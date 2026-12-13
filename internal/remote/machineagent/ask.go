@@ -714,6 +714,30 @@ func (s *Agent) deliverDecisionAsk(a askReply) (string, error) {
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
 		return "Answer not sent: the question record changed.", nil
 	}
+	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
+	if err != nil {
+		return "Answer not sent: the question is busy. Answer in the terminal.", nil
+	}
+	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
+	if err != nil {
+		return "Answer not sent: the question is busy. Answer in the terminal.", nil
+	}
+	defer func() { _ = root.Close() }()
+	ack := ""
+	err = thread.WithObligationReplyLockWait(root, a.id, askReplyLockWait, func() error {
+		askDeliveryLockedHook()
+		ack, err = s.deliverDecisionAskLocked(a)
+		return err
+	})
+	var lockFailure *thread.ObligationReplyLockError
+	var lockTimeout *thread.ObligationReplyLockTimeoutError
+	if errors.As(err, &lockFailure) || errors.As(err, &lockTimeout) {
+		return "Answer not sent: the question is busy. Answer in the terminal.", nil
+	}
+	return ack, err
+}
+
+func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	opener, open, err := openAskOpener(a.post, a.id, time.Now())
 	if err != nil {
 		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", err
@@ -768,8 +792,7 @@ func (s *Agent) deliverDecisionAsk(a askReply) (string, error) {
 }
 
 func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
-	// SHORTCUT: CLI settlement has no shared question lock, so a terminal
-	// answer can land after this rescan. Take that lock here when it exists.
+	// The caller holds the root reply lock across this check and publication.
 	roots := []thread.ScanRoot{{Root: record.Root, Agents: []string{thread.HumanHandle, record.From}}}
 	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
 	if err != nil {

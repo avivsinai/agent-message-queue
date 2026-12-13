@@ -285,6 +285,87 @@ func TestAskDecisionPendingClaimDirectsToTerminal(t *testing.T) {
 	}
 }
 
+// #2448 merge review: decision delivery uses the same settlement lock as plain delivery.
+func TestAskDecisionSettlementInsideReplyLock(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	file, err := deliveryRoot.OpenLockFile("meta", "reply.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	previous := askDeliveryLockedHook
+	askDeliveryLockedHook = func() {
+		acquired, err := lock.TryLock(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if acquired {
+			_ = lock.Unlock(file)
+			t.Fatal("decision delivery did not hold the reply lock")
+		}
+		settleSessionQuestionInChat(t, root, h)
+	}
+	defer func() { askDeliveryLockedHook = previous }()
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
+	if err != nil || ack != "Already answered. No new answer was sent." {
+		t.Fatalf("settled decision ack = %q, %v", ack, err)
+	}
+	for _, id := range inboxPrompts(t, root) {
+		message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), id+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Header.Kind == format.KindAnswer || len(message.Header.Refs) != 0 {
+			t.Fatalf("settled decision published an answer: %+v", message.Header)
+		}
+	}
+}
+
+func TestAskDecisionLockTimeoutRefusesWithoutClaim(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply.lock"))
+	if err != nil || !ok {
+		t.Fatalf("hold reply lock: ok=%t, %v", ok, err)
+	}
+	defer release()
+	previousWait := askReplyLockWait
+	askReplyLockWait = 20 * time.Millisecond
+	defer func() { askReplyLockWait = previousWait }()
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
+	if err != nil || ack != "Answer not sent: the question is busy. Answer in the terminal." {
+		t.Fatalf("lock timeout ack = %q, %v", ack, err)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("lock timeout published an answer: %v", ids)
+	}
+	records, err := readAskPosts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records[h.ID].Answer != nil {
+		t.Fatalf("lock timeout retained a claim: %+v", records[h.ID].Answer)
+	}
+}
+
 func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	f, root, h, _, record := postDecisionForTest(t)
 	route, ok := f.s.channelRoute(machineChanA)
