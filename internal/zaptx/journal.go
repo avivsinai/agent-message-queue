@@ -247,7 +247,9 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 				if idx.pending != "" {
 					return ErrBusy
 				}
-				if !validPrior(g) || !(idx.epoch == 0 && g.State == zapgate.StateOpen || idx.acked && g.Reason == zapgate.ReasonSurrendered) {
+				fresh := idx.epoch == 0 && g.State == zapgate.StateOpen
+				returning := idx.acked && g.Reason == zapgate.ReasonSurrendered
+				if !validPrior(g) || !fresh && !returning {
 					return ErrConflict
 				}
 				r.Prior = &g
