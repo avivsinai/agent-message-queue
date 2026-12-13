@@ -14,7 +14,7 @@ import (
 func waitForPiApprovalWakeExit(t *testing.T, sessionRoot string) {
 	t.Helper()
 	wake := inspectWakeLock(sessionRoot, "coder")
-	if !wake.Exists {
+	if !wake.Exists || wake.Status == wakeLockStale {
 		return
 	}
 	if !wake.IdentityConfirmed || wake.PID <= 0 || wake.Lock.Generation == "" {
@@ -24,7 +24,7 @@ func waitForPiApprovalWakeExit(t *testing.T, sessionRoot string) {
 	deadline := time.Now().Add(wakeProcessExitTimeout)
 	for {
 		current := inspectWakeLock(sessionRoot, "coder")
-		if !current.Exists || current.Lock.Generation != generation {
+		if !current.Exists || current.Status == wakeLockStale || current.Lock.Generation != generation {
 			return
 		}
 		if time.Now().After(deadline) {
