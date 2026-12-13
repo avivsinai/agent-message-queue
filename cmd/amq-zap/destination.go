@@ -244,10 +244,10 @@ func (d *destination) Prepared() (zaptx.Prepared, error) {
 	if d.tx == "" || d.prepared.Tx == "" {
 		return zaptx.Prepared{}, zaptx.ErrConflict
 	}
-	// Re-read the durable phase under lock before replaying or building: the
-	// cached d.phase is stale if this or another handler aborted the
-	// transaction. An aborted or otherwise terminal transaction is refused
-	// before any preparer call.
+	// Re-read the durable phase under lock before replaying or building rather
+	// than trusting any in-memory phase, which goes stale if this or another
+	// handler aborted the transaction. An aborted or otherwise terminal
+	// transaction is refused before any preparer call.
 	phase, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
 	if err != nil {
 		return zaptx.Prepared{}, err
@@ -306,20 +306,28 @@ func (d *destination) Grant(grant zaptx.Grant) error {
 	if d.tx == "" || grant.Tx != d.tx || grant.Epoch != d.begin.Epoch {
 		return zaptx.ErrConflict
 	}
-	// Verify against the durable prepared evidence under lock, so a grant is
-	// accepted only from the prepared phase and an aborted or never-prepared
-	// transaction is refused even on a fresh handler.
+	// Verify against the durable prepared evidence under lock. A grant is valid
+	// from the prepared phase, and replayed identically from granted or active
+	// (a lost grant reply must not block recovery). An aborted, terminal or
+	// never-prepared transaction is refused even on a fresh handler.
 	phase, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
 	if err != nil {
 		return err
 	}
-	if begin != d.begin || phase != "prepared" || prepared.Nonce == "" {
+	if begin != d.begin || prepared.Nonce == "" {
+		return zaptx.ErrConflict
+	}
+	switch phase {
+	case "prepared", "granted", "active":
+	default:
 		return zaptx.ErrConflict
 	}
 	want := zaptx.GrantDigest(d.tx, begin, prepared)
 	if grant.GrantHash != want {
 		return zaptx.ErrConflict
 	}
+	// Append compares a duplicate grant and syncs; activation and gate
+	// decisions stay with Activated, not here.
 	return zaptx.Append(d.slot.Root, d.tx, zaptx.Record{Phase: "granted", GrantHash: grant.GrantHash})
 }
 

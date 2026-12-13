@@ -332,6 +332,11 @@ func TestDestinationFreshHandlerAcceptsOriginalGrant(t *testing.T) {
 	if err := fresh.Grant(grant); err != nil {
 		t.Fatalf("fresh handler must accept the original valid grant: %v", err)
 	}
+	// A duplicate grant replay (a lost grant reply) must be accepted
+	// idempotently, not block recovery with a conflict.
+	if err := fresh.Grant(grant); err != nil {
+		t.Fatalf("duplicate grant replay must be accepted: %v", err)
+	}
 }
 
 // After an abort the durable phase is terminal: Prepared must refuse rather
