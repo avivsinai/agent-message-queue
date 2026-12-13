@@ -81,9 +81,22 @@ On the next launch, AMQ holds the session lease and follows these rules.
 caller-owned `Preflight` function. It runs immediately after session lease
 acquisition and before handle locks, roster changes, binding mutation, or
 backend creation. Public Go callers use `launchapi.ApplyWithPreflight` for the
-same boundary. Team declaration uses this callback and holds the same lease
-while checking the binding and writing its record, so a declaration and a
-launch cannot both commit. No process-global policy callback is used.
+same boundary. Team declaration holds the same lease while checking recovery
+state and writing its record, so a declaration and a launch cannot both commit.
+No process-global policy callback is used. Declaration refuses an unresolved
+journal or an open executable launch ticket and preserves all recovery evidence.
+Its refusal names the `amq cleanup --launch-journal` or
+`amq cleanup --launch-execution` command for the affected session.
+
+Declared teams reference `meta/launch/declared.json` from their team record.
+The launch layer owns this versioned, mode-0600, at-most-4-KiB fact and writes
+it atomically under the session lease. Every `AcquireLease` caller validates
+it before any caller preflight, including public `launchapi.Apply`; declaration
+uses the named declaration-only lease because it owns the write. A missing fact
+keeps pre-change teams launchable and logs `declared fact missing; re-run amq
+team declare to record it`. A present unreadable, invalid, or wrong-version
+fact fails closed with the re-declaration remedy. A valid fact refuses launch
+into both open and closed declared sessions.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

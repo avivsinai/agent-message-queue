@@ -88,9 +88,7 @@ func (l *declaredSessionLease) close() error {
 	return errors.Join(l.lease.Release(), l.root.Close())
 }
 
-// lockDeclaredLaunch serializes declaration with every managed launch writer.
-// The lease remains held through binding validation and record publication.
-func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessionLease, error) {
+func acquireDeclaredSessionLease(root *fsq.DeliveryRoot, session string) (*declaredSessionLease, error) {
 	child, err := root.OpenDirectChild(session)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("declared team session %s: %w", session, err)
@@ -98,7 +96,7 @@ func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessio
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot inspect session %s: %v", ErrLaunchBindingExists, session, err)
 	}
-	lease, err := launch.AcquireLease(child, "")
+	lease, err := launch.AcquireDeclarationLease(child, "")
 	if err != nil {
 		_ = child.Close()
 		var held *launch.LeaseHeldError
@@ -107,9 +105,21 @@ func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessio
 		}
 		return nil, fmt.Errorf("%w: cannot acquire the launch lease for %s: %v", ErrLaunchBindingExists, session, err)
 	}
-	locked := &declaredSessionLease{root: child, lease: lease}
-	if err := checkDeclaredLaunchBinding(child, session); err != nil {
+	return &declaredSessionLease{root: child, lease: lease}, nil
+}
+
+// lockDeclaredLaunch serializes declaration with every managed launch writer.
+// The lease remains held through recovery validation and record publication.
+func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessionLease, error) {
+	locked, err := acquireDeclaredSessionLease(root, session)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDeclaredLaunchBinding(locked.root, session); err != nil {
 		return nil, errors.Join(err, locked.close())
+	}
+	if err := launch.CheckDeclarationRecovery(locked.root, locked.lease, session); err != nil {
+		return nil, errors.Join(fmt.Errorf("%w: %v", ErrLaunchBindingExists, err), locked.close())
 	}
 	return locked, nil
 }

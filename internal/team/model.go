@@ -63,10 +63,14 @@ func mergeModelChanges(stored, incoming Record, now time.Time) (Record, error) {
 		}
 		return value
 	}
-	if !recordsEqual(withoutModels(stored), withoutModels(incoming)) {
+	comparableStored := stored
+	if stored.Origin == OriginDeclared && stored.DeclarationFact == "" && incoming.DeclarationFact != "" {
+		comparableStored.DeclarationFact = incoming.DeclarationFact
+	}
+	if !recordsEqual(withoutModels(comparableStored), withoutModels(incoming)) {
 		return Record{}, fmt.Errorf("%w: %s is preserved", ErrRecordExists, stored.Name)
 	}
-	updated := stored
+	updated := comparableStored
 	updated.Coders = slices.Clone(stored.Coders)
 	incomingSeats := incoming.seats()
 	for i, seat := range stored.seats() {

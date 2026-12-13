@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,6 +104,33 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	replayed, err := CloseDeclaredRecord(root, "alpha")
 	if err != nil || replayed.ClosedUTC != closed.ClosedUTC {
 		t.Fatalf("close replay = %+v, error=%v", replayed, err)
+	}
+}
+
+func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	journalPath := filepath.Join(root, "alpha", "meta", "launch", "journal.json")
+	if err := os.MkdirAll(filepath.Dir(journalPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = EnsureRecord(root, declaration)
+	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "amq cleanup --launch-journal") {
+		t.Fatalf("declaration error = %v", err)
+	}
+	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
+		t.Fatalf("declaration published after unresolved journal: present=%t, %v", present, err)
+	}
+	after, err := os.ReadFile(journalPath)
+	if err != nil || string(after) != "{" {
+		t.Fatalf("journal changed after declaration refusal: %q, %v", after, err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func declaredTestRecord(root string) Record {
@@ -62,6 +63,48 @@ func TestNewRecordSeparatesLaunchedAndDeclaredRecords(t *testing.T) {
 	}
 }
 
+func TestDeclarationReplayMigratesMissingLaunchFact(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := ReadRecord(root, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.DeclarationFact = ""
+	data, err := json.MarshalIndent(stored, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(root, layerDir, "teams", "alpha.json")
+	if err := os.WriteFile(recordPath, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	factPath := filepath.Join(root, "alpha", launch.DeclaredFactPath)
+	if err := os.Remove(factPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, stored); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := ReadRecord(root, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.DeclarationFact != launch.DeclaredFactPath || migrated.CreatedUTC != stored.CreatedUTC || !slices.Equal(migrated.Lead.Models, stored.Lead.Models) {
+		t.Fatalf("migrated declaration = %+v", migrated)
+	}
+	if _, err := os.Stat(factPath); err != nil {
+		t.Fatalf("replayed declaration did not restore the launch fact: %v", err)
+	}
+}
+
 func TestTeamOriginIsImmutable(t *testing.T) {
 	root := initializedRoot(t)
 	launched := testRecord(root, "alpha")
@@ -100,8 +143,11 @@ func TestDeclaredModelHistoryStartsAtDeclarationTime(t *testing.T) {
 		t.Fatalf("records=%+v, error=%v", listing, err)
 	}
 	record := listing.Teams[0]
-	if record.Origin != OriginDeclared || record.SubjectDigest != "" {
+	if record.Origin != OriginDeclared || record.SubjectDigest != "" || record.DeclarationFact != launch.DeclaredFactPath {
 		t.Fatalf("stored declaration = %+v", record)
+	}
+	if _, err := os.Stat(filepath.Join(root, "alpha", launch.DeclaredFactPath)); err != nil {
+		t.Fatalf("launch-owned declaration fact: %v", err)
 	}
 	created, _ := time.Parse(time.RFC3339, record.CreatedUTC)
 	for i, seat := range record.seats() {

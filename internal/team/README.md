@@ -71,18 +71,29 @@ does not launch, adopt, or remap a seat.
 
 `NewRecord(Declaration)` validates an open declaration without writing it.
 `EnsureRecord` refuses an open declaration when its child session has
-`meta/launch/binding.json`, returning `ErrLaunchBindingExists` without
-publishing a team record. An unreadable binding also fails closed.
+`meta/launch/binding.json`, an unresolved or unreadable launch journal, or an
+open executable launch ticket. It returns `ErrLaunchBindingExists` without
+publishing a team record and preserves every recovery file. Refusals name the
+corresponding `amq cleanup --launch-journal` or `amq cleanup --launch-execution`
+inspection and recovery command.
 `CloseDeclaredRecord` closes only a declared record, keeps its model history,
 and leaves harness and launch processes alone. Closing a launched record
 refers the owner to `amq launch close --session <session>`.
-`CheckLaunchAllowed` must run before launch side effects. It refuses both open
-and closed declared records because this record model has no new-generation
-field. It does not adopt a declared record or remap its seats.
+`CheckLaunchAllowed` refuses both open and closed declared records because
+this record model has no new-generation field. It does not adopt a declared
+record or remap its seats. Declared records point to the launch-owned,
+versioned `meta/launch/declared.json` fact through `declaration_fact`. Every
+launch lease acquisition checks that fact before caller preflight or mutation,
+including public `launchapi.Apply`. A missing fact allows pre-change teams to
+launch and logs the re-declaration remedy; a present unreadable, invalid, or
+wrong-version fact fails closed. Replaying an older declaration migrates its
+missing record pointer and writes the sidecar without changing creation or
+model history.
 
-Declaration holds the child session's launch lease while checking the binding
-and writing the record. A busy lease refuses declaration with
-`ErrLaunchBindingExists`; it never waits for the launch to finish. Launch
+Declaration holds the child session's launch lease while checking recovery
+state, atomically writing the mode-0600 declaration fact, and writing the
+record. The fact is versioned and limited to 4 KiB. A busy lease refuses
+declaration with `ErrLaunchBindingExists`; it never waits for the launch to finish. Launch
 reconcilers, Apply, and seat replacement run their caller's preflight after
 acquiring that lease, closing the declaration-versus-launch race. Closing a
 declared record does not require the binding to be absent and does not stop

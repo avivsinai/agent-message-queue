@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -53,17 +54,18 @@ type Seat struct {
 // Launched open records bind to the launch subject. Declared open records
 // have no launch subject and admit the handles of existing, unmanaged fleets.
 type Record struct {
-	Schema        int    `json:"schema"`
-	Name          string `json:"name"`
-	Repo          string `json:"repo"`
-	Session       string `json:"session"`
-	State         string `json:"state"`
-	Origin        string `json:"origin,omitempty"`
-	SubjectDigest string `json:"subject_digest,omitempty"`
-	Lead          Seat   `json:"lead"`
-	Coders        []Seat `json:"coders"`
-	CreatedUTC    string `json:"created_utc"`
-	ClosedUTC     string `json:"closed_utc,omitempty"`
+	Schema          int    `json:"schema"`
+	Name            string `json:"name"`
+	Repo            string `json:"repo"`
+	Session         string `json:"session"`
+	State           string `json:"state"`
+	Origin          string `json:"origin,omitempty"`
+	SubjectDigest   string `json:"subject_digest,omitempty"`
+	DeclarationFact string `json:"declaration_fact,omitempty"`
+	Lead            Seat   `json:"lead"`
+	Coders          []Seat `json:"coders"`
+	CreatedUTC      string `json:"created_utc"`
+	ClosedUTC       string `json:"closed_utc,omitempty"`
 }
 
 // seats is the single seat iteration order. Every seat class belongs here so
@@ -219,6 +221,12 @@ func (record Record) validate() error {
 	origin := record.origin()
 	if origin != OriginLaunched && origin != OriginDeclared {
 		return fmt.Errorf("invalid team origin %q", record.Origin)
+	}
+	if origin == OriginLaunched && record.DeclarationFact != "" {
+		return errors.New("launched team must not have a declaration fact")
+	}
+	if origin == OriginDeclared && record.DeclarationFact != "" && record.DeclarationFact != launch.DeclaredFactPath {
+		return errors.New("invalid declaration fact path")
 	}
 	if record.Schema != SchemaVersion {
 		return fmt.Errorf("unsupported schema %d", record.Schema)
@@ -431,6 +439,9 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
 func writeRecord(root *fsq.DeliveryRoot, record Record) error {
+	if record.Origin == OriginDeclared && record.DeclarationFact == "" {
+		record.DeclarationFact = launch.DeclaredFactPath
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
@@ -477,12 +488,21 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 			return fmt.Errorf("read team record %s: %w", record.Name, readErr)
 		}
-		if record.State == "open" && record.Origin == OriginDeclared {
-			locked, err := lockDeclaredLaunch(root, record.Session)
+		if record.Origin == OriginDeclared {
+			var locked *declaredSessionLease
+			var err error
+			if record.State == "open" {
+				locked, err = lockDeclaredLaunch(root, record.Session)
+			} else {
+				locked, err = acquireDeclaredSessionLease(root, record.Session)
+			}
 			if err != nil {
 				return err
 			}
 			defer func() { returnErr = errors.Join(returnErr, locked.close()) }()
+			if err := launch.WriteDeclaredFact(locked.root, locked.lease, record.Session); err != nil {
+				return err
+			}
 		}
 		if readErr == nil {
 			if stored.Origin == OriginDeclared && record.State == "closed" {
