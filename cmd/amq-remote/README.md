@@ -870,13 +870,7 @@ check. When the
 post is still not confirmed after 10 minutes, or the relay refused it, the
 machine agent sends the handle one message from `amq-remote` labelled
 `post-uncertain`. An answer of unknown outcome may still arrive late; a refused
-one will not. A second
-`amq reply` to the same message is dropped. If the owner still needs the
-answer, send it, starting with "May be a repeat:", as
-`amq send --to user --kind question` (see
-[Requests to the owner](#requests-to-the-owner)). Do not close that request:
-only open requests are posted, so one closed before it is posted is never
-shown. The owner's reply closes it.
+one will not.
 
 For a Codex mailbox session, attach first checks whether the app-server daemon
 has its thread loaded. Otherwise it records the nearest invoking ancestor whose
