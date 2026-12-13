@@ -843,6 +843,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if create.Outcome == OutcomeCreated {
 			create.Binding.ConsultantHighWater = request.consultantHighWater
 			create.Binding.Placement = resolvedPlacement
+			if joinBinding != nil {
+				create.Binding.Placement = joinBinding.Placement
+				create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
+			}
 		}
 		result.Placement = resolvedPlacement
 	}
