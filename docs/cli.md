@@ -1085,6 +1085,7 @@ Downloads and installs the latest amq release from GitHub.
 When amq is installed via Homebrew or Scoop, amq upgrade delegates to the package manager instead of overwriting it; pass -y to run the delegate.
 --all upgrades companion binaries in the raw or resolved executable directory of a direct-install amq, or in ~/.local/bin; a running amq-keepalive or amq-remote is never killed.
 Retire live wakes started by the previous binary before its install directory is removed.
+After an upgrade or skill version change, each live seat gets one passive status per version with its role's steps; repeats send nothing.
 If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.
 
 Options:
@@ -1306,6 +1307,7 @@ Checks:
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
   - Claude Code and Codex co-op hooks (missing, incomplete or old)
+  - Installed Claude gate hook: six canned read-only self-test calls
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent

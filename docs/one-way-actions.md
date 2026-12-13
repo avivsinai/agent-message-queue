@@ -58,10 +58,10 @@ policy denies rather than allowing a risky call. Stop with
 An ordinary call receives no decision from the gate. Claude's permissions apply
 normally. A matched call receives `ask`, which makes Claude present its own
 terminal dialog, only in `default` or `acceptEdits` permission mode. In
-`bypassPermissions`, `dontAsk`, a missing mode, or an unknown mode, the call is
-denied without opening a dialog or creating a retry approval. Run the action
-from a session in `default` or `acceptEdits` mode instead. A started tool in
-these modes never supplies owner evidence. The existing `amq-remote claude
+`bypassPermissions` or `dontAsk`, the first call opens an external approval
+request and is denied without waiting. A missing or unknown mode is denied
+without opening a dialog. A started tool in a no-prompt mode never supplies
+owner evidence. The existing `amq-remote claude
 install-approval-hook` can mirror a terminal dialog to Buzz. A match without
 an available owner channel is denied. Agent text claiming that the owner
 approved does not count as a decision or a channel.
@@ -71,18 +71,85 @@ unless managed settings or a Team/Enterprise login applies. In that
 configuration, started-failure evidence can reflect a mod decision rather
 than a human decision.
 
-In no-prompt modes the gate never approves a one-way call. In other modes, the
-agent's write to the gate's store goes through the normal permission check (a
+In no-prompt modes the gate accepts only the owner's phone-signed command,
+checked again on every retry. In other modes, the agent's write to the gate's
+store goes through the normal permission check (a
 prompt or the auto-mode classifier), unless an allow rule covers it. The gate
 does not protect against an agent that deliberately rewrites AMQ's own files
 under `~/.amq`: the agent and AMQ run as the same OS user. Protection against
 that needs AMQ's machine agent under a separate OS user, which is not built.
+
+## External approval
+
+In `bypassPermissions` and `dontAsk`, the first gated call records a pending
+external request, opens a dialog with the request's full ID and deadline, and
+tells the agent to retry the exact same command after approval. A queue seat
+receives an AMQ retry notice after approval, or a denial notice that says the
+action was not approved and must not be retried. A native session with no queue
+seat posts an owner-facing Buzz notice: send the idle session any message to resume it, then
+retry the exact call. A later native system-notice seam can forward the owner's
+own reply verbatim instead. The original call does not execute. A later retry needs an owner-signed Buzz reply:
+
+```text
+allow <actiongate-request-id> <dialog-id> once
+<exact sanitized action text>
+```
+
+The dialog shows the complete signed command, including the action. The reply
+must answer that dialog's post and pass signature, request-pinned owner and
+agent pairing, current-input, request, dialog, option, channel, event-binding,
+signed-time, and receive-time checks. Every retry verifies the signed event
+again; an approval row alone is never sufficient. Reactions, local answer
+files, `owner.json`, body-key events, AMQ
+notices, and board tokens are not approval evidence. The board can list or deny
+an external request but cannot approve it. One pending external request is
+allowed per harness session and tool; rephrasing the call does not open another
+dialog. A refused retry records a denied audit attempt and posts its sanitized
+reason to the owner without executing the call.
+
+The owner key belongs to the external Buzz client or the separate owner-signing
+process. **Never type the owner key into a terminal an agent can drive.** If the
+agent can access that key or signer, external approval cannot be trusted.
+
+### Local pairing limitation
+
+The enrolled machine credential lives under the AMQ home and is writable by
+the same OS user as the agent. In `bypassPermissions` or `dontAsk`, a
+malicious agent can replace that credential with its own owner key and sign
+its own approval reply. External approval therefore verifies a correctly
+signed reply from the currently enrolled credential; it is not a boundary
+against an agent that deliberately rewrites local AMQ state. Treat it as a
+guard against accidental one-way actions, not as protection from a hostile
+agent. A hostile-agent boundary requires relay-side verification of the
+owner's signature or a machine agent that runs as a separate OS user.
 
 With that approval hook installed, a terminal denial or cancellation closes
 its gate reservation promptly. Without it, some cancellations emit no tool
 result or post-tool event. A later state transaction then closes the
 unresolved reservation and the new call asks again. This never
 turns a denial or cancellation into approval.
+
+## Doctor self-test
+
+When Claude settings exist, `amq doctor` locates the installed AMQ
+`PreToolUse` command and runs its executable as
+`amq-remote claude gate-hook --self-test` on six canned calls: an ordinary
+command, a pull-request merge, a force push, a Git configuration edit, an
+ordinary file read, and a malformed command. It compares each result with the
+active policy and repository facts, so custom `ask` rules do not create false
+mismatches. A disabled policy still checks the ordinary allow path and is
+reported as disabled.
+
+A missing, duplicated, unreadable, or unrecognized hook produces a clear
+doctor warning. A failing call or decision mismatch names that call; a
+mismatch also includes the actual and expected decisions.
+
+The self-test is read-only. Doctor first checks a no-write capability response,
+so an older installed binary is rejected before a canned call can reach its
+approval path. The self-test does not open an approval dialog, reserve or
+change approval state, or write files. It exercises the same scope, policy
+loading, repository discovery, and decision code as the installed hook, then
+stops before approval handling.
 
 ## Enable Pi
 
@@ -141,7 +208,7 @@ choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
 policy within the TTL can reuse its failed approval. A verified late owner
 denial closes an idle approved request instead of leaving retries open.
-Every initial resolution and reuse checks the Buzz or linked-owner evidence.
+Every non-external initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
 ID, session, harness, tool, and a SHA-256 digest of the complete published
 dialog request, including its text and options. The approval stores the expected
