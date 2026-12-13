@@ -427,10 +427,11 @@ func TestZapInstallWorktreesResumesBranchTransition(t *testing.T) {
 			if got := priorBranch(t, w.Target); got != test.branch {
 				t.Fatalf("incoming symbolic branch = %q, want %q", got, test.branch)
 			}
-			if got := priorBranch(t, w.Displaced); got != "" {
-				t.Fatalf("parked symbolic branch = %q, want detached", got)
+			parked, err := VerifyZapWorktreeIdentity(t.Context(), ZapWorktreeIdentity{Path: w.Displaced, Head: w.PriorHead, Branch: "", ContentDigest: w.PriorContentDigest, IndexTree: w.PriorIndexDigest})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if got := zapRead(t, filepath.Join(zapWorktreeGitDir(w.Displaced), "locked")); got != "amq-zap-displaced:"+planWorktreeTx(w.Stage)+"\n" {
+			if got := zapRead(t, filepath.Join(parked.AdminDir, "locked")); got != "amq-zap-displaced:"+planWorktreeTx(w.Stage)+"\n" {
 				t.Fatalf("displaced lock = %q", got)
 			}
 		})
