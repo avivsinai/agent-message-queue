@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,8 +50,7 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		return Event{}, fmt.Errorf("permission event has no tool name")
 	}
 	if payload.Cwd != "" {
-		event.Project = sanitize(path.Base(strings.TrimRight(payload.Cwd, "/")), fieldLimit, false)
-		event.ProjectID = projectDigest(payload.Cwd)
+		event.Project = sanitize(filepath.Base(filepath.Clean(payload.Cwd)), fieldLimit, false)
 	}
 	if payload.ToolName == "Bash" {
 		command, ok := payload.ToolInput["command"].(string)
@@ -99,6 +97,11 @@ func ParseAtRoot(data []byte, now time.Time, root string) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
+	labelRoot := canonical
+	if filepath.Base(labelRoot) == ".git" {
+		labelRoot = filepath.Dir(labelRoot)
+	}
+	event.Project = sanitize(filepath.Base(filepath.Clean(labelRoot)), fieldLimit, false)
 	event.ProjectID = projectDigest(canonical)
 	return event, nil
 }
@@ -109,7 +112,7 @@ func canonicalProjectRoot(root string) (string, error) {
 	}
 	canonical, err := registry.CanonicalRoot(root)
 	if err != nil {
-		return "", fmt.Errorf("resolve project root: %w", err)
+		return "", errors.New("resolve project root")
 	}
 	return filepath.Clean(canonical), nil
 }

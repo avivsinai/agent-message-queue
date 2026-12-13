@@ -49,7 +49,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	matched := false
 	writeDecision := func(result gate.Result) int {
 		if matched && !selfTest && scope != nil && (result.Decision == gate.Ask || result.Decision == gate.Deny) {
-			recordGateLearning(scope, data, result, facts.Repository.Worktree)
+			recordGateLearning(scope, data, result, learningProjectRoot(facts.Repository, in.Cwd))
 		}
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)

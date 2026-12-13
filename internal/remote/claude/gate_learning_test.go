@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +18,9 @@ func readGateLearningState(t *testing.T, home string) (string, struct {
 	Records map[string]struct {
 		Sources []string `json:"sources"`
 		Event   struct {
-			Denied bool `json:"denied"`
+			Denied    bool   `json:"denied"`
+			Project   string `json:"project"`
+			ProjectID string `json:"project_id"`
 		} `json:"event"`
 	} `json:"records"`
 }) {
@@ -30,7 +33,9 @@ func readGateLearningState(t *testing.T, home string) (string, struct {
 		Records map[string]struct {
 			Sources []string `json:"sources"`
 			Event   struct {
-				Denied bool `json:"denied"`
+				Denied    bool   `json:"denied"`
+				Project   string `json:"project"`
+				ProjectID string `json:"project_id"`
 			} `json:"event"`
 		} `json:"records"`
 	}
@@ -159,6 +164,111 @@ func TestGateLearningOversizedInputCreatesNoStateOrLock(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("oversized input created %s: %v", name, err)
 		}
+	}
+}
+
+func learningGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	command := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
+	}
+}
+
+func initLearningRepo(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	learningGit(t, root, "init", "--quiet")
+	learningGit(t, root, "config", "user.name", "Fixture")
+	learningGit(t, root, "config", "user.email", "fixture@example.invalid")
+	learningGit(t, root, "commit", "--allow-empty", "--quiet", "-m", "initial")
+}
+
+func runLearningHook(t *testing.T, home, cwd string) {
+	t.Helper()
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if _, decision, _ := gateResponse(t, output.String()); decision != "ask" {
+		t.Fatalf("decision = %q", decision)
+	}
+}
+
+func TestGateLearningUsesCanonicalGitCommonDir(t *testing.T) {
+	base := t.TempDir()
+	firstRoot := filepath.Join(base, "alice", "shared")
+	secondRoot := filepath.Join(base, "bob", "shared")
+	initLearningRepo(t, firstRoot)
+	initLearningRepo(t, secondRoot)
+	home := t.TempDir()
+	enableGateForTest(t, home)
+	runLearningHook(t, home, firstRoot)
+	runLearningHook(t, home, secondRoot)
+	_, state := readGateLearningState(t, home)
+	if len(state.Records) != 2 {
+		t.Fatalf("same-basename repositories produced %d records", len(state.Records))
+	}
+
+	subfolder := filepath.Join(firstRoot, "cmd", "tool")
+	if err := os.MkdirAll(subfolder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(base, "linked")
+	learningGit(t, firstRoot, "worktree", "add", "--quiet", "--detach", linked)
+	runLearningHook(t, home, subfolder)
+	runLearningHook(t, home, linked)
+	data, state := readGateLearningState(t, home)
+	if len(state.Records) != 2 {
+		t.Fatalf("subfolder or linked worktree split the project: %d records", len(state.Records))
+	}
+	if strings.Contains(data, base) {
+		t.Fatalf("state retained a repository path: %s", data)
+	}
+	for _, record := range state.Records {
+		if record.Event.Project != "shared" || len(record.Event.ProjectID) != 64 {
+			t.Fatalf("project metadata = %+v", record.Event)
+		}
+	}
+
+	bare := filepath.Join(base, "bare")
+	if err := os.MkdirAll(bare, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	learningGit(t, bare, "init", "--quiet", "--bare")
+	bareHome := t.TempDir()
+	enableGateForTest(t, bareHome)
+	runLearningHook(t, bareHome, bare)
+	_, bareState := readGateLearningState(t, bareHome)
+	if len(bareState.Records) != 1 {
+		t.Fatalf("bare repository produced %d records", len(bareState.Records))
+	}
+
+	if err := os.RemoveAll(firstRoot); err != nil {
+		t.Fatal(err)
+	}
+	brokenHome := t.TempDir()
+	enableGateForTest(t, brokenHome)
+	runLearningHook(t, brokenHome, linked)
+	if _, err := os.Stat(gateLearningStatePath(brokenHome)); !os.IsNotExist(err) {
+		t.Fatalf("broken worktree created state: %v", err)
+	}
+}
+
+func TestGateLearningGitFailureCreatesNoState(t *testing.T) {
+	bin := t.TempDir()
+	git := filepath.Join(bin, "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\necho 'fatal: synthetic git failure' >&2\nexit 128\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	home := t.TempDir()
+	enableGateForTest(t, home)
+	runLearningHook(t, home, t.TempDir())
+	if _, err := os.Stat(gateLearningStatePath(home)); !os.IsNotExist(err) {
+		t.Fatalf("Git failure created state: %v", err)
 	}
 }
 

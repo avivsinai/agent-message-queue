@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -50,6 +51,9 @@ type recordedState struct {
 // root. A busy or broken store returns an error; the caller's gate decision is
 // not part of this operation and must remain unchanged.
 func RecordEvent(root *fsq.DeliveryRoot, event Event) error {
+	if strings.TrimSpace(event.ProjectID) == "" {
+		return fmt.Errorf("permission event has no project identity")
+	}
 	if root == nil {
 		return fmt.Errorf("permission learning store is unavailable")
 	}
