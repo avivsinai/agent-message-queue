@@ -180,6 +180,7 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 	}
 	n := notices[0]
 	if n.Header.Thread != prompt.Header.Thread || !slices.Contains(n.Header.Refs, replyID) ||
+		n.Header.Subject != "Buzz reply not confirmed" ||
 		!slices.Contains(n.Header.Labels, "post-uncertain") || !slices.Contains(n.Header.Labels, "nostr:"+eventID) {
 		t.Errorf("notice header = %+v; want the prompt's thread, refs %q, labels post-uncertain and nostr:<event>", n.Header, replyID)
 	}

@@ -186,6 +186,9 @@ func TestRefusedReplyIsReportedAtOnce(t *testing.T) {
 		t.Fatalf("notices after the turn = %d; want one at once", len(n))
 	}
 	// A refused post is not sent again: the notice states only that fact.
+	if n[0].Header.Subject != "Buzz reply refused" {
+		t.Fatalf("notice subject = %q; want Buzz reply refused", n[0].Header.Subject)
+	}
 	wantBody := fmt.Sprintf("Your reply %s to the owner's Buzz message %s was refused by the relay; it will not arrive.\n", replyID, prompt.Header.ID)
 	if n[0].Body != wantBody {
 		t.Fatalf("notice body = %q; want only the delivery fact %q", n[0].Body, wantBody)

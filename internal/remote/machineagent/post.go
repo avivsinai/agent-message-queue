@@ -183,14 +183,16 @@ func (s *Agent) noticeUncertain(eventID string, outcome buzzop.Outcome) error {
 	}
 	// Only a post of unknown outcome is sent again (machineRun.replay).
 	fate := "not confirmed; it may still arrive."
+	subject := "Buzz reply not confirmed"
 	if outcome != buzzop.Unknown {
 		fate = "refused by the relay; it will not arrive."
+		subject = "Buzz reply refused"
 	}
 	return publishPromptAt(b.Root, id, now, mailprompt.Prompt{
 		To:      b.Handle,
 		From:    mailprompt.LocalCarrier,
 		Thread:  claim.Thread,
-		Subject: "Buzz reply not confirmed",
+		Subject: subject,
 		Refs:    []string{out.ReplyID},
 		Labels:  []string{"buzz", "post-uncertain", "nostr:" + eventID},
 		Body:    fmt.Sprintf("Your reply %s to the owner's Buzz message %s was %s", out.ReplyID, claim.MessageID, fate),
