@@ -26,6 +26,13 @@ func WithExclusiveFileLockUntil(lockPath string, stopped func() bool, fn func() 
 		return fmt.Errorf("open lock file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	return WithExclusiveFileLockUntilFile(f, stopped, fn)
+}
+
+// WithExclusiveFileLockUntilFile is the opened-file form of
+// WithExclusiveFileLockUntil. Callers that pin a lock through a filesystem
+// capability keep that authority instead of resolving its path again.
+func WithExclusiveFileLockUntilFile(f *os.File, stopped func() bool, fn func() error) error {
 	for {
 		ok, err := TryLock(f)
 		if err != nil {

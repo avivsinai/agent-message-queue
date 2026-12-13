@@ -404,12 +404,29 @@ func runThreadSettle(args []string) error {
 				admission:    admission,
 			})
 		}
-		if chatSettlement {
-			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, publish)
+		if ownerWithdrawal {
+			beforeThreadSettleReplyLock()
+			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, func() error {
+				closed, checkErr := threadSettleObligationClosed(root, anc)
+				if checkErr != nil {
+					return checkErr
+				}
+				if closed {
+					return UsageError("request %s is already closed", anc.Opener.ID)
+				}
+				return publish()
+			})
 		} else {
 			err = publish()
 		}
 
+		if err != nil {
+			_ = writeStderr("settle %s: %v\n", text, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		result.Settled = append(result.Settled, threadSettleEntryJSON{
 			Thread:    g.Thread,
 			OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
@@ -418,13 +435,6 @@ func runThreadSettle(args []string) error {
 			OpenerIDs: openerIDs,
 			MessageID: msgID,
 		})
-		if err != nil {
-			_ = writeStderr("settle %s: %v\n", text, err)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
 		if !common.JSON {
 			if *allRequestersFlag {
 				for _, ob := range g.Openers {
@@ -455,6 +465,26 @@ func runThreadSettle(args []string) error {
 		_ = writeStdout("kept: %d %s newer than %s\n", result.Kept, pluralRequest(result.Kept), *olderThanFlag)
 	}
 	return firstErr
+}
+
+// beforeThreadSettleReplyLock is a crash-point seam for lock-order tests.
+// Production leaves it empty.
+var beforeThreadSettleReplyLock = func() {}
+
+// threadSettleObligationClosed re-reads one exact obligation under the reply
+// lock. A missing record fails closed instead of publishing a stale marker.
+func threadSettleObligationClosed(root string, anchor *thread.Obligation) (bool, error) {
+	now := time.Now().UTC()
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, now.Add(-thread.DefaultObligationMaxAge), nil)
+	if err != nil {
+		return false, err
+	}
+	for _, current := range reduced.Obligations {
+		if current.Key == anchor.Key {
+			return !current.Open(), nil
+		}
+	}
+	return false, UsageError("request %s has no obligation; refusing settlement", anchor.Opener.ID)
 }
 
 // pluralRequest is `request`/`requests` for the printed case lines.

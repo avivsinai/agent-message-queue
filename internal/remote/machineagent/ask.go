@@ -448,8 +448,11 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 	return true, nil
 }
 
+// askDeliveryLockedHook is a crash-point seam for lock-order tests.
+// Production leaves it empty.
+var askDeliveryLockedHook = func() {}
+
 func (a askReply) deliver() (string, error) {
-	now := time.Now()
 	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
@@ -461,9 +464,12 @@ func (a askReply) deliver() (string, error) {
 	defer func() { _ = root.Close() }()
 	ack := ""
 	err = thread.WithObligationReplyLock(root, a.id, func() error {
-		closed, err := a.closedForDelivery(now)
-		if err != nil {
-			return err
+		askDeliveryLockedHook()
+		now := time.Now()
+		closed, stateErr := a.closedForDelivery(now)
+		if stateErr != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable; delivering owner text as ordinary mail: %v\n", a.id, stateErr)
+			closed = true
 		}
 		id, err := format.NewMessageID(now)
 		if err != nil {
@@ -474,6 +480,9 @@ func (a askReply) deliver() (string, error) {
 		labels := []string{"buzz", "nostr:" + a.event.ID.Hex()}
 		var refs []string
 		ack = "Delivered as an ordinary message; request was already closed."
+		if stateErr != nil {
+			ack = "Delivered as an ordinary message; request state could not be read."
+		}
 		if !closed {
 			kind, labels = thread.ClosingReply(rec.Kind)
 			labels = append(labels, "buzz", "nostr:"+a.event.ID.Hex())

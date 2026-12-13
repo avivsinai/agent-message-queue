@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,44 @@ func TestThreadSettleRejectsMismatchedOwnerChatEvidence(t *testing.T) {
 			files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
 			if globErr != nil || len(files) != 1 {
 				t.Fatalf("invalid settlement wrote a marker: %v, %v", files, globErr)
+			}
+		})
+	}
+}
+
+func TestThreadSettleOwnerWithdrawalRechecksInsideLock(t *testing.T) {
+	for _, chatSettlement := range []bool{false, true} {
+		t.Run(fmt.Sprintf("chat=%t", chatSettlement), func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			setOptionalEnv(t, envMe, "", false)
+			root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
+			question := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+				"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
+			var chat map[string]any
+			if chatSettlement {
+				chat = runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha",
+					"--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+			}
+			previous := beforeThreadSettleReplyLock
+			beforeThreadSettleReplyLock = func() {
+				if err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", question["id"].(string),
+					"--kind", "answer", "--body", "Answered while settlement waited."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer func() { beforeThreadSettleReplyLock = previous }()
+			args := []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha",
+				"--thread", "choose", "--older-than", "0", "--reason", "race"}
+			if chatSettlement {
+				args = append(args, "--superseded-by", chat["id"].(string))
+			}
+			err := runThread(args)
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "already closed") {
+				t.Fatalf("settlement after answer = %v (exit %d)", err, GetExitCode(err))
+			}
+			files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
+			if globErr != nil || len(files) != 1 {
+				t.Fatalf("closed request received a settlement marker: %v, %v", files, globErr)
 			}
 		})
 	}

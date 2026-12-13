@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -102,9 +103,22 @@ func TestAskShowsSettledInChat(t *testing.T) {
 	}
 }
 
+func askInboxIDs(t *testing.T, root, requester string) []string {
+	t.Helper()
+	var ids []string
+	for _, dir := range []string{fsq.AgentInboxNew(root, requester), fsq.AgentInboxCur(root, requester)} {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			ids = append(ids, strings.TrimSuffix(entry.Name(), ".md"))
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 func assertOrdinaryOwnerMail(t *testing.T, root, requester string, before []string, body, eventID string) {
 	t.Helper()
-	after := inboxPrompts(t, root)
+	after := askInboxIDs(t, root, requester)
 	var added []string
 	for _, id := range after {
 		if !slices.Contains(before, id) {
@@ -142,9 +156,9 @@ func TestLateReplyToSettledAskBecomesOrdinaryMail(t *testing.T) {
 	quit := make(chan struct{})
 	f.s.owners.start(quit)
 	t.Cleanup(func() { close(quit); f.s.owners.stop() })
-	evt := f.ownerSignedAt(t, machineChanA, "too late", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	assertOrdinaryOwnerMail(t, root, h.From, before, "too late", evt.ID.Hex())
+	assertOrdinaryOwnerMail(t, root, h.From, before, "/merge", evt.ID.Hex())
 	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; request was already closed." {
 		t.Fatalf("acknowledgement = %q", got)
 	}
@@ -235,19 +249,76 @@ func TestAskDeliveryAndSettlementOrders(t *testing.T) {
 	}
 }
 
-func TestAskDeliveryFailsClosedWithoutLiveRequestState(t *testing.T) {
+func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
+	_, rootPath, h := sessionQuestion(t)
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenLockFile("meta", "reply-"+h.ID+".lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	previous := askDeliveryLockedHook
+	askDeliveryLockedHook = func() {
+		ok, err := lock.TryLock(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			_ = lock.Unlock(file)
+			t.Fatal("reply delivery did not hold the obligation lock")
+		}
+		settleSessionQuestionInChat(t, rootPath, h)
+	}
+	defer func() { askDeliveryLockedHook = previous }()
+	a := askReply{post: askPost{Root: rootPath, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created},
+		id: h.ID, text: "inside lock"}
+	text, err := a.deliver()
+	if err != nil || text != "Delivered as an ordinary message; request was already closed." {
+		t.Fatalf("delivery = %q, %v", text, err)
+	}
+	var delivered int
+	for _, id := range inboxPrompts(t, rootPath) {
+		m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(rootPath, h.From), id+".md"))
+		if err == nil && m.Body == "inside lock\n" {
+			delivered++
+			if m.Header.Kind != format.KindStatus || len(m.Header.Refs) != 0 {
+				t.Fatalf("late mail is an answer: %+v", m.Header)
+			}
+		}
+	}
+	if delivered != 1 {
+		t.Fatalf("owner reply deliveries = %d", delivered)
+	}
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: rootPath}}, time.Now().Add(-thread.DefaultObligationMaxAge), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ob := range reduced.Obligations {
+		if ob.Opener.ID == h.ID && (ob.ClosedBy == nil || ob.ClosedBy.Kind != format.KindDecision) {
+			t.Fatalf("history closer = %+v", ob.ClosedBy)
+		}
+	}
+}
+
+func TestAskDeliveryWithoutLiveRequestStateBecomesOrdinaryMail(t *testing.T) {
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {
 		t.Fatal(err)
 	}
-	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "late"}
+	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
 	text, err := a.deliver()
-	if err == nil || !strings.Contains(text, "Not delivered to alpha") {
+	if err != nil || text != "Delivered as an ordinary message; request state could not be read." {
 		t.Fatalf("delivery with unknown live state = %q, %v", text, err)
 	}
-	if ids := inboxPrompts(t, root); len(ids) != 0 {
-		t.Fatalf("missing obligation allowed a delivered answer: %v", ids)
-	}
+	assertOrdinaryOwnerMail(t, root, "alpha", nil, "/merge", a.event.ID.Hex())
 }
 
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
