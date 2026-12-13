@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -111,12 +112,26 @@ func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[st
 	}
 }
 
-func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
+func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
 	t.Helper()
 	boardExe := filepath.Join(t.TempDir(), "amq-board")
-	build := exec.Command("go", "build", "-o", boardExe, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build board CLI: %v: %s", err, output)
+	build := exec.CommandContext(ctx, "go", "build", "-o", boardExe, ".")
+	build.WaitDelay = time.Second
+	output, err := build.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return boardExe, output, fmt.Errorf("build board CLI: %w", ctxErr)
+	}
+	if err != nil {
+		return boardExe, output, fmt.Errorf("build board CLI: %w", err)
+	}
+	return boardExe, output, nil
+}
+
+func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
+	t.Helper()
+	boardExe, output, err := buildTeamBoardCLI(t.Context(), t)
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
 	}
 	runner := f.env.Run.(execRunner)
 	bin := t.TempDir()
