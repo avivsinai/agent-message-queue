@@ -5,6 +5,7 @@ package launch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -290,7 +291,7 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 // Regression for the Ghostty consultant-layout review follow-up: recovery
 // recreates a consultant in the top row, not below it in the coder row.
 func TestGhosttyConsultantRecoveryRestoresTopRow(t *testing.T) {
-	for _, mode := range []string{"reconcile", "replace"} {
+	for _, mode := range []string{"reconcile", "replace", "replace_skips_dead_left_neighbor"} {
 		t.Run(mode, func(t *testing.T) {
 			handles := []string{"collab-lead", "collab-consultant-1", "collab-consultant-2", "coder"}
 			var fixture *ghosttyRecoveryFixture
@@ -323,6 +324,31 @@ func TestGhosttyConsultantRecoveryRestoresTopRow(t *testing.T) {
 					t.Fatalf("replace consultant = %+v", got)
 				}
 				assertGhosttyConsultantRecoverySplit(t, fixture, beforeOps, parent)
+			case "replace_skips_dead_left_neighbor":
+				fixture = newGhosttyRecoveryFixture(t, handles...)
+				binding := fixture.binding(t)
+				plan := Plan{Agents: make([]AgentPlan, len(handles))}
+				live := make([]string, 0, len(handles)-2)
+				for i, handle := range handles {
+					plan.Agents[i].Handle = handle
+					_, id, err := ghosttySeatIndex(binding, handle)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if handle != "collab-consultant-1" && handle != "collab-consultant-2" {
+						live = append(live, id)
+					}
+				}
+				var logLines strings.Builder
+				fixture.backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
+				parent, direction, err := fixture.backend.ghosttySeatSplitTarget(plan, binding, "collab-consultant-2", live)
+				_, lead, leadErr := ghosttySeatIndex(binding, "collab-lead")
+				if err != nil || leadErr != nil || parent != lead || direction != "right" {
+					t.Fatalf("nearest live recovery parent = %s %s, %v; want lead %s right", parent, direction, err, lead)
+				}
+				if !strings.Contains(logLines.String(), "nearest live top-row seat collab-lead") {
+					t.Fatalf("nearest live fallback was not logged: %q", logLines.String())
+				}
 			}
 		})
 	}

@@ -406,7 +406,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if inPane {
 		newID = old
 	} else {
-		parent, direction, targetErr := ghosttySeatSplitTarget(j.Plan, base, target.plan.Handle, before)
+		parent, direction, targetErr := b.ghosttySeatSplitTarget(j.Plan, base, target.plan.Handle, before)
 		if targetErr != nil {
 			return targetErr
 		}

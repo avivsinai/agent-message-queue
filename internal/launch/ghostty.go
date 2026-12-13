@@ -115,9 +115,9 @@ func ghosttyMainSplitPlan(seats, consultants int) []ghosttyMainSplit {
 	return plan
 }
 
-// ghosttySeatSplitTarget reuses the initial top-row parent for a consultant.
-// Other seats retain the existing last-live-pane recovery behavior.
-func ghosttySeatSplitTarget(plan Plan, binding BindingRecord, handle string, live []string) (string, string, error) {
+// ghosttySeatSplitTarget splits the nearest live top-row seat to the left of
+// a consultant. Other seats retain the last-live-pane recovery behavior.
+func (b *GhosttyBackend) ghosttySeatSplitTarget(plan Plan, binding BindingRecord, handle string, live []string) (string, string, error) {
 	if len(live) == 0 {
 		return "", "", errors.New("ghostty recovery has no surviving terminal to split")
 	}
@@ -140,14 +140,29 @@ func ghosttySeatSplitTarget(plan Plan, binding BindingRecord, handle string, liv
 	if seat < 1 || seat > consultants {
 		return parent, direction, nil
 	}
-	_, parentID, err := ghosttySeatIndex(binding, plan.Agents[seat-1].Handle)
-	if err != nil {
-		return "", "", fmt.Errorf("locate Ghostty consultant row parent: %w", err)
+	for parentSeat := seat - 1; parentSeat >= 0; parentSeat-- {
+		_, parentID, err := ghosttySeatIndex(binding, plan.Agents[parentSeat].Handle)
+		if err != nil {
+			return "", "", fmt.Errorf("locate Ghostty consultant row parent: %w", err)
+		}
+		if !slices.Contains(live, parentID) {
+			continue
+		}
+		if parentSeat != seat-1 {
+			logf := b.logf
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("ghostty consultant recovery for %s: left neighbor is not live; splitting nearest live top-row seat %s right", handle, plan.Agents[parentSeat].Handle)
+		}
+		return parentID, "right", nil
 	}
-	if !slices.Contains(live, parentID) {
-		return "", "", errors.New("ghostty consultant row parent is not live")
+	logf := b.logf
+	if logf == nil {
+		logf = log.Printf
 	}
-	return parentID, "right", nil
+	logf("ghostty consultant recovery for %s: no live top-row seat; splitting the last live pane", handle)
+	return parent, direction, nil
 }
 
 func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
