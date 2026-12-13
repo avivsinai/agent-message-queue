@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -36,7 +37,7 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 			return zapRefuse("REPAIR_REQUIRED", "cannot resolve worktree %s: %v", item.name, err)
 		}
 	}
-	if w.FinalCommonDir == "" || w.FinalAdminDir == "" || w.PriorContentDigest != "absent" && (w.CommonDir == "" || w.AdminDir == "") || !zapOIDPattern.MatchString(w.Head) || w.BranchOld != "absent" && !zapOIDPattern.MatchString(w.BranchOld) {
+	if w.FinalCommonDir == "" || w.FinalAdminDir == "" || w.PriorContentDigest != "absent" && (w.CommonDir == "" || w.AdminDir == "" || w.Displaced == "" || w.Branch != "" && w.BranchOld == "" || w.Branch == "" && w.BranchOld != "") || !zapOIDPattern.MatchString(w.Head) || w.BranchOld != "" && w.BranchOld != "absent" && !zapOIDPattern.MatchString(w.BranchOld) {
 		return zapRefuse("PLAN_MISMATCH", "invalid worktree identity")
 	}
 	if w.Branch != "" {
@@ -44,62 +45,70 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 			return err
 		}
 	}
-	targetDigest, targetIndex, err := worktreeIdentity(ctx, w.Target, w.PriorIndexDigest, w.FinalIndexDigest)
+	target, err := observePlannedWorktree(ctx, w.Target, worktreeIdentityPlan{content: w.PriorContentDigest, index: w.PriorIndexDigest, admin: w.AdminDir, common: w.CommonDir}, worktreeIdentityPlan{content: w.FinalContentDigest, index: w.FinalIndexDigest, admin: w.FinalAdminDir, common: w.FinalCommonDir})
 	if err != nil {
-		return err
+		return fmt.Errorf("target: %w", err)
 	}
-	stageDigest, stageIndex, err := worktreeIdentity(ctx, w.Stage, w.FinalIndexDigest, w.FinalIndexDigest)
+	stage, err := observePlannedWorktree(ctx, w.Stage, worktreeIdentityPlan{}, worktreeIdentityPlan{content: w.FinalContentDigest, index: w.FinalIndexDigest, admin: w.FinalAdminDir, common: w.FinalCommonDir})
 	if err != nil {
-		return err
+		return fmt.Errorf("stage: %w", err)
 	}
-	displacedDigest, displacedIndex, err := worktreeIdentity(ctx, w.Displaced, w.PriorIndexDigest, w.PriorIndexDigest)
+	displaced, err := observePlannedWorktree(ctx, w.Displaced, worktreeIdentityPlan{content: w.PriorContentDigest, index: w.PriorIndexDigest, admin: w.AdminDir, common: w.CommonDir}, worktreeIdentityPlan{})
 	if err != nil {
-		return err
+		return fmt.Errorf("displaced: %w", err)
 	}
-	if targetDigest != "absent" && targetDigest != w.PriorContentDigest && targetDigest != w.FinalContentDigest || targetIndex != "absent" && targetIndex != w.PriorIndexDigest && targetIndex != w.FinalIndexDigest {
-		return zapRefuse("PLAN_MISMATCH", "target content or index differs from plan")
+	// Fresh imports and terminal placements have no parked side. Equal content
+	// does not collapse the administrative identities of prior and final states.
+	if w.PriorContentDigest == "absent" {
+		switch {
+		case target == '-' && stage == 'F' && displaced == '-':
+		case target == 'F' && stage == '-' && displaced == '-':
+			if err := syncResumedMove(zapRepositoryRoot(w.FinalCommonDir), w.Stage, w.Target); err != nil {
+				return err
+			}
+			return attachWorktreeBranch(ctx, w)
+		default:
+			return zapRefuse("REPAIR_REQUIRED", "fresh import tuple %c%c%c is not legal", target, stage, displaced)
+		}
+	} else {
+		switch {
+		case target == 'P' && stage == 'F' && displaced == '-':
+			if err := moveWorktree(ctx, zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
+				return err
+			}
+			target, displaced = '-', 'P'
+			if err := secureDisplacedWorktree(ctx, w); err != nil {
+				return err
+			}
+		case target == '-' && stage == 'F' && displaced == 'P':
+			if err := syncResumedMove(zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
+				return err
+			}
+		case target == 'F' && stage == '-' && displaced == 'P':
+			if err := syncResumedMove(zapRepositoryRoot(w.FinalCommonDir), w.Stage, w.Target); err != nil {
+				return err
+			}
+			if err := syncResumedMove(zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
+				return err
+			}
+		default:
+			return zapRefuse("REPAIR_REQUIRED", "return tuple %c%c%c is not legal", target, stage, displaced)
+		}
+		if displaced == 'P' {
+			if err := secureDisplacedWorktree(ctx, w); err != nil {
+				return err
+			}
+		}
 	}
-	if stageDigest != "absent" && stageDigest != w.FinalContentDigest || stageIndex != "absent" && stageIndex != w.FinalIndexDigest {
-		return zapRefuse("PLAN_MISMATCH", "staged content or index differs from plan")
-	}
-	if displacedDigest != "absent" && displacedDigest != w.PriorContentDigest || displacedIndex != "absent" && displacedIndex != w.PriorIndexDigest {
-		return zapRefuse("PLAN_MISMATCH", "displaced content or index differs from plan")
-	}
-	if targetDigest == w.PriorContentDigest && targetDigest != "absent" {
-		if err := verifyWorktreeAdmin(ctx, w.Target, w.AdminDir, w.CommonDir); err != nil {
+	if stage == 'F' {
+		if err := moveWorktree(ctx, zapRepositoryRoot(w.FinalCommonDir), w.Stage, w.Target); err != nil {
 			return err
 		}
 	}
-	for _, item := range []struct {
-		path, digest, admin, common string
-	}{{w.Target, targetDigest, w.FinalAdminDir, w.FinalCommonDir}, {w.Stage, stageDigest, w.FinalAdminDir, w.FinalCommonDir}, {w.Displaced, displacedDigest, w.AdminDir, w.CommonDir}} {
-		if item.path == w.Target && item.digest == w.PriorContentDigest || item.digest == "absent" {
-			continue
-		}
-		if err := verifyWorktreeAdmin(ctx, item.path, item.admin, item.common); err != nil {
-			return err
-		}
-	}
-	if stageDigest != "absent" && targetDigest == w.PriorContentDigest && targetIndex == w.PriorIndexDigest {
-		if displacedDigest != "absent" {
-			return zapRefuse("REPAIR_REQUIRED", "displaced worktree already exists")
-		}
-		if err := moveWorktree(ctx, w.CommonDir, w.Target, w.Displaced); err != nil {
-			return err
-		}
-		if _, err := runZapGit(ctx, w.CommonDir, "worktree", "lock", "--reason", "amq-zap-displaced", w.Displaced); err != nil {
-			return zapRefuse("REPAIR_REQUIRED", "cannot lock displaced worktree: %v", err)
-		}
-		targetDigest = "absent"
-	}
-	if stageDigest != "absent" {
-		if targetDigest != "absent" {
-			return zapRefuse("REPAIR_REQUIRED", "target still exists while stage remains")
-		}
-		if err := moveWorktree(ctx, w.FinalCommonDir, w.Stage, w.Target); err != nil {
-			return err
-		}
-	}
+	return attachWorktreeBranch(ctx, w)
+}
+
+func attachWorktreeBranch(ctx context.Context, w zaptx.PlanWorktree) error {
 	if w.Branch == "" {
 		return nil
 	}
@@ -136,12 +145,116 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 	return nil
 }
 
+type worktreeIdentityPlan struct {
+	content string
+	index   string
+	admin   string
+	common  string
+}
+
+func observePlannedWorktree(ctx context.Context, path string, identities ...worktreeIdentityPlan) (byte, error) {
+	if path == "" {
+		return '-', nil
+	}
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return '-', nil
+	} else if err != nil {
+		return 0, err
+	}
+	actual, err := worktreeGitIdentity(ctx, path)
+	if err != nil {
+		return 0, err
+	}
+	if err := verifyLinkedWorktreeIdentity(path, actual); err != nil {
+		return 0, err
+	}
+	var candidates []string
+	for _, identity := range identities {
+		if identity.index != "" && identity.index != "absent" {
+			candidates = append(candidates, identity.index)
+		}
+	}
+	content, index, err := worktreeIdentity(ctx, path, candidates...)
+	if err != nil {
+		return 0, err
+	}
+	for i, expected := range identities {
+		if expected.content == "" || content != expected.content || index != expected.index || index == "" && expected.index != "" || expected.admin == "" || expected.common == "" {
+			continue
+		}
+		if filepath.Clean(actual.gitDir) != filepath.Clean(expected.admin) || filepath.Clean(actual.commonDir) != filepath.Clean(expected.common) {
+			continue
+		}
+		if err := verifyWorktreeAdmin(ctx, path, expected.admin, expected.common); err != nil {
+			return 0, err
+		}
+		if i == 0 {
+			return 'P', nil
+		}
+		return 'F', nil
+	}
+	return 0, zapRefuse("PLAN_MISMATCH", "worktree differs from plan at %s: content=%s index=%s admin=%s common=%s expected=%+v", path, content, index, actual.gitDir, actual.commonDir, identities)
+}
+
+func secureDisplacedWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
+	reason := "amq-zap-displaced:" + planWorktreeTx(w.Stage)
+	actual, err := worktreeGitIdentity(ctx, w.Displaced)
+	if err != nil {
+		return err
+	}
+	admin := actual.gitDir
+	if w.BranchOld != "absent" {
+		cmd := exec.CommandContext(ctx, "git", "--git-dir="+admin, "update-ref", "--no-deref", "HEAD", w.BranchOld)
+		cmd.Env = StableGitEnvironment(os.Environ())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return zapRefuse("REPAIR_REQUIRED", "cannot detach displaced worktree at its recorded commit: %v: %s", err, out)
+		}
+	}
+	locked, err := os.ReadFile(filepath.Join(admin, "locked"))
+	if err == nil {
+		if strings.TrimSpace(string(locked)) != reason {
+			return zapRefuse("REPAIR_REQUIRED", "displaced worktree has a different lock reason")
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := runZapGit(ctx, zapRepositoryRoot(w.CommonDir), "worktree", "lock", "--reason", reason, w.Displaced); err != nil {
+		return zapRefuse("REPAIR_REQUIRED", "cannot lock displaced worktree: %v", err)
+	}
+	return nil
+}
+
+func syncResumedMove(commonDir, from, to string) error {
+	if err := zapRefuseParentSymlinks(commonDir, to); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(filepath.Dir(to)); err != nil || !info.IsDir() {
+		return zapRefuse("REPAIR_REQUIRED", "prepared worktree parent is missing or not a directory")
+	}
+	if err := fsq.SyncDir(filepath.Dir(from)); err != nil {
+		return err
+	}
+	return fsq.SyncDir(filepath.Dir(to))
+}
+
+func zapRepositoryRoot(commonDir string) string {
+	if filepath.Base(commonDir) == ".git" {
+		return filepath.Dir(commonDir)
+	}
+	return commonDir
+}
+
 func moveWorktree(ctx context.Context, commonDir, from, to string) error {
 	if err := zapRefuseParentSymlinks(commonDir, to); err != nil {
 		return err
 	}
+	if info, err := os.Lstat(filepath.Dir(to)); err != nil || !info.IsDir() {
+		return zapRefuse("REPAIR_REQUIRED", "prepared worktree parent is missing or not a directory")
+	}
 	if _, err := runZapGit(ctx, commonDir, "worktree", "move", from, to); err != nil {
-		return zapRefuse("REPAIR_REQUIRED", "git worktree move failed: %v", err)
+		return zapRefuse("REPAIR_REQUIRED", "git worktree move %s -> %s failed: %v", from, to, err)
 	}
 	if err := fsq.SyncDir(filepath.Dir(from)); err != nil {
 		return err
@@ -173,7 +286,7 @@ func verifyWorktreeAdmin(ctx context.Context, path, admin, common string) error 
 
 // worktreeIdentity recomputes the selected on-disk population and matches the
 // actual index against the recorded tree identities without writing objects.
-func worktreeIdentity(ctx context.Context, path, priorIndex, finalIndex string) (string, string, error) {
+func worktreeIdentity(ctx context.Context, path string, indexCandidates ...string) (string, string, error) {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return "absent", "absent", nil
 	} else if err != nil {
@@ -191,8 +304,8 @@ func worktreeIdentity(ctx context.Context, path, priorIndex, finalIndex string) 
 	if err != nil {
 		return "", "", err
 	}
-	for _, index := range []string{priorIndex, finalIndex} {
-		if index != "absent" {
+	for _, index := range indexCandidates {
+		if index != "absent" && index != "" {
 			matches, err := indexMatchesTree(ctx, path, index)
 			if err != nil {
 				return "", "", err
@@ -206,6 +319,9 @@ func worktreeIdentity(ctx context.Context, path, priorIndex, finalIndex string) 
 }
 
 func indexMatchesTree(ctx context.Context, worktree, tree string) (bool, error) {
+	if !zapOIDPattern.MatchString(tree) {
+		return false, zapRefuse("PLAN_MISMATCH", "invalid index tree identity %q", tree)
+	}
 	index, err := runZapGit(ctx, worktree, "ls-files", "--stage", "-z")
 	if err != nil {
 		return false, err

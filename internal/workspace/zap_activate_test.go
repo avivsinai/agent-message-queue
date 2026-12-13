@@ -81,35 +81,12 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		t.Fatalf("target worktree: %v: %s", err, out)
 	}
 	stage := filepath.Join(filepath.Dir(repo), "amq-zap-stage-"+tx, "entry")
-	if err := os.MkdirAll(filepath.Dir(stage), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach", stage, "HEAD").CombinedOutput(); err != nil {
-		t.Fatalf("stage worktree: %v: %s", err, out)
-	}
-	zapWrite(t, filepath.Join(stage, "prepared.txt"), "prepared\n", 0600)
-	for _, args := range [][]string{{"add", "prepared.txt"}, {"commit", "-m", "prepared"}} {
-		if out, err := exec.Command("git", append([]string{"-C", stage}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("stage %v: %v: %s", args, err, out)
-		}
-	}
+	prepared := zapPrepareInstallStage(t, repo, stage, tx, []byte("prepared\n"))
 	targetEntry, err := zapSnapshotWorktree(context.Background(), repo, target, tx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stageEntry, err := zapSnapshotWorktree(context.Background(), repo, stage, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	targetContent, err := DigestWorktreeFiles(*targetEntry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stageContent, err := DigestWorktreeFiles(*stageEntry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	headRaw, err := exec.Command("git", "-C", stage, "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,20 +98,16 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finalCommon, err := exec.Command("git", "-C", stage, "rev-parse", "--git-common-dir").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
 	displaced := filepath.Join(filepath.Dir(repo), "amq-zap-displaced-"+tx, "entry")
 	if err := os.MkdirAll(filepath.Dir(displaced), 0700); err != nil {
 		t.Fatal(err)
 	}
 	worktree := zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
 		AdminDir: zapWorktreeGitDir(target), CommonDir: strings.TrimSpace(string(common)),
-		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(string(finalCommon)),
-		Branch: "integrated", BranchOld: strings.TrimSpace(string(oldRaw)), Head: strings.TrimSpace(string(headRaw)),
+		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(string(common)),
+		Branch: "integrated", BranchOld: strings.TrimSpace(string(oldRaw)), Head: prepared.entry.HeadOID,
 		PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
-		FinalContentDigest: stageContent, FinalIndexDigest: stageEntry.IndexTree}
+		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
 	planB := zaptx.Plan{Version: zaptx.PlanVersion, Tx: tx, Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("b", 32), Epoch: 1,
 		Entries: []zaptx.PlanEntry{entry}, Worktrees: []zaptx.PlanWorktree{worktree}}
 	activationGrant(t, rootB, filepath.Join(t.TempDir(), "control"), "integrated-b", planB)

@@ -37,25 +37,34 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 		return ErrConflict
 	}
 	return withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		s, _, err := scan(c, g, tx)
+		s, idx, err := scan(c, g, tx)
 		if err != nil {
 			return err
 		}
-		if s.begin.Role != Destination || s.phase != "granted" && s.phase != "active" {
-			return ErrConflict
-		}
 		grantHash := GrantDigest(tx, s.begin, s.prepared)
-		if g.State == zapgate.StateOpen && g.Reason == "" {
-			if s.phase == "active" && g.GrantHash == grantHash && g.Generation > s.generation {
-				return nil
-			}
+		if s.begin.Role != Destination || s.phase != "granted" && s.phase != "active" || s.prior == nil {
 			return ErrConflict
 		}
-		if g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		if s.phase == "active" && g.State == zapgate.StateOpen && g.Reason == "" && g.GrantHash == grantHash && idx.grant == grantHash {
+			return nil
+		}
+		if idx.pending != tx || !s.destinationGate(g) {
 			return ErrConflict
+		}
+		if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
+			return err
+		}
+		if err := c.SyncDirChain("tx"); err != nil {
+			return err
 		}
 		if s.phase == "active" {
+			if s.generation != g.Generation || idx.epoch != s.begin.Epoch || idx.grant != grantHash || idx.acked {
+				return ErrConflict
+			}
 			return zapgate.ActivateLocked(c, g, grantHash)
+		}
+		if s.generation != g.Generation || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+			return ErrConflict
 		}
 		plan, err := readPreparedPlan(c, tx, s)
 		if err != nil {

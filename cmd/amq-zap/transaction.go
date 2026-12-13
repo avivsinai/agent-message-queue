@@ -48,7 +48,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	if op == "status" {
 		return zapPrintTransaction(view, jsonOut)
 	}
-	if view.Next == "inspect" {
+	if view.Next == "inspect" && op != "recover" {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
 	}
 	if op == "recover" {

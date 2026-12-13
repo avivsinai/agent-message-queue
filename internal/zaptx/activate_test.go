@@ -269,3 +269,37 @@ func digestPlanForTest(t *testing.T, root, name string) string {
 	}
 	return digest
 }
+
+func TestReviewStaleActivation(t *testing.T) {
+	root := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(fsq.EnsureRootDirs(root))
+	tx := strings.Repeat("1", 32)
+	plan := Plan{Version: PlanVersion, Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32), Epoch: 1, Entries: []PlanEntry{}, Worktrees: []PlanWorktree{}}
+	grantActivationRoot(t, root, filepath.Join(t.TempDir(), "control"), "demo", plan)
+	must(Activate(t.Context(), root, tx, ActivationOptions{}))
+	g, m, err := zapgate.Status(root)
+	must(err)
+	hist, err := NextHistory(root)
+	must(err)
+	next := strings.Repeat("4", 32)
+	h := Hello{Proto: 1, Tx: next, Env: "demo", Role: Destination, SrcSlot: "b", DstSlot: "a", Epoch: 2, Predecessor: hist.GrantHash, Nonce: strings.Repeat("5", 32)}
+	must(Start(root, "peer", h, func(*fsq.DeliveryRoot) (Slot, History, error) {
+		return Slot{Env: "demo", Local: "b", Remote: "a", Peer: "peer", Role: Source}, hist, nil
+	}))
+	must(Append(root, next, Record{Phase: "fenced"}))
+	must(FenceSource(m, next, g))
+	before, _, err := zapgate.Status(root)
+	must(err)
+	result := Activate(t.Context(), root, tx, ActivationOptions{})
+	after, _, err := zapgate.Status(root)
+	must(err)
+	if before != after || result == nil {
+		t.Fatalf("old activation err=%v before=%+v after=%+v", result, before, after)
+	}
+}
