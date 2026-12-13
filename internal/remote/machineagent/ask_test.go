@@ -308,6 +308,50 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	}
 }
 
+func TestAskReplyLockTimeoutStillDeliversOrdinaryMail(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply-"+h.ID+".lock"))
+	if err != nil || !ok {
+		t.Fatalf("hold reply lock: ok=%t, %v", ok, err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	previousWait := askReplyLockWait
+	askReplyLockWait = 20 * time.Millisecond
+	defer func() { askReplyLockWait = previousWait }()
+	before := askInboxIDs(t, root, h.From)
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	done := f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reply lock wait was not bounded")
+	}
+	assertOrdinaryOwnerMail(t, root, h.From, before, "/merge", evt.ID.Hex())
+	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; reply lock unavailable." {
+		t.Fatalf("acknowledgement = %q", got)
+	}
+	release()
+	released = true
+	beforeReplay := askInboxIDs(t, root, h.From)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if after := askInboxIDs(t, root, h.From); !slices.Equal(after, beforeReplay) {
+		t.Fatalf("lock-timeout retry delivered twice: before %v, after %v", beforeReplay, after)
+	}
+}
+
 func TestAskDeliveryWithoutLiveRequestStateBecomesOrdinaryMail(t *testing.T) {
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {

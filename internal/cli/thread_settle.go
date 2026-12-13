@@ -406,22 +406,34 @@ func runThreadSettle(args []string) error {
 		}
 		if ownerWithdrawal {
 			beforeThreadSettleReplyLock()
-			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, func() error {
-				closed, checkErr := threadSettleObligationClosed(root, anc)
-				if checkErr != nil {
-					return checkErr
-				}
-				if closed {
-					return UsageError("request %s is already closed", anc.Opener.ID)
-				}
-				return publish()
+			lockedOpeners := append([]*thread.Obligation(nil), g.Openers...)
+			slices.SortFunc(lockedOpeners, func(a, b *thread.Obligation) int {
+				return strings.Compare(a.Opener.ID, b.Opener.ID)
 			})
+			var publishAll func(int) error
+			publishAll = func(index int) error {
+				if index == len(lockedOpeners) {
+					return publish()
+				}
+				ob := lockedOpeners[index]
+				return thread.WithObligationReplyLock(deliveryFS, ob.Opener.ID, func() error {
+					closed, checkErr := threadSettleObligationClosed(root, ob)
+					if checkErr != nil {
+						return checkErr
+					}
+					if closed {
+						return UsageError("request %s is already closed", ob.Opener.ID)
+					}
+					return publishAll(index + 1)
+				})
+			}
+			err = publishAll(0)
 		} else {
 			err = publish()
 		}
 
 		if err != nil {
-			_ = writeStderr("settle %s: %v\n", text, err)
+			_ = writeStderr("settle %s: %v\n", strings.TrimSuffix(text, " as %s"), err)
 			if firstErr == nil {
 				firstErr = err
 			}

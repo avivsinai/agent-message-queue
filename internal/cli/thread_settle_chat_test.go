@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func TestThreadSettleByOwnerChat(t *testing.T) {
@@ -152,7 +153,10 @@ func TestThreadSettleOwnerWithdrawalRechecksInsideLock(t *testing.T) {
 			if chatSettlement {
 				args = append(args, "--superseded-by", chat["id"].(string))
 			}
-			err := runThread(args)
+			_, stderr, err := captureEnvOutput(t, func() error { return runThread(args) })
+			if strings.Contains(stderr, "%s") {
+				t.Fatalf("error contains an unfilled template: %q", stderr)
+			}
 			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "already closed") {
 				t.Fatalf("settlement after answer = %v (exit %d)", err, GetExitCode(err))
 			}
@@ -161,6 +165,59 @@ func TestThreadSettleOwnerWithdrawalRechecksInsideLock(t *testing.T) {
 				t.Fatalf("closed request received a settlement marker: %v, %v", files, globErr)
 			}
 		})
+	}
+}
+
+func TestThreadSettleLocksNonAnchorOpeners(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
+	first := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--thread", "choose", "--kind", "question", "--body", "First question?", "--json")
+	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--thread", "choose", "--kind", "question", "--body", "Second question?", "--json")
+	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply-"+first["id"].(string)+".lock"))
+	if err != nil || !ok {
+		t.Fatalf("hold non-anchor lock: ok=%t, %v", ok, err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	started := make(chan struct{})
+	previous := beforeThreadSettleReplyLock
+	beforeThreadSettleReplyLock = func() { close(started) }
+	defer func() { beforeThreadSettleReplyLock = previous }()
+	done := make(chan error, 1)
+	go func() {
+		done <- runThread([]string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha",
+			"--thread", "choose", "--older-than", "0", "--reason", "race"})
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("settlement exited before taking locks: %v", err)
+	}
+	if err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", first["id"].(string),
+		"--kind", "answer", "--body", "Answered while holding the non-anchor lock."}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("settlement did not wait for the non-anchor lock: %v", err)
+	default:
+	}
+	release()
+	released = true
+	err = <-done
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "already closed") {
+		t.Fatalf("settlement after non-anchor answer = %v (exit %d)", err, GetExitCode(err))
+	}
+	files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
+	if globErr != nil || len(files) != 2 {
+		t.Fatalf("bulk settlement wrote a marker: %v, %v", files, globErr)
 	}
 }
 

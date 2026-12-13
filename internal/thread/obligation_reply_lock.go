@@ -11,11 +11,31 @@ import (
 
 const obligationReplyLockWait = 5 * time.Second
 
+// ObligationReplyLockError reports a failure to open or acquire the lock,
+// rather than an error returned by its callback.
+type ObligationReplyLockError struct{ Err error }
+
+func (e *ObligationReplyLockError) Error() string { return e.Err.Error() }
+func (e *ObligationReplyLockError) Unwrap() error { return e.Err }
+
+// ObligationReplyLockTimeoutError reports a bounded lock wait that expired.
+type ObligationReplyLockTimeoutError struct{ After time.Duration }
+
+func (e *ObligationReplyLockTimeoutError) Error() string {
+	return fmt.Sprintf("timed out after %s waiting for obligation reply lock", e.After)
+}
+func (e *ObligationReplyLockTimeoutError) Unwrap() error { return lock.ErrStopped }
+
 // WithObligationReplyLock serializes one request's settlement and answer
-// publication. The lock is held across the caller's live-state check and
-// publish, so their order decides the obligation's history. A stuck holder
-// stops the caller after a bounded wait.
+// publication with the default bounded wait.
 func WithObligationReplyLock(root *fsq.DeliveryRoot, openerID string, fn func() error) error {
+	return WithObligationReplyLockWait(root, openerID, obligationReplyLockWait, fn)
+}
+
+// WithObligationReplyLockWait holds one request lock across the caller's
+// live-state check and publish, so their order decides the obligation's
+// history. A stuck holder stops the caller after wait.
+func WithObligationReplyLockWait(root *fsq.DeliveryRoot, openerID string, wait time.Duration, fn func() error) error {
 	if root == nil || fn == nil {
 		return fmt.Errorf("obligation reply lock requires a root and callback")
 	}
@@ -24,13 +44,20 @@ func WithObligationReplyLock(root *fsq.DeliveryRoot, openerID string, fn func() 
 	}
 	file, err := root.OpenLockFile("meta", "reply-"+openerID+".lock", 0o600)
 	if err != nil {
-		return fmt.Errorf("open obligation reply lock: %w", err)
+		return &ObligationReplyLockError{Err: fmt.Errorf("open obligation reply lock: %w", err)}
 	}
 	defer func() { _ = file.Close() }()
-	deadline := time.Now().Add(obligationReplyLockWait)
-	err = lock.WithExclusiveFileLockUntilFile(file, func() bool { return !time.Now().Before(deadline) }, fn)
-	if errors.Is(err, lock.ErrStopped) {
-		return fmt.Errorf("timed out after %s waiting for obligation reply lock", obligationReplyLockWait)
+	deadline := time.Now().Add(wait)
+	ran := false
+	err = lock.WithExclusiveFileLockUntilFile(file, func() bool { return !time.Now().Before(deadline) }, func() error {
+		ran = true
+		return fn()
+	})
+	if err != nil && !ran {
+		if errors.Is(err, lock.ErrStopped) {
+			return &ObligationReplyLockTimeoutError{After: wait}
+		}
+		return &ObligationReplyLockError{Err: err}
 	}
 	return err
 }

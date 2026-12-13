@@ -451,6 +451,7 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 // askDeliveryLockedHook is a crash-point seam for lock-order tests.
 // Production leaves it empty.
 var askDeliveryLockedHook = func() {}
+var askReplyLockWait = 5 * time.Second
 
 func (a askReply) deliver() (string, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
@@ -463,7 +464,7 @@ func (a askReply) deliver() (string, error) {
 	}
 	defer func() { _ = root.Close() }()
 	ack := ""
-	err = thread.WithObligationReplyLock(root, a.id, func() error {
+	err = thread.WithObligationReplyLockWait(root, a.id, askReplyLockWait, func() error {
 		askDeliveryLockedHook()
 		now := time.Now()
 		closed, stateErr := a.closedForDelivery(now)
@@ -498,6 +499,22 @@ func (a askReply) deliver() (string, error) {
 		return mailprompt.Publish(root, id, now, mailprompt.Prompt{To: rec.From, From: thread.HumanHandle,
 			Thread: rec.Thread, Subject: subject, Kind: kind, Labels: labels, Refs: refs, Context: eventContext(a.event), Body: a.text})
 	})
+	var lockFailure *thread.ObligationReplyLockError
+	var lockTimeout *thread.ObligationReplyLockTimeoutError
+	if errors.As(err, &lockFailure) || errors.As(err, &lockTimeout) {
+		now := time.Now()
+		id, idErr := format.NewMessageID(now)
+		if idErr == nil {
+			err = mailprompt.Publish(root, id, now, mailprompt.Prompt{To: a.post.From, From: thread.HumanHandle,
+				Thread: a.post.Thread, Subject: "Buzz message", Kind: format.KindStatus,
+				Labels: []string{"buzz", "nostr:" + a.event.ID.Hex()}, Context: eventContext(a.event), Body: a.text})
+		} else {
+			err = idErr
+		}
+		if err == nil {
+			return "Delivered as an ordinary message; reply lock unavailable.", nil
+		}
+	}
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
