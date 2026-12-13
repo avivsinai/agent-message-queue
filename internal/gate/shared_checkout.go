@@ -35,8 +35,7 @@ func needsSharedCheckoutText(command string, depth int) bool {
 }
 
 func needsSharedCheckoutWords(words []string, depth int) bool {
-	var direct func([]string) bool
-	direct = func(words []string) bool {
+	direct := func(words []string) bool {
 		part, known := commandArgs(words)
 		if !known || len(part) == 0 {
 			return false
