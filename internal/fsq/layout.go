@@ -57,14 +57,16 @@ func validateLegacyInspectableHandle(agent string) error {
 type MailboxLeaf string
 
 const (
-	MailboxInboxTmp   MailboxLeaf = "inbox/tmp"
-	MailboxInboxNew   MailboxLeaf = "inbox/new"
-	MailboxInboxCur   MailboxLeaf = "inbox/cur"
-	MailboxOutboxSent MailboxLeaf = "outbox/sent"
-	MailboxDLQTmp     MailboxLeaf = "dlq/tmp"
-	MailboxDLQNew     MailboxLeaf = "dlq/new"
-	MailboxDLQCur     MailboxLeaf = "dlq/cur"
-	MailboxReceipts   MailboxLeaf = "receipts"
+	MailboxInboxTmp    MailboxLeaf = "inbox/tmp"
+	MailboxInboxNew    MailboxLeaf = "inbox/new"
+	MailboxInboxCur    MailboxLeaf = "inbox/cur"
+	MailboxOutboxSent  MailboxLeaf = "outbox/sent"
+	MailboxDLQTmp      MailboxLeaf = "dlq/tmp"
+	MailboxDLQNew      MailboxLeaf = "dlq/new"
+	MailboxDLQCur      MailboxLeaf = "dlq/cur"
+	MailboxReceipts    MailboxLeaf = "receipts"
+	MailboxAckSent     MailboxLeaf = "acks/sent"
+	MailboxAckReceived MailboxLeaf = "acks/received"
 	// MailboxFollowUps holds a sender's follow-up timers. It is created on
 	// first use and is not part of the required layout: a mailbox without it
 	// is complete.
