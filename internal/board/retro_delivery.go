@@ -196,16 +196,17 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	ci := newRetroDeliveryCIIndex(s.Input.Results)
 	repoIndex := newRetroDeliveryRepoIndex(s)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
-	current := map[retroDeliveryTaskKey]int{}
-	deliveryBySHA := map[retroDeliverySHAKey]int{}
-	deliveryClaims := map[retroDeliveryClaimKey]bool{}
+	type deliveryRecord struct {
+		row    RetroDeliveryRow
+		event  modelEvent
+		review *retroDeliveryReviewState
+	}
+	var records []*deliveryRecord
+	byClaim := map[retroDeliveryClaimKey]*deliveryRecord{}
+	bySHA := map[retroDeliverySHAKey]*deliveryRecord{}
+	claims := map[retroDeliveryClaimKey]bool{}
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
-	reviews := map[int]*retroDeliveryReviewState{}
-	var priorReviews []*retroDeliveryReviewState
-	priorCurrent := map[retroDeliveryTaskKey]*retroDeliveryReviewState{}
-	priorBySHA := map[retroDeliverySHAKey]*retroDeliveryReviewState{}
-	lastReviews := map[string]time.Time{}
 	seats := map[usage.RosterKey]*RetroDeliverySeat{}
 	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
 	sort.Slice(events, func(i, j int) bool {
@@ -224,35 +225,46 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		}
 		return a.namespace < b.namespace
 	})
-	// Pre-pass: assign the row index each in-window, joinable delivery will
-	// occupy, keyed by task+merge SHA. Rows are appended only for in-window
-	// deliveries in timestamp order, so the indices are stable. This lets a
-	// land-recorded review bind to its delivery even when the review's
-	// timestamp precedes the delivery's (a retried partial send).
-	{
-		rowIndex := 0
-		seen := map[retroDeliveryClaimKey]bool{}
-		for _, event := range events {
-			if event.kind != modelEventDelivered || !event.at.Before(through) {
-				continue
-			}
-			claim := retroDeliveryClaimKey{task: event.taskKey(), at: event.at, seat: event.seat, sha: event.sha}
-			if seen[claim] {
-				continue
-			}
-			seen[claim] = true
-			inWindow := !event.at.Before(since) && event.at.Before(until)
-			if inWindow && event.taskLink && event.namespace != "" && event.sha != "" {
-				deliveryBySHA[retroDeliverySHAKey{task: event.taskKey(), sha: event.sha}] = rowIndex
-			}
-			if inWindow {
-				rowIndex++
+	// One full-history prepass associates every eligible delivery and review.
+	// The requested time window is a projection of these records, not a second
+	// review-association algorithm. Exact-SHA reviews can precede their delivery.
+	for _, event := range events {
+		if event.kind != modelEventDelivered || !event.at.Before(through) {
+			continue
+		}
+		claim := retroDeliveryClaimKey{task: event.taskKey(), at: event.at, seat: event.seat, sha: event.sha}
+		if claims[claim] {
+			continue
+		}
+		claims[claim] = true
+		key := event.taskKey()
+		if previous, ok := lastDeliveries[key]; ok {
+			if !previous.at.Equal(event.at) {
+				ambiguousDeliveries[key] = false
+			} else if previous.sha != event.sha || previous.seat != event.seat {
+				ambiguousDeliveries[key] = true
+				for _, record := range records {
+					if record.event.taskKey() == key && record.event.at.Equal(event.at) {
+						record.review.ambiguousDelivery = true
+					}
+				}
 			}
 		}
+		lastDeliveries[key] = event
+		joinable := event.taskLink && event.namespace != ""
+		record := &deliveryRecord{event: event, review: &retroDeliveryReviewState{
+			joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
+			deliveryHead: event.head, namespace: event.namespace, task: event.task,
+			rounds: map[int]*retroDeliveryReviewRound{},
+		}}
+		records = append(records, record)
+		byClaim[claim] = record
+		if joinable && event.sha != "" && !ambiguousDeliveries[key] {
+			bySHA[retroDeliverySHAKey{task: key, sha: event.sha}] = record
+		}
 	}
+	current := map[retroDeliveryTaskKey]*deliveryRecord{}
 	for _, event := range events {
-		// Model history retains later reviews for settled quality. This report
-		// cannot use evidence that was not available at the caller's clock.
 		if !event.at.Before(through) {
 			continue
 		}
@@ -260,106 +272,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		switch event.kind {
 		case modelEventDelivered:
 			claim := retroDeliveryClaimKey{task: key, at: event.at, seat: event.seat, sha: event.sha}
-			if deliveryClaims[claim] {
-				continue
-			}
-			deliveryClaims[claim] = true
-			if previous, ok := lastDeliveries[key]; ok {
-				if !previous.at.Equal(event.at) {
-					ambiguousDeliveries[key] = false
-				} else if previous.sha != event.sha || previous.seat != event.seat {
-					ambiguousDeliveries[key] = true
-					if index := current[key]; index >= 0 {
-						reviews[index].ambiguousDelivery = true
-					}
-				}
-			}
-			lastDeliveries[key] = event
-			current[key] = -1
-			delete(priorCurrent, key)
-			if event.at.Before(since) || !event.at.Before(until) {
-				if event.at.Before(since) {
-					prior := &retroDeliveryReviewState{joinable: true, deliveredAt: event.at, namespace: event.namespace, task: event.task, rounds: map[int]*retroDeliveryReviewRound{}}
-					priorReviews = append(priorReviews, prior)
-					priorCurrent[key] = prior
-					if event.sha != "" && !ambiguousDeliveries[key] {
-						priorBySHA[retroDeliverySHAKey{task: key, sha: event.sha}] = prior
-					}
-				}
-				continue
-			}
-			row := RetroDeliveryRow{
-				Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,
-				Size: event.size, DeliveredAt: event.at, Reasons: []string{},
-			}
-			joinable := event.taskLink && event.namespace != ""
-			if joinable {
-				current[key] = len(report.Rows)
-				if event.sha != "" {
-					deliveryBySHA[retroDeliverySHAKey{task: key, sha: event.sha}] = len(report.Rows)
-				}
-			} else {
-				if !event.taskLink {
-					row.Reasons = append(row.Reasons, "task_link_unavailable")
-				}
-				if event.namespace == "" {
-					row.Reasons = append(row.Reasons, "task_namespace_unavailable")
-				}
-			}
-			repoKey := retroDeliveryRepoKey{seat: event.seat, at: event.at}
-			repo, ok := repos[repoKey]
-			if !ok {
-				repo = repoIndex.lookup(event.seat, event.at)
-				repos[repoKey] = repo
-			}
-			if repo.declared {
-				row.RepoLabel = modelStringPointer(repo.label)
-			}
-			// The land target recorded on the event is authoritative for the CI
-			// join; the seat declaration is only the fallback for older events.
-			repository := repo.repository
-			repoReason := repo.reason
-			if event.repository != "" {
-				repository, repoReason = event.repository, ""
-			}
-			if repository != "" {
-				row.Repository = modelStringPointer(repository)
-			}
-			if event.sha == "" {
-				row.Reasons = append(row.Reasons, "sha_unavailable")
-			} else {
-				row.SHA = modelStringPointer(event.sha)
-			}
-			// CI runs on the reviewed head, not the squash-merge commit, so a
-			// recorded head joins its checks; older events keep the merge SHA.
-			ciSHA := event.sha
-			if event.head != "" {
-				ciSHA = event.head
-			}
-			if repoReason != "" {
-				row.Reasons = append(row.Reasons, repoReason)
-			} else if ciSHA != "" && repository != "" {
-				result := ci.lookup(repository, ciSHA)
-				row.CI = result.ci
-				row.Reasons = append(row.Reasons, result.reasons...)
-			}
-			if prior := reviews[len(report.Rows)]; prior != nil {
-				// A review recorded before its delivery already attached here;
-				// keep its rounds while filling in the delivery facts.
-				prior.joinable = joinable
-				prior.ambiguousDelivery = ambiguousDeliveries[key]
-				prior.deliveredAt = event.at
-				prior.deliveryHead = event.head
-				prior.namespace = event.namespace
-				prior.task = event.task
-			} else {
-				reviews[len(report.Rows)] = &retroDeliveryReviewState{
-					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
-					deliveryHead: event.head, namespace: event.namespace, task: event.task,
-					rounds: map[int]*retroDeliveryReviewRound{},
-				}
-			}
-			report.Rows = append(report.Rows, row)
+			current[key] = byClaim[claim]
 		case modelEventReviewed:
 			if !event.taskLink || event.namespace == "" {
 				continue
@@ -374,57 +287,94 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 			for _, scope := range scopes {
 				scopeKey := retroDeliveryTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
-				// A land-recorded review carries its merge SHA: bind it only to the
-				// delivery with that exact merge, so a review recorded before its
-				// delivery (a retried partial send) still joins, and a review for a
-				// different merge never falls back to time ownership. Legacy
-				// reviews without a SHA keep the time-scoped behavior.
+				if record := current[scopeKey]; record != nil && !record.review.joinable {
+					// A task-unlinked delivery consumes legacy ownership in its scope,
+					// but cannot claim the review.
+					break
+				}
 				if event.sha != "" {
-					if index, ok := deliveryBySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; ok {
-						if reviews[index] == nil {
-							reviews[index] = &retroDeliveryReviewState{joinable: true, rounds: map[int]*retroDeliveryReviewRound{}}
-						}
-						reviews[index].add(event)
+					if record := bySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; record != nil {
+						record.review.add(event)
 						break
 					}
-					if prior := priorBySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; prior != nil {
-						prior.add(event)
-						break
-					}
-					// No delivery in this scope matches the SHA: try the next
-					// scope, never the time-scoped fallback.
 					continue
 				}
-				index, ok := current[scopeKey]
-				if !ok {
-					continue
+				if record := current[scopeKey]; record != nil && !record.review.ambiguousDelivery && event.at.After(record.event.at) {
+					record.review.add(event)
+					break
 				}
-				if index >= 0 {
-					reviews[index].add(event)
-				} else if prior := priorCurrent[scopeKey]; prior != nil {
-					prior.add(event)
-				}
-				break
 			}
 		}
 	}
-	// Seed lower bounds from pre-window deliveries, including reviews whose
-	// exact merge SHA was bound during the event pass.
-	for _, prior := range priorReviews {
-		if prior.latestRound > 0 {
-			key := prior.namespace + "\x00" + prior.task
-			at := prior.rounds[prior.latestRound].at
+	lastReviews := map[string]time.Time{}
+	for _, record := range records {
+		event := record.event
+		review := record.review
+		key := review.namespace + "\x00" + review.task
+		if review.latestRound > 0 {
+			review.previousReviewedAt = lastReviews[key]
+			at := review.rounds[review.latestRound].at
 			if at.After(lastReviews[key]) {
 				lastReviews[key] = at
 			}
 		}
+		if event.at.Before(since) || !event.at.Before(until) {
+			continue
+		}
+		row := RetroDeliveryRow{
+			Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,
+			Size: event.size, DeliveredAt: event.at, Reasons: []string{},
+		}
+		if !event.taskLink {
+			row.Reasons = append(row.Reasons, "task_link_unavailable")
+		}
+		if event.namespace == "" {
+			row.Reasons = append(row.Reasons, "task_namespace_unavailable")
+		}
+		repoKey := retroDeliveryRepoKey{seat: event.seat, at: event.at}
+		repo, ok := repos[repoKey]
+		if !ok {
+			repo = repoIndex.lookup(event.seat, event.at)
+			repos[repoKey] = repo
+		}
+		if repo.declared {
+			row.RepoLabel = modelStringPointer(repo.label)
+		}
+		repository := repo.repository
+		repoReason := repo.reason
+		if event.repository != "" {
+			repository, repoReason = event.repository, ""
+		}
+		if repository != "" {
+			row.Repository = modelStringPointer(repository)
+		}
+		if event.sha == "" {
+			row.Reasons = append(row.Reasons, "sha_unavailable")
+		} else {
+			row.SHA = modelStringPointer(event.sha)
+		}
+		ciSHA := event.sha
+		if event.head != "" {
+			ciSHA = event.head
+		}
+		if repoReason != "" {
+			row.Reasons = append(row.Reasons, repoReason)
+		} else if ciSHA != "" && repository != "" {
+			result := ci.lookup(repository, ciSHA)
+			row.CI = result.ci
+			row.Reasons = append(row.Reasons, result.reasons...)
+		}
+		record.row = row
 	}
 	// Build the typed final-GO evidence once, separate from the counted model
 	// events, and let each delivery's review state resolve its actual approval.
 	approvals := newRetroApprovalIndex(s)
-	for i := range report.Rows {
-		row := &report.Rows[i]
-		review := reviews[i]
+	for _, record := range records {
+		if record.event.at.Before(since) || !record.event.at.Before(until) {
+			continue
+		}
+		row := record.row
+		review := record.review
 		review.approvals = approvals
 		switch {
 		case review.ambiguousDelivery:
@@ -433,11 +383,6 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Reasons = append(row.Reasons, "ambiguous_review")
 		case review.latestRound > 0:
 			row.Review = review.public()
-			taskKey := review.namespace + "\x00" + review.task
-			review.previousReviewedAt = lastReviews[taskKey]
-			if row.Review.ReviewedAt.After(lastReviews[taskKey]) {
-				lastReviews[taskKey] = row.Review.ReviewedAt
-			}
 			count := review.changesRequested()
 			row.ChangesRequested = &count
 		case review.joinable:
@@ -450,7 +395,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			seat = &RetroDeliverySeat{Session: key.Session, Seat: key.Handle}
 			seats[key] = seat
 		}
-		seat.add(*row)
+		seat.add(row)
+		report.Rows = append(report.Rows, row)
 		report.ChangeRequests.Total++
 		if row.ChangesRequested != nil {
 			report.ChangeRequests.Covered++
@@ -549,9 +495,6 @@ func (s *RetroDeliverySeat) add(row RetroDeliveryRow) {
 }
 
 func (r *retroDeliveryReviewState) add(event modelEvent) {
-	if !event.at.After(r.deliveredAt) {
-		return
-	}
 	cycle := r.rounds[event.round]
 	if cycle == nil {
 		cycle = &retroDeliveryReviewRound{ids: []string{}}
