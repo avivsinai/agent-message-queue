@@ -408,11 +408,11 @@ func TestBridgeResetNoticeRetriesAfterDeliveryFailure(t *testing.T) {
 	}
 	t.Setenv(sessionpin.EnvBaseRoot, t.TempDir())
 	t.Setenv(sessionpin.EnvSession, "outside")
-	store, states, deps, resume, err := openBridgeState(cfg)
+	store, _, _, resume, err := openBridgeState(cfg)
 	if err != nil || resume {
 		t.Fatalf("open corrupt state: resume = %v, err = %v", resume, err)
 	}
-	states, deps, err = initialScan(cfg)
+	states, deps, err := initialScan(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
