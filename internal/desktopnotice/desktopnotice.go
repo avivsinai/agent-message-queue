@@ -61,8 +61,8 @@ func run(name string, args ...string) error {
 func text(s string) string {
 	s = strings.Map(func(r rune) rune {
 		// Every control character (C0, DEL and C1, where 0x9B is a CSI on
-		// some terminals) and the line and paragraph separators.
-		if unicode.IsControl(r) || r == ' ' || r == ' ' {
+		// some terminals), bidi controls, and line and paragraph separators.
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == ' ' || r == ' ' {
 			return ' '
 		}
 		return r

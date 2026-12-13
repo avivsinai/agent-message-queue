@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
 func TestToolApprovalReadKeepsOwnerIntentAndEveryState(t *testing.T) {
@@ -66,5 +69,30 @@ func TestToolApprovalReadKeepsOwnerIntentAndEveryState(t *testing.T) {
 	attachToolApprovals(&model, set)
 	if len(model.Inbox.Items) != 2 {
 		t.Fatal("a fresh companion read duplicated the approval")
+	}
+}
+
+func TestBranchClaimPathsStayOutOfBoardTitle(t *testing.T) {
+	path := "/private/worktrees/other"
+	facts := gate.Facts{
+		OwnerChannel: "terminal", ToolName: "Bash",
+		ToolInput: json.RawMessage(`{"command":"git push origin HEAD:refs/heads/claimed"}`),
+		Repository: gate.Repository{
+			TagsComplete:            true,
+			BranchWorktreesComplete: true,
+			BranchWorktrees:         map[string][]string{"claimed": {path}},
+		},
+	}
+	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Reason, path) {
+		t.Fatalf("owner reason omits claiming path: %q", result.Reason)
+	}
+	records := toolApprovalsFromState([]actiongate.Request{{Action: result.Action, Target: result.Target}})
+	title := toolApprovalTitle(records[0])
+	if strings.Contains(title, path) || !strings.Contains(title, "claimed") {
+		t.Fatalf("board title = %q; want branch without raw path", title)
 	}
 }
