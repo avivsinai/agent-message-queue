@@ -68,6 +68,8 @@ func ParseTriage(context map[string]any) (t Triage, present bool, err error) {
 			return Triage{}, true, fmt.Errorf("%s.look_for: longer than %d code points", triageContextPath, triageLookForMax)
 		case strings.ContainsFunc(t.LookFor, IsControl):
 			return Triage{}, true, fmt.Errorf("%s.look_for: want one line without control characters", triageContextPath)
+		case strings.ContainsFunc(t.LookFor, IsBidiControl):
+			return Triage{}, true, fmt.Errorf("%s.look_for: contains a bidi control character", triageContextPath)
 		}
 	}
 
@@ -134,9 +136,15 @@ func validateTriageLink(raw string) error {
 	if strings.ContainsFunc(raw, IsControl) {
 		return fmt.Errorf("contains a control character")
 	}
+	if strings.ContainsFunc(raw, IsBidiControl) {
+		return fmt.Errorf("contains a bidi control character")
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("invalid URL: %v", err)
+	}
+	if u.User != nil {
+		return fmt.Errorf("an address must not carry a user name or password")
 	}
 	if u.Hostname() == "" {
 		return fmt.Errorf("want an absolute URL with a host")

@@ -290,7 +290,9 @@ Unicode code points. `effort` is `glance` (about 1 min), `minutes` (about 5
 min) or `deep` (15 min or more). `links` has at most 3 entries; each needs a
 non-empty `label` of at most 40 code points and a `url`. A URL uses `https`,
 or plain `http` only with the exact host `localhost` or `127.0.0.1`.
-Unknown fields, case variants, incorrect JSON types and nulls are refused.
+`look_for`, link labels and URLs reject control and bidi characters. URLs
+also reject user names and passwords. Unknown fields, case variants,
+incorrect JSON types and nulls are refused.
 `send` and `reply` report these failures as usage errors naming the field.
 The board computes a blocked-card count from tracker relations; an agent
 never declares that count in `triage`. Readers released before this block
