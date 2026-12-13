@@ -1,7 +1,3 @@
-// Code in this file is the shared worktree-content digest, used identically by
-// destination prepare and by activation. It is cherry-picked verbatim from the
-// activation work so both sides hash the same sidecar population; the activation
-// change owns the canonical copy and this file is deduplicated when it lands.
 package workspace
 
 import (
@@ -13,6 +9,7 @@ import (
 	"sort"
 )
 
+// DigestWorktreeFiles hashes the canonical Files/Absent sidecar population.
 // Both prepare and activation use this algorithm; order in the manifest does
 // not affect the identity, and duplicate or overlapping paths are refused.
 func DigestWorktreeFiles(entry ZapWorktreeEntry) (string, error) {

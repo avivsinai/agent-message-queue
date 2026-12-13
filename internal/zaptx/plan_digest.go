@@ -1,7 +1,3 @@
-// Code in this file is the shared portable-entry digest, used identically by
-// destination prepare and by activation. It is cherry-picked verbatim from the
-// activation work so prepare and activation hash the same bytes; the activation
-// change owns the canonical copy and this file is deduplicated when it lands.
 package zaptx
 
 import (
