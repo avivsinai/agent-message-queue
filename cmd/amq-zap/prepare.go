@@ -175,9 +175,20 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 		incomingByTarget[entryTarget(e)] = e
 	}
 
-	// Stage every incoming entry's verified bytes before computing final
-	// digests, so Final is DigestPlanPath over the staged bytes.
-	if err := stageIncomingBytes(b, id.Tx, rootArtifact, incoming); err != nil {
+	// Stage changed incoming entries before computing final digests. Unchanged
+	// content stays at its target and needs no duplicate staged copy.
+	changed := *incoming
+	changed.Entries = nil
+	parkedContent := map[string]string{}
+	for _, entry := range parked.Entries {
+		parkedContent[entryTarget(entry)] = entry.SHA256
+	}
+	for _, entry := range incoming.Entries {
+		if parkedContent[entryTarget(entry)] != entry.SHA256 {
+			changed.Entries = append(changed.Entries, entry)
+		}
+	}
+	if err := stageIncomingBytes(b, id.Tx, rootArtifact, &changed); err != nil {
 		return nil, err
 	}
 

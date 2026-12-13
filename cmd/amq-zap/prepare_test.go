@@ -214,3 +214,66 @@ func TestVerifyHandoffsUsesExactOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRootPlanKeepReplaceDelete(t *testing.T) {
+	slot := destinationSlot(t)
+	b, err := fsq.OpenDeliveryRoot(slot.Root, mustSnapshot(t, slot.Root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	c, err := fsq.OpenDeliveryRoot(slot.Control, mustSnapshot(t, slot.Control))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	one, err := (format.Message{Header: format.Header{ID: "one", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "one"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := (format.Message{Header: format.Header{ID: "two", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "two"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := (format.Message{Header: format.Header{ID: "two", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "changed"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	three, err := (format.Message{Header: format.Header{ID: "three", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "three"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/one.md"), one)
+	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/two.md"), two)
+	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/three.md"), three)
+	parked, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, map[string][]byte{
+		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": two, "agents/alice/outbox/sent/three.md": three,
+	})), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incoming, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, map[string][]byte{
+		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": changed,
+	})), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "root.tar")
+	put(t, archive, buildRootArchive(t, slot.Env, map[string][]byte{
+		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": changed,
+	}))
+	id := prepareIdentity{Tx: "00112233445566778899aabbccddeeff", Digest: strings.Repeat("0", 64), Nonce: strings.Repeat("f", 32), Epoch: 1}
+	plan, err := buildRootPlan(b, c, id, parked, incoming, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Entries) != 3 || plan.Entries[0].Op != "keep" || plan.Entries[1].Op != "delete" || plan.Entries[2].Op != "place" || plan.Entries[2].Displaced == "" {
+		t.Fatalf("unexpected keep/delete/replace plan: %+v", plan.Entries)
+	}
+	if _, err := os.Stat(filepath.Join(slot.Root, stageRel(id.Tx, "stage", "agents/alice/outbox/sent/one.md"))); !os.IsNotExist(err) {
+		t.Fatalf("unchanged entry was staged: %v", err)
+	}
+	if plan.Entries[0].Prior != plan.Entries[0].Final || plan.Entries[1].Final != "absent" || plan.Entries[2].Prior == "absent" || plan.Entries[2].Final == "absent" {
+		t.Fatalf("incorrect operation identities: %+v", plan.Entries)
+	}
+}
