@@ -17,6 +17,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
+type planDestination struct {
+	zaptx.ProbeOK
+	PendingTransfers *zaptx.ProbeTransfers `json:"pending_transfers,omitempty"`
+}
+
 type planReport struct {
 	Scope        planScope                              `json:"scope"`
 	Source       zapgate.Gate                           `json:"source"`
@@ -24,7 +29,7 @@ type planReport struct {
 	Version      string                                 `json:"version"`
 	Classes      map[string]int                         `json:"classes"`
 	Repositories map[string][]workspace.ZapWorktreePlan `json:"repositories"`
-	Destination  zaptx.ProbeOK                          `json:"destination"`
+	Destination  planDestination                        `json:"destination"`
 	Handoffs     []zapstate.Handoff                     `json:"handoffs"`
 	roots        []zapstate.Root
 }
@@ -168,6 +173,6 @@ func (p *planReport) checkDestination(m zapgate.Marker, dst zaptx.ProbeOK) error
 	if err != nil || current != m || g != p.Source {
 		return fmt.Errorf("SLOT_MOVED: source changed during plan")
 	}
-	p.Destination = dst
+	p.Destination.ProbeOK = dst
 	return nil
 }

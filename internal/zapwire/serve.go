@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
@@ -37,6 +38,7 @@ type ServerConfig struct {
 	SourceServe      func(context.Context, *Conn, zaptx.Hello) error
 	ProbeReservation func(zaptx.Probe) (reserved bool, err error)
 	TrackerReachable func(context.Context, string) bool
+	PendingTransfers func(string) ([]xferv3.PendingMetadata, error)
 	PreflightOffer   func(zaptx.Offer) error
 	Offer            func(zaptx.Offer, io.Reader) error
 	Prepared         func() (zaptx.Prepared, error)
@@ -48,10 +50,16 @@ type ServerConfig struct {
 
 // Serve exchanges frames after the authenticated peer handshake. Probe reads
 // gate and journal evidence without taking control.lock or writing a record.
+// Its state machine is start -> probe admitted -> pages -> end; refusal -> end.
+// After ProbeOK only the advertised page sequence or EOF is accepted.
 // A successful pull runs SourceServe inline on the reversed connection.
 func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) error {
 	tx := ""
 	var offerFailure error
+	probeDone := false
+	var pending []xferv3.PendingMetadata
+	offset := 0
+	lastID := ""
 	for {
 		kind, body, err := conn.ReadRequest()
 		if errors.Is(err, io.EOF) {
@@ -61,10 +69,38 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			return err
 		}
 		if kind == frameProbe {
-			if tx != "" {
+			if tx != "" || probeDone {
 				return conn.Refuse("PROTO_MISMATCH", "probe is a one-shot read-only exchange")
 			}
-			return serveProbe(ctx, conn, peer, body, cfg)
+			admitted, err := serveProbe(ctx, conn, peer, body, cfg)
+			if err != nil || !admitted {
+				return err
+			}
+			probeDone = true
+			continue
+		}
+		if probeDone && kind != frameProbeTransfers {
+			return conn.Refuse("PROTO_MISMATCH", "probe accepts only pending transfer pages")
+		}
+		if kind == frameProbeTransfers {
+			if tx != "" || !probeDone || cfg.PendingTransfers == nil {
+				return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not report pending transfers")
+			}
+			if pending == nil {
+				var err error
+				pending, err = cfg.PendingTransfers(peer.String())
+				if err != nil {
+					return conn.Refuse("UNSETTLED_STATE", "local outbound transfer state is unavailable")
+				}
+			}
+			more, err := serveTransferPage(conn, body, pending, &offset, &lastID)
+			if err != nil {
+				return err
+			}
+			if !more {
+				return nil
+			}
+			continue
 		}
 		if kind == framePull {
 			if tx != "" {
@@ -142,36 +178,40 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 	}
 }
 
-func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) error {
+func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) (bool, error) {
 	var probe zaptx.Probe
 	if err := decodeJSON(body, &probe); err != nil || probe.Proto != Protocol {
-		return refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
+		return false, refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
 	}
 	if probe.Env != cfg.Slot.Env || !validSlotLabel(probe.SrcSlot) || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local {
-		return conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
+		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
 	}
 	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
-		return conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
+		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
 	reserved, err := cfg.ProbeReservation(probe)
 	if err != nil || !reserved {
-		return conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
+		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
 	g, m, err := zapgate.Status(cfg.Root)
 	if err != nil || g.Env != cfg.Slot.Env || m.Incarnation != cfg.Incarnation {
-		return conn.Refuse("SLOT_MOVED", "local slot binding is unavailable")
+		return false, conn.Refuse("SLOT_MOVED", "local slot binding is unavailable")
 	}
 	incarnation := cfg.Incarnation
 	observation, err := zaptx.Observe(m, g)
 	if err != nil {
-		return conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
+		return false, conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
 	}
 	answer := zaptx.ProbeOK{Versions: cfg.Versions, DstSlotReserved: reserved, DstSlotIncarnation: incarnation,
 		Gate: zaptx.ProbeGate{State: g.State, Reason: g.Reason}, Epoch: observation.Epoch, Activated: observation.Activated, Surrendered: observation.Surrendered}
 	if cfg.TrackerReachable != nil && cfg.TrackerReachable(ctx, probe.TrackerRemote) {
 		answer.TrackerRemote = probe.TrackerRemote
 	}
-	return conn.Reply(frameProbeOK, answer)
+	if cfg.PendingTransfers != nil {
+		answer.Versions = maps.Clone(answer.Versions)
+		answer.Versions["zap_pending_transfers"] = "1"
+	}
+	return true, conn.Reply(frameProbeOK, answer)
 }
 
 // servePull reverses roles on the same authenticated connection. On success
@@ -341,4 +381,26 @@ func LocalVersions(amqVersion string) map[string]string {
 
 func validSlotLabel(value string) bool {
 	return value != "" && len(value) <= 255 && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n")
+}
+
+func transferPage(pending []xferv3.PendingMetadata, offset int, now time.Time) (*zaptx.ProbeTransfers, int) {
+	end := min(offset+probeTransferPageLimit, len(pending))
+	page := &zaptx.ProbeTransfers{Count: len(pending), Transfers: make([]zaptx.ProbeTransfer, 0, end-offset), More: end < len(pending)}
+	for _, item := range pending[offset:end] {
+		page.Transfers = append(page.Transfers, zaptx.ProbeTransfer{ID: item.ID.String(), Age: max(now.Sub(item.Modified), 0)})
+	}
+	return page, end
+}
+
+func serveTransferPage(conn *Conn, body []byte, pending []xferv3.PendingMetadata, offset *int, lastID *string) (bool, error) {
+	var page zaptx.ProbeTransferPage
+	if err := decodeJSON(body, &page); err != nil || page.After != *lastID {
+		return false, refuseOrError(conn, "PROTO_MISMATCH", "invalid pending transfer cursor", err)
+	}
+	answer, end := transferPage(pending, *offset, time.Now())
+	if len(answer.Transfers) > 0 {
+		*lastID = answer.Transfers[len(answer.Transfers)-1].ID
+	}
+	*offset = end
+	return answer.More, conn.Reply(frameProbeOK, answer)
 }

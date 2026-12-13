@@ -907,6 +907,20 @@ func (r *DeliveryRoot) WriteFileAtomicStream(dir, filename string, perm os.FileM
 	return r.replaceInExistingDir(dir, filename, perm, write)
 }
 
+// IsAtomicWriteTempName reports a private staging name for finalName.
+func IsAtomicWriteTempName(name, finalName string) bool {
+	prefix := "." + finalName + ".tmp-"
+	if !strings.HasPrefix(name, prefix) || len(name) == len(prefix) {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, prefix) {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
 	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -43,6 +44,13 @@ func zapRunPlan(args []string, jsonOut bool) int {
 			fmt.Printf("handoff %s:%s waived\n", handoff.Root, handoff.Seat)
 		} else {
 			fmt.Printf("handoff %s:%s %s\n", handoff.Root, handoff.Seat, handoff.ID)
+		}
+	}
+	if p.Destination.PendingTransfers == nil {
+		fmt.Println("peer did not report pending transfers")
+	} else {
+		for _, transfer := range p.Destination.PendingTransfers.Transfers {
+			fmt.Printf("peer transfer %s age %s\n", transfer.ID, transfer.Age.Round(time.Second))
 		}
 	}
 	fmt.Printf("sessions %q seats %q tracker %s records %v\n", p.Scope.Sessions, p.Scope.Seats, p.Scope.Tracker.Kind, p.Classes)
@@ -100,6 +108,16 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	err = zapwire.DialConfigured(ctx, slot.Root, peer, func(ctx context.Context, conn zaptx.Peer) error {
 		var probeErr error
 		dst, probeErr = conn.Probe(ctx, probe)
+		if probeErr != nil || dst.Versions["zap_pending_transfers"] != "1" {
+			return probeErr
+		}
+		wire, ok := conn.(interface {
+			PendingTransfers(context.Context) (*zaptx.ProbeTransfers, error)
+		})
+		if !ok {
+			return fmt.Errorf("PROTO_MISMATCH: peer advertised pending transfers without page support")
+		}
+		p.Destination.PendingTransfers, probeErr = wire.PendingTransfers(ctx)
 		return probeErr
 	})
 	if err != nil {
