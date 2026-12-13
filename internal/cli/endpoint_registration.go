@@ -97,3 +97,37 @@ func checkEndpointRegistration(q endpointQueue, role endpointRole, strict, warn 
 	}
 	return nil
 }
+
+func checkEndpointSendPeers(senderQueue endpointQueue, sender, pinnedSender string, recipientQueue endpointQueue, crossProject bool, recipients ...string) error {
+	pinned, pinErr := normalizeHandle(pinnedSender)
+	checkPair := func(queue endpointQueue, actor, recipient string) (bool, error) {
+		if crossProject {
+			return queue.decls.CheckSendAcrossProjects(actor, recipient)
+		}
+		return queue.decls.CheckSend(actor, recipient)
+	}
+	if pinnedSender == "" {
+		pinErr = nil
+	}
+	for _, recipient := range recipients {
+		actors := []string{sender}
+		if pinErr == nil && pinned != "" && pinned != sender {
+			actors = append(actors, pinned)
+		}
+		for _, actor := range actors {
+			restricted, err := checkPair(senderQueue, actor, recipient)
+			if err != nil {
+				return err
+			}
+			limited, err := checkPair(recipientQueue, actor, recipient)
+			restricted = restricted || limited
+			if err != nil {
+				return err
+			}
+			if restricted && (pinErr != nil || pinned == "") {
+				return UsageError("send refused: restricted sender %q has no pinned identity for recipient %q", actor, recipient)
+			}
+		}
+	}
+	return nil
+}
