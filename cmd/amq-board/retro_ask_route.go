@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -36,7 +37,7 @@ func retroAskRoutes(state board.Snapshot, since, until time.Time) ([]retroAskRou
 	rows := map[retroAskSeatKey]*retroAskRouteSeat{}
 	unresolved := map[string]*retroAskRouteSeat{}
 	for _, message := range state.Messages {
-		if message.Kind != "question" || message.From == thread.HumanHandle || !slices.Contains(message.To, thread.HumanHandle) {
+		if message.Kind != format.KindQuestion || message.From == thread.HumanHandle || !slices.Contains(message.To, thread.HumanHandle) {
 			continue
 		}
 		created, err := time.Parse(time.RFC3339Nano, message.Created)
@@ -189,7 +190,10 @@ func writeRetroAskRoutes(w io.Writer, routes []retroAskRouteSeat, heading string
 		return err
 	}
 	for _, row := range routes {
-		seat := row.Session + "/" + row.Handle
+		seat := row.Handle
+		if row.Session != "" {
+			seat = row.Session + "/" + row.Handle
+		}
 		if row.SeatUnresolved {
 			seat = row.Binding + " (seat unresolved)"
 		}

@@ -41,12 +41,13 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 		{Name: "coder-dialog", Carrier: binding.CarrierNative, Root: sessionRoot, Target: "claude:target-1", NativeSession: "native-1", Harness: "claude", BoundAt: now.Format(time.RFC3339)},
 		{Name: "lead-dialog", Carrier: binding.CarrierMailbox, Root: sessionRoot, Handle: "lead", BoundAt: now.Format(time.RFC3339)},
 		{Name: "ambiguous-dialog", Carrier: binding.CarrierNative, Root: sessionRoot, Target: "claude:target-2", NativeSession: "native-ambiguous", Harness: "claude", BoundAt: now.Format(time.RFC3339)},
+		{Name: "base-dialog", Carrier: binding.CarrierMailbox, Root: base, Handle: "base-lead", BoundAt: now.Format(time.RFC3339)},
 	} {
 		if err := binding.WriteNamed(record); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i, bindingName := range []string{"lead-dialog", "coder-dialog", "ambiguous-dialog", "retired-dialog", "coder-dialog"} {
+	for i, bindingName := range []string{"lead-dialog", "coder-dialog", "ambiguous-dialog", "retired-dialog", "coder-dialog", "base-dialog"} {
 		at := now.Add(-time.Duration(i+1) * time.Hour)
 		if i == 4 {
 			at = since.Add(-time.Hour)
@@ -71,6 +72,7 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 		{ID: "q-peer", Session: "collab", From: "coder", To: []string{"lead"}, Kind: format.KindQuestion, Created: now.Add(-time.Hour).Format(time.RFC3339)},
 		{ID: "q-owner", Session: "collab", From: thread.HumanHandle, To: []string{"coder"}, Kind: format.KindQuestion, Created: now.Add(-time.Hour).Format(time.RFC3339)},
 		{ID: "q-old", Session: "collab", From: "lead", To: []string{thread.HumanHandle}, Kind: format.KindQuestion, Created: since.Add(-time.Hour).Format(time.RFC3339)},
+		{ID: "q-base", From: "base-lead", To: []string{thread.HumanHandle}, Kind: format.KindQuestion, Created: now.Add(-2 * time.Hour).Format(time.RFC3339)},
 	} {
 		message.Namespace = base
 		message.Root = sessionRoot
@@ -78,6 +80,7 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 		state.Messages[message.Key] = message
 	}
 	want := []retroAskRouteSeat{
+		{Handle: "base-lead", AMQQuestions: 1, DialogQuestions: 1},
 		{Session: "collab", Handle: "coder", AMQQuestions: 1, DialogQuestions: 1},
 		{Session: "collab", Handle: "lead", AMQQuestions: 1, DialogQuestions: 1},
 		{Binding: "ambiguous-dialog", SeatUnresolved: true, DialogQuestions: 1},
@@ -114,7 +117,7 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 	text := captureTestStdout(t, func() {
 		code = retroPublishedAtReviews(state, cfg, "1d", false, false, false, board.Freshness{}, now)
 	})
-	if code != 0 || !strings.Contains(text, "Ask routes:") || !strings.Contains(text, "collab/coder") || !strings.Contains(text, "ambiguous-dialog (seat unresolved)") {
+	if code != 0 || !strings.Contains(text, "Ask routes:") || !strings.Contains(text, "collab/coder") || !strings.Contains(text, "ambiguous-dialog (seat unresolved)") || strings.Contains(text, "/base-lead") {
 		t.Fatalf("retro text exit=%d output=%s", code, text)
 	}
 	if strings.Contains(text, "private dialog prompt") || strings.Contains(text, "private lead question") {
