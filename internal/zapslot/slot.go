@@ -47,11 +47,15 @@ type indexEntry struct {
 	Control string `json:"control"`
 }
 
-func valid(s Slot) bool {
-	return s.Version == 1 && fsq.ValidateHandle(s.Env) == nil && filepath.IsAbs(s.Root) &&
-		s.RootIdentity != "" && filepath.IsAbs(s.Workspace) && filepath.IsAbs(s.Control) &&
-		bridge.ValidateHost(s.PeerHostID) == nil && len(s.Incarnation) == 32 &&
-		strings.Trim(s.Incarnation, "0123456789abcdef") == "" && !s.Created.IsZero()
+func validate(s Slot) error {
+	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
+		s.RootIdentity == "" || !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.Control) ||
+		bridge.ValidateHost(s.PeerHostID) != nil || len(s.Incarnation) != 32 ||
+		strings.Trim(s.Incarnation, "0123456789abcdef") != "" || s.Created.IsZero() {
+		return fmt.Errorf("SLOT_INVALID: version=%d env=%q root=%q identity=%t workspace=%q control=%q peer=%q incarnation=%q created=%v",
+			s.Version, s.Env, s.Root, s.RootIdentity != "", s.Workspace, s.Control, s.PeerHostID, s.Incarnation, s.Created)
+	}
+	return nil
 }
 
 func decode(data []byte, value any) error {
@@ -74,7 +78,7 @@ func readIndex(env string) (indexEntry, string, error) {
 	if err != nil {
 		return indexEntry{}, "", err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := fsq.ReadRegularNoFollowBounded(path, 64*1024)
 	if err != nil {
 		return indexEntry{}, path, err
 	}
@@ -98,26 +102,30 @@ func Load(env string) (Slot, error) {
 	if s.Env != env || s.Control != entry.Control {
 		return Slot{}, errors.New("SLOT_INVALID: index and slot disagree")
 	}
-	if _, err := zapgate.Status(s.Root); err != nil {
-		return Slot{}, err
-	}
 	identity, err := fsq.StableTreeIdentity(s.Root)
 	if err != nil {
 		return Slot{}, err
 	}
-	if identity != s.RootIdentity {
+	if !fsq.SamePersistedTreeIdentity(identity, s.RootIdentity) {
 		return Slot{}, ErrMoved
+	}
+	_, marker, err := zapgate.Status(s.Root)
+	if err != nil {
+		return Slot{}, err
+	}
+	if marker.Control != s.Control || marker.Env != s.Env || marker.Incarnation != s.Incarnation {
+		return Slot{}, errors.New("SLOT_INVALID: slot and gate binding disagree")
 	}
 	return s, nil
 }
 
 func loadControl(control string) (Slot, error) {
-	raw, err := os.ReadFile(filepath.Join(control, SlotFilename))
+	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(control, SlotFilename), 64*1024)
 	if err != nil {
 		return Slot{}, err
 	}
 	var s Slot
-	if err := decode(raw, &s); err != nil || !valid(s) {
+	if err := decode(raw, &s); err != nil || validate(s) != nil {
 		return Slot{}, errors.New("SLOT_INVALID: malformed slot record")
 	}
 	return s, nil
@@ -125,7 +133,7 @@ func loadControl(control string) (Slot, error) {
 
 // List returns registered environments in stable name order.
 func List() ([]Slot, error) {
-	dir, err := amqhome.EnsureDir()
+	dir, err := amqhome.Dir()
 	if err != nil {
 		return nil, err
 	}
@@ -152,46 +160,52 @@ func List() ([]Slot, error) {
 	return out, nil
 }
 
-// Add writes the slot and its index under the control lock. Existing gate
-// registration remains owned by zapgate; this package owns the new records.
+// Add writes the slot and its index. zapgate owns the control lock during
+// registration; this package owns the new registry records.
 func Add(s Slot) error {
-	if !valid(s) {
-		return errors.New("SLOT_INVALID: incomplete or malformed slot record")
+	if err := validate(s); err != nil {
+		return err
 	}
 	if _, _, err := readIndex(s.Env); err == nil {
 		return ErrExists
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
-		if _, _, err := readIndex(s.Env); err == nil {
-			return ErrExists
-		} else if !errors.Is(err, os.ErrNotExist) {
+	if err := zapgate.SlotAdd(s.Root, s.Control, s.Env, s.Incarnation); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	if _, err := fsq.WriteFileAtomicFollowLinks(s.Control, SlotFilename, raw, 0600); err != nil {
+		return err
+	}
+	index, err := amqhome.ZapSlotIndex(s.Env)
+	if err != nil {
+		return err
+	}
+	entry, err := json.Marshal(indexEntry{Version: 1, Env: s.Env, Control: s.Control})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(index), 0700); err != nil {
+		return err
+	}
+	created, err := fsq.CreateNewFileIf(index, entry, 0600, func() error {
+		if _, _, err := readIndex(s.Env); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else {
 			return err
 		}
-		if err := zapgate.SlotAdd(s.Root, s.Control, s.Env, s.Incarnation); err != nil {
-			return err
-		}
-		raw, err := json.Marshal(s)
-		if err != nil {
-			return err
-		}
-		if _, err := fsq.WriteFileAtomicFollowLinks(s.Control, SlotFilename, raw, 0600); err != nil {
-			return err
-		}
-		index, err := amqhome.ZapSlotIndex(s.Env)
-		if err != nil {
-			return err
-		}
-		entry, err := json.Marshal(indexEntry{Version: 1, Env: s.Env, Control: s.Control})
-		if err != nil {
-			return err
-		}
-		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(index), filepath.Base(index), entry, 0600); err != nil {
-			return err
-		}
-		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if !created {
+		return ErrExists
+	}
+	return nil
 }
 
 // Remove removes only the registry records. The root and gate history stay.
@@ -218,7 +232,7 @@ func Remove(env string) error {
 				return errors.New("SLOT_NOT_REMOVABLE: unexpected transaction record")
 			}
 			r, err := zaptx.Read(s.Control, tx)
-			if err != nil || r.PendingTx != "" || r.Pending != nil {
+			if err != nil || r.Next != "none" {
 				return errors.New("SLOT_NOT_REMOVABLE: a transaction is in flight or its journal is unreadable")
 			}
 		}

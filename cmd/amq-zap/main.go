@@ -130,6 +130,10 @@ func runSlot(args []string) int {
 		case "add":
 			return zapRunSlotAdd(args[2:], jsonOut)
 		case "list":
+			if len(args) != 2 {
+				zapUsage()
+				return 2
+			}
 			return zapRunSlotList(jsonOut)
 		case "remove":
 			return zapRunSlotRemove(args[2:], jsonOut)
@@ -369,6 +373,12 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 	}
 	fs := flag.NewFlagSet("slot add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	if len(args) == 0 {
+		zapUsage()
+		return 2
+	}
+	env := args[0]
+	args = args[1:]
 	root := zapRootFlag(fs)
 	control := fs.String("control", "", "control directory for the slot")
 	workspace := fs.String("workspace", "", "workspace directory for the slot")
@@ -376,11 +386,10 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 1 || *root == "" || *control == "" || *workspace == "" || *peer == "" {
+	if fs.NArg() != 0 || *root == "" || *control == "" || *workspace == "" || *peer == "" {
 		zapUsage()
 		return 2
 	}
-	env := fs.Arg(0)
 	incarnation, err := zapRandomID()
 	if err != nil {
 		return rootError(err, jsonOut)
@@ -418,7 +427,7 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 		return rootError(err, jsonOut)
 	}
 	if jsonOut {
-		return zapPrintSlotJSON(s)
+		return zapPrintJSON(s)
 	}
 	fmt.Printf("slot added: root %s control %s env %s incarnation %s\n", s.Root, s.Control, s.Env, s.Incarnation)
 	return 0
@@ -430,7 +439,7 @@ func zapRunSlotList(jsonOut bool) int {
 		return rootError(err, jsonOut)
 	}
 	if jsonOut {
-		return zapPrintSlotJSON(slots)
+		return zapPrintJSON(slots)
 	}
 	for _, s := range slots {
 		fmt.Printf("%s root %s workspace %s control %s peer %s\n", s.Env, s.Root, s.Workspace, s.Control, s.PeerHostID)
@@ -447,7 +456,7 @@ func zapRunSlotRemove(args []string, jsonOut bool) int {
 		return rootError(err, jsonOut)
 	}
 	if jsonOut {
-		return zapPrintSlotJSON(struct {
+		return zapPrintJSON(struct {
 			Env     string `json:"env"`
 			Removed bool   `json:"removed"`
 		}{args[0], true})

@@ -27,6 +27,25 @@ placement, not the path recorded in the artifact.
 unknown command, missing flag, or a malformed `--at` value — prints the
 usage text and exits 2.
 
+## Registered slots
+
+```sh
+amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+amq-zap slot list [--json]
+amq-zap slot remove ENV [--json]
+```
+
+A slot records the queue root, workspace, private control directory, and
+pinned peer host. The host-local index is `~/.amq/zap/slots/ENV.json`; the
+full record is `C/slot.json`. The root, control, and workspace paths are
+canonicalized at registration. Adding an existing environment returns
+`SLOT_EXISTS`; loading a slot whose root identity changed returns
+`SLOT_MOVED`.
+
+Removal requires an open gate and no transaction in flight. It removes only
+the index and slot record. The queue root, gate binding, and completed
+transaction history remain. Slot commands are supported on macOS and Linux.
+
 ## Artifact
 
 One tar file, three member kinds:
