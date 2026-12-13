@@ -8,6 +8,33 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.265.0](https://github.com/avivsinai/agent-message-queue/compare/v0.264.0...v0.265.0) (2026-12-13)
+
+
+### Features
+
+* **board:** create a team from the Team page ([#2371](https://github.com/avivsinai/agent-message-queue/issues/2371)) ([4fe7d53](https://github.com/avivsinai/agent-message-queue/commit/4fe7d53e6a836114bed56ff5ac65ecf75728390d))
+* **board:** deliver standing orders to the seats they address ([#2386](https://github.com/avivsinai/agent-message-queue/issues/2386)) ([3021dd2](https://github.com/avivsinai/agent-message-queue/commit/3021dd278a516c562384396304473d861fd1ea07))
+* **board:** put team launch controls on each Team page ([#2384](https://github.com/avivsinai/agent-message-queue/issues/2384)) ([1552be8](https://github.com/avivsinai/agent-message-queue/commit/1552be88cb8c817064c0ca20093206cde6b76b6e))
+* **board:** show action-gate state and let the owner deny from the board ([#2388](https://github.com/avivsinai/agent-message-queue/issues/2388)) ([e59a13a](https://github.com/avivsinai/agent-message-queue/commit/e59a13ab8c3f14d22bdb69e0c91c8f23596ed254))
+* **cli:** tell live seats when AMQ or its skills change ([#2381](https://github.com/avivsinai/agent-message-queue/issues/2381)) ([1b4cb62](https://github.com/avivsinai/agent-message-queue/commit/1b4cb6221c2a65fb3717c7b2f7e096feff505c18))
+* **doctor:** self-test the installed one-way action gate ([#2383](https://github.com/avivsinai/agent-message-queue/issues/2383)) ([4056234](https://github.com/avivsinai/agent-message-queue/commit/405623402bb8b16b431774eb71e2f2f37d23420e))
+* **gate:** keep a private log of gate decisions ([#2375](https://github.com/avivsinai/agent-message-queue/issues/2375)) ([756671e](https://github.com/avivsinai/agent-message-queue/commit/756671e16d5321c81cee53ba8ee731c907baacd9))
+* **gate:** owner-signed phone approval for no-prompt modes ([#2376](https://github.com/avivsinai/agent-message-queue/issues/2376)) ([96b9ecf](https://github.com/avivsinai/agent-message-queue/commit/96b9ecfb6bd09cedb96cf545c5d66051d8598ef7))
+* **launch:** declare several numbered consultants ([#2374](https://github.com/avivsinai/agent-message-queue/issues/2374)) ([921b0cf](https://github.com/avivsinai/agent-message-queue/commit/921b0cfc2236c7920b73132daf9aac6f6cd676c2))
+* **launch:** let the operator opt in to Pi's process-local approve flag ([#2389](https://github.com/avivsinai/agent-message-queue/issues/2389)) ([2c8d25d](https://github.com/avivsinai/agent-message-queue/commit/2c8d25d0052c6629e751178f406ed62d12fc90fb))
+* **launch:** refuse a seat whose one-way action gate is not loaded ([#2387](https://github.com/avivsinai/agent-message-queue/issues/2387)) ([6bed8aa](https://github.com/avivsinai/agent-message-queue/commit/6bed8aabb07f5a23ee32f2e50132e13ac64a79a4))
+* **launch:** remove safe worktrees when a team closes ([#2382](https://github.com/avivsinai/agent-message-queue/issues/2382)) ([5dc75a0](https://github.com/avivsinai/agent-message-queue/commit/5dc75a0bec276d3892d909f07906caf5d162365b))
+* **release:** add read-only post-publication release verifier ([#2379](https://github.com/avivsinai/agent-message-queue/issues/2379)) ([1033e09](https://github.com/avivsinai/agent-message-queue/commit/1033e096bfb71ed835f8f121b9537b5f0494c816))
+* **release:** add single-command release PR check ([#2377](https://github.com/avivsinai/agent-message-queue/issues/2377)) ([61935d9](https://github.com/avivsinai/agent-message-queue/commit/61935d925ea2177e7080125f3d4d9b898fba7646))
+
+
+### Bug Fixes
+
+* **board:** name the setup command when the board store is missing ([#2391](https://github.com/avivsinai/agent-message-queue/issues/2391)) ([bb9f5aa](https://github.com/avivsinai/agent-message-queue/commit/bb9f5aa78f828ca639c8f9b3939c9722899d8d39))
+* **board:** refuse owner sends to a closed team record ([#2385](https://github.com/avivsinai/agent-message-queue/issues/2385)) ([d02fa05](https://github.com/avivsinai/agent-message-queue/commit/d02fa057fb04d97fba8cbe6126a63064f252008f))
+* **board:** report two distinct owner dispatch refusals ([#2380](https://github.com/avivsinai/agent-message-queue/issues/2380)) ([bb5d0d0](https://github.com/avivsinai/agent-message-queue/commit/bb5d0d09aaf33204ccfbcb1b1b7379517a7c9015))
+
 ## [0.264.0](https://github.com/avivsinai/agent-message-queue/compare/v0.263.1...v0.264.0) (2026-12-12)
 
 
