@@ -898,12 +898,15 @@ type decision struct {
 	dir    string
 	answer dialog.Answer
 	// A reply whose root exists but whose destination cannot be proven.
-	orphan nostr.Event
+	orphan       nostr.Event
+	orphanReason string
+	orphanErr    error
 }
 
-// decideOwner reads m as an ask answer, a mirror switch, a slash command or a
-// dialog answer, and returns the first that applies. ok is false when m
-// is none of them: it is a message for the session.
+// decideOwner reads m as a live mirror switch, a dialog answer, a readable
+// ask answer, an orphan refusal or a slash command, in that order for
+// referenced replies. Refs-less slash commands keep priority over dialogs.
+// ok is false when m is ordinary session input.
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
 		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
@@ -921,8 +924,10 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if d, ok := s.askReplyOf(m); ok {
 		return d, true
 	}
-	if d, ok := s.orphanReplyOf(m); ok {
-		return d, true
+	if !s.liveSessionThreadReply(m) {
+		if d, ok := s.orphanReplyOf(m); ok {
+			return d, true
+		}
 	}
 	// A refs-less slash command keeps its priority over a free-text dialog.
 	if cmd, ok := s.ownerCommandOf(m); ok {
@@ -949,8 +954,16 @@ func (s *Agent) act(channel string, d decision) (string, error) {
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
 	case decidedOrphan:
-		fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: question expired or record unreadable\n", d.orphan.ID.Hex())
-		return orphanReplyAck(d.orphan.Content), nil
+		reason := d.orphanReason
+		if reason == "" {
+			reason = orphanReplyReason
+		}
+		if d.orphanErr != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: %s: %q\n", d.orphan.ID.Hex(), reason, d.orphanErr.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: %s\n", d.orphan.ID.Hex(), reason)
+		}
+		return orphanReplyAckReason(d.orphan.Content, reason), nil
 	}
 	ack, _, err := writeAnswer(d.dir, d.answer)
 	if err == nil {

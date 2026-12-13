@@ -1413,8 +1413,9 @@ when the requester closes it, or `→ Expired` after 14 days.
 A reply to an existing root post whose live dialog or readable ask record
 cannot be found is an orphan. It never runs a command, answers a dialog, or
 becomes session input. The owner gets one not-delivered acknowledgement with
-an 80-rune excerpt and a reason, even when the channel has no active route.
-The event log records only the event id and reason. A signed-event retry
+an 80-rune excerpt and a reason. The `Owner` handler gives that acknowledgement
+even without an active route; machine subscriptions still include only active
+routes. The event log records only the event id and reason. A signed-event retry
 writes no second acknowledgement.
 
 Reactions do not answer these requests. Each post belongs to the requesting
