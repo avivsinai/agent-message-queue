@@ -1,22 +1,22 @@
 package main
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
+	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
 // Only parked receipts have an unambiguous repair. The subsequent plan and
 // closed-gate scan refuse other unsettled work without consuming any mail.
-func settleReceipts(ctx context.Context, slot zapslot.Slot) error {
-	scope, err := loadPlanScope(ctx, slot.Workspace, slot.Env, slot.Root)
-	if err != nil {
-		return err
+func (p *planReport) settlePush(slot zapslot.Slot) error {
+	if p.Destination.Versions["zap_push"] != "1" {
+		return &zapwire.Refusal{Code: "NOT_SUPPORTED", Line: fmt.Sprintf("peer %q does not advertise zap_push version 1", slot.PeerHostID)}
 	}
+	scope := p.Scope
 	h, err := zapgate.Admit(slot.Root)
 	if err != nil {
 		return err

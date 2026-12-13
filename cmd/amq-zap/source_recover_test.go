@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
 type sourceRecoveryPeer struct {
@@ -44,7 +45,7 @@ func (p *sourceRecoveryPeer) Activated(_ context.Context) (zaptx.Activated, erro
 
 func (p *sourceRecoveryPeer) Hello(_ context.Context, h zaptx.Hello) (zaptx.HelloOK, error) {
 	p.helloTx = h.Tx
-	return zaptx.HelloOK{}, nil
+	return zaptx.HelloOK{Versions: h.Versions}, nil
 }
 
 func (p *sourceRecoveryPeer) Abort(_ context.Context, _ string) error {
@@ -62,7 +63,8 @@ func (p *sourceRecoveryPeer) Ack(_ context.Context, _ string) error {
 	return nil
 }
 
-func TestSourceBeginPrecedesHelloAndAbortReconnects(t *testing.T) {
+func sourcePlan(t *testing.T) (zapslot.Slot, planReport) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	slot := destinationSlot(t)
 	slot.PeerHostID = "other"
@@ -70,11 +72,34 @@ func TestSourceBeginPrecedesHelloAndAbortReconnects(t *testing.T) {
 	if err := zapslot.Add(slot); err != nil {
 		t.Fatal(err)
 	}
-	gate, marker, err := zapgate.Status(slot.Root)
+	gate, _, err := zapgate.Status(slot.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan := planReport{Peer: slot.PeerHostID, Source: gate, Destination: planDestination{ProbeOK: zaptx.ProbeOK{DstSlotIncarnation: strings.Repeat("b", 32)}}}
+	return slot, plan
+}
+
+// Review found a probe-only receiver could leave the source fenced.
+func TestPushRefusesUnwiredPeerBeforeBegin(t *testing.T) {
+	slot, plan := sourcePlan(t)
+	err := plan.settlePush(slot)
+	var refusal *zapwire.Refusal
+	if !errors.As(err, &refusal) || refusal.Code != "NOT_SUPPORTED" || !strings.Contains(refusal.Line, slot.PeerHostID) || !strings.Contains(refusal.Line, "zap_push") {
+		t.Fatalf("probe-only peer: %v", err)
+	}
+	if g, _, err := zapgate.Status(slot.Root); err != nil || g != plan.Source {
+		t.Fatalf("changed gate %+v: %v", g, err)
+	}
+	if _, err := zaptx.NextHistory(slot.Root); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func beginTestSource(t *testing.T) preparedSource {
+	t.Helper()
+	slot, plan := sourcePlan(t)
+	plan.Destination.Versions = map[string]string{"zap_push": "1"}
 	src, err := prepareSource(slot, plan)
 	if err != nil {
 		t.Fatal(err)
@@ -89,48 +114,67 @@ func TestSourceBeginPrecedesHelloAndAbortReconnects(t *testing.T) {
 	if e.View.Phase != "begin" || e.View.Next != "hello" {
 		t.Fatalf("write-ahead begin: %+v", e.View)
 	}
-	if err := zaptx.Append(slot.Root, src.hello.Tx, zaptx.Record{Phase: "fenced"}); err != nil {
-		t.Fatal(err)
-	}
-	gate, marker, err = zapgate.Status(slot.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := zaptx.FenceSource(marker, src.hello.Tx, gate); err != nil {
-		t.Fatal(err)
-	}
-	peer := &sourceRecoveryPeer{drop: "abort"}
-	dial := func(_ context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
-		return run(context.Background(), peer)
-	}
-	if err := abortSourceDial(context.Background(), slot.Root, src.hello.Tx, dial); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("unconfirmed abort: %v", err)
-	}
-	gate, _, err = zapgate.Status(slot.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gate.State != zapgate.StateClosed || gate.Reason != zapgate.ReasonTransferFence {
-		t.Fatalf("unconfirmed abort reopened admission: %+v", gate)
-	}
-	peer.drop = ""
-	if err := abortSourceDial(context.Background(), slot.Root, src.hello.Tx, dial); err != nil {
-		t.Fatal(err)
-	}
-	if peer.aborts != 2 || peer.helloTx != src.hello.Tx {
-		t.Fatalf("abort reconnect: aborts=%d hello=%q", peer.aborts, peer.helloTx)
-	}
-	gate, _, err = zapgate.Status(slot.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gate.State != zapgate.StateOpen {
-		t.Fatalf("confirmed abort did not reopen: %+v", gate)
+	return src
+}
+
+// Review found a lost abort reply freed the transfer too early, and a
+// pause/resume then stranded an unconfirmed abort in the open generation.
+func TestSourceAbortReconnects(t *testing.T) {
+	for _, when := range []string{"before fence", "after fence"} {
+		t.Run(when, func(t *testing.T) {
+			src := beginTestSource(t)
+			root, tx := src.slot.Root, src.hello.Tx
+			seal := filepath.Join(src.slot.Control, "seal-"+tx)
+			if when == "after fence" {
+				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
+				mustOK(t, zaptx.FenceSource(src.marker, tx, src.plan.Source))
+				put(t, filepath.Join(seal, "root"), []byte("sealed"))
+			}
+			peer := &sourceRecoveryPeer{drop: "abort"}
+			dial := func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+				return run(ctx, peer)
+			}
+			if err := abortSourceDial(t.Context(), root, tx, dial); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("unconfirmed abort: %v", err)
+			}
+			if _, err := zaptx.NextHistory(root); !errors.Is(err, zaptx.ErrBusy) {
+				t.Fatalf("unconfirmed cleanup allowed new transfer: %v", err)
+			}
+			if when == "before fence" {
+				mustOK(t, zapgate.Pause(root))
+				mustOK(t, zapgate.Resume(root))
+			} else {
+				gate, _, err := zapgate.Status(root)
+				mustOK(t, err)
+				if gate.State != zapgate.StateClosed || gate.Reason != zapgate.ReasonTransferFence {
+					t.Fatalf("unconfirmed abort reopened admission: %+v", gate)
+				}
+			}
+			v, err := zaptx.Read(root, tx)
+			if err != nil || v.Next != "abort" {
+				t.Fatalf("missing abort recovery: %+v %v", v, err)
+			}
+			peer.drop = ""
+			mustOK(t, abortSourceDial(t.Context(), root, tx, dial))
+			if peer.aborts != 2 || peer.helloTx != tx {
+				t.Fatalf("abort reconnect: aborts=%d hello=%q", peer.aborts, peer.helloTx)
+			}
+			gate, _, err := zapgate.Status(root)
+			mustOK(t, err)
+			if gate.State != zapgate.StateOpen {
+				t.Fatalf("confirmed abort did not reopen: %+v", gate)
+			}
+			_, err = zaptx.NextHistory(root)
+			mustOK(t, err)
+			if _, err := os.Stat(seal); !os.IsNotExist(err) {
+				t.Fatalf("aborted seal still present: %v", err)
+			}
+		})
 	}
 }
 
 func TestSourceRecoveryReplaysRecordedGrant(t *testing.T) {
-	for _, phase := range []string{"granted", "activated", "acked"} {
+	for _, phase := range []string{"grant", "activated"} {
 		t.Run(phase, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "root")
 			control := filepath.Join(t.TempDir(), "control")
@@ -170,55 +214,19 @@ func TestSourceRecoveryReplaysRecordedGrant(t *testing.T) {
 			if err := zaptx.Append(root, tx, zaptx.Record{Phase: "granted", GrantHash: e.Grant.GrantHash}); err != nil {
 				t.Fatal(err)
 			}
-			if phase == "acked" {
-				if err := zaptx.Append(root, tx, zaptx.Record{Phase: "acked"}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			e, err = zaptx.ReadSourceEvidence(root, tx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			drop := phase
-			if phase == "granted" {
-				drop = "grant"
-			}
-			peer := &sourceRecoveryPeer{drop: drop}
-			if phase == "activated" {
-				sourceCrashPoint = func(point string) error {
-					if point == "activated" {
-						return io.ErrUnexpectedEOF
-					}
-					return nil
-				}
-				defer func() { sourceCrashPoint = nil }()
-			}
-			err = resumeGrantedSource(context.Background(), peer, root, e)
-			if phase == "acked" {
-				if err != nil {
-					t.Fatalf("replay ack: %v", err)
-				}
-			} else if !errors.Is(err, io.ErrUnexpectedEOF) {
+			peer := &sourceRecoveryPeer{drop: phase}
+			if err := resumeGrantedSource(context.Background(), peer, root, e); !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("dropped reply: %v", err)
-			}
-			if phase == "acked" {
-				// An ack reply is never authoritative without a durable peer grant,
-				// so the recovery entry point would reauthorize before reaching here.
-				// This lower-level check proves local replay remains idempotent.
-				if err := zaptx.FinishSource(root, tx); err != nil {
-					t.Fatal(err)
-				}
-				peer.drop = ""
-				if err := resumeGrantedSource(context.Background(), peer, root, e); err != nil {
-					t.Fatal(err)
-				}
 			}
 			e, err = zaptx.ReadSourceEvidence(root, tx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			peer.drop = ""
-			sourceCrashPoint = nil
 			if err := resumeGrantedSource(context.Background(), peer, root, e); err != nil {
 				t.Fatal(err)
 			}

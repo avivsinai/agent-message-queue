@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
-// recoverSource resumes only durable post-grant steps. Earlier states require
+// recoverSource resumes durable grant and abort decisions. Earlier states require
 // an explicit pre-grant abort; recovery never guesses whether a lost prepare
 // reached the peer. A source seal remains the immutable lineage for a return.
 func recoverSource(ctx context.Context, root, tx string) (zaptx.View, error) {
@@ -21,37 +21,20 @@ func recoverSource(ctx context.Context, root, tx string) (zaptx.View, error) {
 	}
 	switch e.View.Phase {
 	case "granted":
-	case "acked":
+	case "acked", "aborted":
 		if err := zaptx.FinishSource(root, tx); err != nil {
 			return zaptx.View{}, err
 		}
 		return zaptx.Read(root, tx)
-	case "aborted":
+	case "aborting":
 		if err := abortSource(ctx, root, tx); err != nil {
 			return zaptx.View{}, err
 		}
 		return zaptx.Read(root, tx)
 	default:
-		return zaptx.View{}, fmt.Errorf("%w: source phase %s requires pre-grant resolution", zaptx.ErrJournal, e.View.Phase)
+		return zaptx.View{}, errSourcePreGrantRecovery(root, tx)
 	}
-	slot, err := zapslot.Load(e.Begin.Env)
-	if err != nil {
-		return zaptx.View{}, err
-	}
-	if slot.Root != root || slot.Control == "" || slot.PeerHostID != e.Begin.Peer || slot.Incarnation != e.Begin.SrcSlot {
-		return zaptx.View{}, zaptx.ErrUnauthorized
-	}
-	identity, err := fsq.StableTreeIdentity(root)
-	if err != nil || identity != slot.RootIdentity {
-		return zaptx.View{}, zaptx.ErrUnauthorized
-	}
-	h := zaptx.Hello{Proto: 1, Env: e.Begin.Env, Role: zaptx.Source, Tx: tx, SrcSlot: e.Begin.SrcSlot, DstSlot: e.Begin.DstSlot, Epoch: e.Begin.Epoch, Predecessor: e.Begin.Predecessor, Nonce: e.Begin.Nonce, Versions: zapwire.LocalVersions(version)}
-	err = zapwire.DialConfigured(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
-		if _, err := conn.Hello(ctx, h); err != nil {
-			return err
-		}
-		return resumeGrantedSource(ctx, conn, root, e)
-	})
+	err = reconnectSource(ctx, root, e, zapwire.DialConfigured, func(ctx context.Context, conn zaptx.Peer) error { return resumeGrantedSource(ctx, conn, root, e) })
 	if err != nil {
 		return zaptx.View{}, fmt.Errorf("recover source %s: %w", tx, err)
 	}
@@ -69,11 +52,6 @@ func resumeGrantedSource(ctx context.Context, conn zaptx.Peer, root string, e za
 	if active.Tx != e.View.Tx || active.Epoch != e.Begin.Epoch {
 		return zaptx.ErrConflict
 	}
-	if sourceCrashPoint != nil {
-		if err := sourceCrashPoint("activated"); err != nil {
-			return err
-		}
-	}
 	if err := conn.Ack(ctx, e.View.Tx); err != nil {
 		return err
 	}
@@ -84,44 +62,57 @@ func abortSource(ctx context.Context, root, tx string) error {
 	return abortSourceDial(ctx, root, tx, zapwire.DialConfigured)
 }
 
-func abortSourceDial(ctx context.Context, root, tx string, dial func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error) error {
-	e, err := zaptx.ReadSourceEvidence(root, tx)
-	if err != nil {
-		return err
-	}
-	if !e.View.CanAbort() && e.View.Phase != "aborted" {
-		return zaptx.ErrConflict
-	}
-	if e.View.Phase != "aborted" {
-		if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: "operator"}); err != nil {
-			return err
-		}
-		if sourceCrashPoint != nil {
-			if err := sourceCrashPoint("aborted"); err != nil {
-				return err
-			}
-		}
-	}
+type sourceDial func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error
+
+var errAbortPending = errors.New("UNSETTLED_STATE: source abort requested")
+
+func reconnectSource(ctx context.Context, root string, e zaptx.SourceEvidence, dial sourceDial, run func(context.Context, zaptx.Peer) error) error {
 	slot, err := zapslot.Load(e.Begin.Env)
 	if err != nil {
 		return err
 	}
-	h := zaptx.Hello{Proto: 1, Env: e.Begin.Env, Role: zaptx.Source, Tx: tx, SrcSlot: e.Begin.SrcSlot, DstSlot: e.Begin.DstSlot, Epoch: e.Begin.Epoch, Predecessor: e.Begin.Predecessor, Nonce: e.Begin.Nonce, Versions: zapwire.LocalVersions(version)}
-	// The durable local abort is authoritative. A reachable destination may
-	// remove its private staging; an unreachable one retains safe evidence.
-	if err := dial(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
-		if _, err := conn.Hello(ctx, h); err != nil {
+	if slot.Root != root || slot.PeerHostID != e.Begin.Peer || slot.Incarnation != e.Begin.SrcSlot {
+		return zaptx.ErrUnauthorized
+	}
+	h := zaptx.Hello{Proto: 1, Env: e.Begin.Env, Role: zaptx.Source, Tx: e.View.Tx, SrcSlot: e.Begin.SrcSlot, DstSlot: e.Begin.DstSlot, Epoch: e.Begin.Epoch, Predecessor: e.Begin.Predecessor, Nonce: e.Begin.Nonce, Versions: zapwire.LocalVersions(version)}
+	return dial(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
+		ok, err := conn.Hello(ctx, h)
+		if err != nil {
 			return err
 		}
-		return conn.Abort(ctx, tx)
-	}); err != nil {
+		if !maps.Equal(ok.Versions, h.Versions) {
+			return zaptx.ErrUnauthorized
+		}
+		return run(ctx, conn)
+	})
+}
+
+func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) error {
+	e, err := zaptx.ReadSourceEvidence(root, tx)
+	if err != nil {
+		return err
+	}
+	pending := e.View.Phase == "aborting" && e.View.Next == "abort"
+	if !e.View.CanAbort() && !pending {
+		return zaptx.ErrConflict
+	}
+	// Repeating the append also syncs a prior interrupted intent before dialing.
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborting"}); err != nil {
+		return err
+	}
+	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
+		return err
+	}
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: "peer confirmed"}); err != nil {
 		return err
 	}
 	return zaptx.FinishSource(root, tx)
 }
 
 func isSourceRecoveryPhase(view zaptx.View) bool {
-	return view.Role == zaptx.Source && (view.Phase == "granted" || view.Phase == "acked" || view.Phase == "aborted")
+	return view.Role == zaptx.Source && (view.Phase == "granted" || view.Phase == "acked" || view.Phase == "aborting" || view.Phase == "aborted")
 }
 
-var errSourcePreGrantRecovery = errors.New("source transfer is not granted; resolve it before grant")
+func errSourcePreGrantRecovery(root, tx string) error {
+	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %q %s", tx, root, tx)
+}

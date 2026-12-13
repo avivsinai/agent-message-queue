@@ -164,10 +164,12 @@ text output.
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
   the slot and any offline stage.
-- `abort` records a pre-grant source abort, then reconnects with the exact
-  original hello and asks the destination to abort. A lost connection leaves
-  both sides fenced; rerun `recover` until the peer confirms cleanup and the
-  source reopens. After a grant, abort exits 6 and only recovery is allowed.
+- `abort` records a pending pre-grant abort, then reconnects with the
+  original transaction and asks the destination to abort. A lost connection
+  blocks a new transfer even if the source has yet to close its gate.
+  Run `recover` to confirm peer cleanup and release any source fence.
+  After peer confirmation, the source removes the aborted transfer archive.
+  After a grant, abort exits 6 and only recovery is allowed.
 - `recover` replays a granted source transaction from its recorded begin,
   prepared nonce and grant. It reconnects, replays the grant, waits for
   activation and finishes ack/surrender. A source `acked` record replays only
@@ -177,6 +179,30 @@ text output.
 Status JSON retains `read_only: true`. Successful abort and recovery return
 the resulting transaction view. An uncertain outcome exits nonzero without
 reopening source admission.
+
+## Reclaim a retired owner
+
+Use `amq-zap reclaim ENV` only after the owner has confirmed that the
+recorded peer and every copy that can restart it are stopped. Reclaim never
+uses a timeout, bridge failure, or unreachable dial as evidence that an
+owner is gone. The local slot must be registered and closed with
+`transfer-fence` or `surrendered`, and its journal must contain a locally
+held transaction. An open gate refuses with `this host already owns ENV`.
+
+Both standard input and standard output must be terminals. The command
+first shows the last transaction, peer host, and last locally held record
+time. Type the environment name after `Work done on PEER after TIME is
+lost.`, then type `retired PEER` after `Stop every seat on PEER and any
+copy that can restart them.` There is no `--yes`, environment-variable, or
+JSON bypass. A mismatched confirmation changes nothing.
+
+Reclaim durably records both UTC confirmation times and a `superseded`
+journal record with reason `reclaim`, then mints a new incarnation. The
+gate remains closed with reason `recovery`; it does not reopen ordinary
+writes. A retry after a crash resumes the same attested incarnation.
+Historical transactions remain readable as lineage, but a late transaction
+or recovery from the retired incarnation returns `SUPERSEDED` and sends no
+grant. Archive and backlog reconciliation are separate follow-up work.
 
 ## Check a transfer
 
@@ -222,7 +248,9 @@ verify the content of each artifact.
 ## Push a transfer
 
 Run `amq-zap push ENV --to HOST [--json]` with the same handoff waivers as
-the plan. Push repairs pending receipts, checks both slots again, and closes
+the plan. The destination must advertise `zap_push` version 1 on its probe.
+A receiver with only planning support refuses the transfer before a source
+transaction starts or receipts change. Push repairs pending receipts, checks both slots again, and closes
 the source to writes before sealing the queue and selected worktrees.
 
 The source records the grant before it sends it. If the connection fails,

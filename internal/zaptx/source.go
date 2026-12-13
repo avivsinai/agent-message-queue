@@ -58,13 +58,10 @@ func FinishSource(root, tx string) error {
 		if err != nil {
 			return err
 		}
+		if s.phase == "superseded" {
+			return ErrSuperseded
+		}
 		if s.begin.Role != Source || !s.terminal() {
-			return ErrConflict
-		}
-		if s.view(g).Next == "none" {
-			return nil
-		}
-		if s.generation != g.Generation || g.Generation == ^uint64(0) || idx.pending != tx || g.Reason != zapgate.ReasonTransferFence {
 			return ErrConflict
 		}
 		// A previous append may have lost its final sync. Never reopen
@@ -74,6 +71,22 @@ func FinishSource(root, tx string) error {
 		}
 		if err := c.SyncDirChain("tx"); err != nil {
 			return err
+		}
+		// A confirmed abort has no return lineage. Retry cleanup even when
+		// the source was still open or a previous finalization already reopened it.
+		if s.phase == "aborted" {
+			if err := c.RemoveAllDirectChild("seal-" + tx); err != nil {
+				return err
+			}
+			if err := c.SyncDir("."); err != nil {
+				return err
+			}
+		}
+		if s.view(g).Next == "none" {
+			return nil
+		}
+		if s.generation != g.Generation || g.Generation == ^uint64(0) || idx.pending != tx || g.Reason != zapgate.ReasonTransferFence {
+			return ErrConflict
 		}
 		switch {
 		case s.phase == "acked" && g.State == zapgate.StateClosed:

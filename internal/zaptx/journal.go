@@ -89,7 +89,7 @@ func withControl(root string, run func(*fsq.DeliveryRoot, zapgate.Gate) error) e
 	return run(c, g)
 }
 
-func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
+func load(c *fsq.DeliveryRoot, tx string) (state, error) {
 	s := state{tx: tx}
 	f, info, err := c.OpenRegularNoFollow(filepath.Join("tx", tx+".jsonl"))
 	if err != nil {
@@ -105,11 +105,14 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	}
 	for line := range bytes.Lines(raw) {
 		var e entry
-		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.Generation > g.Generation || s.advance(e.Record) != nil {
+		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || s.advance(e.Record) != nil {
 			return state{}, ErrJournal
 		}
 		if e.Phase == "begin" && e.Prior != nil && e.Prior.Generation != e.Generation {
 			return state{}, ErrJournal
+		}
+		if e.Phase == "superseded" && s.priorGate != nil {
+			s.priorGate.Generation = e.Generation
 		}
 		s.generation = e.Generation
 		// Accept only the encoding we wrote. This also rejects duplicate fields,
@@ -118,9 +121,6 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 		if err != nil || !bytes.Equal(line, append(encoded, '\n')) {
 			return state{}, ErrJournal
 		}
-	}
-	if s.begin.Env != g.Env || s.begin.local() != g.Incarnation {
-		return state{}, ErrConflict
 	}
 	return s, nil
 }
@@ -148,7 +148,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	if err != nil {
 		return History{}, err
 	}
-	if slot.Env != marker.Env || slot.Local != marker.Incarnation {
+	if slot.Env != marker.Env {
 		return History{}, ErrUnauthorized
 	}
 	control, err := openControl(marker)
@@ -156,7 +156,17 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 		return History{}, err
 	}
 	defer func() { _ = control.Close() }()
-	current, idx, err := scan(control, gate, h.Tx)
+	set, err := validateJournalSet(control, gate)
+	if err != nil {
+		return History{}, err
+	}
+	if _, retired := set.retired[h.Tx]; retired {
+		return History{}, ErrSuperseded
+	}
+	if slot.Local != marker.Incarnation {
+		return History{}, ErrUnauthorized
+	}
+	current, idx := set.states[h.Tx], set.idx
 	if err != nil {
 		return History{}, err
 	}
@@ -177,7 +187,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 			history.GrantHash = current.begin.Predecessor
 		}
 	}
-	if current.terminal() && current.phase != "aborted" {
+	if current.terminal() {
 		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
 		if (idx.pending != "" && idx.pending != h.Tx) || current.begin != b || h.Predecessor != current.begin.Predecessor {
 			return History{}, ErrConflict
@@ -267,62 +277,161 @@ type index struct {
 
 // Fail closed on torn records or competing attempts. Keep the newest
 // consumed grant as a floor even if the caller supplies stale history.
+type journalSet struct {
+	idx       index
+	states    map[string]state
+	retired   map[string]state
+	reclaimed *state
+}
+
 func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) {
-	var idx index
-	s := state{tx: tx}
+	set, err := validateJournalSet(c, g)
+	if err != nil {
+		return state{}, index{}, err
+	}
+	s := set.states[tx]
+	if retired, ok := set.retired[tx]; ok {
+		return retired, set.idx, ErrSuperseded
+	}
+	return s, set.idx, nil
+}
+
+// validateJournalSet reads every transaction journal through the common strict
+// file parser, then validates the complete set as one lineage. It establishes
+// retirement only from an explicit superseded record binding an old incarnation
+// to its successor; incarnation mismatch alone is never retirement evidence.
+// It rejects unrelated env/peer lineage, ambiguous commits, unsuperseded pending
+// records of a retired incarnation, and pending records not strictly newer than
+// every consumed record. Successor pending records use the normal current index.
+// It performs no writes or external effects and fails closed on unexplained history.
+func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error) {
+	set := journalSet{states: make(map[string]state), retired: make(map[string]state)}
 	info, err := c.Lstat("tx")
 	if errors.Is(err, os.ErrNotExist) {
-		return s, idx, nil
+		return set, nil
 	}
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return state{}, idx, ErrJournal
+		return journalSet{}, ErrJournal
 	}
 	entries, err := c.ReadDir("tx")
 	if err != nil {
-		return state{}, idx, err
+		return journalSet{}, err
 	}
-
-	consumed := make(map[uint64]bool)
+	var peer string
 	for _, file := range entries {
 		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
 		if !ok || !hexID(id, 32) {
-			return state{}, idx, ErrJournal
+			return journalSet{}, ErrJournal
 		}
-		item, err := load(c, g, id)
+		item, err := load(c, id)
 		if err != nil {
-			return state{}, idx, err
+			return journalSet{}, err
 		}
-		for _, record := range item.records {
-			idx.fenced = idx.fenced || record.Phase == "fenced"
-			if record.Phase == "active" && record.Epoch > idx.activeEpoch {
-				idx.activeEpoch, idx.activeAt = record.Epoch, record.At
-				idx.activeGrant = GrantDigest(item.tx, item.begin, item.prepared)
+		if peer == "" {
+			peer = item.begin.Peer
+		} else if item.begin.Peer != peer {
+			return journalSet{}, ErrConflict
+		}
+		if item.phase == "superseded" {
+			if set.reclaimed != nil {
+				return journalSet{}, ErrJournal
 			}
+			copy := item
+			set.reclaimed = &copy
+			continue
+		}
+		set.states[id] = item
+	}
+	if set.reclaimed != nil {
+		r := set.reclaimed
+		if r.begin.Env != g.Env {
+			return journalSet{}, ErrConflict
+		}
+		for id, item := range set.states {
+			if item.begin.Env != r.begin.Env || item.begin.Peer != r.begin.Peer {
+				return journalSet{}, ErrConflict
+			}
+			switch item.begin.local() {
+			case r.begin.local():
+				if item.generation > r.generation || (item.phase != "aborted" && !item.terminal()) {
+					return journalSet{}, ErrJournal
+				}
+				set.retired[id] = item
+			case r.records[len(r.records)-1].ReclaimIncarnation:
+				// Proven successor records are indexed normally below.
+			default:
+				return journalSet{}, ErrConflict
+			}
+		}
+		set.retired[r.tx] = *r
+		if g.Incarnation == r.begin.local() {
+			if r.priorGate == nil || g != *r.priorGate {
+				return journalSet{}, ErrConflict
+			}
+		} else if g.Incarnation == r.records[len(r.records)-1].ReclaimIncarnation {
+			if g.Env != r.begin.Env || g.Generation != r.generation+1 {
+				return journalSet{}, ErrConflict
+			}
+			hasSuccessor := false
+			for _, item := range set.states {
+				hasSuccessor = hasSuccessor || item.begin.local() == g.Incarnation
+			}
+			if hasSuccessor && g != reclaimSuccessor(*r, r.records[len(r.records)-1]) {
+				return journalSet{}, ErrConflict
+			}
+		} else {
+			return journalSet{}, ErrConflict
+		}
+	}
+	consumed := make(map[uint64]bool)
+	for id, item := range set.states {
+		if _, retired := set.retired[id]; retired {
+			continue
 		}
 		if item.phase == "acked" || item.phase == "active" {
 			if consumed[item.begin.Epoch] {
-				return state{}, idx, ErrJournal
+				return journalSet{}, ErrJournal
 			}
 			consumed[item.begin.Epoch] = true
-			if item.begin.Epoch > idx.epoch {
-				idx.acked = item.phase == "acked"
-				idx.seal = SourceSeal{Tx: item.tx, Digest: item.digest}
-				idx.lastPeer, idx.lastRemote = item.begin.Peer, item.begin.remote()
-				idx.epoch = item.begin.Epoch
-				idx.grant = GrantDigest(item.tx, item.begin, item.prepared)
+		}
+	}
+	for id, item := range set.states {
+		if _, retired := set.retired[id]; retired {
+			continue
+		}
+		if item.begin.Env != g.Env || item.begin.local() != g.Incarnation || item.generation > g.Generation {
+			return journalSet{}, ErrConflict
+		}
+		for _, record := range item.records {
+			set.idx.fenced = set.idx.fenced || record.Phase == "fenced"
+			if record.Phase == "active" && record.Epoch > set.idx.activeEpoch {
+				set.idx.activeEpoch, set.idx.activeAt = record.Epoch, record.At
+				set.idx.activeGrant = GrantDigest(item.tx, item.begin, item.prepared)
+			}
+		}
+		if item.phase == "acked" || item.phase == "active" {
+			if item.begin.Epoch > set.idx.epoch {
+				set.idx.acked = item.phase == "acked"
+				set.idx.seal = SourceSeal{Tx: item.tx, Digest: item.digest}
+				set.idx.lastPeer, set.idx.lastRemote = item.begin.Peer, item.begin.remote()
+				set.idx.epoch = item.begin.Epoch
+				set.idx.grant = GrantDigest(item.tx, item.begin, item.prepared)
 			}
 		}
 		if !item.terminal() || item.view(g).Next == "inspect" {
-			if idx.pending != "" {
-				return state{}, idx, ErrJournal
+			if set.idx.pending != "" {
+				return journalSet{}, ErrJournal
 			}
-			idx.pending = id
-		}
-		if id == tx {
-			s = item
+			set.idx.pending = id
 		}
 	}
-	return s, idx, nil
+	if set.idx.pending != "" && set.idx.epoch != 0 {
+		pending := set.states[set.idx.pending]
+		if !pending.terminal() && (consumed[pending.begin.Epoch] || pending.begin.Epoch <= set.idx.epoch) {
+			return journalSet{}, ErrJournal
+		}
+	}
+	return set, nil
 }
 
 // Authority reads the operator reservation and current grant from the
@@ -375,6 +484,10 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		if err != nil {
 			return err
 		}
+		if s.phase == "superseded" {
+			return ErrSuperseded
+		}
+
 		if authorize != nil {
 			if err := authorize(c, s); err != nil {
 				return err
@@ -396,6 +509,19 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 			}
 		}
 		name := tx + ".jsonl"
+		if r.At.IsZero() {
+			for _, prior := range s.records {
+				if prior.Phase == r.Phase {
+					r.At = prior.At
+				}
+			}
+		}
+		if r.At.IsZero() {
+			r.At = time.Now().UTC()
+		}
+		if r.At.Location() != time.UTC {
+			return ErrConflict
+		}
 		for _, prior := range s.records {
 			if prior.Phase == r.Phase {
 				if !reflect.DeepEqual(prior, r) {
@@ -431,8 +557,9 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		}
 		fenced := g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonTransferFence
 		openSource := s.begin.Role == Source && g.State == zapgate.StateOpen && g.Reason == ""
-		closingAbort := r.Phase == "aborted" && s.begin.Role == Source && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
-		allowedOpen := openSource && (r.Phase == "begin" || r.Phase == "fenced" || r.Phase == "aborted")
+		abort := r.Phase == "aborting" || r.Phase == "aborted"
+		closingAbort := abort && s.begin.Role == Source && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
+		allowedOpen := openSource && (r.Phase == "begin" || r.Phase == "fenced" || abort)
 		if s.prior != nil {
 			if !s.destinationGate(g) || !fenced && r.Phase != "begin" && r.Phase != "aborted" {
 				return ErrConflict
@@ -526,6 +653,9 @@ func withTransaction(root, tx string, fn func(s state, g zapgate.Gate) error) er
 		}
 		if s.phase == "" {
 			return errors.New("TX_UNKNOWN: no local transaction record")
+		}
+		if s.phase == "superseded" {
+			return ErrSuperseded
 		}
 		return fn(s, g)
 	})

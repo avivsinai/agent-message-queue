@@ -18,9 +18,10 @@ const (
 )
 
 var (
-	ErrConflict = errors.New("TX_CONFLICT: transaction evidence does not match")
-	ErrBusy     = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
-	ErrJournal  = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
+	ErrConflict   = errors.New("TX_CONFLICT: transaction evidence does not match")
+	ErrBusy       = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
+	ErrJournal    = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
+	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by reclaim")
 )
 
 // Begin binds the authenticated remote peer and both incarnations. Role
@@ -37,16 +38,20 @@ type Begin struct {
 }
 
 type Record struct {
-	At        time.Time     `json:"at,omitzero"`
-	Prior     *zapgate.Gate `json:"prior,omitempty"`
-	Plan      string        `json:"plan,omitempty"`
-	Phase     string        `json:"phase"`
-	Begin     *Begin        `json:"begin,omitempty"`
-	Digest    string        `json:"digest,omitempty"`
-	Nonce     string        `json:"nonce,omitempty"`
-	GrantHash string        `json:"grant_hash,omitempty"`
-	Epoch     uint64        `json:"epoch,omitempty"`
-	Reason    string        `json:"reason,omitempty"`
+	At                 time.Time     `json:"at,omitzero"`
+	Prior              *zapgate.Gate `json:"prior,omitempty"`
+	Plan               string        `json:"plan,omitempty"`
+	Phase              string        `json:"phase"`
+	Begin              *Begin        `json:"begin,omitempty"`
+	Digest             string        `json:"digest,omitempty"`
+	Nonce              string        `json:"nonce,omitempty"`
+	GrantHash          string        `json:"grant_hash,omitempty"`
+	Epoch              uint64        `json:"epoch,omitempty"`
+	Reason             string        `json:"reason,omitempty"`
+	ReclaimFirst       time.Time     `json:"reclaim_first_at,omitzero"`
+	ReclaimIncarnation string        `json:"reclaim_incarnation,omitempty"`
+	ReclaimPriorState  string        `json:"reclaim_prior_state,omitempty"`
+	ReclaimPriorReason string        `json:"reclaim_prior_reason,omitempty"`
 }
 
 func hexID(s string, n int) bool {
@@ -99,16 +104,20 @@ type state struct {
 	digest     string
 	prepared   Prepared
 	records    []Record
+	priorGate  *zapgate.Gate
 }
 
 func (s *state) terminal() bool {
-	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active"
+	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active" || s.phase == "superseded"
 }
 
 // advance validates the exact shape of each step. On the destination,
 // granted records receipt of the verified grant before installation starts.
 func (s *state) advance(r Record) error {
-	expected := Record{Phase: r.Phase}
+	if !r.At.IsZero() && r.At.Location() != time.UTC {
+		return ErrConflict
+	}
+	expected := Record{Phase: r.Phase, At: r.At}
 	src := s.begin.Role == Source
 	switch r.Phase {
 	case "begin":
@@ -158,11 +167,25 @@ func (s *state) advance(r Record) error {
 		if !src || s.phase != "granted" {
 			return ErrConflict
 		}
+	case "aborting":
+		// An open gate is not evidence that the destination released its reservation.
+		if !src || (s.phase != "begin" && s.phase != "fenced" && s.phase != "sealed" && s.phase != "prepared") {
+			return ErrConflict
+		}
 	case "aborted":
 		if s.phase == "" || s.phase == "granted" || s.terminal() || !label(r.Reason) {
 			return ErrConflict
 		}
 		expected.Reason = r.Reason
+	case "superseded":
+		if s.phase == "" || s.phase == "superseded" || r.Reason != "reclaim" || r.At.IsZero() || r.At.Location() != time.UTC || r.ReclaimFirst.IsZero() || r.ReclaimFirst.Location() != time.UTC || !hexID(r.ReclaimIncarnation, 32) || r.ReclaimIncarnation == s.begin.local() {
+			return ErrConflict
+		}
+		expected.Reason, expected.At, expected.ReclaimFirst, expected.ReclaimIncarnation = r.Reason, r.At, r.ReclaimFirst, r.ReclaimIncarnation
+		expected.ReclaimPriorState, expected.ReclaimPriorReason = r.ReclaimPriorState, r.ReclaimPriorReason
+		if r.ReclaimPriorState != zapgate.StateClosed || (r.ReclaimPriorReason != zapgate.ReasonTransferFence && r.ReclaimPriorReason != zapgate.ReasonSurrendered) {
+			return ErrConflict
+		}
 	default:
 		return ErrConflict
 	}
@@ -181,6 +204,10 @@ func (s *state) advance(r Record) error {
 		s.prepared = Prepared{Tx: s.tx, Digest: r.Digest, Nonce: r.Nonce}
 	}
 	s.records = append(s.records, r)
+	if r.Phase == "superseded" {
+		g := zapgate.Gate{State: r.ReclaimPriorState, Reason: r.ReclaimPriorReason, Generation: s.generation, Env: s.begin.Env, Incarnation: s.begin.local()}
+		s.priorGate = &g
+	}
 	s.phase = r.Phase
 	return nil
 }
@@ -213,6 +240,11 @@ func (s state) view(g zapgate.Gate) View {
 		}
 	}
 	switch s.phase {
+	case "aborting":
+		if g.State == zapgate.StateOpen && g.Reason == "" && g.Generation >= s.generation || g.Generation == s.generation && g.Reason == zapgate.ReasonTransferFence {
+			v.Next = "abort"
+		}
+		return v
 	case "active", "acked", "aborted":
 		// Terminal evidence is written before the gate effect. On an
 		// unchanged fence we cannot infer that the effect completed.

@@ -144,6 +144,7 @@ type AgentReconcileResult struct {
 	ConversationDisposition ConversationDisposition `json:"conversation_disposition"`
 	Reason                  string                  `json:"reason"`
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
+	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
 }
 
@@ -516,6 +517,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if hasJournal {
 		historyJournal = &journal
 	}
+	addPiBridgeNotices(request, result.Agents, historyBinding, historyJournal)
 	if request.Config.HasConsultants() {
 		closed, closeErr := readConsultantClose(request.Root)
 		if closeErr != nil {

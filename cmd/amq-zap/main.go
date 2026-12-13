@@ -9,15 +9,16 @@
 //
 // Slot and offline queue commands:
 //
-//		amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
-//		amq-zap slot list [--json]
-//		amq-zap slot remove ENV [--json]
-//		amq-zap pause --root R
-//		amq-zap resume --root R
-//		amq-zap status --root R [--tx TX]
-//		amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
-//		amq-zap abort --root R TX
-//		amq-zap recover --root R TX
+//	amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+//	amq-zap slot list [--json]
+//	amq-zap slot remove ENV [--json]
+//	amq-zap pause --root R
+//	amq-zap resume --root R
+//	amq-zap status --root R [--tx TX]
+//	amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
+//	amq-zap abort --root R TX
+//	amq-zap recover --root R TX
+//	amq-zap reclaim ENV
 //
 //	   amq-zap serve --stdio --root R
 //	   amq-zap root export --root B FILE
@@ -70,6 +71,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "reclaim":
+		return zapRunReclaim(args[1:])
 	case "root":
 		return runRoot(args[1:])
 	case "serve":
@@ -174,8 +177,9 @@ func zapUsageText() string {
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
-  amq-zap abort --root R TX       (read-only advice)
-  amq-zap recover --root R TX     (resume prepared activation)
+  amq-zap abort --root R TX       (request pre-grant abort)
+  amq-zap recover --root R TX     (resume a durable transfer decision)
+  amq-zap reclaim ENV             (two terminal confirmations)
   amq-zap serve --stdio --root R
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE

@@ -45,10 +45,7 @@ func pushTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	if slot.PeerHostID != peer {
 		return view, zaptx.ErrUnauthorized
 	}
-	if err := settleReceipts(ctx, slot); err != nil {
-		return view, err
-	}
-	p, err := planTransfer(ctx, env, peer, waivers)
+	p, err := planTransfer(ctx, env, peer, waivers, &slot)
 	if err != nil {
 		return view, err
 	}
@@ -68,15 +65,19 @@ func pushTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		if !maps.Equal(ok.Versions, h.Versions) {
 			return errors.New("VERSION_MISMATCH: peer changed during transfer")
 		}
-		return src.start(ctx, conn, waivers)
+		return sourceExchange(ctx, conn, slot, src.marker, src.plan, h, waivers)
 	})
 	if err != nil {
-		return view, fmt.Errorf("transfer %s: %w", h.Tx, err)
+		// Reconnect only after the original transport has released its peer.
+		if errors.Is(err, errAbortPending) {
+			err = errors.Join(err, abortSource(ctx, slot.Root, h.Tx))
+		}
+		return view, fmt.Errorf("transfer %s: %w. Run amq-zap recover --root %q %s", h.Tx, err, slot.Root, h.Tx)
 	}
 	return zaptx.Read(slot.Root, h.Tx)
 }
 
-// Both push and pull start the source on the connection that accepted hello.
+// A source records the exact transaction before the peer can reserve a slot.
 type preparedSource struct {
 	slot    zapslot.Slot
 	marker  zapgate.Marker
@@ -126,51 +127,25 @@ func (src preparedSource) begin() error {
 	})
 }
 
-func (src preparedSource) start(ctx context.Context, conn zaptx.Peer, waivers map[zapstate.Handoff]bool) error {
-	slot, h := src.slot, src.hello
-	if err := src.begin(); err != nil {
-		return err
-	}
-	return sourceExchange(ctx, conn, slot, src.marker, src.plan, h, waivers)
-}
-
-// A crash hook can interrupt the transaction at a durable boundary.
-// An interruption must leave the journal and gate untouched for recovery.
-var sourceCrashPoint func(phase string) error
-
 func sourceExchange(ctx context.Context, conn zaptx.Peer, slot zapslot.Slot, m zapgate.Marker, p planReport, h zaptx.Hello, waivers map[zapstate.Handoff]bool) error {
-	record := func(r zaptx.Record) error {
-		if err := zaptx.Append(slot.Root, h.Tx, r); err != nil {
-			return err
-		}
-		if sourceCrashPoint != nil {
-			return sourceCrashPoint(r.Phase)
-		}
-		return nil
-	}
 	abort := func(cause error) error {
-		if err := record(zaptx.Record{Phase: "aborted", Reason: "prepare failed"}); err != nil {
+		if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "aborting"}); err != nil {
 			return errors.Join(cause, err)
 		}
-		return errors.Join(cause, abortSource(ctx, slot.Root, h.Tx))
+		return errors.Join(cause, errAbortPending)
 	}
-	if err := record(zaptx.Record{Phase: "fenced"}); err != nil {
+	if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "fenced"}); err != nil {
 		return err
 	}
 	if err := zaptx.FenceSource(m, h.Tx, p.Source); err != nil {
 		return abort(err)
-	}
-	if sourceCrashPoint != nil {
-		if err := sourceCrashPoint("fence-closed"); err != nil {
-			return err
-		}
 	}
 	var seal sourceSeal
 	defer seal.close()
 	if err := seal.build(ctx, slot, p, h.Tx, waivers); err != nil {
 		return abort(err)
 	}
-	if err := record(zaptx.Record{Phase: "sealed", Digest: seal.offer.ManifestDigest}); err != nil {
+	if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "sealed", Digest: seal.offer.ManifestDigest}); err != nil {
 		return err
 	}
 	if err := conn.Offer(ctx, seal.offer, seal.reader()); err != nil {
@@ -183,13 +158,13 @@ func sourceExchange(ctx context.Context, conn zaptx.Peer, slot zapslot.Slot, m z
 	if prepared.Tx != h.Tx || prepared.Digest != seal.offer.ManifestDigest {
 		return abort(zaptx.ErrConflict)
 	}
-	if err := record(zaptx.Record{Phase: "prepared", Digest: prepared.Digest, Nonce: prepared.Nonce}); err != nil {
+	if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "prepared", Digest: prepared.Digest, Nonce: prepared.Nonce}); err != nil {
 		return err
 	}
 	begin := zaptx.Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: h.Role, Peer: p.Peer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
 	grant := zaptx.Grant{Tx: h.Tx, Epoch: h.Epoch, GrantHash: zaptx.GrantDigest(h.Tx, begin, prepared)}
 	// Even an append error can leave a durable grant. Never abort from here.
-	if err := record(zaptx.Record{Phase: "granted", GrantHash: grant.GrantHash}); err != nil {
+	if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "granted", GrantHash: grant.GrantHash}); err != nil {
 		return err
 	}
 	e := zaptx.SourceEvidence{

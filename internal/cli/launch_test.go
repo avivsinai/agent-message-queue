@@ -143,10 +143,29 @@ func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 
 func TestOutputLaunchResult(t *testing.T) {
 	tests := []struct {
-		name   string
-		result launch.ReconcileResult
-		want   string
+		name      string
+		version   string
+		result    launch.ReconcileResult
+		want      string
+		checkJSON bool
 	}{
+		{
+			name:      "declared pi seat names the tagged package remedy for a release",
+			version:   "0.260.1",
+			checkJSON: true,
+			result: launch.ReconcileResult{
+				Agents: []launch.AgentReconcileResult{{Handle: "pi", ConversationDisposition: launch.DispositionResumed, PiBridgeNotice: launch.PiBridgeNotice("/missing", "pi")}},
+			},
+			want: "  pi: resumed\n  pi: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); run pi install git:github.com/avivsinai/agent-message-queue@v0.260.1, then restart the Pi seat\n",
+		},
+		{
+			name:    "declared pi seat names the install guide for a non-release build",
+			version: "dev",
+			result: launch.ReconcileResult{
+				Agents: []launch.AgentReconcileResult{{Handle: "pi", ConversationDisposition: launch.DispositionResumed, PiBridgeNotice: launch.PiBridgeNotice("/missing", "pi")}},
+			},
+			want: "  pi: resumed\n  pi: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); install the AMQ Pi package using integrations/pi/README.md#install, then restart the Pi seat\n",
+		},
 		{
 			name: "inspect evidence names the blocked live state",
 			result: launch.ReconcileResult{Session: "session1", Backend: launch.LauncherTMux,
@@ -186,6 +205,9 @@ func TestOutputLaunchResult(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			previousVersion := cliVersion
+			cliVersion = tt.version
+			defer func() { cliVersion = previousVersion }()
 			// agent-message-queue-y8bh: the renderer exposed this inspection only through JSON.
 			stdout, _, err := captureEnvOutput(t, func() error { return outputLaunchResult(false, tt.result) })
 			if err != nil {
@@ -193,6 +215,20 @@ func TestOutputLaunchResult(t *testing.T) {
 			}
 			if stdout != tt.want {
 				t.Fatalf("output =\n%s\nwant\n%s", stdout, tt.want)
+			}
+			if tt.checkJSON {
+				tt.result.Agents[0].PiBridgeNotice = launch.PiBridgeNotice("/missing", "pi")
+				stdout, _, err = captureEnvOutput(t, func() error { return outputLaunchResult(true, tt.result) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				var decoded launch.ReconcileResult
+				if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := decoded.Agents[0].PiBridgeNotice, "AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); run pi install git:github.com/avivsinai/agent-message-queue@v0.260.1, then restart the Pi seat"; got != want {
+					t.Fatalf("JSON Pi bridge notice = %q, want %q", got, want)
+				}
 			}
 			if tt.result.Recovery != nil && strings.Count(stdout, fmt.Sprintf("Recovery: %s: %s", tt.result.Recovery.Status, tt.result.Recovery.Evidence)) != 1 {
 				t.Fatalf("recovery evidence should occur exactly once: %q", stdout)

@@ -8,7 +8,6 @@ import (
 	"io"
 
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
-
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -58,7 +57,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		if isSourceRecoveryPhase(view) {
 			view, err = recoverSource(context.Background(), *root, tx)
 		} else if view.Role == zaptx.Source {
-			err = errSourcePreGrantRecovery
+			err = errSourcePreGrantRecovery(*root, tx)
 		} else {
 			err = zaptx.Activate(context.Background(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
 		}
@@ -96,15 +95,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		fmt.Printf("aborted %s; source admission reopened\n", tx)
 		return 0
 	}
-	next := view.Next
-	if jsonOut {
-		return zapPrintJSON(struct {
-			Next     string `json:"next"`
-			ReadOnly bool   `json:"read_only"`
-		}{next, true})
-	}
-	fmt.Printf("read-only advice for %s, next step %s\n", tx, next)
-	return 0
+	return reportRootError(usage, exitcode.ExitUsage, jsonOut)
 }
 
 func zapPrintTransaction(view zaptx.View, jsonOut bool) int {

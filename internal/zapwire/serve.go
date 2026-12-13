@@ -207,8 +207,14 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 	if cfg.TrackerReachable != nil && cfg.TrackerReachable(ctx, probe.TrackerRemote) {
 		answer.TrackerRemote = probe.TrackerRemote
 	}
-	if cfg.PendingTransfers != nil {
+	push := cfg.AuthorizeHello != nil && cfg.PreflightOffer != nil && cfg.Offer != nil && cfg.Prepared != nil && cfg.Grant != nil && cfg.Activated != nil && cfg.Ack != nil && cfg.Abort != nil
+	if push || cfg.PendingTransfers != nil {
 		answer.Versions = maps.Clone(answer.Versions)
+	}
+	if push {
+		answer.Versions["zap_push"] = "1"
+	}
+	if cfg.PendingTransfers != nil {
 		answer.Versions["zap_pending_transfers"] = "1"
 	}
 	return true, conn.Reply(frameProbeOK, answer)

@@ -1,15 +1,8 @@
 package linkio
 
 import (
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
@@ -71,59 +65,7 @@ func HasLocalKey(stateDir, name string) bool {
 // user, at this machine, created it on the endpoint's page. The key keeps
 // that origin, and every confirmation must come from it.
 func VerifyLocalRegistration(challenge []byte, origin string, clientDataJSON, attestationObject []byte) (ConsentKey, error) {
-	var cd struct {
-		Type        string          `json:"type"`
-		Challenge   string          `json:"challenge"`
-		Origin      string          `json:"origin"`
-		CrossOrigin bool            `json:"crossOrigin"`
-		TopOrigin   json.RawMessage `json:"topOrigin"`
-	}
-	if err := json.Unmarshal(clientDataJSON, &cd); err != nil {
-		return ConsentKey{}, errors.New("clientDataJSON does not decode")
-	}
-	switch {
-	case cd.Type != "webauthn.create":
-		return ConsentKey{}, errors.New("not a webauthn.create")
-	case cd.Challenge != b64.EncodeToString(challenge):
-		return ConsentKey{}, errors.New("the registration answers another challenge")
-	case cd.Origin != origin || cd.CrossOrigin || len(cd.TopOrigin) != 0:
-		return ConsentKey{}, errors.New("the registration did not come from this endpoint's page")
-	}
-	att, err := cborDecode(attestationObject)
-	if err != nil {
-		return ConsentKey{}, fmt.Errorf("attestationObject: %w", err)
-	}
-	m, ok := att.(map[any]any)
-	if !ok {
-		return ConsentKey{}, errors.New("attestationObject is not a map")
-	}
-	authData, ok := m["authData"].([]byte)
-	rpHash := sha256.Sum256([]byte(LocalRPID))
-	if !ok || len(authData) < 55 || string(authData[:32]) != string(rpHash[:]) {
-		return ConsentKey{}, errors.New("the key is not for the localhost relying party")
-	}
-	flags := authData[32]
-	if flags&webauthnFlagUP == 0 || flags&webauthnFlagUV == 0 || flags&0x40 == 0 {
-		return ConsentKey{}, errors.New("the user was not verified, or no key was attested")
-	}
-	// authData: rpIdHash(32) flags(1) counter(4) aaguid(16) idLen(2) id cosePublicKey
-	idLen := int(binary.BigEndian.Uint16(authData[53:55]))
-	if len(authData) < 55+idLen+1 {
-		return ConsentKey{}, errors.New("truncated attested credential data")
-	}
-	credID := authData[55 : 55+idLen]
-	cose, err := cborDecode(authData[55+idLen:])
-	if err != nil {
-		return ConsentKey{}, fmt.Errorf("credential public key: %w", err)
-	}
-	spki, alg, err := coseToSPKI(cose)
-	if err != nil {
-		return ConsentKey{}, err
-	}
-	return ConsentKey{
-		CredentialID: b64.EncodeToString(credID), SPKI: b64.EncodeToString(spki), Alg: alg,
-		RPID: LocalRPID, Origin: origin, BackupEligible: flags&webauthnFlagBE != 0,
-	}, nil
+	return passkey.VerifyRegistration(challenge, LocalRPID, origin, clientDataJSON, attestationObject)
 }
 
 // VerifyLocalConfirm checks the local passkey's assertion over the confirm
@@ -132,36 +74,6 @@ func VerifyLocalRegistration(challenge []byte, origin string, clientDataJSON, at
 func VerifyLocalConfirm(key ConsentKey, digest, authenticatorData, clientDataJSON, signature string) error {
 	originOK := func(o string) bool { return key.Origin != "" && o == key.Origin }
 	return verifyWebAuthnGet(key, ConfirmChallenge(digest), originOK, authenticatorData, clientDataJSON, signature)
-}
-
-// coseToSPKI converts a COSE_Key (EC2 P-256 / ES256, or OKP Ed25519) to SPKI DER.
-func coseToSPKI(v any) ([]byte, int, error) {
-	m, ok := v.(map[any]any)
-	if !ok {
-		return nil, 0, errors.New("the credential public key is not a COSE map")
-	}
-	switch kty, alg := m[int64(1)], m[int64(3)]; {
-	case kty == int64(2) && alg == int64(-7) && m[int64(-1)] == int64(1):
-		x, okx := m[int64(-2)].([]byte)
-		y, oky := m[int64(-3)].([]byte)
-		if !okx || !oky || len(x) != 32 || len(y) != 32 {
-			return nil, 0, errors.New("malformed P-256 key")
-		}
-		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
-		if err != nil {
-			return nil, 0, errors.New("the P-256 point is not on the curve")
-		}
-		der, err := x509.MarshalPKIXPublicKey(pub)
-		return der, -7, err
-	case kty == int64(1) && alg == int64(-8) && m[int64(-1)] == int64(6):
-		x, okx := m[int64(-2)].([]byte)
-		if !okx || len(x) != ed25519.PublicKeySize {
-			return nil, 0, errors.New("malformed Ed25519 key")
-		}
-		der, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(x))
-		return der, -8, err
-	}
-	return nil, 0, errors.New("the passkey uses an algorithm other than ES256 or Ed25519")
 }
 
 // HeldTask is a signed task on a local binding, waiting for the user's
