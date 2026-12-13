@@ -15,6 +15,22 @@ import (
 // Write streams one bounded record at a time. The same encoder defines the
 // canonical tar headers, padding and end marker checked on import.
 func Write(out io.Writer, m *Manifest, read func(Entry) ([]byte, error)) (string, error) {
+	return encode(out, m, read, nil)
+}
+
+// visitError marks a failure returned by the caller's visitor so Read can
+// return it unchanged instead of wrapping it as invalid input.
+type visitError struct{ err error }
+
+func (v visitError) Error() string { return v.err.Error() }
+func (v visitError) Unwrap() error { return v.err }
+
+// encode is the single canonical encoder. When visit is non-nil it is invoked
+// for every entry AFTER checkBlob has verified the blob against each entry
+// sharing it, so visit never sees unverified bytes. A visit error stops the
+// walk and is wrapped in visitError so it stays distinguishable from invalid
+// input.
+func encode(out io.Writer, m *Manifest, read func(Entry) ([]byte, error), visit func(Entry, []byte) error) (string, error) {
 	blobs, roots, err := m.index()
 	if err != nil {
 		return "", err
@@ -43,6 +59,13 @@ func Write(out io.Writer, m *Manifest, read func(Entry) ([]byte, error)) (string
 		if err := checkBlob(entries, roots, data); err != nil {
 			return "", err
 		}
+		if visit != nil {
+			for _, entry := range entries {
+				if err := visit(entry, data); err != nil {
+					return "", visitError{err}
+				}
+			}
+		}
 		if err := add("blobs/"+hash, data); err != nil {
 			return "", err
 		}
@@ -53,10 +76,13 @@ func Write(out io.Writer, m *Manifest, read func(Entry) ([]byte, error)) (string
 var ErrInvalid = errors.New("INVALID_ARCHIVE: use a complete, unmodified offline export")
 
 // Read walks one canonical archive and hands each entry's verified bytes to
-// visit. It returns the parsed manifest and the archive digest only after the
-// final end marker and full-stream hash check pass. Bytes given to visit are
-// provisional: on any later refusal Read returns ErrInvalid (or the wrapped
-// cause) and the caller must discard whatever visit staged. Read never uses a
+// visit. visit runs only after checkBlob has verified a blob against every
+// entry sharing it, so it never sees unverified bytes; even so its output is
+// provisional until Read returns, because a later refusal (a subsequent blob,
+// the end marker, or the full-stream hash) still fails the archive and the
+// caller must then discard whatever visit staged. Read returns the parsed
+// manifest and the archive digest only after that final check. A visit error
+// is returned unchanged, distinguishable from ErrInvalid. Read never uses a
 // member name as a filesystem path and never buffers the whole archive.
 func Read(input io.Reader, visit func(Entry, []byte) error) (*Manifest, string, error) {
 	actual, expected := sha256.New(), sha256.New()
@@ -81,27 +107,13 @@ func Read(input io.Reader, visit func(Entry, []byte) error) (*Manifest, string, 
 	if err != nil || !bytes.Equal(meta, canonical) {
 		return nil, "", ErrInvalid
 	}
-	// Group entries by blob so each entry sharing a blob is visited once with
-	// the same verified bytes. index() performs the same validation Write does.
-	blobs, _, err := m.index()
+	hash, err := encode(expected, &m, func(e Entry) ([]byte, error) { return next("blobs/" + e.SHA256) }, visit)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	hash, err := Write(expected, &m, func(e Entry) ([]byte, error) {
-		data, err := next("blobs/" + e.SHA256)
-		if err != nil {
-			return nil, err
+		var ve visitError
+		if errors.As(err, &ve) {
+			// A visitor failure is not invalid input; surface it unchanged.
+			return nil, "", ve.err
 		}
-		if visit != nil {
-			for _, shared := range blobs[e.SHA256] {
-				if err := visit(shared, data); err != nil {
-					return nil, err
-				}
-			}
-		}
-		return data, nil
-	})
-	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if _, err = r.Next(); err != io.EOF {

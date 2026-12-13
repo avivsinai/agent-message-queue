@@ -2,6 +2,7 @@ package zapstate
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -59,20 +60,36 @@ func TestReadReturnsManifestDigestAndEntryBytes(t *testing.T) {
 	}
 }
 
-func TestReadDigestMismatchDiscardsVisited(t *testing.T) {
-	_, _, archive := rosterArchive(t)
-	// Corrupt one byte inside the blob region so a digest/classify check fails.
+func TestReadCorruptBlobIsNotVisited(t *testing.T) {
+	_, roster, archive := rosterArchive(t)
+	// Flip a byte inside the roster blob so checkBlob's digest/classify fails.
+	at := bytes.Index(archive, roster)
+	if at < 0 {
+		t.Fatal("roster bytes not found in archive")
+	}
 	corrupt := append([]byte(nil), archive...)
-	corrupt[len(corrupt)-1] ^= 0xff
+	corrupt[at] ^= 0xff
 	visited := 0
 	_, _, err := Read(bytes.NewReader(corrupt), func(Entry, []byte) error {
 		visited++
 		return nil
 	})
-	if err == nil {
-		t.Fatal("corrupt archive must be refused")
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("corrupt blob: got %v, want ErrInvalid", err)
 	}
-	// Whatever was visited is provisional; the caller discards it. This test
-	// only asserts the refusal, which is the contract the destination relies on.
-	t.Logf("visited %d provisional entries before refusal (discarded by caller)", visited)
+	if visited != 0 {
+		t.Fatalf("visit ran %d times on a corrupt blob; must run only after checkBlob", visited)
+	}
+}
+
+func TestReadVisitorErrorIsNotInvalid(t *testing.T) {
+	_, _, archive := rosterArchive(t)
+	sentinel := errors.New("stage full")
+	_, _, err := Read(bytes.NewReader(archive), func(Entry, []byte) error { return sentinel })
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("visitor error: got %v, want the sentinel unchanged", err)
+	}
+	if errors.Is(err, ErrInvalid) {
+		t.Fatal("visitor error must not be wrapped as ErrInvalid")
+	}
 }
