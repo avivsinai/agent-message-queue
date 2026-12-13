@@ -48,7 +48,7 @@ func DefaultPlistPath(label string) (string, error) {
 	return filepath.Join(home, "Library", "LaunchAgents", label+".plist"), nil
 }
 
-func DefaultLogPaths(label string) (stdoutPath, stderrPath string, err error) {
+func defaultLogPaths(label string) (stdoutPath, stderrPath string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", err
@@ -70,7 +70,7 @@ func validateLaunchdLabel(label string) error {
 	return nil
 }
 
-func ResolveExecutable(path string) (string, error) {
+func resolveExecutable(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("executable path is required")
 	}
@@ -101,7 +101,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 	if opts.BinaryPath == "" {
 		return Options{}, errors.New("binary path is required")
 	}
-	binary, err := ResolveExecutable(opts.BinaryPath)
+	binary, err := resolveExecutable(opts.BinaryPath)
 	if err != nil {
 		return Options{}, fmt.Errorf("resolve binary path: %w", err)
 	}
@@ -110,7 +110,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 	if opts.AMQPath == "" {
 		opts.AMQPath = "amq"
 	}
-	amqPath, err := ResolveExecutable(opts.AMQPath)
+	amqPath, err := resolveExecutable(opts.AMQPath)
 	if err != nil {
 		return Options{}, fmt.Errorf("resolve amq path: %w", err)
 	}
@@ -137,7 +137,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 		opts.PlistPath = path
 	}
 	if opts.StdoutPath == "" || opts.StderrPath == "" {
-		stdoutPath, stderrPath, err := DefaultLogPaths(opts.Label)
+		stdoutPath, stderrPath, err := defaultLogPaths(opts.Label)
 		if err != nil {
 			return Options{}, err
 		}

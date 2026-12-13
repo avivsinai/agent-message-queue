@@ -267,8 +267,12 @@ func (f *follower) locateCopy(root, handle, id string) (followRecipient, error) 
 	if err != nil {
 		return out, err
 	}
-	for _, box := range []string{fsq.BoxNew, fsq.BoxCur} {
-		file, _, err := r.OpenRegularNoFollow(filepath.Join("agents", handle, "inbox", box, id+".md"))
+	for _, item := range []struct {
+		box  string
+		leaf fsq.MailboxLeaf
+	}{{fsq.BoxNew, fsq.MailboxInboxNew}, {fsq.BoxCur, fsq.MailboxInboxCur}} {
+		box := item.box
+		file, _, err := r.OpenRegularNoFollow(filepath.Join(fsq.MailboxRootRelativePath(handle, item.leaf), id+".md"))
 		if err == nil {
 			_ = file.Close()
 			out.Delivery = box
@@ -280,7 +284,7 @@ func (f *follower) locateCopy(root, handle, id string) (followRecipient, error) 
 	}
 	owedDLQ := false
 	for _, stage := range []string{receipt.StageDrained, receipt.StageDLQ} {
-		item, err := receipt.ReadDeliveryRoot(r, filepath.Join("agents", handle, "receipts", receipt.Filename(id, handle, stage)))
+		item, err := receipt.ReadDeliveryRoot(r, receipt.RelPath(id, handle, stage))
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -320,10 +324,9 @@ func (f *follower) followReply(msg followedMessage, hit followRecipient) *follow
 		return out
 	}
 	out.Destination = dest
-	found, err := f.repliesIn(msg.ID, hit.Handle, hit.Root, filepath.Join("agents", hit.Handle, "outbox", "sent"))
+	found, err := f.repliesIn(msg.ID, hit.Handle, hit.Root, fsq.MailboxRootRelativePath(hit.Handle, fsq.MailboxOutboxSent))
 	if err == nil && len(found) == 0 {
-		inbox := filepath.Join("agents", dest.Handle, "inbox")
-		found, err = f.repliesIn(msg.ID, hit.Handle, dest.Root, filepath.Join(inbox, "new"), filepath.Join(inbox, "cur"))
+		found, err = f.repliesIn(msg.ID, hit.Handle, dest.Root, fsq.MailboxRootRelativePath(dest.Handle, fsq.MailboxInboxNew), fsq.MailboxRootRelativePath(dest.Handle, fsq.MailboxInboxCur))
 	}
 	if err != nil {
 		out.Error, out.Detail = followRootUnreadable, err.Error()

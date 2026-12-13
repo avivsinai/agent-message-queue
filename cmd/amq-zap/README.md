@@ -126,3 +126,31 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Presence, identity, hook state, notification journal, locks, slot metadata and turn caches | Leave known local records behind. A handle with only local files creates no mailbox in the copy. |
 | Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
 | Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
+
+## Inspect a transfer
+
+Use the queue root and the transaction ID from the transfer. The ID consists
+of 32 lowercase hexadecimal digits.
+
+```sh
+amq-zap status --root "$root" --tx "$tx" --json
+amq-zap abort --root "$root" "$tx" --json
+amq-zap recover --root "$root" "$tx" --json
+```
+
+All three commands are read-only. They inspect the local journal and gate.
+They never contact a peer, change ownership, or reopen the queue. Omit
+`--json` for text output.
+
+- `status --tx` shows the role, phase, epoch, gate, digest when known,
+  whether abort is safe, and the next step. Without `--tx`, `status` shows
+  the slot and any offline stage.
+- `abort` reports whether the source can still abort. If a grant is already
+  recorded or abort is unsafe, the command exits 6. Use `recover` to inspect
+  the next step.
+- `recover` reports the next step for the local side of the transfer.
+  If the journal and gate leave that step uncertain, the command exits 6.
+  Inspect the journal and gate before continuing.
+
+A successful advice command returns `read_only: true` and `next` in JSON.
+Exit 0 means that the command printed advice. No step has run.
