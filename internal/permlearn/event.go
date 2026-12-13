@@ -43,7 +43,7 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		return Event{}, fmt.Errorf("permission event: %w", err)
 	}
 	event := Event{
-		At: now.UTC(), Harness: "claude", Tool: sanitize(payload.ToolName, fieldLimit, false),
+		At: now.UTC(), Harness: "claude", Tool: sanitizeToolName(payload.ToolName),
 		Reason: Redact(payload.Reason), Denied: payload.HookEvent == "PermissionDenied",
 	}
 	if event.Tool == "" {
