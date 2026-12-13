@@ -145,6 +145,44 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	return Observation{Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
 }
 
+// AuthorizeHello validates a transaction against read-only local journal
+// evidence. It does not write a begin record or take control.lock; Start
+// repeats authorization under the transaction lock before any mutation.
+func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
+	gate, marker, err := zapgate.Status(root)
+	if err != nil {
+		return err
+	}
+	if slot.Env != marker.Env || slot.Local != marker.Incarnation {
+		return ErrUnauthorized
+	}
+	control, err := openControl(marker)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = control.Close() }()
+	_, idx, err := scan(control, gate, h.Tx)
+	if err != nil {
+		return err
+	}
+	history := History{Epoch: idx.epoch, GrantHash: idx.grant}
+	if idx.epoch == 0 && idx.pending == "" {
+		history.GrantHash = "0000000000000000000000000000000000000000000000000000000000000000"
+	}
+	if idx.pending != "" {
+		if idx.pending != h.Tx {
+			return ErrBusy
+		}
+		pending, err := load(control, gate, h.Tx)
+		if err != nil {
+			return err
+		}
+		history.PendingTx = h.Tx
+		history.Pending = &pending.begin
+	}
+	return Authorize(authenticatedPeer, h, slot, history)
+}
+
 type index struct {
 	fenced    bool
 	activated bool

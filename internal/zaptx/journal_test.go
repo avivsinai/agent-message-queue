@@ -122,6 +122,30 @@ func TestTransferJournal(t *testing.T) {
 	}
 }
 
+func TestAuthorizeHelloReadsJournal(t *testing.T) {
+	root := t.TempDir()
+	control := filepath.Join(t.TempDir(), "control")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root, control, "demo", "b"); err != nil {
+		t.Fatal(err)
+	}
+	h := Hello{Proto: 1, Tx: strings.Repeat("1", 32), Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	_, marker, err := zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.DstSlot = marker.Incarnation
+	slot := Slot{Env: h.Env, Local: h.DstSlot, Remote: h.SrcSlot, Peer: "other", Role: Destination}
+	if err := AuthorizeHello(root, "other", h, slot); err != nil {
+		t.Fatal(err)
+	}
+	if err := AuthorizeHello(root, "other", h, Slot{}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("without reservation: %v", err)
+	}
+}
+
 func TestAuthorizeTransferHello(t *testing.T) {
 	h := Hello{Proto: 1, Tx: strings.Repeat("1", 32), Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Epoch: 2, Predecessor: strings.Repeat("a", 64), Nonce: strings.Repeat("2", 32)}
 	slot := Slot{Env: h.Env, Local: "b", Remote: "a", Peer: "other", Role: Destination}

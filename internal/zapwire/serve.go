@@ -24,8 +24,10 @@ type ServerConfig struct {
 	History          zaptx.History
 	Peer             string
 	Incarnation      string
+	AuthorizeHello   func(string, zaptx.Hello) error
 	ProbeReservation func(zaptx.Probe) (reserved bool, err error)
 	TrackerReachable func(context.Context, string) bool
+	PreflightOffer   func(zaptx.Offer) error
 	Offer            func(zaptx.Offer, io.Reader) error
 	Prepared         func() (zaptx.Prepared, error)
 	Grant            func(zaptx.Grant) error
@@ -38,6 +40,7 @@ type ServerConfig struct {
 // gate and journal evidence without taking control.lock or writing a record.
 func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) error {
 	tx := ""
+	var offerFailure error
 	for {
 		kind, body, err := conn.ReadRequest()
 		if errors.Is(err, io.EOF) {
@@ -60,7 +63,10 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			if err := decodeJSON(body, &hello); err != nil {
 				return refuseOrError(conn, "PROTO_MISMATCH", "invalid hello", err)
 			}
-			if err := zaptx.Authorize(peer.String(), hello, cfg.Slot, cfg.History); err != nil {
+			if cfg.AuthorizeHello == nil {
+				return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
+			}
+			if err := cfg.AuthorizeHello(peer.String(), hello); err != nil {
 				code := "NOT_AUTHORIZED"
 				if hello.Proto != Protocol {
 					code = "PROTO_MISMATCH"
@@ -77,17 +83,37 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 		case frameHello, frameChunk, frameRefuse:
 			return conn.Refuse("PROTO_MISMATCH", "invalid frame after hello")
 		case frameOffer:
-			if cfg.Offer == nil {
-				return conn.Refuse("NOT_AUTHORIZED", "offer is not available")
-			}
 			var offer zaptx.Offer
 			if err := decodeJSON(body, &offer); err != nil || offer.Tx != tx {
 				return refuseOrError(conn, "PROTO_MISMATCH", "offer transaction does not match hello", err)
 			}
-			if err := cfg.Offer(offer, &chunkReader{conn: conn}); err != nil {
+			if cfg.Offer == nil {
+				return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
+			}
+			if cfg.PreflightOffer != nil {
+				if err := cfg.PreflightOffer(offer); err != nil {
+					return refuseOrError(conn, "NOT_AUTHORIZED", "offer was not accepted", err)
+				}
+			}
+			if err := conn.Reply(frameOfferOK, struct {
+				Tx string `json:"tx"`
+			}{Tx: tx}); err != nil {
 				return err
 			}
+			// The receiver owns all declared bytes. A failed writer drains and
+			// discards them; the next Prepared request returns the refusal.
+			offerFailure = cfg.Offer(offer, &chunkReader{conn: conn})
+			if offerFailure != nil || conn.artifact < len(offer.Artifacts) {
+				if err := conn.DiscardOffer(); err != nil {
+					return err
+				}
+			}
 		case framePrepared, frameGrant, frameActivated, frameAck, frameAbort:
+			if kind == framePrepared && offerFailure != nil {
+				err := offerFailure
+				offerFailure = nil
+				return refuseOrError(conn, "OFFER_FAILED", "offered artifacts were not accepted", err)
+			}
 			if err := serveTransaction(conn, kind, body, tx, cfg); err != nil {
 				return err
 			}
@@ -146,7 +172,7 @@ func serveTransaction(conn *Conn, kind byte, body []byte, tx string, cfg ServerC
 	switch kind {
 	case framePrepared:
 		if cfg.Prepared == nil {
-			return conn.Refuse("NOT_AUTHORIZED", "prepare is not available")
+			return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
 		}
 		if err := decodeJSON(body, &struct{}{}); err != nil {
 			return conn.Refuse("PROTO_MISMATCH", "prepared has no request payload")
@@ -158,7 +184,7 @@ func serveTransaction(conn *Conn, kind byte, body []byte, tx string, cfg ServerC
 		return conn.Reply(framePrepared, answer)
 	case frameGrant:
 		if cfg.Grant == nil {
-			return conn.Refuse("NOT_AUTHORIZED", "grant is not available")
+			return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
 		}
 		var grant zaptx.Grant
 		if err := decodeJSON(body, &grant); err != nil || grant.Tx != tx {
@@ -170,7 +196,7 @@ func serveTransaction(conn *Conn, kind byte, body []byte, tx string, cfg ServerC
 		return conn.Reply(frameAck, struct{}{})
 	case frameActivated:
 		if cfg.Activated == nil {
-			return conn.Refuse("NOT_AUTHORIZED", "activate is not available")
+			return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
 		}
 		var active zaptx.Activated
 		if err := decodeJSON(body, &active); err != nil || active.Tx != tx {
@@ -190,14 +216,14 @@ func serveTransaction(conn *Conn, kind byte, body []byte, tx string, cfg ServerC
 		}
 		if kind == frameAck {
 			if cfg.Ack == nil {
-				return conn.Refuse("NOT_AUTHORIZED", "ack is not available")
+				return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
 			}
 			if err := cfg.Ack(request.Tx); err != nil {
 				return err
 			}
 		} else {
 			if cfg.Abort == nil {
-				return conn.Refuse("NOT_AUTHORIZED", "abort is not available")
+				return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
 			}
 			if err := cfg.Abort(request.Tx); err != nil {
 				return err

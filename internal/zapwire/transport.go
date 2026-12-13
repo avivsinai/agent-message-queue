@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -15,6 +16,18 @@ import (
 )
 
 const FrameIdleTimeout = 60 * time.Second
+
+// DialConfigured reuses the operator's saved command, remote paths and PATH.
+// The zap companion is installed beside the configured amq-bridge binary.
+func DialConfigured(ctx context.Context, root, peerName string, exchange func(context.Context, zaptx.Peer) error) error {
+	cfg, err := bridge.LoadDialConfig(root, peerName)
+	if err != nil {
+		return err
+	}
+	args := append([]string(nil), cfg.Argv[1:]...)
+	args = append(args, filepath.Join(filepath.Dir(cfg.RemoteBin), "amq-zap"), "serve", "--stdio", "--root", cfg.RemoteRoot)
+	return Dial(ctx, commanddial.Config{Argv: cfg.Argv, Path: cfg.Path}, args, root, peerName, exchange)
+}
 
 // Dial starts an operator-selected amq-zap serve --stdio command and performs
 // a pinned-peer Noise handshake before invoking exchange. There is no total

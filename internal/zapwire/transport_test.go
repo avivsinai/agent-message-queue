@@ -49,6 +49,9 @@ func TestPinnedPipeOfferAndPrepared(t *testing.T) {
 			err = Serve(context.Background(), NewConn(session), mustTestHost(t, "client"), ServerConfig{
 				Versions: LocalVersions("test"), Slot: slot,
 				History: zaptx.History{Epoch: helloRequest.Epoch - 1, GrantHash: helloRequest.Predecessor, PendingTx: helloRequest.Tx, Pending: &pending},
+				AuthorizeHello: func(peer string, request zaptx.Hello) error {
+					return zaptx.Authorize(peer, request, slot, zaptx.History{Epoch: helloRequest.Epoch - 1, GrantHash: helloRequest.Predecessor, PendingTx: helloRequest.Tx, Pending: &pending})
+				},
 				Offer: func(got zaptx.Offer, r io.Reader) error {
 					data, err := io.ReadAll(r)
 					if err == nil && (!bytes.Equal(data, bytes.Repeat([]byte("x"), 1<<20)) || got.ManifestDigest != offer.ManifestDigest) {
@@ -89,6 +92,161 @@ func TestPinnedPipeOfferAndPrepared(t *testing.T) {
 	if err := <-serverDone; err != nil && !errors.Is(err, net.ErrClosed) {
 		t.Fatal(err)
 	}
+}
+
+func TestServeRefusesTransfersWithoutHandler(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	_, initiator, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, responder, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientStatic, err := xferv3.StaticFromSeed(initiator.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStatic, err := xferv3.StaticFromSeed(responder.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		session, err := xferv3.Accept(right, serverStatic, clientStatic.Public(), rand.Reader)
+		if err == nil {
+			err = Serve(context.Background(), NewConn(session), mustTestHost(t, "client"), ServerConfig{
+				AuthorizeHello: func(peer string, request zaptx.Hello) error {
+					slot := zaptx.Slot{Env: request.Env, Local: request.DstSlot, Remote: request.SrcSlot, Peer: "client", Role: zaptx.Destination}
+					return zaptx.Authorize(peer, request, slot, zaptx.History{GrantHash: request.Predecessor})
+				},
+			})
+		}
+		done <- err
+	}()
+	session, err := xferv3.Dial(left, clientStatic, serverStatic.Public(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := zaptx.Hello{Proto: Protocol, Tx: strings.Repeat("1", 32), Env: "test", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	conn := NewConn(session)
+	if _, err := conn.Hello(context.Background(), request); err != nil {
+		t.Fatalf("read-only hello = %v", err)
+	}
+	_, err = conn.Prepared(context.Background())
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != "NOT_SUPPORTED" || refusal.Line != "this amq-zap does not accept transfers yet" {
+		t.Fatalf("transfer refusal = %v", err)
+	}
+	left.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A16: an Offer refusal must arrive before a synchronous pipe sender writes chunks.
+func TestServeRefusesOfferBeforeChunks(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	_, initiator, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, responder, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientStatic, err := xferv3.StaticFromSeed(initiator.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStatic, err := xferv3.StaticFromSeed(responder.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		session, err := xferv3.Accept(right, serverStatic, clientStatic.Public(), rand.Reader)
+		if err == nil {
+			err = Serve(context.Background(), NewConn(session), mustTestHost(t, "client"), ServerConfig{
+				AuthorizeHello: func(string, zaptx.Hello) error { return nil },
+			})
+		}
+		done <- err
+	}()
+	session, err := xferv3.Dial(left, clientStatic, serverStatic.Public(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := NewConn(session)
+	request := zaptx.Hello{Proto: Protocol, Tx: strings.Repeat("1", 32), Env: "test", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	if _, err := conn.Hello(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	err = conn.Offer(context.Background(), zaptx.Offer{Tx: request.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "payload", Size: 1, SHA256: strings.Repeat("e", 64)}}}, strings.NewReader("x"))
+	if err == nil || err.Error() != "NOT_SUPPORTED: this amq-zap does not accept transfers yet" {
+		t.Fatalf("Offer error = %v", err)
+	}
+	_ = left.Close()
+	<-done
+}
+
+// A16: a failed receiver drains the declared artifact before Prepared refuses.
+func TestOfferReceiverFailureRefusesPrepared(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	_, initiator, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, responder, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientStatic, err := xferv3.StaticFromSeed(initiator.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStatic, err := xferv3.StaticFromSeed(responder.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		session, err := xferv3.Accept(right, serverStatic, clientStatic.Public(), rand.Reader)
+		if err == nil {
+			err = Serve(context.Background(), NewConn(session), mustTestHost(t, "client"), ServerConfig{
+				AuthorizeHello: func(string, zaptx.Hello) error { return nil },
+				Offer:          func(_ zaptx.Offer, _ io.Reader) error { return errors.New("artifact digest mismatch") },
+			})
+		}
+		done <- err
+	}()
+	session, err := xferv3.Dial(left, clientStatic, serverStatic.Public(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := NewConn(session)
+	request := zaptx.Hello{Proto: Protocol, Tx: strings.Repeat("1", 32), Env: "test", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	if _, err := conn.Hello(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	err = conn.Offer(context.Background(), zaptx.Offer{Tx: request.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "payload", Size: 1, SHA256: strings.Repeat("e", 64)}}}, strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Prepared(context.Background())
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != "OFFER_FAILED" || refusal.Line != "offered artifacts were not accepted" {
+		t.Fatalf("Prepared error = %v", err)
+	}
+	_ = left.Close()
+	<-done
 }
 
 func generateTestKey() (ed25519.PublicKey, ed25519.PrivateKey, error) {

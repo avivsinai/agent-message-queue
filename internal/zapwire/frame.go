@@ -29,6 +29,7 @@ const (
 	frameHello
 	frameHelloOK
 	frameOffer
+	frameOfferOK
 	frameChunk
 	framePrepared
 	frameGrant
@@ -157,8 +158,15 @@ func (c *Conn) Offer(_ context.Context, offer zaptx.Offer, reader io.Reader) err
 			return errors.New("invalid zap artifact descriptor")
 		}
 	}
-	if err := c.send(frameOffer, offer); err != nil {
+	body, err := c.request(frameOffer, offer, frameOfferOK)
+	if err != nil {
 		return err
+	}
+	var accepted struct {
+		Tx string `json:"tx"`
+	}
+	if err := decodeJSON(body, &accepted); err != nil || accepted.Tx != offer.Tx {
+		return errors.New("PROTO_MISMATCH: offer acknowledgement does not match transaction")
 	}
 	for _, artifact := range offer.Artifacts {
 		for offset := int64(0); offset < artifact.Size; {
@@ -293,6 +301,18 @@ func (c *Conn) NextChunk() (chunkHeader, []byte, error) {
 		c.artifactOff = 0
 	}
 	return header, data, nil
+}
+
+// DiscardOffer consumes the declared artifacts after a receiver-side failure.
+// The peer may finish sending before it reads the terminal refusal (A16).
+func (c *Conn) DiscardOffer() error {
+	c.skipEmptyArtifacts()
+	for c.artifact < len(c.offer.Artifacts) {
+		if _, _, err := c.NextChunk(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Conn) skipEmptyArtifacts() {

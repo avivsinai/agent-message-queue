@@ -9,27 +9,23 @@ import (
 	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
-// Slot is the command-local projection of a registry entry. Transport facts
-// stay here, out of the persistent zaptx transaction model.
-type Slot struct {
-	zaptx.Slot
-	Root             string
-	Incarnation      string
-	TrackerReachable func(context.Context, string) bool
+// TransferHandler supplies transaction evidence and mutations. Z4c owns that
+// integration; the stdio server still handles read-only probes without it.
+type TransferHandler interface {
+	AuthorizeHello(peer string, request zaptx.Hello) error
+	PreflightOffer(zaptx.Offer) error
+	Offer(zaptx.Offer, io.Reader) error
+	Prepared() (zaptx.Prepared, error)
+	Grant(zaptx.Grant) error
+	Activated(zaptx.Activated) (zaptx.Activated, error)
+	Ack(string) error
+	Abort(string) error
 }
-
-// SlotLoader supplies the operator's registered slot facts. The persistent
-// registry adapter belongs to the slot integration, not this wire package.
-type SlotLoader interface {
-	Load(env string) (Slot, error)
-}
-
-// zapServeSlots is nil until the registry integration supplies a loader.
-var zapServeSlots SlotLoader
 
 func zapRunServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
@@ -43,45 +39,68 @@ func zapRunServe(args []string) int {
 		zapUsage()
 		return 2
 	}
-	if err := zapServe(context.Background(), *root, os.Stdin, os.Stdout, zapServeSlots); err != nil {
+	if err := zapServe(context.Background(), *root, os.Stdin, os.Stdout, nil); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 6
 	}
 	return 0
 }
 
-func zapServe(ctx context.Context, root string, input io.Reader, output io.Writer, loader SlotLoader) error {
-	if loader == nil {
-		return errors.New("SLOT_NOT_REGISTERED: persistent slot lookup is not configured")
-	}
+func zapServe(ctx context.Context, root string, input io.Reader, output io.Writer, transfers TransferHandler) error {
 	g, marker, err := zapgate.Status(root)
 	if err != nil {
 		return err
 	}
-	slot, err := loader.Load(g.Env)
+	slot, err := zapslot.Load(g.Env)
 	if err != nil {
 		return err
 	}
-	if slot.Env != marker.Env || slot.Root != marker.RootPath || slot.Local != marker.Incarnation {
+	if slot.Root != marker.RootPath || slot.Control != marker.Control || slot.Incarnation != marker.Incarnation {
 		return errors.New("SLOT_MOVED: registered slot does not match root binding")
 	}
-	if slot.TrackerReachable == nil || slot.Incarnation == "" {
-		return errors.New("SLOT_INVALID: incomplete slot projection")
-	}
-	conn, peer, err := zapwire.Accept(ctx, marker.RootPath, slot.Peer, struct {
+	conn, peer, err := zapwire.Accept(ctx, marker.RootPath, slot.PeerHostID, struct {
 		io.Reader
 		io.Writer
 	}{input, output})
 	if err != nil {
 		return err
 	}
-	return zapwire.Serve(ctx, conn, peer, zapwire.ServerConfig{
-		Versions: zapwire.LocalVersions(version), Root: slot.Root, Slot: slot.Slot,
-		Peer: slot.Peer, Incarnation: slot.Incarnation,
-		TrackerReachable: slot.TrackerReachable,
-		ProbeReservation: func(probe zaptx.Probe) (bool, error) {
-			current, err := loader.Load(probe.Env)
-			return err == nil && current.Slot == slot.Slot && current.Root == slot.Root && current.Incarnation == slot.Incarnation, nil
+	cfg := zapwire.ServerConfig{
+		Versions: zapwire.LocalVersions(version), Root: slot.Root,
+		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Peer: slot.PeerHostID},
+		Peer: slot.PeerHostID, Incarnation: slot.Incarnation,
+		AuthorizeHello: func(peer string, request zaptx.Hello) error {
+			current, err := zapslot.Load(request.Env)
+			if err != nil || current != slot {
+				return zaptx.ErrConflict
+			}
+			local := zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: request.SrcSlot, Peer: slot.PeerHostID, Role: zaptx.Destination}
+			if request.Role == zaptx.Destination {
+				local.Role = zaptx.Source
+				local.Remote = request.DstSlot
+			}
+			return zaptx.AuthorizeHello(root, peer, request, local)
 		},
-	})
+		ProbeReservation: func(probe zaptx.Probe) (bool, error) {
+			current, err := zapslot.Load(probe.Env)
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			return current == slot, nil
+		},
+	}
+	if transfers != nil {
+		cfg.AuthorizeHello = transfers.AuthorizeHello
+		cfg.PreflightOffer = transfers.PreflightOffer
+		cfg.Offer = transfers.Offer
+		cfg.Prepared = transfers.Prepared
+		cfg.Grant = transfers.Grant
+		cfg.Activated = transfers.Activated
+		cfg.Ack = transfers.Ack
+		cfg.Abort = transfers.Abort
+	}
+	return zapwire.Serve(ctx, conn, peer, cfg)
 }
