@@ -1930,6 +1930,8 @@ Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
+The service PATH is the install command's PATH, with the installed binary's
+directory first and duplicate directories removed. Reinstalling refreshes it.
 
 `--serve` installs a second unit running `amq-board serve` with the same
 working directory and session. A plain reinstall refreshes an existing

@@ -317,14 +317,19 @@ func HasControl(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-// PATH is the PATH the service runs with: this binary's directory first,
-// then the usual system and Homebrew directories.
+// PATH preserves the installing command's tool search path, with the
+// installed binary's directory first. Reinstalling refreshes it.
 func PATH(exe string) string {
-	dirs := []string{filepath.Dir(exe)}
-	for _, d := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
-		if d != dirs[0] {
-			dirs = append(dirs, d)
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	dirs = append([]string{filepath.Dir(exe)}, dirs...)
+	seen := make(map[string]bool, len(dirs))
+	out := dirs[:0]
+	for _, dir := range dirs {
+		if seen[dir] {
+			continue
 		}
+		seen[dir] = true
+		out = append(out, dir)
 	}
-	return strings.Join(dirs, ":")
+	return strings.Join(out, string(os.PathListSeparator))
 }

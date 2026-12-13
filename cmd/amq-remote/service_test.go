@@ -281,6 +281,8 @@ func TestServiceUnitPreservesInstalledBytes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
 	}
+	// Preserve the fixture's PATH input; non-default PATH has its own test.
+	t.Setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 	for name, root := range map[string]string{"plain": "/Users/a/proj", "space": "/var/folders/a/root two", "percent": "/var/a/root%two", "quotes": `/var/a/ro"ot$x`} {
 		for platform, ext := range map[string]string{"darwin": ".plist", "linux": ".service"} {
 			t.Run(platform+"/"+name, func(t *testing.T) {

@@ -60,6 +60,8 @@ func TestBoardServiceUnit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
 	}
+	// These established byte fixtures cover escaping, not PATH selection.
+	t.Setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 	const dir = `/var/work/board & 50%"`
 	for _, platform := range []string{"darwin", "linux"} {
 		t.Run(platform, func(t *testing.T) {
