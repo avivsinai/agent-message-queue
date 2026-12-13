@@ -123,4 +123,15 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 	if strings.Contains(text, "private dialog prompt") || strings.Contains(text, "private lead question") {
 		t.Fatalf("retro text copied prompt text: %s", text)
 	}
+	comparison := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(state, cfg, "1d", true, true, false, board.Freshness{}, now)
+	})
+	var compared struct {
+		Current  []retroAskRouteSeat `json:"current_ask_routes"`
+		Previous []retroAskRouteSeat `json:"previous_ask_routes"`
+	}
+	wantPrevious := []retroAskRouteSeat{{Session: "collab", Handle: "coder", DialogQuestions: 1}, {Session: "collab", Handle: "lead", AMQQuestions: 1}}
+	if err := json.Unmarshal([]byte(comparison), &compared); err != nil || code != 0 || !reflect.DeepEqual(compared.Current, want) || !reflect.DeepEqual(compared.Previous, wantPrevious) {
+		t.Fatalf("comparison exit=%d current=%+v previous=%+v err=%v", code, compared.Current, compared.Previous, err)
+	}
 }
