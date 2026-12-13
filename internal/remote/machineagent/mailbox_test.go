@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/relay"
+	"github.com/avivsinai/agent-message-queue/internal/relay/relaytest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
@@ -363,7 +364,7 @@ func TestMailboxMissingMailboxIsNotDelivered(t *testing.T) {
 // The first delivery ends when the machine workers stop, which posts
 // nothing, so the redelivery's status is the event's one status post.
 func TestMailboxRedeliveryAfterTheMailboxWentIsUncertain(t *testing.T) {
-	f, b := mailboxRoute(t)
+	f, b := mailboxRoute(t, func(r *relaytest.Relay) { r.DropOnce.Store(true) })
 	s, root := f.s, b.Root
 	in := f.ownerSays(t, machineChanA, "say hi")
 	eventID := in.Event.ID.Hex()
@@ -371,6 +372,9 @@ func TestMailboxRedeliveryAfterTheMailboxWentIsUncertain(t *testing.T) {
 	s.Owner(in)
 	promptOf(t, b)
 	stop()
+	// CI run 49100607415: restarting workers cannot revive a dropped relay
+	// connection, so restart the fixture's transport before the redelivery.
+	f.reconnectAll()
 	if err := os.RemoveAll(filepath.Join(root, "agents", "agent")); err != nil {
 		t.Fatal(err)
 	}
