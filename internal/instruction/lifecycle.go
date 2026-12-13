@@ -232,7 +232,7 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err != nil {
 			return err
 		}
-		outbox := filepath.Join("agents", action.Actor, "outbox", "sent")
+		outbox := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
 		if action.Actor != thread.HumanHandle {
 			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
 				return err

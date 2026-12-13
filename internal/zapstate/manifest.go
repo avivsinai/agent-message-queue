@@ -27,11 +27,21 @@ const Schema = "amq/zap-root/v1"
 const MaxMetadata = 16 << 20
 
 type Manifest struct {
-	Schema      string  `json:"schema"`
-	Env         string  `json:"env"`
-	Incarnation string  `json:"incarnation"`
-	Roots       []Root  `json:"roots"`
-	Entries     []Entry `json:"entries"`
+	Schema      string    `json:"schema"`
+	Env         string    `json:"env"`
+	Incarnation string    `json:"incarnation"`
+	Roots       []Root    `json:"roots"`
+	Entries     []Entry   `json:"entries"`
+	Handoffs    []Handoff `json:"handoffs,omitempty"`
+}
+
+// Handoff binds a seat to one message in a particular family root.
+// An explicit waiver identifies the same mailbox but has no message ID.
+type Handoff struct {
+	Seat   string `json:"seat"`
+	Root   string `json:"root"`
+	ID     string `json:"id,omitempty"`
+	Waived bool   `json:"waived,omitempty"`
 }
 
 type Root struct {
@@ -111,7 +121,7 @@ func Classify(root Root, name string, data []byte) (Entry, error) {
 	}
 	agent, leaf, file := parts[1], strings.Join(parts[2:len(parts)-1], "/"), path.Base(name)
 	switch leaf {
-	case "inbox/new", "inbox/cur", "outbox/sent":
+	case string(fsq.MailboxInboxNew), string(fsq.MailboxInboxCur), string(fsq.MailboxOutboxSent):
 		h, err := format.ReadHeader(bytes.NewReader(data))
 		if err != nil || len(data) > format.MaxMessageSize || h.ContextError != "" || h.Schema != format.CurrentSchema || h.ID == "" || h.ID+".md" != file || fsq.ValidateMessageFilename(file) != nil || h.From == "" || len(h.To) == 0 || h.Thread == "" || !validTime(h.Created) {
 			return e, bad
@@ -122,28 +132,28 @@ func Classify(root Root, name string, data []byte) (Entry, error) {
 			source, _ := capture["source"].(map[string]any)
 			e.Origin.CaptureNamespace, _ = source["root_namespace"].(string)
 		}
-	case "receipts":
+	case string(fsq.MailboxReceipts):
 		var r receipt.Receipt
 		if !validJSON(data, &r) || r.Schema != format.CurrentSchema || r.Consumer != agent || r.MsgID == "" || r.Sender == "" || !validTime(r.EmittedAt) || (r.Stage != receipt.StageDrained && r.Stage != receipt.StageDLQ) || receipt.Filename(r.MsgID, r.Consumer, r.Stage) != file {
 			return e, bad
 		}
 		e.Class = "receipt"
-	case "follow-ups":
+	case string(fsq.MailboxFollowUps):
 		if _, err := followup.DecodeTimer(file, data); err != nil {
 			return e, bad
 		}
 		e.Class = "timer"
-	case "acks/sent", "acks/received":
+	case string(fsq.MailboxAckSent), string(fsq.MailboxAckReceived):
 		var a struct {
 			Schema                     int
 			ID                         string `json:"msg_id"`
 			From, To, Thread, Received string
 		}
-		if !validJSON(data, &a) || a.Schema != format.CurrentSchema || a.ID == "" || a.ID+".json" != file || !validTime(a.Received) || a.Thread == "" || fsq.ValidateHandle(a.From) != nil || fsq.ValidateHandle(a.To) != nil || (leaf == "acks/sent" && a.From != agent) || (leaf == "acks/received" && a.To != agent) {
+		if !validJSON(data, &a) || a.Schema != format.CurrentSchema || a.ID == "" || a.ID+".json" != file || !validTime(a.Received) || a.Thread == "" || fsq.ValidateHandle(a.From) != nil || fsq.ValidateHandle(a.To) != nil || (leaf == string(fsq.MailboxAckSent) && a.From != agent) || (leaf == string(fsq.MailboxAckReceived) && a.To != agent) {
 			return e, bad
 		}
 		e.Class = "ack"
-	case "dlq/new", "dlq/cur":
+	case string(fsq.MailboxDLQNew), string(fsq.MailboxDLQCur):
 		env, header, _, err := fsq.DecodeDLQEnvelope(data)
 		if err != nil || format.RejectDuplicateJSONKeysFold(header, "") != nil || (env.SourceDir != fsq.BoxCur && env.SourceDir != fsq.BoxNew) || env.Schema != fsq.DLQSchemaVersion || env.ID == "" || env.ID+".md" != file || fsq.ValidateMessageFilename(env.OriginalFile) != nil || env.FailureReason == "" || !validTime(env.FailureTime) {
 			return e, bad
@@ -174,6 +184,20 @@ func (m *Manifest) index() (map[string][]Entry, map[string]Root, error) {
 			}
 		}
 		roots[r.Key] = r
+	}
+	for i, h := range m.Handoffs {
+		if i > 0 {
+			prev := m.Handoffs[i-1]
+			if h.Root < prev.Root || h.Root == prev.Root && h.Seat <= prev.Seat {
+				return nil, nil, bad
+			}
+		}
+		if _, ok := slices.BinarySearch(roots[h.Root].Mailboxes, h.Seat); !ok {
+			return nil, nil, bad
+		}
+		if h.Waived != (h.ID == "") || !h.Waived && fsq.ValidateMessageFilename(h.ID+".md") != nil {
+			return nil, nil, bad
+		}
 	}
 	blobs := map[string][]Entry{}
 	claims := map[string]bool{}

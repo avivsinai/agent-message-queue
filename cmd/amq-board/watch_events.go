@@ -89,7 +89,7 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			return fmt.Errorf("watch root %s is outside the publication base", session)
 		}
 		answer.Agents[resolved] = true
-		if err := addExisting(filepath.Join(resolved, "agents")); err != nil {
+		if err := addExisting(fsq.AgentsRoot(resolved)); err != nil {
 			return err
 		}
 		return nil
@@ -156,15 +156,20 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				}
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
-			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			mailbox := fsq.AgentBase(sessionRoot, seat.Handle)
 			answer.Mailboxes[mailbox] = true
 			// Presence and a prompt marker are direct children of the mailbox.
 			// Directory watches do not observe those files from their parent.
 			if err := addExisting(mailbox); err != nil {
 				return answer, err
 			}
-			for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
-				if err := addExisting(filepath.Join(mailbox, dir)); err != nil {
+			for _, dir := range []string{
+				fsq.AgentInboxNew(sessionRoot, seat.Handle),
+				fsq.AgentInboxCur(sessionRoot, seat.Handle),
+				fsq.AgentOutboxSent(sessionRoot, seat.Handle),
+				fsq.AgentReceipts(sessionRoot, seat.Handle),
+			} {
+				if err := addExisting(dir); err != nil {
 					return answer, err
 				}
 			}
@@ -264,6 +269,7 @@ type eventScheduler struct {
 	acquire      func(context.Context) (board.Snapshot, error)
 	history      func(context.Context)
 	floor        *floorNotifier
+	popups       *questionPopup
 	log          func(string, ...any)
 	open         directoryWatchOpener
 	root         func() (boardContext, error)
@@ -662,6 +668,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.floor.pass(ctx, state, err, afterGap)
 				lastFloor, interval = s.now(), watchFloorGap
 			}
+			if s.popups != nil && s.run.loader != nil {
+				s.popups.pass(ctx, state, err, s.run.loader.ReloadConfig().Board)
+			}
 			if event {
 				s.timing.lastEventPass = now
 			}
@@ -775,6 +784,9 @@ func historyCancellationOnly(err error) bool {
 
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
 	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
+	if run != nil {
+		scheduler.popups = newQuestionPopup(run, log)
+	}
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {

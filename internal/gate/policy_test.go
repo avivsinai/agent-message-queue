@@ -36,6 +36,9 @@ func TestDecisionDefaults(t *testing.T) {
 		{"force refspec", "git push origin +feature:feature", "force_push"},
 		{"mirror", "git push --mirror origin", "destructive_or_unverified_push"},
 		{"default branch", "git push origin main", "protected_branch_push"},
+		// Review #2457: a shell-expanded destination can push the protected branch.
+		{"parameter push destination", "B=main; git push origin HEAD:refs/heads/$B", "push_unverified_ref"},
+		{"brace push destination", "git push origin HEAD:refs/heads/{main,x}", "push_unverified_ref"},
 		{"unknown default", "git push origin feature", "push_unverified_branch"},
 		{"other remote", "git push --repo=example.invalid/other.git feature", "push_non_owned_remote"},
 		{"tag flags", "git push origin feature --tags", "tag_or_release_push"},
@@ -86,6 +89,172 @@ func TestDecisionAllowsOrdinaryAndOwnedWork(t *testing.T) {
 		if err != nil || result.Decision != Allow {
 			t.Errorf("%q = %+v, %v; want allow", command, result, err)
 		}
+	}
+}
+
+func TestForgeStateChangesAsk(t *testing.T) {
+	for _, tc := range []struct{ command, action string }{
+		{"gh pr ready 42", "pr_ready"},
+		{"gh pr ready --repo example/project 42", "pr_ready"},
+		{"gh pr --repo example/project ready 42", "pr_ready"},
+		{"gh pr -Rexample/project ready 42", "pr_ready"},
+		{"gh pr edit 42 --title \"Ready\"", "pr_edit"},
+		{"gh pr -R example/project edit 42 --title \"Ready\"", "pr_edit"},
+		{"gh pr edit --title \"Ready\" 42", "pr_edit"},
+		{"gh pr edit 42 --body 'reviewed: \"yes\"'", "pr_edit"},
+		{"gh pr review 42 --comment --body \"needs work\"", "pr_review"},
+		{"gh pr --repo=example/project review 42 --comment --body \"needs work\"", "pr_review"},
+		{"gh pr review --body \"needs work\" --comment 42", "pr_review"},
+		{"gh pr review 42 --request-changes --body='needs \"more\" work'", "pr_review"},
+		{"gh pr review 42 -r -b 'needs work'", "pr_review"},
+		{"gh pr review 42 -b 'needs work' -r", "pr_review"},
+		{"gh pr review 42 -b'needs work' -c", "pr_review"},
+		{"gh pr review 42 --body=needs-work", "pr_review"},
+		{`gh pr review 42 --body=$BODY`, "unverified_shell"},
+		{`gh pr review 42 -b$BODY`, "unverified_shell"},
+		{`gh pr review 42 --body="$BODY"`, "pr_review"},
+		{`gh pr review 42 -b"$BODY"`, "pr_review"},
+		{`gh pr review 42 --repo=$REPO`, "unverified_shell"},
+		{`gh pr review 42 -R$REPO`, "unverified_shell"},
+		{`gh pr review 1 -R "${A[@]}"`, "unverified_shell"},
+		{`gh pr review 1 --repo="${A[@]}"`, "unverified_shell"},
+		{"gh pr review 42 --body-file review.md --comment", "pr_review"},
+		{"gh pr review 42 --body-file=review.md --comment", "pr_review"},
+		{"gh pr review 42 -F review.md -c", "pr_review"},
+		{"gh pr review 42 -Freview.md -c", "pr_review"},
+		{"gh pr review 42 -cb 'needs work'", "pr_review"},
+		{"gh pr review 42 --approve=false --body 'needs work'", "pr_review"},
+		{"gh pr review 42 -a=false -b 'needs work'", "pr_review"},
+		{"gh pr review 42 --repo example/project --body 'needs work' --comment", "pr_review"},
+		{"gh pr review 42 -R example/project -c -b 'needs work'", "pr_review"},
+		{"gh pr review 42 -Rexample/project -c -b 'needs work'", "pr_review"},
+		{"gh pr review 42 --body '-a' --comment", "pr_review"},
+		{"gh pr review 42 --approve --body 'good'", "pr_approve"},
+		{"gh pr review 42 -b 'good' -a", "pr_approve"},
+		{"gh pr review 42 -ab 'good'", "pr_approve"},
+		{"glab mr -R o/r merge 1", "mr_merge"},
+		{"glab mr --repo=o/r merge 1", "mr_merge"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
+			if err != nil || result.Decision != Ask || result.Action != tc.action {
+				t.Fatalf("Decide() = %+v, %v; want %s ask", result, err, tc.action)
+			}
+		})
+	}
+}
+
+func TestForgeReviewWithoutBodyKeepsOrdinaryHandling(t *testing.T) {
+	for _, command := range []string{
+		"gh pr review 42",
+		"gh pr review 42 --comment",
+		"gh pr review 42 --request-changes",
+		"gh pr review 42 --approve=false",
+		"gh pr review 42 -- --body literal",
+	} {
+		t.Run(command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+			if err != nil || result.Decision != Allow {
+				t.Fatalf("Decide() = %+v, %v; want allow", result, err)
+			}
+		})
+	}
+}
+
+func TestDestructiveGitCommandsAsk(t *testing.T) {
+	for _, tc := range []struct{ command, action string }{
+		{"git worktree remove --force /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove /workspace/seat-old --force", "worktree_remove_force"},
+		{"git worktree remove -f '/workspace/seat old'", "worktree_remove_force"},
+		{"git worktree remove -ff /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --force --force /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --f /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --fo /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --for /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --forc /workspace/seat-old", "worktree_remove_force"},
+		{"git clean -fd", "clean_destructive"},
+		{"git clean -df", "clean_destructive"},
+		{"git clean -f -d", "clean_destructive"},
+		{"git clean -d -f", "clean_destructive"},
+		{"git clean -fx", "clean_destructive"},
+		{"git clean -xf", "clean_destructive"},
+		{"git clean -f -x", "clean_destructive"},
+		{"git clean -x -f", "clean_destructive"},
+		{"git clean --force -d", "clean_destructive"},
+		{"git clean -fdx -- 'build dir'", "clean_destructive"},
+		{"git clean -xdf -- \"build dir\"", "clean_destructive"},
+		{"git clean --f -x", "clean_destructive"},
+		{"git clean --fo -d", "clean_destructive"},
+		{"git clean --for -d", "clean_destructive"},
+		{"git clean --forc -d", "clean_destructive"},
+		{"git clean -i -d", "clean_destructive"},
+		{"git clean --interactive -x", "clean_destructive"},
+		{"git clean -d", "clean_destructive"},
+		{"git clean -x", "clean_destructive"},
+		{"git clean -X", "clean_destructive"},
+		{"git clean -fX", "clean_destructive"},
+		{"git clean -f -X", "clean_destructive"},
+		{"git clean -n --no-dry-run -fd", "clean_destructive"},
+		{"git clean -n --no-d -fd", "clean_destructive"},
+		{"git worktree frobnicate", "unverified_shell"},
+		{`git worktree "$VERB"`, "unverified_shell"},
+		{`git worktree remove "$TARGET"`, "unverified_shell"},
+		{`git clean "$FLAGS"`, "unverified_shell"},
+		{`git clean -"$FLAGS"`, "unverified_shell"},
+		{`git clean "$TARGET"`, "unverified_shell"},
+		{`git clean -$e`, "unverified_shell"},
+		{`git clean -f$e`, "unverified_shell"},
+		{`git clean --exclude=$X`, "unverified_shell"},
+		{`git clean --exclude $X`, "unverified_shell"},
+		{`git clean -e$X`, "unverified_shell"},
+		{`git clean -e $X`, "unverified_shell"},
+		{`git clean --no-$X`, "unverified_shell"},
+		{`git clean -e "$@"`, "unverified_shell"},
+		{`git clean --exclude="$@"`, "unverified_shell"},
+		{`git clean -e "${A[@]}"`, "unverified_shell"},
+		{`git clean -e "$A[@]"`, "unverified_shell"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
+			if err != nil || result.Decision != Ask || result.Action != tc.action {
+				t.Fatalf("Decide() = %+v, %v; want %s ask", result, err, tc.action)
+			}
+		})
+	}
+}
+
+func TestGitCleanupDryRunAndOrdinaryHandling(t *testing.T) {
+	for _, command := range []string{
+		"git worktree remove /workspace/seat-old",
+		"git worktree remove --no-force /workspace/seat-old",
+		"git worktree remove -- --force",
+		"git clean -f",
+		"git clean -f -- 'directory name'",
+		"git clean -nd",
+		"git clean -nfd",
+		"git clean -ndX",
+		"git clean --dry-run -fd",
+		"git clean --dry -x",
+		"git clean -n -x",
+		"git clean -f -e -d",
+		"git clean -fe-d",
+		"git clean -f --exclude -d",
+		"git clean -- -fd",
+		"git worktree list",
+		"git worktree --help",
+		`git worktree remove -- "$TARGET"`,
+		`git clean -- "$TARGET"`,
+		`git clean -n -- "$TARGET"`,
+		`git clean --exclude "$X"`,
+		`git clean -e "$X"`,
+		`git clean -e "${X}"`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+			if err != nil || result.Decision != Allow {
+				t.Fatalf("Decide() = %+v, %v; want allow", result, err)
+			}
+		})
 	}
 }
 

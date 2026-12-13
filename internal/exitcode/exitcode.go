@@ -38,6 +38,12 @@ const (
 	ExitActionRequired = 6
 )
 
+// SilentExitError preserves a companion's status after it wrote its own
+// diagnostic. The amq entry point prints no second line for it.
+type SilentExitError struct{ Code int }
+
+func (e *SilentExitError) Error() string { return fmt.Sprintf("exit code %d", e.Code) }
+
 // SessionContextError identifies an unsafe or incoherent mailbox context.
 // It is distinct from a usage error: the command syntax was valid.
 type SessionContextError struct {
@@ -74,6 +80,10 @@ func GetExitCode(err error) int {
 	}
 	if errors.Is(err, zapfence.ErrUnadmitted) {
 		return ExitActionRequired
+	}
+	var silentExit *SilentExitError
+	if errors.As(err, &silentExit) {
+		return silentExit.Code
 	}
 	var exitErr *ExitCodeError
 	if errors.As(err, &exitErr) {

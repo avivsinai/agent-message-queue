@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,23 +261,6 @@ func TestOwnerAnswerTargetsTheOneDialogItRepliesTo(t *testing.T) {
 	}
 }
 
-// The channel words select people mode, and an older on decision cannot undo it.
-func TestMirrorPeopleFromChannel(t *testing.T) {
-	f, _ := ownerDialogServer(t)
-	old := f.ownerSignedAt(t, machineChanA, "mirror on", time.Now().Add(-time.Hour))
-	people := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
-	f.startMachine(t)
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: people}))
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
-	dir, err := mirror.DirFor("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := mirror.ModeOf(dir); got != mirror.ModePeople {
-		t.Fatalf("mirror state = %q; want people", got)
-	}
-}
-
 // An hour-old signed "mirror on" did not undo the later off: a Claude
 // binding that serves that channel is the fixture's real evidence.
 func TestOldMirrorOnDoesNotUndoALaterOff(t *testing.T) {
@@ -312,9 +296,43 @@ func TestPendingPromptEventDoesNotMoveToTheNextDialog(t *testing.T) {
 	}
 }
 
+// Removed people mode gets a reply instead of reaching the mirrored agent as
+// an ordinary prompt. The command is nonmutating: a stored on stays on.
+func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
+	f, _ := ownerDialogServer(t)
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	old := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
+	f.startMachine(t)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
+	msgs := f.agentMessages(machineChanA)
+	var replies []string
+	for _, msg := range msgs {
+		if msg.Content != "This session's activity is not available here" {
+			replies = append(replies, msg.Content)
+		}
+	}
+	const want = "People mode was removed. The mirror setting did not change. Use `mirror on` or `mirror off`."
+	if !slices.Equal(replies, []string{want}) {
+		t.Fatalf("legacy mirror people replies = %q; want %q", replies, []string{want})
+	}
+	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
+		t.Fatalf("mirror people changed mode to %s; want on", got)
+	}
+}
+
 // A recordless off marker still wins over an hour-old "mirror on".
 func TestOldMirrorOnDoesNotUndoARecordlessOff(t *testing.T) {
-	f, dir := ownerDialogServer(t)
+	f, _ := ownerDialogServer(t)
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +386,7 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	at := now.Add(-dialogKeep - time.Minute)
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-10 * time.Minute),
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-10 * time.Minute),
 		Options: []dialog.Option{{N: 1, Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
@@ -388,11 +406,11 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 	if _, found, err := dialog.ReadOwnerDecision(dir, req.ID); err != nil || found {
 		t.Fatalf("decision after pruning: found=%v err=%v", found, err)
 	}
-	entries, err := dialog.History(req.OpenedAt)
-	want := dialog.HistoryEntry{ID: req.ID, Binding: "alpha", Harness: req.Harness, Tool: req.Tool,
+	history, err := dialog.History(req.OpenedAt)
+	want := dialog.HistoryEntry{ID: req.ID, Binding: "alpha", Kind: dialog.HistoryKindPermission, Harness: req.Harness, Tool: req.Tool,
 		OpenedAt: req.OpenedAt, At: at, Outcome: res.Outcome, By: res.By, Label: res.Label}
-	if err != nil || len(entries) != 1 || entries[0] != want {
-		t.Fatalf("history = %+v, %v; want [%+v]", entries, err, want)
+	if err != nil || len(history.Entries) != 1 || history.Entries[0] != want {
+		t.Fatalf("history = %+v, %v; want [%+v]", history.Entries, err, want)
 	}
 }
 
@@ -516,25 +534,50 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	}
 
 	// A chosen option label survives.
-	req := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-10 * time.Minute),
+	req := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-10 * time.Minute),
 		Options: []dialog.Option{{N: 1, Label: "Allow once"}}})
 	resolve(req.ID, dialog.OutcomeAllowed, "Allow once", dialog.ByBuzz)
 
-	// The typed free-text answer to a question does not.
+	// A pre-upgrade free-text request without a typed kind stays unknown.
+	// Its typed answer does not survive.
 	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, OpenedAt: at.Add(-9 * time.Minute)})
 	resolve(q.ID, dialog.OutcomeAnswered, "the owner's own words", dialog.ByBuzz)
 
+	// A new multi-question dialog declares question without a free-text answer.
+	multi := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", Kind: dialog.HistoryKindQuestion, OpenedAt: at.Add(-8 * time.Minute)})
+	resolve(multi.ID, dialog.OutcomeAnswered, "", dialog.ByTerminal)
+
+	// The same pre-upgrade shape with no kind stays unknown, not permission.
+	legacyMulti := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", OpenedAt: at.Add(-8 * time.Minute)})
+	resolve(legacyMulti.ID, dialog.OutcomeAnswered, "", dialog.ByTerminal)
+
+	// An unknown persisted kind is not copied into history.
+	unknownKind := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: "admin", OpenedAt: at.Add(-8 * time.Minute)})
+	resolve(unknownKind.ID, dialog.OutcomeExpired, "", dialog.ByTimeout)
+
 	// An expiry reason does not.
-	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-8 * time.Minute)})
+	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(e2.ID, dialog.OutcomeExpired, "the asking agent ended", dialog.ByTimeout)
 
-	entries, err := dialog.History(req.OpenedAt)
-	if err != nil || len(entries) != 3 {
-		t.Fatalf("history = %+v, %v", entries, err)
+	missingID := dialog.NewID()
+	missingDir := t.TempDir()
+	if _, err := dialog.Resolve(missingDir, dialog.Resolved{ID: missingID, At: at, Outcome: dialog.OutcomeExpired, By: dialog.ByTimeout}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.keepHistory("alpha", missingDir, missingID) {
+		t.Fatal("missing-request history was not retained")
+	}
+	history, err := dialog.History(req.OpenedAt)
+	if err != nil || len(history.Entries) != 7 {
+		t.Fatalf("history = %+v, %v", history.Entries, err)
 	}
 	byID := map[string]dialog.HistoryEntry{}
-	for _, e := range entries {
+	for _, e := range history.Entries {
 		byID[e.ID] = e
+	}
+	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != "" ||
+		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[legacyMulti.ID].Kind != "" || byID[unknownKind.ID].Kind != "" || byID[missingID].Kind != "" {
+		t.Fatalf("history kinds = %q, %q, multi=%q, missing=%q", byID[req.ID].Kind, byID[q.ID].Kind, byID[multi.ID].Kind, byID[missingID].Kind)
 	}
 	if e := byID[req.ID]; e.Label != "Allow once" {
 		t.Fatalf("approval label = %q; want Allow once", e.Label)

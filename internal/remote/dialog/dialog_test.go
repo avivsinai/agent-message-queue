@@ -11,6 +11,19 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
+func TestOptionNumber(t *testing.T) {
+	for _, input := range []string{"1", "1.", "01"} {
+		if got, ok := OptionNumber(input); !ok || got != 1 {
+			t.Fatalf("OptionNumber(%q) = %d, %t", input, got, ok)
+		}
+	}
+	for _, input := range []string{"+1", "１", "١", "1..", "1!"} {
+		if _, ok := OptionNumber(input); ok {
+			t.Fatalf("OptionNumber(%q) accepted a non-canonical number", input)
+		}
+	}
+}
+
 func TestDialogRoundTripFirstResolutionWins(t *testing.T) {
 	// The binding store refuses a symlinked path, and the macOS temp dir is
 	// under the /var symlink (macOS CI failed here).

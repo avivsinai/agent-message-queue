@@ -102,11 +102,11 @@ func dialogs(args []string, stdout io.Writer, probe *jsonProbe) (any, int, error
 	if int64(*days) <= (now.Unix()-since.Unix())/(24*60*60) {
 		since = now.AddDate(0, 0, -*days)
 	}
-	entries, err := dialog.History(since)
+	history, err := dialog.History(since)
 	if err != nil {
 		return nil, protocol.ExitActionRequired, err
 	}
-	report := dialogReport{Schema: "amq/remote-dialogs/v1", Since: since, Sessions: summarizeDialogs(entries)}
+	report := dialogReport{Schema: "amq/remote-dialogs/v1", Since: since, Sessions: summarizeDialogs(history.Entries)}
 	if c.json {
 		return report, 0, nil
 	}

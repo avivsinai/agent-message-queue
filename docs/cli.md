@@ -30,6 +30,7 @@ options not repeated here.
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
 - [amq upgrade](#amq-upgrade)
+- [amq zap](#amq-zap)
 - [amq env](#amq-env)
 - [amq coop](#amq-coop)
 - [amq swarm](#amq-swarm)
@@ -133,6 +134,7 @@ Commands:
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
   upgrade      Upgrade amq to the latest release
+  zap          Move an environment to another host and back
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
@@ -1096,6 +1098,19 @@ Options:
   -all
         Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch)
   -y    Run the package-manager delegate without an AMQ confirmation; the manager may still prompt
+```
+
+## amq zap
+
+```text
+$ amq zap --help
+Usage:
+  amq zap ARGS...
+
+Run the amq-zap companion with ARGS unchanged. The companion is resolved next
+to the running amq executable first, then on PATH.
+
+Use "amq-zap --help" for companion commands and options.
 ```
 
 ## amq env

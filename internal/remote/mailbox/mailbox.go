@@ -35,6 +35,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Kind is the manifest kind of this adapter.
@@ -44,7 +45,7 @@ const Kind = "mailbox"
 // answers: buzz for a request that the Buzz carrier brought from the
 // owner's message, amq-remote for every other origin.
 const (
-	buzzCarrier  = "buzz"
+	buzzCarrier  = thread.BuzzCarrierHandle
 	localCarrier = mailprompt.LocalCarrier
 )
 
@@ -438,9 +439,13 @@ func (a *Attachment) finalReply(root *fsq.DeliveryRoot, ent entry, created time.
 // when another consumer moved it since.
 func (a *Attachment) replyBody(root *fsq.DeliveryRoot, inbox string, r mailprompt.Reply) (string, error) {
 	var err error
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxLeaf(filepath.Join("inbox", r.Box)), fsq.MailboxInboxCur} {
+	leaf := fsq.MailboxInboxNew
+	if r.Box == fsq.BoxCur {
+		leaf = fsq.MailboxInboxCur
+	}
+	for _, candidate := range []fsq.MailboxLeaf{leaf, fsq.MailboxInboxCur} {
 		var msg format.Message
-		msg, err = format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(inbox, leaf), r.Name))
+		msg, err = format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(inbox, candidate), r.Name))
 		if err == nil {
 			return strings.TrimSpace(msg.Body), nil
 		}
