@@ -49,8 +49,13 @@ func pruneOriginalName(staged string) (string, bool) {
 		return "", false
 	}
 	original := strings.TrimSuffix(strings.TrimPrefix(staged, pruneStagePrefix), pruneStageSuffix)
-	if original == "" || filepath.Base(original) != original || strings.IndexFunc(original, unicode.IsControl) >= 0 || fsq.ValidateMessageFilename(original) != nil {
+	if original == "" || filepath.Base(original) != original || strings.IndexFunc(original, unicode.IsControl) >= 0 {
 		return "", false
+	}
+	if fsq.ValidateMessageFilename(original) != nil {
+		if _, ok := pruneConflictOriginalName(original); !ok {
+			return "", false
+		}
 	}
 	return original, true
 }
@@ -302,6 +307,9 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 			_, err := directory.Lstat(original)
 			if errors.Is(err, os.ErrNotExist) {
 				paths = append(paths, f.path)
+				if pruneConflictName(original) {
+					retentionLogger.Printf("retention pruned conflict %s", filepath.Join(directory.Base(), original))
+				}
 				return nil
 			}
 			return err

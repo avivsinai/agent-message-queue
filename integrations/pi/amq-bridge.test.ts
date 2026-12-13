@@ -133,7 +133,8 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	// custom messages, which never touch sendUserMessage.
 	const customSent: { content: unknown; options: unknown }[] = [];
 	const execCalls: { command: string; args: string[]; options: unknown }[] = [];
-	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", shutdowns: 0 };
+	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", originalInput: undefined as string | undefined, shutdowns: 0 };
+	const editor = { addToHistory: (_text: string) => {} };
 	const notices: string[] = [];
 	// armedAtSend records, for each sendUserMessage, whether a guard file of
 	// this process existed at that moment.
@@ -197,6 +198,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 				return (await answer(title))?.toLowerCase() === "yes";
 			},
 			getEditorText: () => state.editor,
+			getEditorComponent: () => editor,
 		},
 		shutdown: () => { state.shutdowns++; },
 		isIdle: () => {
@@ -213,9 +215,15 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	const register = mod?.registerAmqBridge ?? registerAmqBridge;
 	const bridge = host ? register(pi as never, host(root)) : undefined;
 	if (!host) (mod?.default ?? amqPiBridge)(pi as never);
-	const emit = async (name: string, event: object = {}) => {
-		for (const h of handlers.get(name) ?? []) await h({ type: name, ...event }, ctx);
+	const emitWith = async (eventCtx: typeof ctx, name: string, event: object = {}) => {
+		if (name === "input" && (event as { source?: string }).source === "interactive") {
+			const original = state.originalInput ?? (event as { text: string }).text;
+			state.originalInput = undefined;
+			editor.addToHistory(original);
+		}
+		for (const h of handlers.get(name) ?? []) await h({ type: name, ...event }, eventCtx);
 	};
+	const emit = async (name: string, event: object = {}) => emitWith(ctx, name, event);
 	return {
 		root,
 		dir,
@@ -228,6 +236,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		state,
 		notices,
 		emit,
+		emitWith,
 		ctx,
 		tools,
 		dialogs,
@@ -3210,6 +3219,46 @@ test("typed pi input preserves exact words and bridge identity, but injected inp
 		assert.match(got.event_id, /^[a-f0-9-]+$/);
 		assert.equal(got.source_body_sha256, createHash("sha256").update(words, "utf8").digest("hex"));
 		assert.ok(Date.parse(got.observed_at) > 0);
+	} finally {
+		await h.done();
+	}
+});
+
+test("pi capture accepts a fresh input context for the same session", async () => {
+	const captures: OwnerPromptCapture[] = [];
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+		captureInput: (input) => { captures.push(structuredClone(input)); },
+	}));
+	await h.start();
+	try {
+		captureSettings(h);
+		const sameSession = { ...h.ctx, sessionManager: { getSessionId: () => "pi-session-1" } };
+		await h.emitWith(sameSession, "input", { text: "original owner words", source: "interactive" });
+		assert.deepEqual(captures.map((input) => input.words), ["original owner words"]);
+	} finally {
+		await h.done();
+	}
+});
+
+test("pi capture rejects rewritten input and a changed session", async () => {
+	const captures: OwnerPromptCapture[] = [];
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+		captureInput: (input) => { captures.push(structuredClone(input)); },
+	}));
+	await h.start();
+	try {
+		captureSettings(h);
+		h.state.originalInput = "original owner words";
+		await h.emit("input", { text: "rewritten by an earlier handler", source: "interactive" });
+		assert.deepEqual(captures, []);
+		assert.match(h.notices.at(-1)!, /original input could not be verified/);
+
+		const otherSession = { ...h.ctx, sessionManager: { getSessionId: () => "pi-session-2" } };
+		await h.emitWith(otherSession, "input", { text: "wrong session words", source: "interactive" });
+		assert.deepEqual(captures, []);
+		assert.match(h.notices.at(-1)!, /session changed/);
 	} finally {
 		await h.done();
 	}

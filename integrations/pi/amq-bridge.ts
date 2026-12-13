@@ -756,6 +756,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
 		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
+		observeOriginalInput(ctx, bridge.sessionId);
 		bridge.openPrompts = () => openPrompts;
 		// A pi that takes over while its own prompt is open holds the
 		// doorbell for that prompt from now on.
@@ -867,12 +868,17 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// Native input capture is opt-in and gated by the serving bridge below.
 	pi.on("input", (event, ctx) => {
 		const b = bridge;
-		if (event.source !== "interactive" || ctx.mode !== "tui" || !b || b.ctx !== ctx || !serving()) return undefined;
+		if (event.source !== "interactive" || ctx.mode !== "tui" || !b || !serving()) return undefined;
 		if (event.text === DOORBELL_LINE || event.text === URGENT_STEER_LINE || event.text === ": AMQ doorbell run amq drain --include-body then act on it" ||
 			event.text === "AMQ messages may be pending; run amq drain --include-body" ||
 			event.text === ": AMQ messages may be pending; run amq drain --include-body") return undefined;
 		if (b.sessionId === "") {
 			notify(ctx, "Owner input was not recorded: pi has no safe native session ID", "warning");
+			return undefined;
+		}
+		const nativeSession = sessionIdOf(ctx);
+		if (nativeSession !== b.sessionId) {
+			notify(ctx, "Owner input was not recorded: the pi session changed before capture", "warning");
 			return undefined;
 		}
 		if (!path.isAbsolute(b.identity.root)) {
@@ -890,12 +896,17 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			notify(ctx, "Owner input was not recorded: capture settings cannot be inspected", "warning");
 			return undefined;
 		}
+		const original = takeOriginalInput(ctx);
+		if (!original || original.sessionId !== nativeSession || original.text !== event.text) {
+			notify(ctx, "Owner input was not recorded: the original input could not be verified before other input handlers", "warning");
+			return undefined;
+		}
 		const eventID = randomUUID();
 		const input: OwnerPromptCapture = {
 			root: b.identity.root,
 			seat: b.identity.handle,
 			harness: "pi",
-			native_session: b.sessionId,
+			native_session: nativeSession,
 			target_id: "pi:" + b.identity.handle,
 			instance: b.generation,
 			event_id: eventID,
@@ -2425,6 +2436,51 @@ function writeAll(fd: number, text: string): void {
 
 // sessionIdOf is pi's own session id, which a relay share pins and which
 // names the activity file; "" when pi gives none that is safe as a file name.
+type OriginalInput = { sessionId: string; text: string };
+type OriginalInputObserver = { sessionId: string; records: OriginalInput[] };
+type OriginalInputEditor = { addToHistory?: (text: string) => void };
+
+// Pi clears the editor before emitting input, then lets earlier extensions
+// transform event.text. addToHistory is the public pre-transform observation
+// point on the normal interactive submit path. Records stay in memory and are
+// bounded; capture consumes only an exact session-and-text match.
+const originalInputObservers = new WeakMap<object, OriginalInputObserver>();
+
+function originalInputEditor(ctx: ExtensionContext): OriginalInputEditor | undefined {
+	try {
+		return ctx.ui.getEditorComponent() as OriginalInputEditor;
+	} catch {
+		return undefined;
+	}
+}
+
+function observeOriginalInput(ctx: ExtensionContext, sessionId: string): void {
+	const editor = originalInputEditor(ctx);
+	if (!editor || typeof editor.addToHistory !== "function") return;
+	const key = editor as object;
+	let observer = originalInputObservers.get(key);
+	if (!observer) {
+		const created: OriginalInputObserver = { sessionId, records: [] };
+		observer = created;
+		const addToHistory = editor.addToHistory;
+		editor.addToHistory = function (this: unknown, text: string) {
+			if (created.sessionId !== "") {
+				created.records.push({ sessionId: created.sessionId, text });
+				if (created.records.length > 32) created.records.splice(0, created.records.length - 32);
+			}
+			addToHistory.call(this, text);
+		};
+		originalInputObservers.set(key, created);
+	}
+	observer.sessionId = sessionId;
+}
+
+function takeOriginalInput(ctx: ExtensionContext): OriginalInput | undefined {
+	const editor = originalInputEditor(ctx);
+	if (!editor) return undefined;
+	return originalInputObservers.get(editor as object)?.records.pop();
+}
+
 function sessionIdOf(ctx: ExtensionContext): string {
 	try {
 		// ReadonlySessionManager.getSessionId: pi session-manager.d.ts:178,246.

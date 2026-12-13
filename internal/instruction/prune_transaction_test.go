@@ -154,7 +154,14 @@ func TestPruneCrashStagingConflictKeepsBothCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := filepath.Join(filepath.Dir(sent), pruneStageName(filepath.Base(sent)))
-	if _, err := root.WriteFileAtomic(filepath.Dir(stage), filepath.Base(stage), []byte("conflicting staged bytes"), 0o600); err != nil {
+	conflictInput := input
+	conflictInput.Words = "conflicting staged bytes"
+	conflictInput.SourceBodySHA256 = Digest(conflictInput.Words)
+	_, conflictData, reason, err := prepareCaptureMessage(root, cfg, conflictInput)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare conflict = %q, %v", reason, err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(stage), filepath.Base(stage), conflictData, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
@@ -184,7 +191,7 @@ func TestPruneCrashStagingConflictKeepsBothCopies(t *testing.T) {
 	if conflict == "" {
 		t.Fatal("recovery did not park the conflict under a unique name")
 	}
-	if got := readPruneBytes(t, root, conflict); string(got) != "conflicting staged bytes" {
+	if got := readPruneBytes(t, root, conflict); !bytes.Equal(got, conflictData) {
 		t.Fatal("recovery conflict removed the staged copy")
 	}
 	for _, path := range []string{filepath.Join(root.Base(), sent), filepath.Join(root.Base(), conflict)} {

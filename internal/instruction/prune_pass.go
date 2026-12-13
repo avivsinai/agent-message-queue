@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -105,12 +106,6 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 				failed[id] = true
 				retentionLogger.Printf("retention prune of %s failed: %v", id, pruneErr)
 				pruneErrors = append(pruneErrors, fmt.Errorf("%s: %w", id, pruneErr))
-			} else if len(paths) == len(group) {
-				conflicts, err := pruneRecordConflicts(root, id)
-				removed = append(removed, conflicts...)
-				if err != nil {
-					pruneErrors = append(pruneErrors, err)
-				}
 			}
 			plannedGeneration, err = ownerEvidencePlanGeneration(root)
 			return err
@@ -123,30 +118,6 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 		}
 	}
 
-	for budget == 0 || time.Since(started) < budget {
-		progressed := false
-		err := lock(func() error {
-			cfg, err := ReadCaptureConfig(root, seat)
-			if err != nil {
-				return err
-			}
-			path, found, err := pruneOneExpiredConflict(root, now, cfg.MaxAgeSeconds)
-			if err != nil {
-				return err
-			}
-			if found {
-				removed = append(removed, path)
-				progressed = true
-			}
-			return nil
-		})
-		if err != nil {
-			return removed, err
-		}
-		if !progressed {
-			break
-		}
-	}
 	return removed, errors.Join(pruneErrors...)
 }
 
@@ -171,11 +142,9 @@ func pruneConflictOriginalName(name string) (string, bool) {
 	return original, true
 }
 
-func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.DeliveryRoot, name, original string, info os.FileInfo) (bool, error)) (string, bool, error) {
+func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.DeliveryRoot, name, original string, info os.FileInfo) error) error {
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
-		var removed string
-		found := false
 		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
 			entries, err := directory.ReadDir(".")
 			if err != nil {
@@ -193,14 +162,8 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 				if !info.Mode().IsRegular() {
 					continue
 				}
-				done, err := visit(directory, entry.Name(), original, info)
-				if err != nil {
+				if err := visit(directory, entry.Name(), original, info); err != nil {
 					return err
-				}
-				if done {
-					removed = filepath.Join(dir, entry.Name())
-					found = true
-					return nil
 				}
 			}
 			return nil
@@ -208,51 +171,42 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || found {
-			return removed, found, err
-		}
-	}
-	return "", false, nil
-}
-
-func pruneRecordConflicts(root *fsq.DeliveryRoot, id string) ([]string, error) {
-	var removed []string
-	for {
-		path, found, err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, _ os.FileInfo) (bool, error) {
-			if original != id+".md" {
-				return false, nil
-			}
-			if err := advanceOwnerEvidenceGeneration(root); err != nil {
-				return false, err
-			}
-			if err := directory.Remove(name); err != nil {
-				return false, err
-			}
-			retentionLogger.Printf("retention pruned conflict %s", filepath.Join(directory.Base(), name))
-			return true, nil
-		})
 		if err != nil {
-			return removed, err
+			return err
 		}
-		if !found {
-			return removed, nil
-		}
-		removed = append(removed, path)
 	}
+	return nil
 }
 
-func pruneOneExpiredConflict(root *fsq.DeliveryRoot, now time.Time, maxAgeSeconds int64) (string, bool, error) {
-	return visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, _ string, info os.FileInfo) (bool, error) {
-		if !info.ModTime().Add(time.Duration(maxAgeSeconds) * time.Second).Before(now) {
-			return false, nil
+func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs map[string]bool, newID string, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
+	var selected []pruneEvidenceFile
+	err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, _ os.FileInfo) error {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return errPruneBudgetExceeded
 		}
-		if err := advanceOwnerEvidenceGeneration(root); err != nil {
-			return false, err
+		dir, err := filepath.Rel(root.Base(), directory.Base())
+		if err != nil {
+			return err
 		}
-		if err := directory.Remove(name); err != nil {
-			return false, err
+		path := filepath.Join(dir, name)
+		msg, err := format.ReadMessageFileRoot(root, path)
+		if err != nil || original != msg.Header.ID+".md" {
+			return nil
 		}
-		retentionLogger.Printf("retention pruned expired conflict %s", filepath.Join(directory.Base(), name))
-		return true, nil
+		record, err := terminalCaptureRecord(root, msg)
+		if err != nil || record.Capture.Source.Seat != cfg.Seat || record.MessageID == newID {
+			return nil
+		}
+		created, err := time.Parse(time.RFC3339Nano, record.Created)
+		if err != nil {
+			return nil
+		}
+		expired := created.Add(time.Duration(cfg.MaxAgeSeconds) * time.Second).Before(now)
+		if !removeIDs[record.MessageID] && !expired || approved != nil && !approved[path] {
+			return nil
+		}
+		selected = append(selected, pruneEvidenceFile{id: record.MessageID, path: path, header: msg.Header, words: msg.Body})
+		return nil
 	})
+	return selected, err
 }

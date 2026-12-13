@@ -184,6 +184,9 @@ func ingestStagedCaptures(root *fsq.DeliveryRoot) {
 			continue
 		}
 		readback, err := lookupCaptureRecord(root, msg.Header.ID)
+		if err == nil && !captureMatchesProof(readback, msg.Body, *record.Capture) {
+			err = errors.New("ingested capture readback changed owner words or proof")
+		}
 		if err == nil {
 			if proof := readback.Verify(); !proof.OwnerVerified {
 				err = fmt.Errorf("%s", proof.Reason)

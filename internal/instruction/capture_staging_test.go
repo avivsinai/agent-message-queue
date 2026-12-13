@@ -109,6 +109,38 @@ func TestStagedCaptureIngestionRechecksEnabledBinding(t *testing.T) {
 	}
 }
 
+func TestStagedCaptureReadbackMatchesSubmittedProofAndWords(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	input.EventID = "staged-readback-replacement"
+	input.Words = "submitted owner words"
+	input.SourceBodySHA256 = Digest(input.Words)
+	proof, stagedData, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare submitted capture = %q, %v", reason, err)
+	}
+	if err := stageCaptureMessage(root, input.EventID, stagedData); err != nil {
+		t.Fatal(err)
+	}
+	replacement := input
+	replacement.Words = "different valid owner words"
+	replacement.SourceBodySHA256 = Digest(replacement.Words)
+	_, replacementData, reason, err := prepareCaptureMessage(root, cfg, replacement)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare replacement = %q, %v", reason, err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	if _, err := root.WriteFileAtomic(dir, input.EventID+".md", replacementData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := finishStagedCapture(root, input, proof, CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Reason != "capture_staged" {
+		t.Fatalf("different proof and words were reported as the submitted capture: %#v", out)
+	}
+}
+
 func TestStagedCaptureConflictIsParked(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	input.EventID = "staged-conflict-parked"

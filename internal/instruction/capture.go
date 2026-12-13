@@ -233,7 +233,11 @@ func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.Delive
 // asynchronous. The bound remains below the Pi receiver's four-second timeout.
 const captureLockWait = 2 * time.Second
 
-func finishStagedCapture(root *fsq.DeliveryRoot, input TerminalInput, out CaptureResult) (CaptureResult, error) {
+func captureMatchesProof(record Record, words string, expected Capture) bool {
+	return record.Words == words && record.Kind == format.KindEvent && record.Capture != nil && reflect.DeepEqual(*record.Capture, expected)
+}
+
+func finishStagedCapture(root *fsq.DeliveryRoot, input TerminalInput, expected Capture, out CaptureResult) (CaptureResult, error) {
 	deadline := time.Now().Add(capturePruneBudget)
 	for time.Now().Before(deadline) {
 		active, err := ownerEvidenceCleanupActive(root)
@@ -253,6 +257,9 @@ func finishStagedCapture(root *fsq.DeliveryRoot, input TerminalInput, out Captur
 		record, err := lookupCaptureRecord(root, input.EventID)
 		if err != nil {
 			return err
+		}
+		if !captureMatchesProof(record, input.Words, expected) {
+			return errors.New("staged capture readback changed owner words or proof")
 		}
 		if proof := record.Verify(); !proof.OwnerVerified {
 			return errors.New("staged capture did not read back as verified")
@@ -307,7 +314,7 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 			return out, err
 		}
 		out = CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"}
-		return finishStagedCapture(root, input, out)
+		return finishStagedCapture(root, input, proof, out)
 	}
 	wrote := false
 	err = withOwnerEvidenceCaptureLock(root, captureLockWait, func() error {
@@ -357,8 +364,11 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 		if err != nil {
 			return err
 		}
-		if proof := readback.Verify(); !proof.OwnerVerified {
-			return fmt.Errorf("capture proof did not read back as verified: %s", proof.Reason)
+		if !captureMatchesProof(readback, input.Words, proof) {
+			return errors.New("capture readback changed owner words or proof")
+		}
+		if verification := readback.Verify(); !verification.OwnerVerified {
+			return fmt.Errorf("capture proof did not read back as verified: %s", verification.Reason)
 		}
 		out = CaptureResult{Captured: true, ID: readback.ID}
 		wrote = true
@@ -369,7 +379,7 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 			return out, errors.Join(err, fmt.Errorf("stage capture: %w", stageErr))
 		}
 		out = CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"}
-		return finishStagedCapture(root, input, out)
+		return finishStagedCapture(root, input, proof, out)
 	}
 	if err != nil || !wrote {
 		return out, err
@@ -615,6 +625,11 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		f.words = candidatesByID[f.id].Words
 		selected = append(selected, f)
 	}
+	conflicts, err := selectPruneConflicts(root, cfg, now, removeIDs, newID, approved, deadline)
+	if err != nil {
+		return nil, err
+	}
+	selected = append(selected, conflicts...)
 	// File.ReadDir uses filesystem order. Stable oldest-first pruning keeps
 	// the deletion point independent of the host filesystem and directory history.
 	slices.SortFunc(selected, func(a, b pruneEvidenceFile) int {

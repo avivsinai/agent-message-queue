@@ -256,24 +256,137 @@ func TestPublicCleanupReportsRemovedPathsOnLaterRecordError(t *testing.T) {
 	}
 }
 
+func writeExpiredPruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg CaptureConfig, id string, at time.Time) string {
+	t.Helper()
+	words := "conflicting owner words " + id
+	proof := Capture{Schema: CaptureSchema, Type: captureType, CapturedAt: at.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(words),
+		Source: Source{Channel: ChannelTerminal, Harness: cfg.Harness, NativeSession: cfg.NativeSession, Seat: cfg.Seat,
+			RootNamespace: root.Base(), TargetID: cfg.TargetID, Instance: cfg.Instance, EventID: id, Method: "input.interactive"}}
+	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle,
+		To: []string{thread.HumanHandle}, Thread: CaptureThread, Created: proof.CapturedAt, Kind: format.KindEvent,
+		Priority: format.PriorityLow, Context: map[string]any{CaptureContext: proof}}, Body: words}
+	data, err := msg.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	name := pruneStagePrefix + id + ".md.conflict-0123456789abcdef"
+	if _, err := root.WriteFileAtomic(directory, name, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, name)
+	if err := os.Chtimes(filepath.Join(root.Base(), path), at, at); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestPruneConflictPreviewRequiresProofAndCapturingSeat(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	own := writeExpiredPruneConflict(t, root, cfg, "preview-own-conflict", old)
+	foreignCfg := cfg
+	foreignCfg.Seat = "other-seat"
+	foreign := writeExpiredPruneConflict(t, root, foreignCfg, "preview-foreign-conflict", old)
+	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	invalid := filepath.Join(directory, pruneStagePrefix+"preview-invalid.md.conflict-0123456789abcdef")
+	if _, err := root.WriteFileAtomic(directory, filepath.Base(invalid), []byte("not owner evidence"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PruneCaptures(root, input.ObservedAt, true)
+	want := filepath.Join(root.Base(), own)
+	if err != nil || len(preview) != 1 || preview[0] != want {
+		t.Fatalf("conflict preview = %v, want only %s, %v", preview, want, err)
+	}
+	for _, path := range []string{foreign, invalid} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("preview removed unapproved conflict %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesDeletesOnlyApprovedConflicts(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	own := writeExpiredPruneConflict(t, root, cfg, "approved-own-conflict", old)
+	foreignCfg := cfg
+	foreignCfg.Seat = "other-seat"
+	foreign := writeExpiredPruneConflict(t, root, foreignCfg, "approved-foreign-conflict", old)
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, nil)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("empty approval removed conflicts = %v, %v", removed, err)
+	}
+	for _, path := range []string{own, foreign} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("empty approval removed %s: %v", path, err)
+		}
+	}
+	removed, err = PruneSelectedCaptures(root, input.ObservedAt, []string{filepath.Join(root.Base(), own)})
+	if err != nil || len(removed) != 1 || removed[0] != filepath.Join(root.Base(), own) {
+		t.Fatalf("approved conflict removal = %v, %v", removed, err)
+	}
+	if _, err := root.Stat(own); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("approved conflict remains: %v", err)
+	}
+	if _, err := root.Stat(foreign); err != nil {
+		t.Fatalf("foreign-seat conflict was removed: %v", err)
+	}
+}
+
+func TestPruneSelectedVisibleRecordDoesNotApproveItsConflict(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, cfg, "approved-visible-only", old)
+	conflict := writeExpiredPruneConflict(t, root, cfg, "approved-visible-only", input.ObservedAt)
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "approved-visible-only.md")
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, []string{filepath.Join(root.Base(), visible)})
+	if err != nil || len(removed) != 1 || removed[0] != filepath.Join(root.Base(), visible) {
+		t.Fatalf("visible-only approval = %v, %v", removed, err)
+	}
+	if _, err := root.Stat(conflict); err != nil {
+		t.Fatalf("visible record approval removed its unapproved conflict: %v", err)
+	}
+}
+
+func TestConflictCrashStageRecoversOriginalName(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	conflict := writeExpiredPruneConflict(t, root, cfg, "crash-conflict-name", input.ObservedAt.Add(-time.Hour))
+	staged := filepath.Join(filepath.Dir(conflict), pruneStageName(filepath.Base(conflict)))
+	if err := root.RenameNoReplace(conflict, staged); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverStagedPruneEvidence(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat(conflict); err != nil {
+		t.Fatalf("conflict crash stage was not restored: %v", err)
+	}
+	if _, err := root.Stat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("conflict crash stage remains: %v", err)
+	}
+}
+
 func TestCaptureConflictCleanupStopsAtBudget(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 60
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	for i := 0; i < 100; i++ {
-		original := fmt.Sprintf("budget-conflict-%03d.md", i)
-		name := pruneStagePrefix + original + ".conflict-0123456789abcdef"
-		if _, err := root.WriteFileAtomic(directory, name, []byte("expired owner words"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		absolute := filepath.Join(root.Base(), directory, name)
-		old := input.ObservedAt.Add(-time.Hour)
-		if err := os.Chtimes(absolute, old, old); err != nil {
-			t.Fatal(err)
-		}
+		id := fmt.Sprintf("budget-conflict-%03d", i)
+		writeExpiredPruneConflict(t, root, cfg, id, input.ObservedAt.Add(-time.Hour))
 	}
 	input.EventID = "capture-with-conflict-budget"
 	input.Words = "durable owner words"
@@ -286,39 +399,17 @@ func TestCaptureConflictCleanupStopsAtBudget(t *testing.T) {
 	}
 }
 
-func TestPruneRecordConflictsKeepsOtherIDs(t *testing.T) {
-	root, _, _, _ := captureFixture(t)
-	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-	for _, id := range []string{"conflict-a", "conflict-b"} {
-		name := pruneStagePrefix + id + ".md.conflict-0123456789abcdef"
-		if _, err := root.WriteFileAtomic(directory, name, []byte(id), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	removed, err := pruneRecordConflicts(root, "conflict-a")
-	if err != nil || len(removed) != 1 {
-		t.Fatalf("record conflicts = %v, %v", removed, err)
-	}
-	if count, err := CountPruneConflicts(root); err != nil || count != 1 {
-		t.Fatalf("another record's conflict was removed: count=%d, %v", count, err)
-	}
-}
-
 func TestPrunePassKeepsUnexpiredParkedConflict(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 60
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-	name := pruneStagePrefix + "fresh-conflict.md.conflict-0123456789abcdef"
-	if _, err := root.WriteFileAtomic(directory, name, []byte("fresh owner words"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	name := writeExpiredPruneConflict(t, root, cfg, "fresh-conflict", input.ObservedAt)
 	if _, err := PruneCaptures(root, input.ObservedAt, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.Stat(filepath.Join(directory, name)); err != nil {
+	if _, err := root.Stat(name); err != nil {
 		t.Fatalf("unexpired conflict was removed: %v", err)
 	}
 }
@@ -367,16 +458,7 @@ func TestPrunePassRemovesExpiredParkedConflictWithoutOriginal(t *testing.T) {
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-	name := ".amq-prune-orphan.md.conflict-0123456789abcdef"
-	if _, err := root.WriteFileAtomic(directory, name, []byte("expired owner words"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(directory, name)
-	old := input.ObservedAt.Add(-time.Hour)
-	if err := os.Chtimes(filepath.Join(root.Base(), path), old, old); err != nil {
-		t.Fatal(err)
-	}
+	path := writeExpiredPruneConflict(t, root, cfg, "orphan", input.ObservedAt.Add(-time.Hour))
 	paths, err := PruneCaptures(root, input.ObservedAt, false)
 	if err != nil || len(paths) != 1 || paths[0] != filepath.Join(root.Base(), path) {
 		t.Fatalf("expired conflict cleanup = %v, %v", paths, err)
