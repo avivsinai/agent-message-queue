@@ -78,6 +78,7 @@ type Lifecycle struct {
 	Type         string `json:"type"`
 	CurrentID    string `json:"current_id,omitempty"`
 	PromotionID  string `json:"promotion_id,omitempty"`
+	PromotedAt   string `json:"promoted_at,omitempty"`
 	PromotedBy   string `json:"promoted_by,omitempty"`
 	Assignee     string `json:"assignee,omitempty"`
 	Actor        string `json:"actor,omitempty"`
@@ -123,6 +124,61 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectAll(root)
 }
 
+func hasInstructionLifecycle(root *fsq.DeliveryRoot) (bool, error) {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
+		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		entries, err := root.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			header, err := format.ReadHeaderFileRoot(root, filepath.Join(dir, name))
+			if err != nil {
+				return false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+			}
+			if _, lifecycle := header.Context[LifecycleContext]; lifecycle {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// ProjectOpen projects explicitly promoted records whose lifecycle is open.
+// Only records with lifecycle actions need the per-record lookup.
+func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
+	lifecycle, err := hasInstructionLifecycle(root)
+	if err != nil {
+		return nil, err
+	}
+	if !lifecycle {
+		return []Projection{}, nil
+	}
+	history, err := scanInstructionHistory(root)
+	if err != nil {
+		return nil, err
+	}
+	candidates := map[string]bool{}
+	for _, stored := range history.messages {
+		if _, lifecycle := stored.message.Header.Context[LifecycleContext]; lifecycle && len(stored.message.Header.Refs) > 0 {
+			candidates[stored.message.Header.Refs[0]] = true
+		}
+	}
+	ids := make([]string, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return projectHistoryRecords(root, history, ids, true)
+}
+
 // projectAll reads one header-filtered history snapshot, then projects every
 // original owner instruction or capture. Per-record failures set Projection.Err;
 // only a whole-history scan failure returns an error.
@@ -136,6 +192,10 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	return projectHistoryRecords(root, history, ids, false)
+}
+
+func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, ids []string, openOnly bool) ([]Projection, error) {
 	out := make([]Projection, 0, len(ids))
 	for _, id := range ids {
 		record, err := Lookup(root, root.Base(), id)
@@ -156,6 +216,14 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 			projection.Lifecycle, projection.Err = projectMessages(root, record, history.messages)
 		}
 		projection.ErrorCode = projectionErrorCode(projection.Err)
+		if openOnly {
+			if projection.ErrorCode == "" && (projection.Lifecycle.State != StateOpen || projection.Lifecycle.PromotionID == "") {
+				continue
+			}
+			if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" && projection.Record.Capture == nil {
+				continue
+			}
+		}
 		out = append(out, projection)
 	}
 	return out, nil
@@ -574,6 +642,7 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.Type = action.Kind
 			lifecycle.CurrentID = action.MessageID
 			lifecycle.PromotionID = action.MessageID
+			lifecycle.PromotedAt = action.Created.UTC().Format(time.RFC3339Nano)
 			lifecycle.PromotedBy = action.Actor
 			lifecycle.Assignee = action.Assignee
 			if lifecycle.Assignee == "" {

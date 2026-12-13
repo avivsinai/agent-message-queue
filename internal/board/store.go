@@ -2498,6 +2498,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	if !checkOnly {
 		m.Orders = s.standingOrders()
 		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations)
+		for i := range m.Instructions {
+			m.Instructions[i].Overdue = ownerInstructionIsOverdue(m, m.Instructions[i], now)
+		}
 
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {

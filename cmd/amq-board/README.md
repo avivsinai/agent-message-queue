@@ -79,7 +79,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Promoted owner instructions, decisions and standing orders with exact words, lifecycle, assignee and resolution reason. |
+| `--view instructions` | Open, explicitly promoted owner instructions with exact words, lifecycle, assignee and overdue clock. Unavailable optional reads say `not read` without degrading AMQ. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -1100,9 +1100,13 @@ but their notification history is retained until the incident resolves.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.
-- `instruction_overdue`: a promoted owner instruction has remained open for
-  at least 24 hours with no resolution. Done, deviated, superseded, withdrawn,
-  unpromoted, conflicted, and invalid-time records do not raise this problem.
+- `instruction_overdue`: an explicitly promoted instruction or decision has
+  had no progress for at least 24 hours. The clock starts at promotion and
+  resets to newer scoped status progress from the assignee on the request at
+  `current_id` (or `promotion_id` as a fallback). Other seats do not reset it.
+  Standing orders, plain legacy owner mail, unpromoted, resolved, conflicted,
+  future, and invalid-time records do not raise this problem. Plain owner mail
+  keeps the existing `reply_overdue` and `news_overdue` rules.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.

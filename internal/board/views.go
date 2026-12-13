@@ -147,9 +147,11 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "instructions", Title: "Owner instructions", nav: secondaryNav,
-		page:   func(_ *pageData, m Model) any { return buildInstructionPage(m) },
-		text:   writeInstructions,
-		fields: func(m Model) map[string]any { return map[string]any{"instructions": m.Instructions} },
+		page: func(_ *pageData, m Model) any { return buildInstructionPage(m) },
+		text: writeInstructions,
+		fields: func(m Model) map[string]any {
+			return map[string]any{"instructions": m.Instructions, "instructions_read": m.InstructionsRead}
+		},
 	},
 	{
 		ID: "projects", Title: "Projects", nav: secondaryNav,

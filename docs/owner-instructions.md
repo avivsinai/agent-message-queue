@@ -149,7 +149,10 @@ No lifecycle record grants approval or execution permission.
 Run `amq instruction list --json` from the owner terminal to read every record
 and its lifecycle in one command. It uses the same owner-routing and pinned-root
 checks as `instruction show`, does not claim messages, and returns `[]` when no
-records exist.
+records exist. Add `--state open` to read only explicitly promoted open records.
+That mode first checks owner inbox history for lifecycle actions. With no such
+actions it returns `[]` without reading the legacy owner outbox; otherwise it
+uses the same fail-closed lifecycle projection.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

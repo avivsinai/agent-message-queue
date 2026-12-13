@@ -151,7 +151,8 @@ type Model struct {
 	AnsweredDoors map[string]bool `json:"-"`
 	withdrawnPRs  map[string]bool
 	// Instructions are promoted owner records and their read-only lifecycle.
-	Instructions []OwnerInstruction `json:"instructions"`
+	Instructions     []OwnerInstruction `json:"instructions"`
+	InstructionsRead bool               `json:"instructions_read"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way
@@ -468,13 +469,14 @@ func Build(in Input) Model {
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {
 			amqStatus, amqDetail = r.Status, r.Detail
+			m.InstructionsRead = r.InstructionsRead
 			if r.AMQ != nil {
 				amqCtx = r.AMQ
 			}
 			roster = r.Roster
 		}
 		for _, instruction := range r.Instructions {
-			instruction.Overdue = ownerInstructionIsOverdue(instruction, in.Now)
+			instruction.Overdue = ownerInstructionIsOverdue(m, instruction, in.Now)
 			m.Instructions = append(m.Instructions, instruction)
 		}
 		for _, it := range r.Items {

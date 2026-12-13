@@ -1514,9 +1514,9 @@ Subcommands:
 ```text
 $ amq instruction list --help
 Usage:
-  amq instruction list --json [options]
+  amq instruction list [--state open] --json [options]
 
-List every original owner instruction or terminal capture and its lifecycle.
+List owner records and their lifecycle. --state open selects explicitly promoted open records.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
 
 Options:
@@ -1530,6 +1530,8 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -session string
         Owner session under the resolved base root
+  -state string
+        Set to open for explicitly promoted open records
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

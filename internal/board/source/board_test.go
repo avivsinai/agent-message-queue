@@ -69,7 +69,7 @@ func (f fakeRunner) Run(_ context.Context, dir string, argv []string) ([]byte, e
 		}
 		return nil, err
 	}
-	if key == "amq instruction list --me user --json" && f.outputs[key] == "" {
+	if strings.HasPrefix(key, "amq instruction list ") && f.outputs[key] == "" {
 		return []byte("[]"), nil
 	}
 	if key == "bd --readonly --sandbox info --json" {

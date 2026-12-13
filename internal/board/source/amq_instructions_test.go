@@ -2,6 +2,8 @@ package source
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,28 +17,77 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 		"amq session list --json":               []byte(`{"sessions":[]}`),
 		"amq who --json":                        []byte(`[]`),
 		"amq thread open --all-sessions --json": []byte(`{"schema":"amq/thread-open/v1"}`),
-		"amq instruction list --me user --json": []byte(`[
-			{"record":{"message_id":"open-1","type":"instruction","words":"Review the release evidence.","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"open-1","assignee":"worker-a"}},
+		"amq instruction list --me user --state open --json": []byte(`[
+			{"record":{"message_id":"open-1","type":"instruction","words":"Review the release evidence.","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"worker-a"}},
 			{"record":{"message_id":"done-1","type":"decision","words":"Use the safe option.","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"decision","state":"done","current_id":"resolve-1","assignee":"worker-b"}},
 			{"record":{"message_id":"capture-1","type":"terminal_capture","words":"Unclassified words","created":"2026-01-03T11:00:00Z"},"lifecycle":{"type":"terminal_capture","state":"unpromoted"}},
-			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"error_code":"conflict"}
+			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"lifecycle":{"promotion_id":"promote-conflict"},"error_code":"conflict"}
 		]`),
 	}
 	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner})
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if len(result.Instructions) != 3 {
-		t.Fatalf("instructions = %#v", result.Instructions)
+	if !result.InstructionsRead || len(result.Instructions) != 2 {
+		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
-	open, done, conflict := result.Instructions[0], result.Instructions[1], result.Instructions[2]
-	if open.ID != "open-1" || open.State != "open" || open.Assignee != "worker-a" || open.Words != "Review the release evidence." {
+	open, conflict := result.Instructions[0], result.Instructions[1]
+	if open.ID != "open-1" || open.State != "open" || open.Assignee != "worker-a" || open.Words != "Review the release evidence." ||
+		open.PromotionID != "promote-1" || open.PromotedAt != "2026-01-02T12:00:00Z" {
 		t.Fatalf("open = %#v", open)
-	}
-	if done.ID != "done-1" || done.State != "done" || done.Type != "decision" {
-		t.Fatalf("done = %#v", done)
 	}
 	if conflict.ID != "conflict-1" || conflict.State != "error" || conflict.ErrorCode != "conflict" {
 		t.Fatalf("conflict = %#v", conflict)
+	}
+}
+
+func TestAMQInstructionListFailureIsOptional(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "malformed owner message", err: errors.New("read owner instruction history broken.md")},
+		{name: "older amq", err: errors.New("unknown instruction subcommand: list")},
+		{name: "seat identity", err: errors.New("reserved owner mailbox mismatch")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := BuildAMQ(AMQCapture{
+				Env: []byte(`{}`), SessionList: []byte(`{"sessions":[]}`), Who: []byte(`[]`),
+				ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`), InstructionErr: tc.err,
+			})
+			if result.Status != board.StatusOK || result.ReadFailed {
+				t.Fatalf("optional instruction read degraded AMQ: %#v", result)
+			}
+			if result.InstructionsRead || !strings.Contains(result.Coverage.Detail, "owner instructions not read") {
+				t.Fatalf("coverage = %#v, read = %v", result.Coverage, result.InstructionsRead)
+			}
+		})
+	}
+}
+
+func TestAMQInstructionListUsesBaseRootForPinnedSession(t *testing.T) {
+	t.Setenv("AM_ME", "lead")
+	t.Setenv("AM_SESSION", "child")
+	called := false
+	runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+		switch strings.Join(argv, " ") {
+		case "amq env --json":
+			return []byte(`{"base_root":"/base"}`), nil
+		case "amq session list --json":
+			return []byte(`{"sessions":[]}`), nil
+		case "amq who --json":
+			return []byte(`[]`), nil
+		case "amq thread open --all-sessions --json":
+			return []byte(`{"schema":"amq/thread-open/v1"}`), nil
+		case "amq instruction list --root /base --ignore-session-pin --me user --state open --json":
+			called = true
+			return []byte(`[]`), nil
+		default:
+			return nil, errors.New("unexpected command")
+		}
+	})
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: time.Now, Run: runner})
+	if !called || result.Status != board.StatusOK || result.ReadFailed || !result.InstructionsRead {
+		t.Fatalf("called = %v, result = %#v", called, result)
 	}
 }

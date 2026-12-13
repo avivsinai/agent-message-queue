@@ -129,10 +129,13 @@ structured identity controls how source records are grouped.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
 
-- Owner instructions lists promoted owner records, not unclassified terminal
-  captures. Each read-only row shows exact words, lifecycle, assignee and age.
-  Open records at least 24 hours old carry an Overdue flag. Conflicted history
-  shows its error code and does not claim to be open or resolved.
+- Owner instructions lists open, explicitly promoted records, not unclassified
+  captures or plain legacy owner mail. Each read-only row shows exact words,
+  lifecycle, assignee and age. The overdue clock starts at promotion and resets
+  only to newer assignee progress on the current request; the row says when no
+  such progress is indexed. Open records at least 24 hours past that clock carry
+  an Overdue flag. Conflicted history shows its error code without alerting. A
+  failed optional read says Owner instructions not read and does not degrade AMQ.
 
 ## Evidence on Hand
 

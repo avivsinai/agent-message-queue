@@ -152,6 +152,67 @@ func TestInstructionListProjectsAllOwnerRecords(t *testing.T) {
 	}
 }
 
+func TestInstructionListStateOpenReturnsOnlyExplicitlyPromotedRecords(t *testing.T) {
+	t.Setenv(envClaudeSession, "")
+	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "captured-open", "review the promoted order\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	t.Setenv(envMe, "lead")
+	_, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--root", root, "--assignee", "worker-a", input.EventID, "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("promote stderr = %q", stderr)
+	}
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema,
+		ID: "2026-01-02T03-04-06.006Z_pid123_abcd1235", From: thread.HumanHandle, To: []string{thread.HumanHandle},
+		Thread: instruction.CaptureThread, Kind: format.KindTodo, Created: "2026-01-02T03:04:06Z"}, Body: "legacy open todo\n"}
+	data, err := legacy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), legacy.Header.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setOptionalEnv(t, envMe, "", false)
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
+	})
+	var projections []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &projections); err != nil {
+		t.Fatalf("stdout = %q, stderr = %q, err = %v", stdout, stderr, err)
+	}
+	if len(projections) != 1 || projections[0].Record.MessageID != input.EventID ||
+		projections[0].Lifecycle.PromotionID == "" || projections[0].Lifecycle.PromotedAt == "" {
+		t.Fatalf("open projections = %#v", projections)
+	}
+}
+
+func TestInstructionListStateOpenDoesNotReadLegacyOutboxWithoutLifecycle(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), "broken.md"), []byte("not a message"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
+	})
+	if strings.TrimSpace(stdout) != "[]" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want an empty open list without reading legacy outbox", stdout, stderr)
+	}
+}
+
 // The owner's base-root sender copy carries a bare handle. Only the queue
 // holding the direct delivery can bind that handle to the intended recipient.
 func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {

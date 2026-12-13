@@ -85,7 +85,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			argv = append(argv, "--max-age", a.MaxAge)
 		}
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
-		c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, []string{"amq", "instruction", "list", "--me", reservedHuman, "--json"})
+		c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
 	}
 	c.ObservedAt = env.Now()
 	return BuildAMQ(c)
@@ -333,17 +333,35 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		return res
 	}
 	res.Items, res.Coverage, res.Version = items, cov, version
+	instructionUnread := func() {
+		res.Coverage.Skipped++
+		if res.Coverage.Detail != "" {
+			res.Coverage.Detail += "; "
+		}
+		res.Coverage.Detail += "owner instructions not read"
+	}
 	if c.InstructionErr != nil {
-		fail("%s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
-		res.ReadFailed = true
+		instructionUnread()
 	} else if c.InstructionList != nil {
 		res.Instructions, err = readInstructionList(c.InstructionList)
 		if err != nil {
-			fail("instruction list output not accepted")
-			res.ReadFailed = true
+			instructionUnread()
+		} else {
+			res.InstructionsRead = true
 		}
 	}
 	return res
+}
+
+func instructionListArgv(envData []byte) []string {
+	var env struct {
+		BaseRoot string `json:"base_root"`
+	}
+	argv := []string{"amq", "instruction", "list"}
+	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
+		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
+	}
+	return append(argv, "--me", reservedHuman, "--state", "open", "--json")
 }
 
 func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
@@ -353,12 +371,16 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 	}
 	rows := make([]board.OwnerInstruction, 0, len(projections))
 	for _, projection := range projections {
-		if projection.ErrorCode == "" && projection.Lifecycle.State == instruction.StateUnpromoted {
+		if projection.ErrorCode == "" && (projection.Lifecycle.State != instruction.StateOpen || projection.Lifecycle.PromotionID == "") {
+			continue
+		}
+		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" && projection.Record.Capture == nil {
 			continue
 		}
 		row := board.OwnerInstruction{
 			ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
 			State: projection.Lifecycle.State, Created: projection.Record.Created,
+			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
 			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
 			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode,
 		}

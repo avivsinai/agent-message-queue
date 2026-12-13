@@ -434,6 +434,7 @@ type Result struct {
 	Namespace          string                 `json:"namespace,omitempty"`
 	Items              []Item
 	Instructions       []OwnerInstruction
+	InstructionsRead   bool
 	Roster             []RosterEntry
 	AMQ                *AMQContext
 	Status             SourceStatus

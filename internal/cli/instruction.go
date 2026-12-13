@@ -121,10 +121,11 @@ func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFla
 func runInstructionList(args []string) error {
 	fs := flag.NewFlagSet("instruction list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
+	stateFlag := fs.String("state", "", "Set to open for explicitly promoted open records")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
-	usage := usageWithFlags(fs, "amq instruction list --json [options]",
-		"List every original owner instruction or terminal capture and its lifecycle.",
+	usage := usageWithFlags(fs, "amq instruction list [--state open] --json [options]",
+		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
@@ -135,6 +136,9 @@ func runInstructionList(args []string) error {
 	}
 	if !common.JSON {
 		return UsageError("instruction list requires --json")
+	}
+	if *stateFlag != "" && *stateFlag != instruction.StateOpen {
+		return UsageError("instruction list --state supports only open")
 	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
@@ -147,7 +151,12 @@ func runInstructionList(args []string) error {
 	if err := validateKnownHandlesDeliveryRoot(deliveryRoot, common.Strict, common.Me); err != nil {
 		return err
 	}
-	projections, err := instruction.ProjectAll(deliveryRoot)
+	var projections []instruction.Projection
+	if *stateFlag == instruction.StateOpen {
+		projections, err = instruction.ProjectOpen(deliveryRoot)
+	} else {
+		projections, err = instruction.ProjectAll(deliveryRoot)
+	}
 	if err != nil {
 		return err
 	}
