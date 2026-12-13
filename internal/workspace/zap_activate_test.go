@@ -52,7 +52,30 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repo := zapInitRepo(t)
+	// CI macOS exposes TempDir through /var while Git resolves /private/var.
+	// Exercise that canonicalization with a real symlink on every platform.
+	tmp := t.TempDir()
+	base := filepath.Join(tmp, "alias")
+	if err := os.Symlink(tmp, base); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main", "."}, {"config", "user.email", "t@example.com"}, {"config", "user.name", "t"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	zapWrite(t, filepath.Join(repo, "tracked.txt"), "one\n", 0600)
+	for _, args := range [][]string{{"add", "tracked.txt"}, {"commit", "-q", "-m", "init"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
 	target := filepath.Join(filepath.Dir(repo), "wt")
 	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-b", "integrated", target, "HEAD").CombinedOutput(); err != nil {
 		t.Fatalf("target worktree: %v: %s", err, out)

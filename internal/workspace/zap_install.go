@@ -26,6 +26,16 @@ func InstallWorktrees(ctx context.Context, worktrees []zaptx.PlanWorktree) error
 }
 
 func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
+	var err error
+	for _, item := range []struct {
+		name  string
+		value *string
+	}{{"target", &w.Target}, {"stage", &w.Stage}, {"displaced", &w.Displaced}, {"common dir", &w.CommonDir}, {"admin dir", &w.AdminDir}, {"final common dir", &w.FinalCommonDir}, {"final admin dir", &w.FinalAdminDir}} {
+		*item.value, err = canonicalZapWorktreePath(*item.value)
+		if err != nil {
+			return zapRefuse("REPAIR_REQUIRED", "cannot resolve worktree %s: %v", item.name, err)
+		}
+	}
 	if w.FinalCommonDir == "" || w.FinalAdminDir == "" || w.PriorContentDigest != "absent" && (w.CommonDir == "" || w.AdminDir == "") || !zapOIDPattern.MatchString(w.Head) || w.BranchOld != "absent" && !zapOIDPattern.MatchString(w.BranchOld) {
 		return zapRefuse("PLAN_MISMATCH", "invalid worktree identity")
 	}
@@ -151,6 +161,10 @@ func verifyWorktreeAdmin(ctx context.Context, path, admin, common string) error 
 	if !filepath.IsAbs(value) {
 		value = filepath.Join(path, value)
 	}
+	value, err = canonicalZapWorktreePath(value)
+	if err != nil {
+		return zapRefuse("REPAIR_REQUIRED", "cannot resolve worktree common dir: %v", err)
+	}
 	if filepath.Clean(value) != filepath.Clean(common) {
 		return zapRefuse("REPAIR_REQUIRED", "worktree common dir differs from plan at %s", path)
 	}
@@ -235,6 +249,20 @@ func indexMatchesTree(ctx context.Context, worktree, tree string) (bool, error) 
 		return false, err
 	}
 	return strings.Join(left, "\x00") == strings.Join(right, "\x00"), nil
+}
+
+// canonicalZapWorktreePath resolves filesystem aliases in existing path
+// components. The final component may be the absent move destination; all
+// existing worktree and administration paths still use Git's canonical form.
+func canonicalZapWorktreePath(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, filepath.Base(path)), nil
 }
 
 func planWorktreeTx(stage string) string {
