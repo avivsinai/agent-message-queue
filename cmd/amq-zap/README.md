@@ -173,3 +173,36 @@ They never contact a peer, change ownership, or reopen the queue. Omit
 
 A successful advice command returns `read_only: true` and `next` in JSON.
 Exit 0 means that the command printed advice. No step has run.
+
+## Check a transfer
+
+Run `amq-zap plan ENV --to HOST [--json]` before a transfer. Register the
+slot on each host first and pin both bridge identities. The operator's dial
+configuration selects the remote host and root. Install `amq-zap` beside
+the remote bridge executable.
+
+Commit a version 1 `.amq/zap.json` in the registered workspace. For example,
+a single repository at the workspace root can declare this scope.
+
+```json
+{
+  "version": 1,
+  "env": "demo",
+  "root": ".agent-mail",
+  "sessions": [],
+  "repositories": [{"id": "app", "worktrees": ["."]}],
+  "seats": ["builder"],
+  "tracker": {"kind": "none", "remote": ""}
+}
+```
+
+Use workspace-relative paths. Name every child session and seat. A Beads
+tracker with open work needs a shared remote. Set `kind` to `beads` and
+`remote` to its configured name. Both hosts must be able to use it.
+
+The report shows selected Git heads, changed file counts, ignored paths,
+queue record counts, versions and destination reservation state. The peer
+probe uses the pinned connection. It does not begin a transaction. The plan
+does not create Git refs or objects, pause the queue, or export any data.
+A successful plan is a point-in-time observation. Preparation still has to
+verify the content of each artifact.
