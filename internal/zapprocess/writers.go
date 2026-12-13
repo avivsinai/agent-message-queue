@@ -7,14 +7,15 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
 
 // WritersUnresolvedError identifies a command whose start predates slot
 // registration, or cannot be established as later. Only the executable and
-// its first subcommand are reported: arguments can contain private paths and
-// message bodies.
+// its recognized subcommand are reported: arguments can contain private paths
+// and message bodies.
 type WritersUnresolvedError struct {
 	PID        int
 	Executable string
@@ -22,7 +23,11 @@ type WritersUnresolvedError struct {
 }
 
 func (e *WritersUnresolvedError) Error() string {
-	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; let it finish or stop it, then rerun plan", e.PID, e.Executable, e.Subcommand)
+	subcommand := e.Subcommand
+	if subcommand == "" {
+		subcommand = "unknown"
+	}
+	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; let it finish or stop it, then rerun plan", e.PID, e.Executable, subcommand)
 }
 
 // CheckWriters refuses when an AMQ-family process could predate created.
@@ -44,13 +49,21 @@ type process struct {
 	startKnown bool
 }
 
+var safeCommandName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
 func checkWriters(processes []process, created time.Time) error {
 	for _, p := range processes {
 		executable := executableName(p.executable)
 		if !amqFamily(executable) {
 			continue
 		}
-		subcommand := firstSubcommand(p.args)
+		if !safeCommandName.MatchString(executable) {
+			return &WritersUnresolvedError{PID: p.pid, Executable: "unknown"}
+		}
+		subcommand, recognized := firstSubcommand(p.args)
+		if !recognized {
+			return &WritersUnresolvedError{PID: p.pid, Executable: executable}
+		}
 		if longRunningWriter(executable, subcommand, p.args) {
 			continue
 		}
@@ -72,45 +85,56 @@ func amqFamily(executable string) bool {
 	return executable == "amq" || strings.HasPrefix(executable, "amq-")
 }
 
-// firstSubcommand skips global options and their separate values. It never
-// returns the value of an option that takes one.
-func firstSubcommand(args []string) string {
-	for i := 1; i < len(args); i++ {
+// firstSubcommand skips known global options and their separate values. It
+// reports an unrecognized command, including an option-looking or malformed
+// word, rather than allowing argv text to hide a writer or enter an error.
+func firstSubcommand(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			if i+1 < len(args) {
-				return args[i+1]
+			if i+1 < len(args) && safeCommandName.MatchString(args[i+1]) {
+				return args[i+1], true
 			}
-			return ""
+			return "", false
 		}
-		if !strings.HasPrefix(arg, "-") {
-			return arg
-		}
-		if !strings.Contains(arg, "=") && globalOptionTakesValue(arg) {
+		if strings.HasPrefix(arg, "--") && !strings.Contains(arg, "=") && globalOptionTakesValue(arg) {
 			i++
+			continue
 		}
+		if strings.HasPrefix(arg, "--") && strings.Contains(arg, "=") {
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") && safeCommandName.MatchString(arg) {
+			return arg, true
+		}
+		return "", false
 	}
-	return ""
+	// A bare wake process is a recognized long-running writer. Other bare
+	// invocations remain unresolved, not silently certified as read-only.
+	return "", true
 }
 
 func globalOptionTakesValue(arg string) bool {
 	switch arg {
-	case "--root", "--session", "--project", "--me", "--to", "--from":
+	case "--root", "--base-root", "--session", "--project", "--me":
 		return true
 	}
 	return false
 }
 
-// These processes do not write portable queue state. Processes that write it
-// for their whole lifetime are deliberately not excluded: the writer lease
-// added after the first scan specification makes an older, unleased copy an
-// unresolved writer.
+// These per-unit processes do not write portable queue state. Processes that
+// write it for their whole lifetime are deliberately not excluded: the writer
+// lease added after the first scan specification makes an older, unleased
+// copy an unresolved writer. Wake one-shot subcommands are not wake loops.
 func longRunningWriter(executable, subcommand string, args []string) bool {
 	switch executable {
 	case "amq-keepalive":
 		return true
 	case "amq":
-		return subcommand == "wake" || subcommand == "monitor"
+		if subcommand == "monitor" {
+			return true
+		}
+		return subcommand == "wake" && (len(args) == 0 || strings.HasPrefix(args[0], "-"))
 	case "amq-board":
 		return subcommand == "serve" || subcommand == "sync" && hasArg(args, "--watch")
 	}
@@ -118,7 +142,7 @@ func longRunningWriter(executable, subcommand string, args []string) bool {
 }
 
 func hasArg(args []string, want string) bool {
-	for _, arg := range args[1:] {
+	for _, arg := range args {
 		if arg == want {
 			return true
 		}
