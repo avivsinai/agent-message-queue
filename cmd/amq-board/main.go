@@ -517,14 +517,14 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	if err != nil {
 		return nil, err
 	}
-	defer stdoutReader.Close()
-	defer stdoutWriter.Close()
+	defer func() { _ = stdoutReader.Close() }()
+	defer func() { _ = stdoutWriter.Close() }()
 	stderrReader, stderrWriter, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	defer stderrReader.Close()
-	defer stderrWriter.Close()
+	defer func() { _ = stderrReader.Close() }()
+	defer func() { _ = stderrWriter.Close() }()
 	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
 	killProcessGroupOnCancel(cmd)
 	if err := cmd.Start(); err != nil {

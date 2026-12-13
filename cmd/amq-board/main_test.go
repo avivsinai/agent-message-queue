@@ -213,8 +213,8 @@ func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
 		t.Skip("needs a POSIX sh")
 	}
 	stdinR, stdinW := io.Pipe()
-	defer stdinR.Close()
-	defer stdinW.Close()
+	defer func() { _ = stdinR.Close() }()
+	defer func() { _ = stdinW.Close() }()
 	ready := filepath.Join(t.TempDir(), "ready")
 	type result struct {
 		out []byte
