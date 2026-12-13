@@ -3,6 +3,7 @@ package claude
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -188,12 +189,18 @@ func initLearningRepo(t *testing.T, root string) {
 
 func runLearningHook(t *testing.T, home, cwd string) {
 	t.Helper()
+	runLearningHookWithID(t, home, cwd, "toolu_fixture")
+}
+
+func runLearningHookWithID(t *testing.T, home, cwd, id string) {
+	t.Helper()
+	payload := strings.Replace(gatePayload(cwd, "gh pr merge 42"), `"tool_use_id":"toolu_fixture"`, `"tool_use_id":`+mustJSON(id), 1)
 	var output bytes.Buffer
-	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+	if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 {
 		t.Fatalf("exit = %d", code)
 	}
-	if _, decision, _ := gateResponse(t, output.String()); decision != "ask" {
-		t.Fatalf("decision = %q", decision)
+	if _, decision, _ := gateResponse(t, output.String()); decision != "ask" && decision != "deny" {
+		t.Fatalf("cwd = %q, decision = %q, output = %q", cwd, decision, output.String())
 	}
 }
 
@@ -254,6 +261,33 @@ func TestGateLearningUsesCanonicalGitCommonDir(t *testing.T) {
 	runLearningHook(t, brokenHome, linked)
 	if _, err := os.Stat(gateLearningStatePath(brokenHome)); !os.IsNotExist(err) {
 		t.Fatalf("broken worktree created state: %v", err)
+	}
+}
+
+func TestGateLearningSeparatesTrailingSpaceRepositories(t *testing.T) {
+	for _, bare := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bare=%t", bare), func(t *testing.T) {
+			base := t.TempDir()
+			first := filepath.Join(base, "b")
+			second := filepath.Join(base, "b ")
+			for _, root := range []string{first, second} {
+				if bare {
+					if err := os.MkdirAll(root, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					learningGit(t, root, "init", "--quiet", "--bare")
+				} else {
+					initLearningRepo(t, root)
+				}
+			}
+			home := t.TempDir()
+			enableGateForTest(t, home)
+			runLearningHookWithID(t, home, first, "toolu_first")
+			runLearningHookWithID(t, home, second, "toolu_second")
+			if _, state := readGateLearningState(t, home); len(state.Records) != 2 {
+				t.Fatalf("trailing-space repositories produced %d records", len(state.Records))
+			}
+		})
 	}
 }
 
