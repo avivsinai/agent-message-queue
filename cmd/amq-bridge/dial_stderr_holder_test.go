@@ -5,7 +5,6 @@ package main
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,19 +24,19 @@ func TestDialTimeoutBoundsStderrHolderOutsideTheGroup(t *testing.T) {
 	script := filepath.Join(dir, "transport")
 	pidPath := filepath.Join(dir, "pid")
 	// The holder calls setsid, so the group kill cannot reach it: only the
-	// stderr close bounds the wait. Start it synchronously so the timeout
-	// cannot race helper startup. Regression for run 49035913340, where the
-	// exchange returned correctly before the asynchronous helper wrote its
+	// stderr close bounds the wait. Publish its pid atomically after setsid;
+	// the transport then waits until the holder is ready. Regression for run
+	// 49035913340, where the exchange timed out before the helper wrote its
 	// pid. Perl ships on darwin and linux CI.
-	holder := exec.Command("perl", "-e", `use POSIX qw(setsid); my $pid = fork(); exit 0 if $pid; setsid(); open my $f, ">", $ENV{FAKE_PID}; print $f $$; close $f; exec "sleep", "30"`)
-	t.Setenv("FAKE_PID", pidPath)
-	if err := holder.Run(); err != nil {
-		t.Fatal(err)
-	}
-	body := "#!/bin/sh\nexec sleep 30\n"
+	body := `#!/bin/sh
+perl -e 'use POSIX qw(setsid); setsid(); my $tmp = "$ENV{FAKE_PID}.$$"; open my $f, ">", $tmp or die $!; print $f $$; close $f or die $!; rename $tmp, $ENV{FAKE_PID} or die $!; exec "sleep", "30"' &
+while [ ! -s "$FAKE_PID" ]; do sleep 0.01; done
+exec sleep 30
+`
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("FAKE_PID", pidPath)
 	root := newBridgeRoot(t, "local")
 	writeHostID(t, root, "mac")
 	if err := bridge.WriteIdentity(root, testHostKey("mac", "1")); err != nil {
@@ -47,7 +46,7 @@ func TestDialTimeoutBoundsStderrHolderOutsideTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/bin/false",
-		Argv: []string{script}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Second}
+		Argv: []string{script}, Path: os.Getenv("PATH"), Timeout: 2 * time.Second, Interval: time.Second}
 	started := time.Now()
 	err := runDialExchange(root, "linux", cfg)
 	if err == nil {
