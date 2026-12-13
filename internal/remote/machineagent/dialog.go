@@ -536,6 +536,17 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 			due = now
 			continue
 		}
+		event := ""
+		for _, path := range []string{filepath.Join(s.dialogPostDir(name), e.Name()), filepath.Join(s.dialogPostDir(name), "done", e.Name())} {
+			if post, found := readDialogPost(path); found {
+				event = post.Event
+				break
+			}
+		}
+		if err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "dialogs", "tombstones"), "dialog", event, now); err != nil {
+			due = now
+			continue
+		}
 		if os.Remove(filepath.Join(dir, "requests", e.Name())) != nil && !notExist(filepath.Join(dir, "requests", e.Name())) {
 			due = now
 			continue
@@ -548,6 +559,7 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 		delete(s.dialogs.polled, id)
 		delete(s.dialogs.edits, id)
 	}
+	pruneOrphanTombstones(filepath.Join(s.stateDir, "dialogs", "tombstones"), now)
 	return due
 }
 
@@ -898,9 +910,8 @@ type decision struct {
 	dir    string
 	answer dialog.Answer
 	// A reply whose root exists but whose destination cannot be proven.
-	orphan       nostr.Event
-	orphanReason string
-	orphanErr    error
+	orphan    nostr.Event
+	orphanErr error
 }
 
 // decideOwner reads m as a live mirror switch, a dialog answer, a readable
@@ -924,10 +935,8 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if d, ok := s.askReplyOf(m); ok {
 		return d, true
 	}
-	if !s.liveSessionThreadReply(m) {
-		if d, ok := s.orphanReplyOf(m); ok {
-			return d, true
-		}
+	if d, ok := s.orphanReplyOf(m); ok {
+		return d, true
 	}
 	// A refs-less slash command keeps its priority over a free-text dialog.
 	if cmd, ok := s.ownerCommandOf(m); ok {
@@ -954,10 +963,7 @@ func (s *Agent) act(channel string, d decision) (string, error) {
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
 	case decidedOrphan:
-		reason := d.orphanReason
-		if reason == "" {
-			reason = orphanReplyReason
-		}
+		reason := orphanReplyReason
 		if d.orphanErr != nil {
 			fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: %s: %q\n", d.orphan.ID.Hex(), reason, d.orphanErr.Error())
 		} else {

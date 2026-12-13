@@ -2,7 +2,7 @@ package machineagent
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,18 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
-	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
-
-type orphanDeadlineProbe struct {
-	*relayProbe
-	deadline time.Time
-}
-
-func (p *orphanDeadlineProbe) Lookup(ctx context.Context, eventID string) (bool, error) {
-	p.deadline, _ = ctx.Deadline()
-	return p.relayProbe.Lookup(ctx, eventID)
-}
 
 func startOrphanOwners(t *testing.T, f *standaloneFixture) {
 	t.Helper()
@@ -60,6 +49,31 @@ func orphanAsk(t *testing.T) (*standaloneFixture, string, string, nostr.Event, d
 	return f, root, h.ID, posts[0], req, dir
 }
 
+func pruneAskForOrphan(t *testing.T, f *standaloneFixture, askID string) {
+	t.Helper()
+	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record askPost
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Created = time.Now().Add(-45 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	raw, err = json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.s.pruneAsks(time.Now())
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("ask was not pruned: %v", err)
+	}
+}
+
 func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 	f, root, askID, post, req, dialogDir := orphanAsk(t)
 	recordPath := filepath.Join(f.s.askDir("alpha"), askID+".json")
@@ -77,9 +91,7 @@ func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 				}
 				switch state {
 				case "pruned":
-					if err := os.Remove(recordPath); err != nil {
-						t.Fatal(err)
-					}
+					pruneAskForOrphan(t, f, askID)
 				case "corrupt":
 					if err := os.WriteFile(recordPath, []byte("{"), 0o600); err != nil {
 						t.Fatal(err)
@@ -128,85 +140,105 @@ func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 	}
 }
 
-func TestOrphanLookupFailureDoesNotRunCommand(t *testing.T) {
+func TestCarrierAnswerAckAndNoticeRepliesKeepMainPath(t *testing.T) {
+	f, root, _, _, _, _ := orphanAsk(t)
+	commands := 0
+	for _, post := range []struct{ kind, text string }{
+		{kind: "answer", text: "green on main"},
+		{kind: "ack", text: "2026-12-13T17:12:14+02:00"},
+		{kind: "notice", text: "turn queued; session busy"},
+	} {
+		t.Run(post.kind, func(t *testing.T) {
+			result := f.s.posts.Send(context.Background(), buzzop.Message{Key: noteKey(), Channel: machineChanA, Content: post.text})
+			if result.EventID == "" {
+				t.Fatalf("carrier post = %+v", result)
+			}
+			for _, text := range []string{"please continue", "/compact"} {
+				evt := f.ownerSignedAt(t, machineChanA, text, time.Now(), nostr.Tag{"e", result.EventID, "", "reply"})
+				d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+				switch text {
+				case "/compact":
+					commands++
+					if !ok || d.kind != decidedCommand {
+						t.Fatalf("carrier command = %+v, %t", d, ok)
+					}
+					if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != commands {
+						t.Fatalf("carrier command queue = %+v, want %d", queued, commands)
+					}
+				default:
+					if ok {
+						t.Fatalf("carrier ordinary reply became %q", d.kind)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPreUpgradePrunedAskKeepsMainPath(t *testing.T) {
 	f, root, askID, post, _, _ := orphanAsk(t)
 	if err := os.Remove(filepath.Join(f.s.askDir("alpha"), askID+".json")); err != nil {
 		t.Fatal(err)
 	}
-	probe := &orphanDeadlineProbe{relayProbe: &relayProbe{Transport: f.s.direct, lookupErr: errors.New("lookup unavailable")}}
-	f.s.direct = probe
-	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
-	startOrphanOwners(t, f)
-	logs := captureStderr(t, func() {
-		waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	})
-	if got := f.lastAgentPost(machineChanA); !strings.Contains(got, orphanLookupReason) {
-		t.Fatalf("lookup-failure ack = %q", got)
-	}
-	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 0 {
-		t.Fatalf("lookup failure queued commands = %+v", queued)
-	}
-	if probe.lookups.Load() != 1 || !strings.Contains(logs, "lookup unavailable") {
-		t.Fatalf("lookup calls/log = %d / %q", probe.lookups.Load(), logs)
-	}
-	if remaining := time.Until(probe.deadline); remaining <= 0 || remaining > orphanLookupTimeout {
-		t.Fatalf("lookup deadline remaining = %s, want within %s", remaining, orphanLookupTimeout)
-	}
-}
-
-func TestOwnerAuthoredRootIsNotAnOrphan(t *testing.T) {
-	f, root, _, _, _, _ := orphanAsk(t)
-	own := f.ownerSignedAt(t, machineChanA, "status?", time.Now())
-	f.relay.Inject(own)
-	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", own.ID.Hex(), "", "reply"})
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
 	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
 	if !ok || d.kind != decidedCommand {
-		t.Fatalf("owner-root command decision = %+v, %t", d, ok)
+		t.Fatalf("pre-upgrade pruned command = %+v, %t", d, ok)
 	}
 	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
-		t.Fatalf("owner-root command queue = %+v", queued)
+		t.Fatalf("pre-upgrade pruned command queue = %+v", queued)
 	}
 }
 
-func TestLiveSessionThreadReplyKeepsSessionPath(t *testing.T) {
-	f, root, _, _, _, _ := orphanAsk(t)
-	result := f.s.posts.Send(context.Background(), buzzop.Message{Key: noteKey(), Channel: machineChanA, Content: "▶ run the tests\nall green"})
-	if result.EventID == "" {
-		t.Fatalf("mirror post = %+v", result)
-	}
-	dir, err := mirror.DirFor("alpha")
+func TestExpiredOrphanTombstoneKeepsMainPath(t *testing.T) {
+	f, root, askID, post, _, _ := orphanAsk(t)
+	pruneAskForOrphan(t, f, askID)
+	path := filepath.Join(f.s.stateDir, "asks", "tombstones", post.ID.Hex()+".json")
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeMirrorClaim(filepath.Join(dir, "posted", "turn.json"), mirrorClaim{
-		dialogPost: dialogPost{Channel: machineChanA, Event: result.EventID},
-	}); err != nil {
+	var tomb orphanTombstone
+	if err := json.Unmarshal(raw, &tomb); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"please continue", "/compact"} {
-		evt := f.ownerSignedAt(t, machineChanA, text, time.Now(), nostr.Tag{"e", result.EventID, "", "reply"})
-		d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-		switch text {
-		case "/compact":
-			if !ok || d.kind != decidedCommand {
-				t.Fatalf("session-thread command = %+v, %t", d, ok)
-			}
-			if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
-				t.Fatalf("session-thread command queue = %+v", queued)
-			}
-		default:
-			if ok {
-				t.Fatalf("session-thread ordinary reply became %q", d.kind)
-			}
-		}
+	tomb.PrunedAt = time.Now().Add(-31 * 24 * time.Hour)
+	raw, err = json.Marshal(tomb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+	if !ok || d.kind != decidedCommand {
+		t.Fatalf("expired-tombstone command = %+v, %t", d, ok)
+	}
+	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
+		t.Fatalf("expired-tombstone command queue = %+v", queued)
+	}
+}
+
+func TestPrunedDialogTombstoneRefusesReply(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	req := openPostedDialog(t, f.s, dir, "1")
+	posts := f.agentMessages(machineChanA)
+	post := posts[len(posts)-1]
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeAllowed, By: dialog.ByBuzz, At: time.Now().Add(-2 * dialogKeep)}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.pruneDialogs("alpha", dir, time.Now())
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+	if !ok || d.kind != decidedOrphan {
+		t.Fatalf("pruned-dialog decision = %+v, %t", d, ok)
 	}
 }
 
 func TestOrphanReplyWithoutRouteStillAcknowledges(t *testing.T) {
 	f, _, askID, post, _, _ := orphanAsk(t)
-	if err := os.Remove(filepath.Join(f.s.askDir("alpha"), askID+".json")); err != nil {
-		t.Fatal(err)
-	}
+	pruneAskForOrphan(t, f, askID)
 	route, ok := f.s.channelRoute(machineChanA)
 	if !ok || !f.s.retire(route, retiredReset, time.Now()) {
 		t.Fatal("could not retire the ask channel")

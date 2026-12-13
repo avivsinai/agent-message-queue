@@ -346,6 +346,9 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		}
 		parent := filepath.Dir(path)
 		if e.IsDir() {
+			if e.Name() == "tombstones" && parent == root {
+				return filepath.SkipDir
+			}
 			if parent == root || e.Name() == "done" && filepath.Dir(parent) == root {
 				return nil
 			}
@@ -359,7 +362,10 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 			return filepath.SkipAll
 		default:
 		}
-		var record struct{ Created time.Time }
+		var record struct {
+			Created time.Time
+			Event   string
+		}
 		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
 		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
@@ -376,7 +382,9 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		} else {
 			s.asks.mu.Lock()
 			defer s.asks.mu.Unlock()
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := s.writeOrphanTombstone(filepath.Join(root, "tombstones"), "ask", record.Event, now); err != nil {
+				next = earliest(next, now.Add(sessionViewReconcile))
+			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else {
 				delete(s.asks.edits, path)
@@ -384,6 +392,7 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		}
 		return nil
 	})
+	pruneOrphanTombstones(filepath.Join(root, "tombstones"), now)
 	if err != nil {
 		return now.Add(sessionViewReconcile)
 	}
