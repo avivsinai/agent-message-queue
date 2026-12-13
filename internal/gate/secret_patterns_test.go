@@ -1,6 +1,8 @@
 package gate
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
@@ -13,6 +15,9 @@ func TestRedactJSONSecretValues(t *testing.T) {
 		{name: "double-quoted body", input: `curl -d "{\"password\":\"V\"}"`, want: `curl -d "{\"password\":\"***\"}"`},
 		{name: "single-quoted shell body", input: `curl -d '{"password":"V"}'`, want: `curl -d '{"password":"***"}'`},
 		{name: "spaces after colon", input: `curl -d '{"password": "V"}'`, want: `curl -d '{"password": "***"}'`},
+		{name: "truncated value", input: `-d '{"password":"V`, want: `-d '{"password":"***`},
+		{name: "numeric value", input: `{"password":12345}`, want: `{"password":***}`},
+		{name: "numeric PIN", input: `{"pin":1234}`, want: `{"pin":***}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Redact(tc.input); got != tc.want {
@@ -25,6 +30,18 @@ func TestRedactJSONSecretValues(t *testing.T) {
 				t.Errorf("FindSharedSecret() = %q, %d, %v; want JSON secret, 1, true", kind, line, ok)
 			}
 		})
+	}
+}
+
+func TestDisplayToolInputRedactsCompoundSecretKeys(t *testing.T) {
+	display := DisplayToolInput(json.RawMessage(`{"db_admin_password":"V","github_api_token":"V"}`))
+	if strings.Contains(display, `"V"`) {
+		t.Fatalf("compound secret-key values reached display: %q", display)
+	}
+	for _, key := range []string{"db_admin_password", "github_api_token"} {
+		if !strings.Contains(display, key) {
+			t.Fatalf("display lost key %q: %q", key, display)
+		}
 	}
 }
 

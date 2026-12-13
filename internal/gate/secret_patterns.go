@@ -24,16 +24,20 @@ func replaceSecretPatterns(value, marker string, patterns []secretPattern) strin
 	return value
 }
 
-const secretJSONName = `(?:authorization|token|secret|password|passwd|api[_-]?key|cookie|private[_-]?key|access[_-]?key|session[_-]?key|[a-z][a-z0-9]*[_-](?:token|secret|password|api[_-]?key|authorization|cookie))`
+const secretJSONName = `(?:authorization|token|secret|password|passwd|pin|api[_-]?key|cookie|private[_-]?key|access[_-]?key|session[_-]?key|[a-z][a-z0-9_-]*[_-](?:token|secret|password|api[_-]?key|authorization|cookie))`
 
 var secretJSONNamePattern = regexp.MustCompile(`(?i)^` + secretJSONName + `$`)
-var secretJSONValuePattern = regexp.MustCompile(`(?i)(\\?"` + secretJSONName + `\\?"\s*:\s*)(\\?")(?:\\.|[^"\\])*?(\\?")(\s*[,}])`)
+var secretJSONValuePattern = regexp.MustCompile(`(?i)(\\?"` + secretJSONName + `\\?"\s*:\s*)(\\?")(?:\\.|[^"\\])*?(\\?")`)
+var secretJSONUnterminatedValuePattern = regexp.MustCompile(`(?i)(\\?"` + secretJSONName + `\\?"\s*:\s*)(\\?")(?:[^"\\]|\\[^"])*$`)
+var secretJSONBareValuePattern = regexp.MustCompile(`(?i)(\\?"` + secretJSONName + `\\?"\s*:\s*)(?:-?[0-9][^,}\s]*|true\b|false\b|null\b)`)
 
 // secretTokenPatterns is shared by the gate and board text redactors and by
 // outgoing-body warnings. Callers choose their own replacement marker; capture-aware replacements preserve
 // non-secret structure such as an Authorization label or webhook host.
 var secretTokenPatterns = []secretPattern{
-	{pattern: secretJSONValuePattern, replacement: `${1}${2}$marker${3}${4}`, kind: "JSON secret"},
+	{pattern: secretJSONValuePattern, replacement: `${1}${2}$marker${3}`, kind: "JSON secret"},
+	{pattern: secretJSONUnterminatedValuePattern, replacement: `${1}${2}$marker`, kind: "JSON secret"},
+	{pattern: secretJSONBareValuePattern, replacement: `${1}$marker`, kind: "JSON secret"},
 	{pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`), kind: "private key"},
 	{pattern: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[A-Za-z0-9_-]{35})`), kind: "token"},
 	{pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`), kind: "JWT"},
