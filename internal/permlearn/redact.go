@@ -206,15 +206,15 @@ func maskBashWords(command string) string {
 			segment = nil
 			continue
 		}
-		if maskAfterDash {
-			out = append(out, "***")
-			continue
-		}
 		segment = append(segment, word.text)
 		dropRest, heredoc := bashWordMarkers(word.raw)
 		if dropRest || heredoc {
 			out = append(out, "***")
 			break
+		}
+		if maskAfterDash {
+			out = append(out, "***")
+			continue
 		}
 		if maskNext {
 			out = append(out, "***")
@@ -235,7 +235,7 @@ func maskBashWords(command string) string {
 		} else {
 			out = append(out, masked)
 		}
-		if word.raw == "--" {
+		if word.text == "--" {
 			maskAfterDash = !safeSimple(segment)
 		}
 		if bashSecretKeyword(word.text) {
