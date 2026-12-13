@@ -247,9 +247,14 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 		}
 		final := planAbsentEntry
 		stage := ""
+		sameContent := hasParked && hasIncoming && parkedEntry.SHA256 == incomingEntry.SHA256
 		if hasIncoming {
 			stage = stageRel(id.Tx, "stage", target)
-			d, err := zaptx.DigestPlanPath(b, stage)
+			digestPath := stage
+			if sameContent {
+				digestPath = target
+			}
+			d, err := zaptx.DigestPlanPath(b, digestPath)
 			if err != nil {
 				return nil, err
 			}
@@ -260,8 +265,6 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 		// plan digest is path-qualified and so differs between the target and
 		// the staged copy of identical bytes. A keep records the target-path
 		// digest on both sides; activation checks the target against it.
-		sameContent := hasParked && hasIncoming && parkedEntry.SHA256 == incomingEntry.SHA256
-
 		switch {
 		case sameContent:
 			// keep: unchanged identity, no staging paths.

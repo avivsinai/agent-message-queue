@@ -286,3 +286,41 @@ func TestBuildRootPlanKeepReplaceDelete(t *testing.T) {
 		t.Fatalf("incorrect operation identities: %+v", plan.Entries)
 	}
 }
+
+func TestBuildRootPlanKeepsUnchangedEntryWithoutStaging(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	data, err := (format.Message{Header: format.Header{ID: "one", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "same"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "agents/alice/outbox/sent/one.md"
+	put(t, filepath.Join(root, path), data)
+	archive := buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{path: data})
+	incoming, _, err := zapstate.Read(bytes.NewReader(archive), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked := *incoming
+	id := prepareIdentity{Tx: "00112233445566778899aabbccddeeff", Digest: strings.Repeat("1", 64), Nonce: strings.Repeat("2", 32), Epoch: 1}
+	archivePath := filepath.Join(t.TempDir(), "root.tar")
+	put(t, archivePath, archive)
+	plan, err := buildRootPlan(b, b, id, &parked, incoming, archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Entries) != 1 || plan.Entries[0].Op != "keep" || plan.Entries[0].Stage != "" || plan.Entries[0].Prior != plan.Entries[0].Final {
+		t.Fatalf("kept entry plan = %+v", plan.Entries)
+	}
+}

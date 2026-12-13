@@ -82,7 +82,10 @@ func loadPlanScopeMode(ctx context.Context, dirPath, env, root string, requireEx
 			return scope, fmt.Errorf("INVALID_SCOPE: invalid repository anchor")
 		}
 		for _, path := range repo.Worktrees {
-			if path != "." && !zapstate.Safe(path) || paths[path] {
+			if path == "." {
+				return scope, fmt.Errorf("UNSUPPORTED_LAYOUT: . is the main checkout of %s; zap moves linked worktrees only", repo.ID)
+			}
+			if !zapstate.Safe(path) || paths[path] {
 				return scope, fmt.Errorf("INVALID_SCOPE: invalid or duplicate worktree")
 			}
 			paths[path] = true
