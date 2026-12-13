@@ -157,7 +157,10 @@ func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string) error {
 	if cfg.MaxAgeSeconds < 1 || cfg.MaxAgeSeconds > int64(365*24*time.Hour/time.Second) {
 		return fmt.Errorf("max_age_seconds must be between 1 and one year")
 	}
-	if cfg.Harness != "" && cfg.Harness != "claude" && cfg.Harness != "pi" {
+	if cfg.Harness == "pi" {
+		return errors.New("pi capture is not supported yet")
+	}
+	if cfg.Harness != "" && cfg.Harness != "claude" {
 		return fmt.Errorf("unsupported capture harness %q", cfg.Harness)
 	}
 	if cfg.Enabled && seat == thread.HumanHandle {
@@ -230,7 +233,7 @@ func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.Delive
 }
 
 // Capture waits longer than lifecycle commits because its observer is
-// asynchronous. The bound remains below the Pi receiver's four-second timeout.
+// asynchronous. The bound remains below the native receiver's four-second timeout.
 const captureLockWait = 2 * time.Second
 
 func captureMatchesProof(record Record, words string, expected Capture) bool {

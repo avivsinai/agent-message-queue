@@ -23,7 +23,7 @@ func TestCleanupWithoutCaptureCandidatesDoesNotRecoverOwnerEvidence(t *testing.T
 		t.Fatal(err)
 	}
 	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Seat: thread.HumanHandle,
-		RootNamespace: rootPath, Harness: "pi", MaxRecords: 1, MaxAgeSeconds: 60}
+		RootNamespace: rootPath, Harness: "claude", MaxRecords: 1, MaxAgeSeconds: 60}
 	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}

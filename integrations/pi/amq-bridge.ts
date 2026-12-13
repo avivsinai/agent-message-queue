@@ -843,31 +843,6 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		return !h || h.stale;
 	};
 
-	// Pi does not expose the original interactive text before earlier input
-	// handlers can transform it. Configured capture therefore fails closed.
-	// Returning undefined continues Pi's ordinary input delivery unchanged.
-	pi.on("input", (event, ctx) => {
-		const b = bridge;
-		if (event.source !== "interactive" || ctx.mode !== "tui" || !b || !serving()) return undefined;
-		if (event.text === DOORBELL_LINE || event.text === URGENT_STEER_LINE || event.text === ": AMQ doorbell run amq drain --include-body then act on it" ||
-			event.text === "AMQ messages may be pending; run amq drain --include-body" ||
-			event.text === ": AMQ messages may be pending; run amq drain --include-body") return undefined;
-		if (!path.isAbsolute(b.identity.root)) {
-			notify(ctx, "Owner input was not recorded: the AMQ root is not absolute", "warning");
-			return undefined;
-		}
-		const captureSettingsPath = path.join(b.identity.root, "agents", b.identity.handle, "extensions", "instructions", "capture.json");
-		try {
-			fs.lstatSync(captureSettingsPath);
-		} catch (err: unknown) {
-			if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-			notify(ctx, "Owner input was not recorded: capture settings cannot be inspected", "warning");
-			return undefined;
-		}
-		notify(ctx, "Owner input was not recorded: Pi capture is not supported in this release; input continues normally", "warning");
-		return undefined;
-	});
-
 	// The doorbell must never answer a pi prompt. pi counts nested
 	// extension prompts itself: ui_prompt_start fires when it starts waiting
 	// and ui_prompt_end when it no longer waits. project_trust fires before

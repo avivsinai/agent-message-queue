@@ -1567,7 +1567,7 @@ Captured prompts are evidence, never automatic instructions, approval or executi
 Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.
 
 Example:
-  amq instruction configure --seat lead --harness pi --native-session sess-abc --target-id pi:lead --instance inst-abc --enable --json
+  amq instruction configure --seat lead --harness claude --native-session sess-abc --target-id cc-lead --instance inst-abc --enable --json
   amq instruction configure --seat lead --disable --json
 
 Options:
@@ -1576,7 +1576,7 @@ Options:
   -enable
         Enable capture on this exact terminal binding
   -harness string
-        Native harness: claude or pi
+        Native harness: claude
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -instance string

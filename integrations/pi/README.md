@@ -112,9 +112,9 @@ posts no option-less copy of a pi prompt beside it.
 
 Pi owner-input capture is not supported in this release. Pi lets earlier input
 handlers transform `event.text`, but this extension cannot verify the original
-submitted words before those handlers run. When capture settings exist, the
-bridge reports that capture is unsupported and writes no owner evidence.
-Ordinary typed input continues to the agent unchanged.
+submitted words before those handlers run. New Pi capture configuration is
+refused. The extension registers no capture handler and writes no owner
+evidence. Ordinary typed input continues to the agent unchanged.
 
 ## Doorbell guard
 
@@ -218,14 +218,4 @@ The end-to-end test builds and invokes the real `amq gate check` helper. Run
 ```bash
 npm ci --legacy-peer-deps --ignore-scripts
 npm test
-```
-
-To include the real native-to-CLI round trip, build the CLI and give its
-location to the test. The test uses a temporary fake identity and queue; it
-does not read or deliver to a real owner queue.
-
-```bash
-out="$(mktemp -d)"
-go build -o "$out/amq" ./cmd/amq
-AMQ_CAPTURE_BINARY="$out/amq" npm test
 ```

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestInstructionRetentionFlagsRejectInvalidValues(t *testing.T) {
 			if tc.disable {
 				args = append(args, "--disable")
 			} else {
-				args = append(args, "--enable", "--harness", "pi", "--native-session", "sess-abc", "--target-id", "pi:lead", "--instance", "inst-abc")
+				args = append(args, "--enable", "--harness", "claude", "--native-session", "sess-abc", "--target-id", "cc-lead", "--instance", "inst-abc")
 			}
 			args = append(args, tc.extra...)
 			if err := runInstructionConfigure(args); err == nil {
@@ -48,6 +49,23 @@ func TestInstructionRetentionFlagsRejectInvalidValues(t *testing.T) {
 	}
 }
 
+func TestInstructionConfigureRejectsPiCapture(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	err := runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--harness", "pi",
+		"--native-session", "sess-abc", "--target-id", "pi:lead", "--instance", "inst-abc", "--enable", "--json"})
+	if err == nil || !strings.Contains(err.Error(), "pi capture is not supported yet") {
+		t.Fatalf("Pi configuration error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "agents", "lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(err) {
+		t.Fatalf("Pi configuration wrote capture settings: %v", err)
+	}
+}
+
 func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false) // An owner configures from an unpinned owner terminal.
 	clearInstructionAgentMarkers(t)
@@ -56,41 +74,36 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr := captureOutput(t, func() error {
-		return runInstruction([]string{"configure", "--root", root, "--seat", "lead", "--harness", "pi",
-			"--native-session", "sess-abc", "--target-id", "pi:lead", "--instance", "inst-abc",
+		return runInstruction([]string{"configure", "--root", root, "--seat", "lead", "--harness", "claude",
+			"--native-session", "sess-abc", "--target-id", "cc-lead", "--instance", "inst-abc",
 			"--max-records", "2", "--max-age", "168h", "--enable", "--json"})
 	})
 	if stderr != "" {
 		t.Fatalf("configure stderr = %q", stderr)
 	}
 	const id = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
-	input := instruction.TerminalInput{Harness: "pi", Seat: "lead", NativeSession: "sess-abc",
-		TargetID: "pi:lead", Instance: "inst-abc", EventID: id,
+	input := instruction.TerminalInput{Harness: "claude", Seat: "lead", NativeSession: "sess-abc",
+		TargetID: "cc-lead", Instance: "inst-abc", EventID: id,
 		Interactive: true, ObservedAt: time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)}
 	input.Words = "exact first line\nwithout a final newline"
-	wire, err := json.Marshal(input)
+	delivery, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr := captureOutput(t, func() error {
-		return runNativeInstructionCapture([]string{"--root", root}, bytes.NewReader(wire))
-	})
-	var captured instruction.CaptureResult
-	if err := json.Unmarshal([]byte(stdout), &captured); err != nil {
-		t.Fatalf("capture output %q, stderr %q: %v", stdout, stderr, err)
+	pinned, err := fsq.OpenDeliveryRoot(root, delivery)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !captured.Captured || captured.ID != root+"#"+id {
+	defer func() { _ = pinned.Close() }()
+	captured, err := instruction.CaptureTerminal(pinned, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !captured.Captured || captured.ID != root+"#"+id || captured.Reason != "" {
 		t.Fatalf("capture = %#v", captured)
 	}
-	wordsJSON, err := json.Marshal(input.Words)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains([]byte(stdout), wordsJSON) {
-		t.Fatalf("capture notice exposed the prompt: %s", stdout)
-	}
 
-	stdout, stderr = captureOutput(t, func() error {
+	stdout, stderr := captureOutput(t, func() error {
 		return runInstruction([]string{"show", captured.ID, "--root", root, "--json", "--verify-owner"})
 	})
 	var show struct {
@@ -121,28 +134,13 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 		t.Fatalf("off switch = %#v", disabled)
 	}
 	input.EventID = "2026-01-02T03-04-06.006Z_pid123_abcd5678"
-	wire, err = json.Marshal(input)
+	captured, err = instruction.CaptureTerminal(pinned, input)
 	if err != nil {
 		t.Fatal(err)
-	}
-	stdout, stderr = captureOutput(t, func() error {
-		return runNativeInstructionCapture([]string{"--root", root}, bytes.NewReader(wire))
-	})
-	if err := json.Unmarshal([]byte(stdout), &captured); err != nil {
-		t.Fatalf("off capture output %q, stderr %q: %v", stdout, stderr, err)
 	}
 	if captured.Captured || captured.Reason != "capture_disabled" {
 		t.Fatalf("off capture = %#v", captured)
 	}
-	delivery, err := fsq.SnapshotDeliveryRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinned, err := fsq.OpenDeliveryRoot(root, delivery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = pinned.Close() }()
 	if _, err := instruction.Lookup(pinned, "", input.EventID); !errors.Is(err, instruction.ErrNotFound) {
 		t.Fatalf("disabled capture still wrote evidence: %v", err)
 	}

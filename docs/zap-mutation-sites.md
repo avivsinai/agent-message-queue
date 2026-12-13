@@ -66,7 +66,6 @@ outside portable mailbox state.
 | dlq retry and purge | Queue changes including envelope sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
 | instruction lifecycle | Publish owner evidence | TestInstructionLifecycleCLI |
 | instruction configure | Admit the final resolved root before changing capture settings | TestQueueCommandsRespectPause |
-| `__instruction-capture` | Admit the final resolved root before capture, staging, ingestion, and housekeeping | TestInstructionNativeCaptureRespectsPause |
 | Claude native capture | Hold the remote-serve family writer lease through capture and housekeeping | TestWriterLeaseBlocksPause |
 | amq-bridge identity, trust, peer, apply-file, put, enqueue, dial and discard | One local change, including trust rollback | TestIdentityInitHonorsPause, TestPauseRefusesBridgeDiscard, TestPeerPairPrintedNextStepRunsThroughDialSet |
 | amq-remote up and attach | Provision and register, release before the supervisor loop. The host registry cleanup runs outside admission. Attach admits the selected mailbox. | TestUpReleasesAdmissionOnRegistryError, TestUpForgetsRegistrationDuringPause, TestMailboxAttachRecordsTheHarness |

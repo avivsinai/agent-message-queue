@@ -20,8 +20,8 @@ func writeExpiredPruneRecord(t *testing.T, root *fsq.DeliveryRoot, cfg CaptureCo
 	t.Helper()
 	words := "expired owner words " + id
 	proof := Capture{Schema: CaptureSchema, Type: captureType, CapturedAt: at.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(words),
-		Source: Source{Channel: ChannelTerminal, Harness: "pi", NativeSession: cfg.NativeSession, Seat: cfg.Seat,
-			RootNamespace: root.Base(), TargetID: cfg.TargetID, Instance: cfg.Instance, EventID: id, Method: "input.interactive"}}
+		Source: Source{Channel: ChannelTerminal, Harness: cfg.Harness, NativeSession: cfg.NativeSession, Seat: cfg.Seat,
+			RootNamespace: root.Base(), TargetID: cfg.TargetID, Instance: cfg.Instance, EventID: id, Method: "UserPromptSubmit"}}
 	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle,
 		To: []string{thread.HumanHandle}, Thread: CaptureThread, Created: proof.CapturedAt, Kind: format.KindEvent,
 		Priority: format.PriorityLow, Context: map[string]any{CaptureContext: proof}}, Body: words}
@@ -261,7 +261,7 @@ func writeExpiredPruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg Capture
 	words := "conflicting owner words " + id
 	proof := Capture{Schema: CaptureSchema, Type: captureType, CapturedAt: at.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(words),
 		Source: Source{Channel: ChannelTerminal, Harness: cfg.Harness, NativeSession: cfg.NativeSession, Seat: cfg.Seat,
-			RootNamespace: root.Base(), TargetID: cfg.TargetID, Instance: cfg.Instance, EventID: id, Method: "input.interactive"}}
+			RootNamespace: root.Base(), TargetID: cfg.TargetID, Instance: cfg.Instance, EventID: id, Method: "UserPromptSubmit"}}
 	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle,
 		To: []string{thread.HumanHandle}, Thread: CaptureThread, Created: proof.CapturedAt, Kind: format.KindEvent,
 		Priority: format.PriorityLow, Context: map[string]any{CaptureContext: proof}}, Body: words}

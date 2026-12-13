@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,88 +15,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-func TestNativeInstructionReceiverGuardRails(t *testing.T) {
-	// A removed stub or harness-identity guard must fail this live-record test.
-	t.Setenv("AM_ME", "")
-	clearInstructionAgentMarkers(t)
-	path := t.TempDir()
-	if err := fsq.EnsureRootDirs(path); err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.SnapshotDeliveryRoot(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(path, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = root.Close() })
-	if err := instruction.WriteCaptureConfig(root, instruction.CaptureConfig{
-		Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead", RootNamespace: path,
-		Harness: "pi", NativeSession: "session-1", TargetID: "pi:lead", Instance: "instance-1",
-		MaxRecords: instruction.DefaultMaxRecords, MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		me     string
-		pin    string
-		stubID string
-		reason string
-	}{
-		{name: "granted stub", me: "lead", stubID: "granted-1", reason: "amq_granted_stub"},
-		{name: "harness identity mismatch", me: "coder"},
-		{name: "AM_ME cannot be widened by --me", me: "lead", pin: "coder"},
-		{name: "malformed AM_ME", me: "lead", pin: "coder/"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("AM_ME", tc.pin)
-			input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
-				TargetID: "pi:lead", Instance: "instance-1", EventID: "native-guard-event",
-				Interactive: true, Words: "todo: must not be attributed to the owner", ObservedAt: time.Now().UTC()}
-			wire := struct {
-				instruction.TerminalInput
-				StubID string `json:"stub_id,omitempty"`
-			}{TerminalInput: input, StubID: tc.stubID}
-			data, err := json.Marshal(wire)
-			if err != nil {
-				t.Fatal(err)
-			}
-			args := []string{"--root", path, "--me", tc.me}
-			if tc.reason != "" {
-				stdout, _ := captureOutput(t, func() error {
-					return runNativeInstructionCapture(args, bytes.NewReader(data))
-				})
-				var result instruction.CaptureResult
-				if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Captured || result.Reason != tc.reason {
-					t.Fatalf("result = %#v, error = %v", result, err)
-				}
-			} else {
-				var callErr error
-				_, _ = captureOutput(t, func() error {
-					callErr = runNativeInstructionCapture(args, bytes.NewReader(data))
-					return nil
-				})
-				if callErr == nil || GetExitCode(callErr) != ExitContextMismatch {
-					t.Fatalf("identity mismatch error = %v", callErr)
-				}
-			}
-			if _, err := instruction.Lookup(root, root.Base(), input.EventID); !errors.Is(err, instruction.ErrNotFound) {
-				t.Fatalf("guard wrote owner evidence: %v", err)
-			}
-		})
-	}
-}
-
 type ownerProofWriterCase struct {
 	path string
 	name string
 	run  func(*testing.T, string, instructionCLIInput) error
 }
 
-func ownerProofWriterCases(replyIDs map[string]string, data []byte) []ownerProofWriterCase {
+func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 	lifecycleActor := func() string {
 		if os.Getenv(envMe) == thread.HumanHandle {
 			return thread.HumanHandle
@@ -106,9 +29,6 @@ func ownerProofWriterCases(replyIDs map[string]string, data []byte) []ownerProof
 		return "lead"
 	}
 	return []ownerProofWriterCase{
-		{path: "__instruction-capture", name: "instruction capture", run: func(t *testing.T, root string, _ instructionCLIInput) error {
-			return runNativeInstructionCapture([]string{"--root", root, "--me", "lead"}, bytes.NewReader(data))
-		}},
 		{path: "instruction configure", name: "instruction configure", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
 		}},
@@ -140,15 +60,8 @@ func ownerProofWriterCases(replyIDs map[string]string, data []byte) []ownerProof
 }
 
 func TestOwnerProofWritersEnforceAMME(t *testing.T) {
-	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
-		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-native-pin",
-		Interactive: true, Words: "must not cross the pinned identity", ObservedAt: time.Now().UTC()}
-	data, err := json.Marshal(input)
-	if err != nil {
-		t.Fatal(err)
-	}
 	replyIDs := map[string]string{}
-	writers := ownerProofWriterCases(replyIDs, data)
+	writers := ownerProofWriterCases(replyIDs)
 	empty := ""
 	coder := "coder"
 	spacedLead := " lead"
@@ -386,18 +299,11 @@ func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
 	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
 		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-root-pin",
 		Interactive: true, Words: "must not cross the pinned root", ObservedAt: time.Now().UTC()}
-	data, err := json.Marshal(input)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name string
 		pin  string
 		run  func(string) error
 	}{
-		{name: "capture", pin: "lead", run: func(root string) error {
-			return runNativeInstructionCapture([]string{"--root", root, "--me", "lead"}, bytes.NewReader(data))
-		}},
 		{name: "promote", pin: "lead", run: func(root string) error {
 			return runInstruction([]string{"promote", "--root", root, "--me", "lead", "--json", input.EventID})
 		}},

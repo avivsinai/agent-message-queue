@@ -33,13 +33,13 @@ func captureFixture(t *testing.T) (*fsq.DeliveryRoot, string, CaptureConfig, Ter
 	t.Cleanup(func() { _ = root.Close() })
 	at := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
 	cfg := defaultCaptureConfig(root, "lead")
-	cfg.Enabled, cfg.Harness = true, "pi"
-	cfg.NativeSession, cfg.TargetID, cfg.Instance = "session-1", "pi:lead", "instance-1"
+	cfg.Enabled, cfg.Harness = true, "claude"
+	cfg.NativeSession, cfg.TargetID, cfg.Instance = "session-1", "cc-lead", "instance-1"
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	input := TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
-		TargetID: "pi:lead", Instance: "instance-1", EventID: testMessageID,
+	input := TerminalInput{Harness: "claude", NativeSession: "session-1", Seat: "lead",
+		TargetID: "cc-lead", Instance: "instance-1", EventID: testMessageID,
 		Interactive: true, ObservedAt: at}
 	return root, path, cfg, input
 }
@@ -161,7 +161,7 @@ func TestCaptureRequiresInteractiveInputAtTheBoundLeadTerminal(t *testing.T) {
 		{name: "RPC input", change: func(i *TerminalInput) { i.Interactive = false }},
 		{name: "another session", change: func(i *TerminalInput) { i.NativeSession = "another" }},
 		{name: "unconfigured seat", change: func(i *TerminalInput) { i.Seat = "coder" }, disabled: true},
-		{name: "wrong harness", change: func(i *TerminalInput) { i.Harness = "claude" }},
+		{name: "wrong harness", change: func(i *TerminalInput) { i.Harness = "pi" }},
 		{name: "another attachment", change: func(i *TerminalInput) { i.Instance = "another" }},
 		{name: "wrong source digest", change: func(i *TerminalInput) { i.SourceBodySHA256 = Digest("another event") }},
 	} {

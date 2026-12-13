@@ -27,7 +27,7 @@ func enableInstructionCaptureForCLI(t *testing.T, root string) {
 	defer func() { _ = pinned.Close() }()
 	if err := instruction.WriteCaptureConfig(pinned, instruction.CaptureConfig{
 		Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead", RootNamespace: root,
-		Harness: "pi", NativeSession: "session-1", TargetID: "pi:lead", Instance: "instance-1",
+		Harness: "claude", NativeSession: "session-1", TargetID: "cc-lead", Instance: "instance-1",
 		MaxRecords: instruction.DefaultMaxRecords, MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second),
 	}); err != nil {
 		t.Fatal(err)

@@ -30,7 +30,6 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 		paths      []string
 	}{
 		{ownerProof: true, paths: []string{
-			"__instruction-capture",
 			"cleanup",
 			"instruction configure",
 			"instruction promote",
@@ -166,7 +165,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 		}
 	}
 	writers := map[string]int{}
-	for _, writer := range ownerProofWriterCases(nil, nil) {
+	for _, writer := range ownerProofWriterCases(nil) {
 		writers[writer.path]++
 		if ownerProof, ok := classified[writer.path]; !ok || !ownerProof {
 			t.Errorf("writer %q is not classified ownerProof:true", writer.path)

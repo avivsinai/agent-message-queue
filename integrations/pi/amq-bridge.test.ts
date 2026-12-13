@@ -3164,29 +3164,6 @@ test("a displaced generation binds its queued seat status to the old authority",
 	}
 });
 
-function captureSettings(h: Harness): void {
-	const dir = path.join(h.root, "agents", "pi-seat", "extensions", "instructions");
-	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	fs.writeFileSync(path.join(dir, "capture.json"), JSON.stringify({
-		schema: 1, enabled: true, seat: "pi-seat", root_namespace: h.root,
-		harness: "pi", native_session: "pi-session-1", target_id: "pi:pi-seat",
-		instance: h.generation(), max_records: 16, max_age_seconds: 604800,
-	}));
-}
-
-test("configured pi capture fails closed without intercepting input", async () => {
-	const h = harness();
-	await h.start();
-	try {
-		captureSettings(h);
-		await h.emit("input", { text: "typed owner input", source: "interactive" });
-		assert.match(h.notices.at(-1)!, /Pi capture is not supported in this release; input continues normally/);
-		assert.equal(h.execCalls.some((call) => call.args.includes("__instruction-capture")), false);
-	} finally {
-		await h.done();
-	}
-});
-
 test("a waiting pi does not report seat activity", async () => {
 	const previous = process.env.AMQ_SEAT_STATUS;
 	process.env.AMQ_SEAT_STATUS = "1";

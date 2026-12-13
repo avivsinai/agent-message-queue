@@ -47,23 +47,17 @@ conflicting, unknown, or unreadable settings are not silently treated as off.
 The setting is re-read for each native input. `--disable` stops new evidence at
 the next input without changing the saved binding or retention settings.
 
-The private `__instruction-capture` receiver accepts only structured requests
-from the Pi extension with a canonical `AM_ME` matching the captured seat. A
-marked agent session without that pin cannot write owner evidence, and an
-agent can never act as `user`. Every managed co-op launch sets
-`AMQ_MANAGED_SESSION=1`; managed Pi launch also sets `AMQ_PI_SESSION_ID` to
-the exact native session. A pinned lead's own tool shell can invoke the Pi
-receiver as that lead. The channel binding proves the seat and root, not a
-separate human process. Claude Code prompts use only the live endpoint's in-process
-`UserPromptSubmit` handler; the generic receiver cannot mint Claude evidence.
-Configuration is owner-only and rejects an agent asserting the reserved
-`user` identity.
+Claude Code prompts use only the live endpoint's in-process
+`UserPromptSubmit` handler. The channel binding proves the seat and root, not
+a separate human process. Configuration is owner-only and rejects an agent
+asserting the reserved `user` identity.
 
 Pi owner-input capture is not supported in this release. Earlier Pi input
 handlers can transform `event.text`, and the extension cannot verify the
-original submitted words before those handlers run. A configured Pi terminal
-reports that capture is unsupported and writes no evidence; ordinary typed
-input continues to the agent unchanged. A Claude terminal must match its live
+original submitted words before those handlers run. New Pi capture
+configuration is refused. The Pi extension registers no capture handler and
+writes no evidence; ordinary typed input continues to the agent unchanged. A
+Claude terminal must match its live
 target, instance, native session, and `UserPromptSubmit` report. Ordinary
 prompt and grant handling continues even when capture is disabled or fails.
 
@@ -297,8 +291,8 @@ path. **SHORTCUT:** a process that strips every marker is indistinguishable
 from that terminal. The upgrade path is owner evidence accepted only from the
 live owner hook process, never from a shell command.
 
-**SHORTCUT:** a pinned lead's own tool shell can use the Pi receiver or its
-live Claude endpoint to mint owner evidence as that lead. The endpoint is
+**SHORTCUT:** a pinned lead's own tool shell can use its live Claude endpoint
+to mint owner evidence as that lead. The endpoint is
 mode-0600 and verifies the live binding, but the calling process can supply
 the report. This cannot widen the lead to `user` or grant execution
 permission, and it does not prove separate human authorship. The upgrade
