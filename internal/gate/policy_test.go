@@ -209,6 +209,7 @@ func TestDestructiveGitCommandsAsk(t *testing.T) {
 		{`git clean -e "$@"`, "unverified_shell"},
 		{`git clean --exclude="$@"`, "unverified_shell"},
 		{`git clean -e "${A[@]}"`, "unverified_shell"},
+		{`git clean -e "$A[@]"`, "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
