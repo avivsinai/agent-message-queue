@@ -22,5 +22,8 @@ func pullRequestApprovalText(text string, request actiongate.Request) string {
 			target = "PR #" + request.PullRequestTarget
 		}
 	}
+	if request.PullRequestRepo != "" {
+		target += " (" + request.PullRequestRepo + ")"
+	}
 	return text + "\n" + target + " head: " + request.PullRequestHead
 }

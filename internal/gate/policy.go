@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -70,8 +71,10 @@ type Facts struct {
 // PullRequestMerge identifies the owner-visible target and head enforced by
 // GitHub's --match-head-commit flag.
 type PullRequestMerge struct {
-	Target string `json:"target,omitempty"`
-	Head   string `json:"head"`
+	Target      string `json:"target,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	Head        string `json:"head"`
+	DisableAuto bool   `json:"disable_auto,omitempty"`
 }
 
 // Result explains why a call is allowed, asked, or denied.
@@ -140,9 +143,11 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	detail := actionDetail(match.action, facts.ToolInput)
 	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
 	if match.pullRequestMerges > 0 {
-		if match.pullRequestMerges != 1 || match.pullRequest == nil || !ValidPullRequestHead(match.pullRequest.Head) {
+		unverified := slices.Contains(strings.Split(match.action, ","), "unverified_shell")
+		if match.pullRequestMerges != 1 || match.pullRequest == nil || unverified ||
+			!match.pullRequest.DisableAuto && !ValidPullRequestHead(match.pullRequest.Head) {
 			result.Decision = Deny
-			result.Reason = "gh pr merge requires literal arguments (no unquoted $ expansion) and exactly one --match-head-commit with a 40-character lowercase commit SHA; retry with the PR's current head"
+			result.Reason = "gh pr merge requires one checked command with literal arguments and exactly one --match-head-commit with a 40-character lowercase commit SHA; retry with the PR's current head"
 			result.PullRequestHeadError = result.Reason
 			return result, nil
 		}

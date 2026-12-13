@@ -576,59 +576,122 @@ func ValidPullRequestHead(head string) bool {
 	return true
 }
 
-// parsePullRequestMerge reads only typed merge facts. Merge strategy, admin,
-// and auto-merge flags do not change the head GitHub is asked to enforce.
+// parsePullRequestMerge reads only typed merge facts. Every flag must be
+// known: skipping an unknown flag could hide the head flag in its value.
 func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 	merge := &PullRequestMerge{}
-	seenHead := false
-	valueFlags := map[string]bool{
-		"-A": true, "--author-email": true, "-b": true, "--body": true,
-		"-F": true, "--body-file": true, "-R": true, "--repo": true,
-		"-t": true, "--subject": true,
-	}
 	for _, word := range words[verbIndex+1:] {
-		if strings.Contains(word, opaqueArgument) || splittingExpansion(word) || strings.Contains(word, opaqueBacktick) {
-			merge.Head = ""
+		if strings.Contains(word, opaqueArgument) || splittingExpansion(word) || strings.Contains(word, opaqueBacktick) || strings.ContainsAny(word, "{}*?[") {
 			return merge
 		}
 	}
+	seenHead := false
+	disableAuto := false
 	operands := false
 	for index := verbIndex + 1; index < len(words); index++ {
 		word := words[index]
-		if !operands && word == "--match-head-commit" {
-			if seenHead || index+1 == len(words) {
-				merge.Head = ""
-			} else {
-				index++
-				merge.Head = words[index]
+		if operands {
+			if merge.Target == "" {
+				merge.Target = word
 			}
-			seenHead = true
 			continue
 		}
-		if !operands && strings.HasPrefix(word, "--match-head-commit=") {
-			if seenHead {
-				merge.Head = ""
-			} else {
-				merge.Head = strings.TrimPrefix(word, "--match-head-commit=")
-			}
-			seenHead = true
-			continue
-		}
-		if !operands && word == "--" {
+		if word == "--" {
 			operands = true
 			continue
 		}
-		if !operands && valueFlags[word] {
-			index++
+		if strings.HasPrefix(word, "--") {
+			name, value, hasValue := strings.Cut(word, "=")
+			switch name {
+			case "--match-head-commit":
+				if seenHead {
+					merge.Head = ""
+					return merge
+				}
+				seenHead = true
+				if !hasValue {
+					index++
+					if index == len(words) {
+						return merge
+					}
+					value = words[index]
+				}
+				merge.Head = value
+			case "--repo":
+				if !hasValue {
+					index++
+					if index == len(words) {
+						return merge
+					}
+					value = words[index]
+				}
+				merge.Repo = value
+			case "--author-email", "--body", "--body-file", "--subject":
+				if !hasValue {
+					index++
+					if index == len(words) {
+						return merge
+					}
+				}
+			case "--admin", "--auto", "--delete-branch", "--merge", "--rebase", "--squash":
+				if hasValue {
+					return merge
+				}
+			case "--disable-auto":
+				if hasValue {
+					return merge
+				}
+				disableAuto = true
+			default:
+				merge.Head = ""
+				return merge
+			}
 			continue
 		}
-		if !operands && strings.HasPrefix(word, "-") {
+		if strings.HasPrefix(word, "-") && word != "-" {
+			group := word[1:]
+			for len(group) > 0 {
+				flag := group[0]
+				group = group[1:]
+				switch flag {
+				case 'd', 'm', 'r', 's':
+				case 'A', 'b', 'F', 'R', 't':
+					value := group
+					if value == "" {
+						index++
+						if index == len(words) {
+							return merge
+						}
+						value = words[index]
+					}
+					if flag == 'R' {
+						merge.Repo = strings.TrimPrefix(value, "=")
+					}
+					group = ""
+				default:
+					merge.Head = ""
+					return merge
+				}
+			}
 			continue
 		}
 		if merge.Target == "" {
 			merge.Target = word
 		}
 	}
+	for index := 2; index < verbIndex; index++ {
+		word := words[index]
+		switch {
+		case word == "-R" || word == "--repo":
+			index++
+			merge.Repo = words[index]
+		case strings.HasPrefix(word, "-R"):
+			merge.Repo = strings.TrimPrefix(strings.TrimPrefix(word, "-R"), "=")
+		case strings.HasPrefix(word, "--repo="):
+			merge.Repo = strings.TrimPrefix(word, "--repo=")
+		}
+	}
+	merge.DisableAuto = disableAuto
 	return merge
 }
 
@@ -1692,11 +1755,21 @@ func splitCommands(input string) [][]string {
 			flushWord()
 			continue
 		}
-		if strings.ContainsRune("{}", char) && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1])) {
+		if strings.ContainsRune("{}", char) {
 			part, known := commandArgs(words)
-			if known && len(part) > 0 && program(part[0]) == "git" && parseGit(part).name == "push" {
-				word.WriteRune(char)
-				continue
+			if known && len(part) > 0 {
+				literal := false
+				switch program(part[0]) {
+				case "git":
+					literal = parseGit(part).name == "push" && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1]))
+				case "gh":
+					literal = char == '{' && len(words) > 0 && index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1]) ||
+						char == '}' && strings.Contains(word.String(), "{")
+				}
+				if literal {
+					word.WriteRune(char)
+					continue
+				}
 			}
 		}
 		if strings.ContainsRune(";|&(){}", char) {

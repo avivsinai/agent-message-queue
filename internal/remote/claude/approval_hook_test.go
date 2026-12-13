@@ -149,7 +149,7 @@ func approvalFixture(t *testing.T, cwd, command string) (string, string, string,
 }
 
 func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
-	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42 --repo example/project")
 	published := 0
 	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
 	h.openDialog = func(dir string, req dialog.Request) error {
@@ -180,7 +180,7 @@ func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 		close(done)
 	}()
 	request := openRequest(t, dir)
-	if !strings.Contains(request.Text, "PR #42 head: "+testPullRequestHead) {
+	if !strings.Contains(request.Text, "PR #42 (example/project) head: "+testPullRequestHead) {
 		t.Fatalf("approval text does not bind the PR head: %q", request.Text)
 	}
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {

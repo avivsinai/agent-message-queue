@@ -54,7 +54,6 @@ func TestDecisionDefaults(t *testing.T) {
 		{"other branch", "git branch -D another", "branch_delete_outside_worktree"},
 		{"inline forge script", "bash -c 'gh pr merge 42 --match-head-commit " + testPullRequestHead + "'", "pr_merge"},
 		{"inline flags", "python3 -O -c 'gh pr merge 42 --match-head-commit " + testPullRequestHead + "'", "pr_merge"},
-		{"command substitution", "echo $(gh pr merge 42 --match-head-commit " + testPullRequestHead + ")", "pr_merge"},
 		{"quoted substitution", `echo "$(gh pr merge 42)"`, "unverified_shell"},
 		{"backtick substitution", "echo `git push --force`", "unverified_shell"},
 		{"newline command", "make test\ngh pr merge 42 --match-head-commit " + testPullRequestHead, "pr_merge"},
@@ -81,19 +80,32 @@ func TestDecisionDefaults(t *testing.T) {
 }
 
 func TestPullRequestMergeBindsHeadFlag(t *testing.T) {
-	for _, test := range []struct{ name, command string }{
+	for _, test := range []struct{ name, command, repo string }{
 		{name: "separate value", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead},
 		{name: "equals value with auto and admin", command: "gh pr merge --auto --admin 42 --match-head-commit=" + testPullRequestHead},
-		{name: "repo before target", command: "gh pr merge --repo example/project 42 --match-head-commit " + testPullRequestHead},
-		{name: "repo before verb", command: "gh pr -R example/project merge 42 --match-head-commit " + testPullRequestHead},
+		{name: "repo before target", command: "gh pr merge --repo example/project 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
+		{name: "repo equals", command: "gh pr merge --repo=example/project 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
+		{name: "glued short repo", command: "gh pr merge -Rexample/project 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
+		{name: "repo before verb", command: "gh pr -R example/project merge 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
+		{name: "grouped body before target", command: "gh pr merge -db 7 42 --match-head-commit " + testPullRequestHead},
+		{name: "glued short body", command: "gh pr merge 42 -bX --match-head-commit " + testPullRequestHead},
+		{name: "separate short body", command: "gh pr merge 42 -b X --match-head-commit " + testPullRequestHead},
+		{name: "grouped strategy flags", command: "gh pr merge -dm 42 --match-head-commit " + testPullRequestHead},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
 			if err != nil || result.Decision != Ask || result.PullRequest == nil ||
-				result.PullRequest.Target != "42" || result.PullRequest.Head != testPullRequestHead {
-				t.Fatalf("Decide() = %+v, %v; want PR #42 at %s", result, err, testPullRequestHead)
+				result.PullRequest.Target != "42" || result.PullRequest.Head != testPullRequestHead || result.PullRequest.Repo != test.repo {
+				t.Fatalf("Decide() = %+v, %v; want PR #42 at %s in %q", result, err, testPullRequestHead, test.repo)
 			}
 		})
+	}
+}
+
+func TestPullRequestDisableAutoNeedsNoHead(t *testing.T) {
+	result, err := Decide(Policy{Enabled: true}, actionFacts("gh pr merge 42 --disable-auto"))
+	if err != nil || result.Decision != Ask || result.Action != "pr_merge" {
+		t.Fatalf("Decide() = %+v, %v; want ordinary merge approval", result, err)
 	}
 }
 
@@ -114,6 +126,16 @@ func TestPullRequestMergeRejectsMissingOrInvalidHead(t *testing.T) {
 		{name: "splitting target", command: "gh pr merge $N --match-head-commit " + testPullRequestHead},
 		{name: "splitting glued repo", command: "gh pr merge -R$REPO 42 --match-head-commit " + testPullRequestHead},
 		{name: "splitting body", command: "gh pr merge 42 --body $X --match-head-commit " + testPullRequestHead},
+		{name: "grouped body consumes head", command: "gh pr merge 42 -db --match-head-commit=" + testPullRequestHead},
+		{name: "grouped subject consumes head", command: "gh pr merge 42 -st --match-head-commit=" + testPullRequestHead},
+		{name: "unknown flag", command: "gh pr merge 42 --unknown --match-head-commit=" + testPullRequestHead},
+		{name: "unknown short flag", command: "gh pr merge 42 -x --match-head-commit=" + testPullRequestHead},
+		{name: "brace expansion", command: "gh pr merge --match-head-commit " + testPullRequestHead + " {42,--match-head-commit=1111111111111111111111111111111111111111}"},
+		{name: "glob expansion", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " --match-head-commi?=1111111111111111111111111111111111111111"},
+		{name: "character glob expansion", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " --match-head-commi[t]=1111111111111111111111111111111111111111"},
+		{name: "expanded inline target", command: "bash -c \"gh pr merge $N --match-head-commit " + testPullRequestHead + "\""},
+		{name: "unchecked second merge", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " ; xargs gh pr merge 43"},
+		{name: "command substitution", command: "echo $(gh pr merge 42 --match-head-commit " + testPullRequestHead + ")"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))

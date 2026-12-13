@@ -81,6 +81,7 @@ func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Req
 	}
 	if call.Match.PullRequest != nil {
 		request.PullRequestTarget = boundedSummary(call.Match.PullRequest.Target)
+		request.PullRequestRepo = boundedSummary(call.Match.PullRequest.Repo)
 		request.PullRequestHead = call.Match.PullRequest.Head
 	}
 	return request

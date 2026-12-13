@@ -56,6 +56,7 @@ type Request struct {
 	Action            string     `json:"action"`
 	Target            string     `json:"target"`
 	PullRequestTarget string     `json:"pull_request_target,omitempty"`
+	PullRequestRepo   string     `json:"pull_request_repo,omitempty"`
 	PullRequestHead   string     `json:"pull_request_head,omitempty"`
 	RequestedAt       time.Time  `json:"requested_at"`
 	ExpiresAt         time.Time  `json:"expires_at"`
@@ -384,6 +385,7 @@ func (s State) Validate() error {
 			!validID(r.ToolCallID) || r.RequestedAt.IsZero() || !r.ExpiresAt.After(r.RequestedAt) ||
 			r.Action == "" || len(r.Action) > maxSummary || !validSummary(r.Target) ||
 			r.PullRequestTarget != "" && !validSummary(r.PullRequestTarget) ||
+			r.PullRequestRepo != "" && !validSummary(r.PullRequestRepo) ||
 			r.PullRequestHead != "" && !gate.ValidPullRequestHead(r.PullRequestHead) {
 			return fmt.Errorf("invalid approval request %q", id)
 		}
