@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -544,7 +545,9 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	// output open. Cancellation and failed exits retain the bounded close.
 	_ = stdoutWriter.Close()
 	_ = stderrWriter.Close()
+	var forcedClose atomic.Bool
 	closeReaders := func() {
+		forcedClose.Store(true)
 		_ = stdoutReader.Close()
 		_ = stderrReader.Close()
 	}
@@ -552,15 +555,24 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 		time.AfterFunc(pipeCloseDelay, closeReaders)
 	})
 	defer stopPipeClose()
+	copyResults := make(chan error, 2)
 	var copyGroup sync.WaitGroup
 	copyGroup.Add(2)
 	go func() {
 		defer copyGroup.Done()
-		_, _ = io.Copy(stdout, stdoutReader)
+		_, err := io.Copy(stdout, stdoutReader)
+		if err != nil {
+			err = fmt.Errorf("stdout: %w", err)
+		}
+		copyResults <- err
 	}()
 	go func() {
 		defer copyGroup.Done()
-		_, _ = io.Copy(&stderr, stderrReader)
+		_, err := io.Copy(&stderr, stderrReader)
+		if err != nil {
+			err = fmt.Errorf("stderr: %w", err)
+		}
+		copyResults <- err
 	}()
 	copied := make(chan struct{})
 	go func() {
@@ -584,6 +596,17 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 				<-copied
 				log.Printf("amq-board: %s command output held open by a descendant after exit; closed after %s", argv[0], successGrace)
 			}
+		}
+	}
+	outputErr := errors.Join(<-copyResults, <-copyResults)
+	if err == nil && (forcedClose.Load() || outputErr != nil) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else {
+			if outputErr == nil {
+				outputErr = errors.New("output pipe closed before EOF")
+			}
+			err = fmt.Errorf("%s: incomplete output: %w", argv[0], outputErr)
 		}
 	}
 	if stdout.over {
