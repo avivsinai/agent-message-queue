@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -10,7 +11,7 @@ func TestResolvePlacementOmittedUsesLegacy(t *testing.T) {
 		if err != nil || !preview.Supported || preview.Requested != nil {
 			t.Fatalf("%s omitted preview = %#v, %v", backend, preview, err)
 		}
-		if preview.Effective != LegacyPlacement(backend) {
+		if !reflect.DeepEqual(preview.Effective, LegacyPlacement(backend)) {
 			t.Fatalf("%s effective = %+v, want %+v", backend, preview.Effective, LegacyPlacement(backend))
 		}
 	}
