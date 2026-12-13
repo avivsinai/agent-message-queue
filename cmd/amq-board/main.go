@@ -535,6 +535,17 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	}
 	defer func() { _ = stderrReader.Close() }()
 	defer func() { _ = stderrWriter.Close() }()
+	var stdinReader, stdinWriter *os.File
+	var stdinCopyResult chan error
+	if r.stdin != nil {
+		stdinReader, stdinWriter, err = os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = stdinReader.Close() }()
+		defer func() { _ = stdinWriter.Close() }()
+		cmd.Stdin = stdinReader
+	}
 	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
 	killProcessGroupOnCancel(cmd)
 	if err := cmd.Start(); err != nil {
@@ -545,8 +556,23 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	// output open. Cancellation and failed exits retain the bounded close.
 	_ = stdoutWriter.Close()
 	_ = stderrWriter.Close()
+	closeInput := func() {}
+	if r.stdin != nil {
+		_ = stdinReader.Close()
+		closeInput = func() {
+			_ = stdinReader.Close()
+			_ = stdinWriter.Close()
+		}
+		stdinCopyResult = make(chan error, 1)
+		go func() {
+			_, err := io.Copy(stdinWriter, r.stdin)
+			_ = stdinWriter.Close()
+			stdinCopyResult <- err
+		}()
+	}
 	var forcedClose atomic.Bool
 	closeReaders := func() {
+		closeInput()
 		forcedClose.Store(true)
 		_ = stdoutReader.Close()
 		_ = stderrReader.Close()
@@ -607,6 +633,15 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 				outputErr = errors.New("output pipe closed before EOF")
 			}
 			err = fmt.Errorf("%s: incomplete output: %w", argv[0], outputErr)
+		}
+	}
+	if err == nil && stdinCopyResult != nil {
+		select {
+		case inputErr := <-stdinCopyResult:
+			if inputErr != nil {
+				err = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
+			}
+		default:
 		}
 	}
 	if stdout.over {

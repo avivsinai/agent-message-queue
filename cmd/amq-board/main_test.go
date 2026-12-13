@@ -222,7 +222,7 @@ func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
 	}
 	results := make(chan result, 1)
 	go func() {
-		out, err := (execRunner{stdin: stdinR}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `( IFS= read -r _ || :; printf 'late output' ) &
+		out, err := (execRunner{stdin: stdinR}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `( IFS= read -r _ || :; printf 'late output' ) <&0 &
 : > "$1"
 exit 0`, "sh", ready}, 1<<20)
 		results <- result{out: out, err: err}
@@ -262,6 +262,39 @@ exit 0`, "sh", ready}, 1<<20)
 	}
 	if got.err != nil || string(got.out) != "late output" {
 		t.Fatalf("RunLimited = %q, %v; want late output", got.out, got.err)
+	}
+}
+
+// Review #2476: an inherited stdin whose writer stays open must not keep
+// cmd.Wait blocked before the successful-output grace starts.
+func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	stdinR, stdinW := io.Pipe()
+	defer func() { _ = stdinR.Close() }()
+	defer func() { _ = stdinW.Close() }()
+	type result struct {
+		out []byte
+		err error
+	}
+	results := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{stdin: stdinR}).runLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while IFS= read -r _; do :; done) <&0 &
+printf 'prefix'
+exit 0`}, 1<<20, 20*time.Millisecond)
+		results <- result{out: out, err: err}
+	}()
+	var got result
+	select {
+	case got = <-results:
+	case <-time.After(1500 * time.Millisecond):
+		_ = stdinW.Close()
+		t.Fatal("inherited stdin kept cmd.Wait blocked after parent exit and stdout grace")
+	}
+	_ = stdinW.Close()
+	if got.err == nil || !strings.Contains(got.err.Error(), "incomplete output") || string(got.out) != "prefix" {
+		t.Fatalf("RunLimited = %q, %v; want prefix with an incomplete-output error", got.out, got.err)
 	}
 }
 
