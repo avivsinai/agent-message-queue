@@ -24,15 +24,14 @@ every command that uses the operation.
 | fsq/create_directory_path_exclusive_unix.go | Create a session path | TestExclusiveSessionCreationChecksParent |
 | fsq/delivery_root.go | Open or create a child, create exclusively, publish an initialized child | TestSlotAddWaitsForRegisterLock |
 | fsq/delivery_root.go | Provision root directories, all mailbox leaves or one leaf through mkdirAllSynced | TestPausedQueueProtectsPinnedDescendants |
-| fsq/delivery_root.go | Atomic and streaming replacement, heartbeat, exclusive and whole-file creation | TestPausedQueueProtectsPinnedDescendants, TestCreateExclusiveFileRefusesReplacement |
+| fsq/delivery_root.go | Atomic and streaming replacement, exclusive and whole-file creation of portable state | TestPausedQueueProtectsPinnedDescendants, TestCreateExclusiveFileRefusesReplacement |
 | fsq/delivery_root.go | Ledger append, remove, create lock directories and DLQ sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
-| fsq/atomic.go | Create state directories before writing through a pinned root | TestWriteStateFileSyncsTheParentOfEachDirectoryItCreates |
+| fsq/atomic.go | Create portable state directories before writing through a pinned root | TestWriteStateFileSyncsTheParentOfEachDirectoryItCreates |
 | fsq/direct_child_remove.go | Rename without replacement and remove a staged directory | TestMailboxCleanupRespectsPause |
 | fsq/maildir.go | Deliver to new or existing inboxes | TestQueueCommandsRespectPause, TestReplyAdmitsBothProjects |
 | fsq/find.go | Claim mail from new into cur | TestMoveNewToCur |
 | fsq/dlq.go | Quarantine and retry | TestMoveToDLQRecoversOneShotCommittedClaimSyncFailure, TestRetryFromDLQSerializesIndependentDeliveryRoots |
 | notificationattempt/ledger.go | Provision a missing receipts directory before opening the host-local journal | TestPausedRawWritersLeaveMailboxAbsent |
-| presence/presence.go | Provision and update presence or hook activity | TestPausedRawWritersLeaveMailboxAbsent |
 | agentidentity/agentidentity.go, team/team.go | Publish via the pinned mailbox or team child | TestMailboxAttachRecordsTheHarness, TestPausedQueueProtectsPinnedDescendants |
 | bridge/auth.go, bridge/xferv3/peer.go | Write identity, change trust and store or remove a peer | TestIdentityInitHonorsPause, TestPeerAddReplaceRollsTrustBackWhenStorePeerFails |
 | bridge/xferv3/put.go | Create and publish an outgoing bundle | TestDiscardRemovesOwedAndRecordsFact |
@@ -54,11 +53,11 @@ outside portable mailbox state.
 | handoff | Plan both legs, admit their roots, lock the sender and check for prior deliveries | TestHandoffAdmitsBeforeLock |
 | thread settle --stale-resolved | Admit both roots of each independent board reply | TestThreadSettleStaleResolvedUsesBoardAuthority, TestThreadSettleStaleResolvedAcceptsPinnedChild |
 | dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
-| drain, read, monitor | Admit each collection through claims, receipts and follow-ups. Drain refreshes presence. Monitor leaves presence unchanged and waits outside admission. | TestQueueCommandsRespectPause, TestRegisteredDrainPresence, TestMonitor_ExistingMessages |
+| drain, read, monitor | Admit each collection through claims, receipts and follow-ups. Monitor waits outside admission. | TestQueueCommandsRespectPause, TestRegisteredDrainPresence, TestMonitor_ExistingMessages |
 | Approval state | Admit each actiongate transaction before the config lock for the pre-tool hook, board denial and external approval. A paused slot denies the action. | TestRegisteredSlotPrepare |
-| Rules-change notices | Admit before the seat lock. Hold the same admission through the self-send and version record update. | TestRegisteredRulesChangeOnce |
-| wake | Admit periodic presence refreshes before the lifecycle lock and mailbox creation before mkdir. Defer refreshes during a pause. | TestWakeQueuePause, TestPausedWakeStartup |
-| wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
+| Rules-change notices | Skip current versions. Admit before the seat lock, recheck the version and hold through the self-send and record update. | TestRegisteredRulesChangeOnce |
+| wake | Admit mailbox creation before mkdir. Wake can start or restart while paused. | TestWakeQueuePause, TestPausedWakeStartup |
+| wake, coop hook | One follow-up promotion pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
 | init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
 | setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |
 | launch resume, launch seat replace and remove | Admit before reconciliation or backend changes. Release during the trust prompt and recheck on return. | TestLaunchResumeSessionRequiresExactGeneration, TestSeatChangesRefusePause |
@@ -76,12 +75,11 @@ outside portable mailbox state.
 
 These files remain writable so the host can maintain wake and recovery state.
 Creating a missing mailbox or receipts directory still requires admission.
-Ordinary presence refreshes still require admission.
 
 | Files outside admission | Reason |
 | --- | --- |
 | Coop hook snapshots | host-local, not exported (Z3 skip class) |
-| Notifier and doorbell status in `presence.json` | Wake publishes local status on startup and restart during a pause. Export skips this file. |
+| `agents/<handle>/presence.json` and `.presence.lock` | Creation and refresh of status, last seen, hook activity and notifier state stay local. Wake, drain, hooks and presence set can update the file. Monitor leaves it unchanged. Export skips both files. |
 | Wake dialog, lock, owner and repair metadata | host-local, not exported (Z3 skip class) |
 | Notification attempt ledger and rotations | host-local, not exported (Z3 skip class) |
 | Lock files and zap metadata | host-local, not exported (Z3 skip class) |

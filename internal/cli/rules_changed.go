@@ -147,27 +147,41 @@ func liveRulesChangeSeats(root, include string) ([]string, error) {
 	return seats, nil
 }
 
+// A current record needs no write. Recheck it under the seat lock after
+// admission because another trigger can deliver the notice in between.
+func rulesChangeStatus(root, seat, version string) (recorded, current bool, err error) {
+	state, recorded, err := readRulesChangeState(root, seat)
+	if err != nil || !recorded {
+		return recorded, false, err
+	}
+	cmp, ok := update.CompareVersions(state.Version, version)
+	if !ok {
+		return true, false, fmt.Errorf("invalid rules-change record version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile))
+	}
+	return true, cmp >= 0, nil
+}
+
 func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyOnFirstSighting bool) error {
+	recorded, current, err := rulesChangeStatus(root, seat, version)
+	if err != nil || current {
+		return err
+	}
 	admission, err := admitZapGate(root)
 	if err != nil {
+		// A missing baseline can wait for resume without warning the seat.
+		var paused *zapgate.Refusal
+		if !recorded && !notifyOnFirstSighting && errors.As(err, &paused) {
+			return nil
+		}
 		return err
 	}
 	defer admission.Release()
 	return lock.WithExclusiveFileLock(filepath.Join(fsq.AgentBase(root, seat), rulesChangeLockFile), func() error {
-		state, recorded, err := readRulesChangeState(root, seat)
-		if err != nil {
+		recorded, current, err := rulesChangeStatus(root, seat, version)
+		if err != nil || current {
 			return err
 		}
-		if recorded {
-			cmp, ok := update.CompareVersions(state.Version, version)
-			if !ok {
-				return fmt.Errorf("invalid rules-change record version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile))
-			}
-			// Never re-announce the same or an older release after a downgrade.
-			if cmp >= 0 {
-				return nil
-			}
-		} else if !notifyOnFirstSighting {
+		if !recorded && !notifyOnFirstSighting {
 			// A first sighting is a baseline, not evidence of a change.
 			return writeRulesChangeState(root, seat, version)
 		}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // HookActivity is a harness-observed signal, separate from the agent's
@@ -108,11 +107,6 @@ const LockName = ".presence.lock"
 // agent's status and note and the wake's notifier and doorbell state survive
 // each other's writes.
 func Update(root, handle string, change func(*Presence)) (Presence, error) {
-	release, guardErr := zapfence.Guard(root)
-	if guardErr != nil {
-		return Presence{}, guardErr
-	}
-	defer release()
 	dir := filepath.Join(root, "agents", handle)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Presence{}, err
@@ -218,11 +212,6 @@ func SetHookActivityWithCheck(root, handle, state, sessionID string, background 
 }
 
 func setHookActivity(root, handle, state, sessionID string, background *bool, replaceSession bool, sourceGeneration string, check func() error) (Presence, error) {
-	release, guardErr := zapfence.Guard(root)
-	if guardErr != nil {
-		return Presence{}, guardErr
-	}
-	defer release()
 	switch state {
 	case "", "running", "idle":
 	default:

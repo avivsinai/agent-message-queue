@@ -22,13 +22,17 @@ func TestPausedRawWritersLeaveMailboxAbsent(t *testing.T) {
 	if err := Pause(base); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := presence.Update(base, "bob", nil); !errors.Is(err, zapfence.ErrUnadmitted) {
-		t.Errorf("presence: %v", err)
-	}
 	if _, err := notificationattempt.NewWriter(base, "bob").Prepare([]string{"msg"}, "wake"); !errors.Is(err, zapfence.ErrUnadmitted) {
 		t.Errorf("notification: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(base, "agents", "bob")); !os.IsNotExist(err) {
 		t.Errorf("unexpected mailbox: %v", err)
+	}
+
+	if _, err := presence.Update(base, "bob", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := presence.Read(base, "bob"); err != nil {
+		t.Fatal(err)
 	}
 }

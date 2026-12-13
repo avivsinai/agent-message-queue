@@ -887,7 +887,7 @@ func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm o
 // WriteFileAtomicStream streams a root-relative file through the pinned
 // capability, syncing and renaming it atomically only if write succeeds.
 func (r *DeliveryRoot) WriteFileAtomicStream(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardStateFile(r.queueBase(), r.Base(), dir, filename)
 	if err != nil {
 		return "", err
 	}
@@ -930,7 +930,7 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 // is fsynced, so a crash may leave the previous beat, an empty file or none.
 // A file that records a decision or a commitment uses WriteFileAtomic.
 func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, perm os.FileMode) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardStateFile(r.queueBase(), r.Base(), dir, filename)
 	if err != nil {
 		return err
 	}
@@ -1218,7 +1218,7 @@ func (r *DeliveryRoot) Remove(name string) error {
 // The file is opened O_CREATE on its stable name and is never replaced, so
 // flock serializes on one inode. Callers must close the returned file.
 func (r *DeliveryRoot) OpenLockFile(dir, filename string, perm os.FileMode) (*os.File, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardStateFile(r.queueBase(), r.Base(), dir, filename)
 	if guardErr != nil {
 		return nil, guardErr
 	}

@@ -110,36 +110,26 @@ func runDrain(args []string) error {
 			route = append(route, "--ignore-session-pin")
 		}
 		items, rest, err := drainForTurnItems(deliveryRoot, root, common.Me, *limitFlag, validator)
-		return finishDrainBatch(root, common.Me, true, items, err, func(items []inboxItem) error {
+		return finishDrainBatch(deliveryRoot, root, common.Me, true, items, err, func(items []inboxItem) error {
 			now := time.Now()
 			owed, clockErr := turnOwed(deliveryRoot, common.Me, threadOpenScanRoot(root).Session, now)
 			return errors.Join(outputForTurn(common.JSON, common.Me, route, items, rest, owed, now), clockErr)
 		})
 	}
 	items, err := drainInboxItems(deliveryRoot, root, common.Me, *includeBodyFlag, *limitFlag, validator)
-	return finishDrainBatch(root, common.Me, common.JSON, items, err, func(items []inboxItem) error {
+	return finishDrainBatch(deliveryRoot, root, common.Me, common.JSON, items, err, func(items []inboxItem) error {
 		return outputDrainItems(common.JSON, common.Me, *includeBodyFlag, items)
 	})
 }
 
-// Presence is best effort except for an admission failure, which the caller
-// must see alongside any messages it already claimed.
-func refreshDrainPresence(root *fsq.DeliveryRoot, me string, items []inboxItem, err error) error {
-	if len(items) > 0 {
-		if touchErr := presence.TouchDeliveryRoot(root, me); GetExitCode(touchErr) == ExitActionRequired {
-			return errors.Join(err, touchErr)
-		}
-	}
-	return err
-}
-
 // finishDrainBatch reports a drain batch through write, which also prints the
 // empty JSON result.
-func finishDrainBatch(root, me string, writeEmpty bool, items []inboxItem, drainErr error, write func([]inboxItem) error) error {
+func finishDrainBatch(deliveryRoot *fsq.DeliveryRoot, root, me string, writeEmpty bool, items []inboxItem, drainErr error, write func([]inboxItem) error) error {
 	// Once a claim commits, its payload or failure record must be observable
 	// even if a later claim fails. Emit accumulated results before returning the
 	// batch error so callers can both consume the committed work and retry.
 	if len(items) > 0 {
+		_ = presence.TouchDeliveryRoot(deliveryRoot, me)
 		if err := write(items); err != nil {
 			if drainErr != nil {
 				return errors.Join(drainErr, err)

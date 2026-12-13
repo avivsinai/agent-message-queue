@@ -194,6 +194,13 @@ func TestRegisteredRulesChangeOnce(t *testing.T) {
 	if n := countDir(t, fsq.AgentInboxNew(root, "bob")); n != 1 {
 		t.Fatalf("got %d notices, want one", n)
 	}
+	// Review found a current version warned about a pause despite owing no notice.
+	if err := zapgate.Pause(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifyRulesChangeSeat(root, "bob", "9.9.9", false, true); err != nil {
+		t.Fatalf("current rules warned during pause: %v", err)
+	}
 }
 
 // Review found that an unrelated project file blocked unregistered queues.

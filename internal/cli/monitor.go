@@ -256,7 +256,7 @@ func monitorInboxItems(
 	if mode == "peek" {
 		return collectInboxItems(deliveryRoot, me, includeBody, limit, validator, revalidateContext)
 	}
-	return drainInboxItemsWithClaimHook(deliveryRoot, root, me, includeBody, limit, validator, false, nil)
+	return drainInboxItems(deliveryRoot, root, me, includeBody, limit, validator)
 }
 
 func monitorWithFsnotifyDeliveryRoot(

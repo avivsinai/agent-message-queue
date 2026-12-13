@@ -526,8 +526,9 @@ effect.
 
 **Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
 After all leases are released, pause proceeds. Wake can start or restart
-during a pause. It defers ordinary presence refreshes and follow-up delivery.
-Notifier and doorbell status in the local `presence.json` remain writable.
+during a pause. It defers follow-up delivery. The host can still create or
+refresh `presence.json`, including status, last seen and doorbell state.
+The file stays local and is excluded from queue exports.
 One-way actions that require an approval state write fail closed.
 
 Finish the first `amq init` before running `amq-zap slot add` on an empty

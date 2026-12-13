@@ -88,7 +88,6 @@ func TestDrainInboxItemsFinishesClaimedMessageAfterRootPathReplacement(t *testin
 		true,
 		0,
 		&headerValidator{},
-		true,
 		func(claimed string) error {
 			if claimed != filename {
 				t.Fatalf("claimed filename = %q, want %q", claimed, filename)
@@ -158,7 +157,6 @@ func TestDrainInboxItemsReportsEarlierClaimWhenLaterClaimCannotBeRead(t *testing
 		true,
 		0,
 		&headerValidator{},
-		true,
 		func(claimed string) error {
 			if claimed != secondFilename {
 				return nil

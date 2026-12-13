@@ -28,31 +28,30 @@ func TestWakeQueuePause(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = agent.Close() }()
-			run := func() error {
-				if op == "presence" {
-					return touchWakePresenceInDir(agent, me)
-				}
-				return ensureWakeMailbox(agent)
-			}
 			if err := zapgate.Pause(root); err != nil {
 				t.Fatal(err)
 			}
+			if op == "presence" {
+				if err := touchWakePresenceInDir(agent, me); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(agent.path, "presence.json")); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			before := snapshotTreeDigest(t, root)
-			err = run()
+			err = ensureWakeMailbox(agent)
 			if err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") || before != snapshotTreeDigest(t, root) {
 				t.Fatalf("paused wake changed the queue or returned the wrong refusal: %v", err)
 			}
 			if err := zapgate.Resume(root); err != nil {
 				t.Fatal(err)
 			}
-			if err := run(); err != nil {
+			if err := ensureWakeMailbox(agent); err != nil {
 				t.Fatal(err)
 			}
-			leaf := "presence.json"
-			if op == "mailbox" {
-				leaf = "inbox/new"
-			}
-			if _, err := os.Stat(filepath.Join(agent.path, leaf)); err != nil {
+			if _, err := os.Stat(filepath.Join(agent.path, "inbox/new")); err != nil {
 				t.Fatal(err)
 			}
 		})

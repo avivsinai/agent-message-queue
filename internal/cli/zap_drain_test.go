@@ -7,11 +7,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-// Review found drain released admission before refreshing the receiver's presence.
+// Review found the fence blocked the local presence refresh for the receiver.
 func TestRegisteredDrainPresence(t *testing.T) {
 	for _, turn := range []bool{false, true} {
 		root, _ := probeZapRoot(t)
@@ -39,7 +40,8 @@ func TestSlotRefusalExitCodes(t *testing.T) {
 			t.Errorf("%s: exit %d, %v", name, GetExitCode(err), err)
 		}
 	}
-	check("fence", presence.Touch(root, "bob"))
+	_, err := fsq.WriteStateFile(root, filepath.Join("agents", "bob", "inbox", "new", "mail"), nil, 0600)
+	check("fence", err)
 	if err := zapgate.Pause(root); err != nil {
 		t.Fatal(err)
 	}

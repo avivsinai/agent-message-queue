@@ -26,11 +26,10 @@ import (
 // loop phases; runWakeLoop owns every deferred release, so a method return
 // never closes a watcher, stops a timer, or stops signal delivery.
 type wakeLoop struct {
-	presenceDeferred bool
-	cfg              wakeConfig
-	sigCh            chan os.Signal
-	restartCh        chan os.Signal
-	inboxNew         string
+	cfg       wakeConfig
+	sigCh     chan os.Signal
+	restartCh chan os.Signal
+	inboxNew  string
 
 	ordinaryRecoverable    bool
 	ordinaryAgentDir       *wakeAgentDir
@@ -211,30 +210,12 @@ func (l *wakeLoop) stopTimers() {
 	}
 }
 
-func (l *wakeLoop) touchPresence() bool {
-	var err error
+func (l *wakeLoop) touchPresence() {
 	if l.cfg.touchPresence != nil {
-		err = l.cfg.touchPresence()
+		_ = l.cfg.touchPresence()
 	} else {
-		h, admitErr := admitZapGate(l.cfg.root)
-		err = admitErr
-		if err == nil {
-			err = presence.Touch(l.cfg.root, l.cfg.me)
-			h.Release()
-		}
+		_ = presence.Touch(l.cfg.root, l.cfg.me)
 	}
-	if GetExitCode(err) == ExitActionRequired {
-		if !l.presenceDeferred {
-			l.presenceDeferred = true
-			_ = writeWakeDiagnostic(&l.cfg, "amq wake: presence deferred: %v\n", err)
-		}
-		return false
-	}
-	if l.presenceDeferred && err == nil {
-		l.presenceDeferred = false
-		_ = writeWakeDiagnostic(&l.cfg, "amq wake: presence resumed\n")
-	}
-	return true
 }
 
 func (l *wakeLoop) provisionAgentDir() error {
@@ -1068,21 +1049,20 @@ func (l *wakeLoop) maintain() error {
 	}
 
 	// Keep presence alive so `amq who` reports the agent as active
-	if l.touchPresence() {
-		if err := retryPendingWakeNotifierStatus(&l.cfg); err != nil {
-			_ = writeWakeDiagnostic(
-				&l.cfg,
-				"amq wake: persist notifier status: %v; retrying\n",
-				err,
-			)
-		}
-		if err := retryPendingWakeDoorbellStatus(&l.cfg); err != nil {
-			_ = writeWakeDiagnostic(
-				&l.cfg,
-				"amq wake: persist doorbell parked status: %v; retrying\n",
-				err,
-			)
-		}
+	l.touchPresence()
+	if err := retryPendingWakeNotifierStatus(&l.cfg); err != nil {
+		_ = writeWakeDiagnostic(
+			&l.cfg,
+			"amq wake: persist notifier status: %v; retrying\n",
+			err,
+		)
+	}
+	if err := retryPendingWakeDoorbellStatus(&l.cfg); err != nil {
+		_ = writeWakeDiagnostic(
+			&l.cfg,
+			"amq wake: persist doorbell parked status: %v; retrying\n",
+			err,
+		)
 	}
 	if l.cfg.inputRecoveryRequired {
 		l.unreadableGenerationNotice.resetWithoutStatusWrite()

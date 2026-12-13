@@ -78,13 +78,6 @@ func runPresenceSet(args []string) error {
 		return err
 	}
 
-	// Zap gate: presence set mutates portable state.
-	admission, err := admitZapGate(root)
-	if err != nil {
-		return err
-	}
-	defer admission.Release()
-
 	status := strings.TrimSpace(*statusFlag)
 	if status == "" {
 		return UsageError("--status is required")

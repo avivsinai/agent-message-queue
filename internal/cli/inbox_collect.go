@@ -23,7 +23,7 @@ const receiptSenderUnavailableDetail = "sender unavailable because message metad
 // drainInboxItems claims inbox/new messages before parsing them, then emits
 // output items and receipts only for messages this process actually claimed.
 func drainInboxItems(deliveryRoot *fsq.DeliveryRoot, root, me string, includeBody bool, limit int, validator *headerValidator) ([]inboxItem, error) {
-	return drainInboxItemsWithClaimHook(deliveryRoot, root, me, includeBody, limit, validator, true, nil)
+	return drainInboxItemsWithClaimHook(deliveryRoot, root, me, includeBody, limit, validator, nil)
 }
 
 func drainInboxItemsWithClaimHook(
@@ -32,7 +32,6 @@ func drainInboxItemsWithClaimHook(
 	includeBody bool,
 	limit int,
 	validator *headerValidator,
-	refreshPresence bool,
 	afterClaim func(string) error,
 ) ([]inboxItem, error) {
 	var items []inboxItem
@@ -46,9 +45,6 @@ func drainInboxItemsWithClaimHook(
 	err = deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
 		var err error
 		items, err = drainInboxItemsPinned(batch, root, me, includeBody, limit, validator, afterClaim)
-		if refreshPresence {
-			return refreshDrainPresence(batch, me, items, err)
-		}
 		return err
 	})
 	return items, err
