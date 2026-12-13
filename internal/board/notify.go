@@ -66,7 +66,9 @@ type NotifyPlan struct {
 	Published         *Snapshot
 	Obligations       *ObligationState
 	Now               func() time.Time
-	Projected         func(Snapshot, time.Time) Model
+	// DiskFree reads the current queue-root volume. nil names no disk cause.
+	DiskFree  DiskFreeFunc
+	Projected func(Snapshot, time.Time) Model
 }
 
 func (p NotifyPlan) now() time.Time {
@@ -136,6 +138,9 @@ func ValidateNotifyRoster(session, sender string, recipients []string, roster []
 // is written atomically after its send succeeds. A crash between a send and
 // its record sends that one notice again on the next run.
 func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
+	if plan.DiskFree == nil {
+		plan.DiskFree = DiskFreeQueueRoot
+	}
 	if err := plan.Store.safeDirectory(); err != nil {
 		return NotifyReport{Err: err}
 	}
@@ -173,7 +178,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if err := state.EvidenceError(); err != nil {
 				readErr = err
 			} else {
-				report.Problems, report.Err = CheckDispatch(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext)
+				report.Problems, report.Err = CheckDispatchWithDisk(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext, plan.DiskFree(plan.Store.BaseRoot))
 			}
 			report.Evaluated = readErr == nil
 		}
@@ -595,7 +600,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					failures = append(failures, err)
 				}
 			}
-			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
+			failures = retryModelErrors(ctx, plan, report.Model, modelRetryEvidence(problems), failures)
 		}
 		if plan.Obligations != nil {
 			for incident := range plan.Obligations.readinessRefusals {
