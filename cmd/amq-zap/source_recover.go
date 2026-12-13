@@ -101,6 +101,9 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 		return err
 	}
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
+		if _, checkErr := zaptx.InspectLocalAbort(root, tx); checkErr == nil {
+			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry amq-zap recover --root %q %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, root, tx, root, tx)
+		}
 		return err
 	}
 	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: "peer confirmed"}); err != nil {

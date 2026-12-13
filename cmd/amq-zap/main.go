@@ -16,7 +16,7 @@
 //	amq-zap resume --root R
 //	amq-zap status --root R [--tx TX]
 //	amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
-//	amq-zap abort --root R TX
+//	amq-zap abort --root R TX [--settle-local]
 //	amq-zap recover --root R TX
 //	amq-zap reclaim ENV
 //
@@ -177,7 +177,7 @@ func zapUsageText() string {
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
-  amq-zap abort --root R TX       (request pre-grant abort)
+  amq-zap abort --root R TX [--settle-local]       (request pre-grant abort)
   amq-zap recover --root R TX     (resume a durable transfer decision)
   amq-zap reclaim ENV             (two terminal confirmations)
   amq-zap serve --stdio --root R

@@ -19,6 +19,15 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	fs.SetOutput(io.Discard)
 	root := zapRootFlag(fs)
 	var tx string
+	var settle bool
+	if op == "abort" {
+		// Accept the documented trailing flag as well as ordinary flag order.
+		if len(args) > 0 && args[len(args)-1] == "--settle-local" {
+			settle = true
+			args = args[:len(args)-1]
+		}
+		fs.BoolVar(&settle, "settle-local", settle, "settle an open pending source abort locally")
+	}
 	usage := fmt.Errorf("expected %s --root R TX", op)
 	wantArgs := 1
 	if op == "status" {
@@ -42,6 +51,9 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if !zaptx.ValidTx(tx) {
 		return reportRootError(fmt.Errorf("TX must be 32 lowercase hexadecimal digits"), exitcode.ExitUsage, jsonOut)
+	}
+	if settle {
+		return runLocalAbort(*root, tx, jsonOut)
 	}
 	view, err := zaptx.Read(*root, tx)
 	if err != nil {

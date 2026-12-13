@@ -180,6 +180,15 @@ Status JSON retains `read_only: true`. Successful abort and recovery return
 the resulting transaction view. An uncertain outcome exits nonzero without
 reopening source admission.
 
+### Settle a pending abort when the peer is permanently gone
+
+Try `amq-zap recover --root R TX` first. If the peer will never answer,
+`amq-zap abort --root R TX --settle-local` lets the owner release a pending
+abort on an open source. Check the peer, slots and transaction at the
+terminal and type `settle-local TX`. This records a local decision without
+a peer acknowledgement. It cannot cancel a grant or reopen a closed gate.
+The old peer may still be fenced. Resolve its reservation before reuse.
+
 ## Reclaim a retired owner
 
 Use `amq-zap reclaim ENV` only after the owner has confirmed that the
