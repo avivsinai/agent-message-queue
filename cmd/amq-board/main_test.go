@@ -24,6 +24,9 @@ import (
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
+const parentExitEnv = "AMQ_BOARD_TEST_PARENT_EXIT"
+const parentModeEnv = "AMQ_BOARD_TEST_PARENT_MODE"
+const stdinChildEnv = "AMQ_BOARD_TEST_STDIN_CHILD"
 
 // historyFixtureEnv carries the base_root for the empty-history enumerator the
 // watch fixture runs via the shared test binary (see TestMain).
@@ -129,6 +132,33 @@ func clearOwnerActionTestEnvironment() {
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(stdinChildEnv); mode != "" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		if mode == "late" {
+			_, _ = fmt.Fprint(os.Stdout, "late output")
+		}
+		os.Exit(0)
+	}
+	if ready := os.Getenv(parentExitEnv); ready != "" {
+		mode := os.Getenv(parentModeEnv)
+		childMode := "late"
+		if mode == "prefix" {
+			_, _ = fmt.Fprint(os.Stdout, "prefix")
+			childMode = "hold"
+		}
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), stdinChildEnv+"="+childMode)
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(ready, []byte("ready\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	clearOwnerActionTestEnvironment()
 	boardRunFromStore = func(string) error { return nil }
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
@@ -216,15 +246,15 @@ func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
 	defer func() { _ = stdinR.Close() }()
 	defer func() { _ = stdinW.Close() }()
 	ready := filepath.Join(t.TempDir(), "ready")
+	t.Setenv(parentExitEnv, ready)
+	t.Setenv(parentModeEnv, "late")
 	type result struct {
 		out []byte
 		err error
 	}
 	results := make(chan result, 1)
 	go func() {
-		out, err := (execRunner{stdin: stdinR}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `( IFS= read -r _ || :; printf 'late output' ) <&0 &
-: > "$1"
-exit 0`, "sh", ready}, 1<<20)
+		out, err := (execRunner{stdin: stdinR}).RunLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20)
 		results <- result{out: out, err: err}
 	}()
 	readyDeadline := time.Now().Add(5 * time.Second)
@@ -302,11 +332,11 @@ func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	defer func() { _ = stdinR.Close() }()
 	defer func() { _ = stdinW.Close() }()
 	stop := errors.New("stop stream")
+	t.Setenv(parentExitEnv, filepath.Join(t.TempDir(), "ready"))
+	t.Setenv(parentModeEnv, "prefix")
 	results := make(chan error, 1)
 	go func() {
-		results <- (execRunner{stdin: stdinR}).RunStream(context.Background(), t.TempDir(), []string{"sh", "-c", `(while IFS= read -r _; do :; done) <&0 &
-printf 'prefix'
-exit 0`}, 1<<20, func(r io.Reader) error {
+		results <- (execRunner{stdin: stdinR}).RunStream(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20, func(r io.Reader) error {
 			prefix := make([]byte, len("prefix"))
 			if _, err := io.ReadFull(r, prefix); err != nil || string(prefix) != "prefix" {
 				return errors.New("missing command prefix")
@@ -339,11 +369,11 @@ func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 		out []byte
 		err error
 	}
+	t.Setenv(parentExitEnv, filepath.Join(t.TempDir(), "ready"))
+	t.Setenv(parentModeEnv, "prefix")
 	results := make(chan result, 1)
 	go func() {
-		out, err := (execRunner{stdin: stdinR}).runLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while IFS= read -r _; do :; done) <&0 &
-printf 'prefix'
-exit 0`}, 1<<20, 20*time.Millisecond)
+		out, err := (execRunner{stdin: stdinR}).runLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20, 20*time.Millisecond)
 		results <- result{out: out, err: err}
 	}()
 	var got result
