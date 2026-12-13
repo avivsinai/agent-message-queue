@@ -615,5 +615,13 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		f.words = candidatesByID[f.id].Words
 		selected = append(selected, f)
 	}
+	// File.ReadDir uses filesystem order. A stable record order keeps the
+	// deletion point independent of the host filesystem and directory history.
+	slices.SortFunc(selected, func(a, b pruneEvidenceFile) int {
+		if delta := strings.Compare(a.id, b.id); delta != 0 {
+			return delta
+		}
+		return strings.Compare(a.path, b.path)
+	})
 	return selected, nil
 }
