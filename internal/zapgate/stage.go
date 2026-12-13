@@ -107,6 +107,21 @@ func SetClosedReason(c *fsq.DeliveryRoot, g Gate, reason string) error {
 	return err
 }
 
+// ReopenFromTransferFence requires a durable terminal record under control.lock.
+func ReopenFromTransferFence(c *fsq.DeliveryRoot, g Gate) error {
+	if g.Reason != ReasonTransferFence || (g.State != StateClosing && g.State != StateClosed) || g.Generation == ^uint64(0) {
+		return ErrClosed
+	}
+	g.State, g.Reason = StateOpen, ""
+	g.Generation++
+	data, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	_, err = c.WriteFileAtomic(".", GateName, data, 0600)
+	return err
+}
+
 func ClearStage(c *fsq.DeliveryRoot) error {
 	if err := c.Remove(journal); err != nil {
 		return err

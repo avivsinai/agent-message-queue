@@ -79,10 +79,12 @@ func TestTransferJournal(t *testing.T) {
 			local.Role = tc.role
 			must(fsq.EnsureRootDirs(root))
 			must(zapgate.SlotAdd(root, control, local.Env, local.local()))
-			g, _, err := zapgate.Status(root)
+			g, marker, err := zapgate.Status(root)
 			must(err)
-			g.State, g.Reason = zapgate.StateClosed, zapgate.ReasonTransferFence
-			must(zapgate.WriteGate(control, g))
+			if tc.role == Destination {
+				g.State, g.Reason = zapgate.StateClosed, zapgate.ReasonTransferFence
+				must(zapgate.WriteGate(control, g))
+			}
 			authority := func(*fsq.DeliveryRoot) (Slot, History, error) {
 				return Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}, History{GrantHash: local.Predecessor}, nil
 			}
@@ -100,6 +102,9 @@ func TestTransferJournal(t *testing.T) {
 			}
 			for _, step := range tc.steps {
 				must(Append(root, tx, step))
+				if step.Phase == "fenced" {
+					must(FenceSource(marker, tx, g))
+				}
 			}
 			v, err := Read(root, tx)
 			must(err)
@@ -117,6 +122,14 @@ func TestTransferJournal(t *testing.T) {
 			must(err)
 			if string(before) != string(after) {
 				t.Fatal("replay appended a duplicate")
+			}
+			if tc.role == Source {
+				must(FinishSource(root, tx))
+				final, _, err := zapgate.Status(root)
+				must(err)
+				if tc.final == "acked" && (final.State != zapgate.StateClosed || final.Reason != zapgate.ReasonSurrendered) || tc.final == "aborted" && (final.State != zapgate.StateOpen || final.Reason != "") {
+					t.Fatalf("gate after %s: %+v", tc.final, final)
+				}
 			}
 		})
 	}
