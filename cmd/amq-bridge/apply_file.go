@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"path/filepath"
@@ -44,7 +45,7 @@ type Receipt struct {
 func runApplyFile(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge apply-file", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	rootFlag := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	rootFlag := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	fileFlag := fs.String("file", "", "complete envelope file under <root>/bridge/drop")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

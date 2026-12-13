@@ -20,6 +20,7 @@ type SettledRequest struct {
 // An exact local participant is required, including an exact empty session
 // for a base-root operator. A nil Settlement remains a non-executable preview.
 func SettledRequests(view RequestView, me, session, callerRoot string, owedBy []string) []SettledRequest {
+	resolvedCallerRoot, callerRootErr := canonicalRootPath(callerRoot)
 	requests := slices.Concat(view.Recent, view.Older, view.Undated)
 	slices.SortFunc(requests, func(a, b Request) int {
 		at, aok := messageTime(a.Message)
@@ -55,12 +56,12 @@ func SettledRequests(view RequestView, me, session, callerRoot string, owedBy []
 		if !filterMatch {
 			continue
 		}
-		if mine && request.Settlement != nil && request.Settlement.Root != callerRoot {
+		if mine && request.Settlement != nil && (callerRootErr != nil || request.Settlement.Root != resolvedCallerRoot) {
 			mine = false
 		}
 		if !mine && request.Message.Kind == format.KindReviewRequest && request.Settlement != nil &&
-			request.Settlement.Requester != "" && request.Settlement.Requester == me &&
-			request.Settlement.Root == callerRoot &&
+			request.Settlement.Requester != "" && request.Settlement.Requester == me && callerRootErr == nil &&
+			request.Settlement.Root == resolvedCallerRoot &&
 			request.Message.FromProject == "" && request.Message.ReplyProject == "" &&
 			len(request.Message.To) == 1 && request.Message.To[0] == request.Settlement.OwedBy {
 			settlementSession := request.Settlement.Session

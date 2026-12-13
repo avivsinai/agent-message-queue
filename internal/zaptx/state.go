@@ -1,0 +1,227 @@
+package zaptx
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+)
+
+const (
+	Source      = "source"
+	Destination = "destination"
+)
+
+var (
+	ErrConflict = errors.New("TX_CONFLICT: transaction evidence does not match")
+	ErrBusy     = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
+	ErrJournal  = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
+)
+
+// Begin binds the authenticated remote peer and both incarnations. Role
+// always describes the local slot, even on a pull initiated by the receiver.
+type Begin struct {
+	Env         string `json:"env"`
+	SrcSlot     string `json:"src_slot"`
+	DstSlot     string `json:"dst_slot"`
+	Peer        string `json:"peer"`
+	Role        string `json:"role"`
+	Epoch       uint64 `json:"epoch"`
+	Predecessor string `json:"predecessor_grant"`
+	Nonce       string `json:"nonce"`
+}
+
+type Record struct {
+	Phase     string `json:"phase"`
+	Begin     *Begin `json:"begin,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+	Nonce     string `json:"nonce,omitempty"`
+	GrantHash string `json:"grant_hash,omitempty"`
+	Epoch     uint64 `json:"epoch,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func hexID(s string, n int) bool {
+	return len(s) == n && strings.Trim(s, "0123456789abcdef") == ""
+}
+func label(s string) bool {
+	return s != "" && len(s) <= 255 && utf8.ValidString(s) && !strings.ContainsAny(s, "\x00\r\n")
+}
+func opposite(role string) string {
+	switch role {
+	case Source:
+		return Destination
+	case Destination:
+		return Source
+	}
+	return ""
+}
+func (b Begin) valid() bool {
+	return label(b.Env) && label(b.Peer) && label(b.SrcSlot) && label(b.DstSlot) && b.SrcSlot != b.DstSlot &&
+		opposite(b.Role) != "" && b.Epoch > 0 && hexID(b.Predecessor, 64) && hexID(b.Nonce, 32)
+}
+func (b Begin) local() string {
+	if b.Role == Source {
+		return b.SrcSlot
+	}
+	return b.DstSlot
+}
+func (b Begin) remote() string {
+	if b.Role == Source {
+		return b.DstSlot
+	}
+	return b.SrcSlot
+}
+
+// GrantDigest is identical at both ends. Peer and local role differ by
+// perspective and are already bound through the two slot incarnations.
+func GrantDigest(tx string, b Begin, p Prepared) string {
+	raw, _ := json.Marshal([]any{"amq-zap-grant-v1", tx, b.Env, b.SrcSlot, b.DstSlot, b.Epoch, b.Predecessor, b.Nonce, p.Digest, p.Nonce})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+type state struct {
+	generation uint64
+	tx         string
+	begin      Begin
+	phase      string
+	digest     string
+	prepared   Prepared
+	records    []Record
+}
+
+func (s *state) terminal() bool {
+	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active"
+}
+
+// advance validates the exact shape of each step. On the destination,
+// granted records receipt of the verified grant before installation starts.
+func (s *state) advance(r Record) error {
+	expected := Record{Phase: r.Phase}
+	src := s.begin.Role == Source
+	switch r.Phase {
+	case "begin":
+		if s.phase != "" || r.Begin == nil || !r.Begin.valid() {
+			return ErrConflict
+		}
+		expected.Begin = r.Begin
+	case "fenced":
+		if !src || s.phase != "begin" {
+			return ErrConflict
+		}
+	case "sealed":
+		if !src || s.phase != "fenced" || !hexID(r.Digest, 64) {
+			return ErrConflict
+		}
+		expected.Digest = r.Digest
+	case "prepared":
+		if (src && (s.phase != "sealed" || r.Digest != s.digest)) || (!src && s.phase != "begin") ||
+			!hexID(r.Digest, 64) || !hexID(r.Nonce, 32) || r.Nonce == s.begin.Nonce {
+			return ErrConflict
+		}
+		expected.Digest, expected.Nonce = r.Digest, r.Nonce
+	case "granted":
+		if s.phase != "prepared" {
+			return ErrConflict
+		}
+		expected.GrantHash = GrantDigest(s.tx, s.begin, s.prepared)
+	case "active":
+		if src || s.phase != "granted" {
+			return ErrConflict
+		}
+		expected.Epoch = s.begin.Epoch
+	case "acked":
+		if !src || s.phase != "granted" {
+			return ErrConflict
+		}
+	case "aborted":
+		if s.phase == "" || s.phase == "granted" || s.terminal() || !label(r.Reason) {
+			return ErrConflict
+		}
+		expected.Reason = r.Reason
+	default:
+		return ErrConflict
+	}
+	if r != expected {
+		return ErrConflict
+	}
+	if r.Begin != nil {
+		s.begin = *r.Begin
+	}
+	if r.Digest != "" {
+		s.digest = r.Digest
+	}
+	if r.Phase == "prepared" {
+		s.prepared = Prepared{Tx: s.tx, Digest: r.Digest, Nonce: r.Nonce}
+	}
+	s.records = append(s.records, r)
+	s.phase = r.Phase
+	return nil
+}
+
+type View struct {
+	Tx     string `json:"tx"`
+	Phase  string `json:"phase"`
+	Next   string `json:"next"`
+	Role   string `json:"role"`
+	Digest string `json:"digest,omitempty"`
+	Gate   string `json:"gate"`
+	Epoch  uint64 `json:"epoch"`
+}
+
+func (v View) CanAbort() bool {
+	return v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
+}
+
+func (s state) view(g zapgate.Gate) View {
+	v := View{Tx: s.tx, Phase: s.phase, Role: s.begin.Role, Epoch: s.begin.Epoch, Digest: s.digest, Gate: g.State, Next: "inspect"}
+	switch s.phase {
+	case "active", "acked", "aborted":
+		// Terminal evidence is written before the gate effect. On an
+		// unchanged fence we cannot infer that the effect completed.
+		if g.Generation > s.generation || (g.Generation == s.generation && (g.State == zapgate.StateOpen && s.phase == "aborted" && v.Role == Source || g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered && s.phase == "acked")) {
+			v.Next = "none"
+		}
+		return v
+	case "begin", "fenced":
+		if s.begin.Role == Source && (g.State == zapgate.StateOpen || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
+			v.Next = "fence"
+		}
+	}
+	if g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		return v
+	}
+	switch s.phase {
+	case "begin":
+		if v.Role == Source {
+			v.Next = "fence"
+		} else {
+			v.Next = "prepare"
+		}
+	case "fenced":
+		v.Next = "seal"
+	case "sealed":
+		v.Next = "prepare"
+	case "prepared":
+		if v.Role == Source {
+			v.Next = "grant"
+		} else {
+			v.Next = "await-grant"
+		}
+	case "granted":
+		if v.Role == Source {
+			v.Next = "replay-grant"
+		} else {
+			v.Next = "activate"
+		}
+	}
+	return v
+}
+
+// ValidTx reports whether tx is a canonical transaction identifier.
+func ValidTx(tx string) bool { return hexID(tx, 32) }

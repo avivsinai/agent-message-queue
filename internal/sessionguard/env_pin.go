@@ -7,16 +7,19 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
-// Environment variables that carry an inherited AMQ session pin. They are the
-// same ones amq itself sets.
+// The pin variable names live in the leaf package internal/sessionpin so the
+// bus layer can share them. These aliases keep the validation package's
+// existing vocabulary.
 const (
-	EnvRoot       = "AM_ROOT"
-	EnvBaseRoot   = "AM_BASE_ROOT"
-	EnvSession    = "AM_SESSION"
-	EnvRootID     = "AM_ROOT_ID"
-	EnvBaseRootID = "AM_BASE_ROOT_ID"
+	EnvRoot       = sessionpin.EnvRoot
+	EnvBaseRoot   = sessionpin.EnvBaseRoot
+	EnvSession    = sessionpin.EnvSession
+	EnvRootID     = sessionpin.EnvRootID
+	EnvBaseRootID = sessionpin.EnvBaseRootID
+	EnvMe         = sessionpin.EnvMe
 )
 
 // ContextError marks a fail-closed routing refusal so the caller can report the

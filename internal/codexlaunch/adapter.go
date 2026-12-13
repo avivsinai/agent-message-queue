@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
@@ -474,26 +473,19 @@ func RecordIdentity(root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, env [
 	if err != nil || cwd != ticket.Cwd {
 		return fmt.Errorf("codex daemon thread does not match the launch directory")
 	}
-	get := func(key string) string {
-		for _, entry := range env {
-			if value, ok := strings.CutPrefix(entry, key+"="); ok {
-				return value
-			}
-		}
-		return ""
-	}
-	if get("AM_ROOT") != ticket.SessionRoot || get("AM_ME") != ticket.Handle || get("AM_ROOT_ID") != ticket.SessionIdentity {
+	identity := launch.IdentityFromEnv(env)
+	if identity.Root != ticket.SessionRoot || identity.Me != ticket.Handle || identity.RootID != ticket.SessionIdentity {
 		return fmt.Errorf("codex daemon routing does not match the execution ticket")
 	}
 	base := ticket.SessionRoot
-	if session := get("AM_SESSION"); session != "" {
-		if filepath.Base(ticket.SessionRoot) != session {
+	if identity.Session != "" {
+		if filepath.Base(ticket.SessionRoot) != identity.Session {
 			return fmt.Errorf("codex daemon routing session does not match the execution ticket")
 		}
 		base = filepath.Dir(ticket.SessionRoot)
 	}
 	baseIdentity, err := fsq.StableTreeIdentity(base)
-	if err != nil || get("AM_BASE_ROOT") != base || get("AM_BASE_ROOT_ID") != baseIdentity {
+	if err != nil || identity.BaseRoot != base || identity.BaseRootID != baseIdentity {
 		return fmt.Errorf("codex daemon routing base does not match the execution ticket")
 	}
 	currentPID, err := codex.DaemonPID(sock)
@@ -505,7 +497,7 @@ func RecordIdentity(root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, env [
 		return fmt.Errorf("codex daemon identity changed during routing publication")
 	}
 	return codexidentity.Publish(codexidentity.Record{
-		Thread: ticket.ConversationID, CodexHome: home, Root: get("AM_ROOT"), BaseRoot: get("AM_BASE_ROOT"),
-		Session: get("AM_SESSION"), Me: get("AM_ME"), RootID: get("AM_ROOT_ID"), BaseRootID: get("AM_BASE_ROOT_ID"),
+		Thread: ticket.ConversationID, CodexHome: home, Root: identity.Root, BaseRoot: identity.BaseRoot,
+		Session: identity.Session, Me: identity.Me, RootID: identity.RootID, BaseRootID: identity.BaseRootID,
 	})
 }
