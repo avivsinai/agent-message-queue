@@ -39,6 +39,11 @@ func (s Snapshot) fillTeam(m *Model) {
 	out.ModelRequestReadError = requestErr != nil
 	choices := coderModelChoices(seats)
 	modelUsage := indexCoderModels(m.Usage)
+	publishedLeads := publishedLeadHandles(*m)
+	launches := make(map[string]SessionInfo, len(m.LaunchSessions))
+	for _, launch := range m.LaunchSessions {
+		launches[launch.Name] = launch
+	}
 	for _, group := range seats.Sessions {
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
@@ -71,8 +76,12 @@ func (s Snapshot) fillTeam(m *Model) {
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		managedLaunch := attachTeamLaunchState(&page, *m)
-		if hasRecord && record.closed && !managedLaunch {
+		page.LeadHandle = publishedLeads[group.Session]
+		canResume := false
+		if launch, ok := launches[group.Session]; ok {
+			canResume = attachTeamLaunchState(&page, launch, m.Conversations)
+		}
+		if hasRecord && record.closed && !canResume {
 			continue
 		}
 		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {

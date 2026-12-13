@@ -111,8 +111,11 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 		{Session: "closed", ID: "team/closed", Name: "closed"},
 		{Session: "reboot", ID: "team/reboot", Name: "reboot"},
 	}}
+	leads := publishedLeadHandles(model)
 	for i := range model.TeamPage.Sessions {
-		attachTeamLaunchState(&model.TeamPage.Sessions[i], model)
+		page := &model.TeamPage.Sessions[i]
+		page.LeadHandle = leads[page.Session]
+		attachTeamLaunchState(page, model.LaunchSessions[i], model.Conversations)
 	}
 	data := buildPage(model, "")
 	data.WriteToken = "owner-token"

@@ -116,15 +116,9 @@ func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations
 
 // attachTeamLaunchState puts the existing launch preview on the team's own page.
 // The boolean lets a closed team remain visible only when its managed launch can resume.
-func attachTeamLaunchState(page *TeamSessionPage, model Model) bool {
-	page.LeadHandle = PublishedLeadHandle(model, page.Session)
-	for _, launch := range model.LaunchSessions {
-		if launch.Name == page.Session {
-			applyLaunchState(&page.sessionLaunchView, launch, model.Conversations)
-			return page.ResumeAction != nil
-		}
-	}
-	return false
+func attachTeamLaunchState(page *TeamSessionPage, launch SessionInfo, conversations []Conversation) bool {
+	applyLaunchState(&page.sessionLaunchView, launch, conversations)
+	return page.ResumeAction != nil
 }
 
 func launchConversationsReady(launch SessionInfo, conversations []Conversation) bool {
