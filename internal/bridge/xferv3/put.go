@@ -8,9 +8,15 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 func PutTx(root string, priv ed25519.PrivateKey, rec Record, payload []byte) (ID, error) {
+	release, guardErr := zapfence.Guard(root)
+	if guardErr != nil {
+		return ID{}, guardErr
+	}
+	defer release()
 	sealed, err := Seal(rec, payload)
 	if err != nil {
 		return ID{}, err

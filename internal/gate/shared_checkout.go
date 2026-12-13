@@ -62,10 +62,10 @@ func resetSharedCheckout(args []string) bool {
 		}
 		// Git accepts unique long-option prefixes. Check destructive modes
 		// before the safe list so --m never becomes an allow by ambiguity.
-		if longOption(arg, "hard", "merge", "keep") {
+		if longOption(arg, "--hard") || longOption(arg, "--merge") || longOption(arg, "--keep") {
 			return true
 		}
-		if arg == "-q" || arg == "-N" || arg == "-p" || longOption(arg, "soft", "mixed", "quiet", "patch", "no-refresh") {
+		if arg == "-q" || arg == "-N" || arg == "-p" || longOption(arg, "--soft") || longOption(arg, "--mixed") || longOption(arg, "--quiet") || longOption(arg, "--patch") || longOption(arg, "--no-refresh") {
 			continue
 		}
 		return true // Unknown and destructive flags fail closed.
@@ -74,21 +74,8 @@ func resetSharedCheckout(args []string) bool {
 }
 
 func cleanSharedCheckout(args []string) bool {
-	dryRun, force := false, false
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if longOption(arg, "no-dry-run") {
-			dryRun = false
-		} else if arg == "-n" || longOption(arg, "dry-run") {
-			dryRun = true
-		}
-		if longOption(arg, "force", "interactive") || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsAny(arg[1:], "fi") {
-			force = true
-		}
-	}
-	return force && !dryRun
+	options := parseCleanOptions(args)
+	return (options.force || options.interactive) && !options.dryRun
 }
 
 func symbolicRefSharedCheckout(args []string) bool {
@@ -97,7 +84,7 @@ func symbolicRefSharedCheckout(args []string) bool {
 		if arg == "--" {
 			continue
 		}
-		if longOption(arg, "delete") {
+		if longOption(arg, "--delete") {
 			return true
 		}
 		if !strings.HasPrefix(arg, "-") {
@@ -105,22 +92,6 @@ func symbolicRefSharedCheckout(args []string) bool {
 		}
 	}
 	return operands >= 2
-}
-
-func longOption(arg string, names ...string) bool {
-	if !strings.HasPrefix(arg, "--") {
-		return false
-	}
-	name, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-	if name == "" {
-		return false
-	}
-	for _, option := range names {
-		if strings.HasPrefix(option, name) {
-			return true
-		}
-	}
-	return false
 }
 
 func sharedCheckoutMatch(command gitCommand, repository Repository) (match, bool) {

@@ -57,13 +57,20 @@ with consultant history exists. After an ordinary launch without consultants
 closes, its close record has no consultant history; a later declaration can
 issue `n: 1` again even if an old mailbox remains.
 
-With consultants, tmux uses the main layout: the lead keeps 70% of the top row
-and all consultants share the remaining 30% equally. Coders share the row below.
-A detached consultant tmux session uses the caller's terminal size. Before
-creating a pane, AMQ refuses a width that gives each consultant fewer than 10
-columns after accounting for pane dividers. Allocation at the `9999` high-water
-mark refuses another identity. Other backends launch the seats in their
-ordinary columns layout and report `layout_fallback`.
+With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
+the top row and all consultants share the remaining 30% equally. Coders share
+the row below. A detached consultant tmux session uses the caller's terminal
+size. Before creating a pane, tmux refuses a width that gives each consultant
+fewer than 10 columns after accounting for pane dividers. Allocation at the
+`9999` high-water mark refuses another identity.
+
+Ghostty equalizes the fresh window once, measures terminal columns, and then
+adjusts only the lead divider. After a failure that follows observed divider
+movement, it equalizes once more to restore the even split and logs the cause.
+The same 10-column minimum applies. Unavailable, stalled, or undersized
+geometry leaves the valid split tree in place and logs the reason without
+failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
+columns layout and report `layout_fallback`.
 
 ## Renamed harness executables
 
@@ -503,3 +510,38 @@ also checks the machine-file digest when that file exists. When a machine
 settings file exists but the running wake's applied record has no machine
 fields, the status is `unreported`. The wake records state in
 `.wake.settings.applied`, not a message-consumption receipt.
+
+## Zap gate and writer leases
+
+When an AMQ root is registered as a zap slot (`amq-zap slot add`), every
+AMQ command and companion that changes portable state must hold an
+admission or a writer lease before its first effect.
+
+**Admission** (one-shot commands): `zapgate.Admit` pre-reads the gate,
+takes `LOCK_SH` on `C/admission.lock`, and re-reads the gate under the
+lock. Unregistered roots pay one `meta/zap-binding` stat and return an
+unlocked handle. Multi-env admissions (`AdmitAll`) deduplicate by env
+and sort in ascending env-id order.
+
+**Writer leases** (long-running companions): `amq-bridge up/listen/sync`,
+`amq-remote serve`, `amq-acp host`, `amq swarm bridge`, and
+`amq-chatwatch run` each hold one lifetime `LOCK_SH` on
+`meta/zap-writers.lock` per served root. The companion checks the gate
+before and after taking the lease. After a self-upgrade re-exec (which
+releases the flock), the new image repeats both steps before its first
+effect.
+
+**Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
+After all leases are released, pause proceeds. Wake can start or restart
+during a pause. It defers follow-up delivery. The host can still create or
+refresh `presence.json`, including status, last seen and doorbell state.
+The file stays local and is excluded from queue exports.
+One-way actions that require an approval state write fail closed.
+
+Finish the first `amq init` before running `amq-zap slot add` on an empty
+directory. Registration can race with initial directory creation before
+the registration lock exists.
+
+**Known limit**: the gate does not prevent writes that bypass AMQ
+entirely (direct file edits, non-AMQ tools). The gate covers AMQ
+commands and companions only.

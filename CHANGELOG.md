@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.266.0](https://github.com/avivsinai/agent-message-queue/compare/v0.265.0...v0.266.0) (2026-12-13)
+
+
+### Features
+
+* **board:** group simultaneous seat failures ([#2400](https://github.com/avivsinai/agent-message-queue/issues/2400)) ([1245b1b](https://github.com/avivsinai/agent-message-queue/commit/1245b1bb194accd17ad8662190ab5df052e49190))
+* **cli:** warn when an outgoing message body looks like a secret ([#2395](https://github.com/avivsinai/agent-message-queue/issues/2395)) ([469345f](https://github.com/avivsinai/agent-message-queue/commit/469345f1843fe8e0ac520fc32fad3a5261f36fe6))
+* **launch:** lay out consultants in Ghostty from measured columns ([#2390](https://github.com/avivsinai/agent-message-queue/issues/2390)) ([04037fa](https://github.com/avivsinai/agent-message-queue/commit/04037fa8d001ce8bdf8bb61b47ecdaeb86efe5c7))
+* **zapgate:** add the zap slot admission gate and amq-zap slot lifecycle ([#2256](https://github.com/avivsinai/agent-message-queue/issues/2256)) ([87e9965](https://github.com/avivsinai/agent-message-queue/commit/87e99651786a5dfe7f6ae8e395d5fc4093a0e885))
+
+
+### Bug Fixes
+
+* **launch:** name managed codex conversations after the seat ([#2399](https://github.com/avivsinai/agent-message-queue/issues/2399)) ([7862a18](https://github.com/avivsinai/agent-message-queue/commit/7862a18a2681102a0479c309c7043cbaca2a89b9))
+* **launch:** put a recovered Ghostty consultant back in the consultant row ([#2401](https://github.com/avivsinai/agent-message-queue/issues/2401)) ([e2d3506](https://github.com/avivsinai/agent-message-queue/commit/e2d350682b49be0da50c696976650684c90534ae))
+
 ## [0.265.0](https://github.com/avivsinai/agent-message-queue/compare/v0.264.0...v0.265.0) (2026-12-13)
 
 

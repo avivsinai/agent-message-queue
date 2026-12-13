@@ -56,7 +56,7 @@ func (w Walker) FindAmqrc(dir string) (AmqrcFile, error) {
 		// particular, symlinks and group/world-writable files are attacker
 		// controlled in common shared-directory setups.
 		if info, statErr := os.Lstat(rcPath); statErr == nil {
-			if err := ValidateAmqrcInfo(rcPath, info); err != nil {
+			if err := validateAmqrcInfo(rcPath, info); err != nil {
 				return AmqrcFile{}, err
 			}
 			if err := ValidateAmqrcFile(rcPath); err != nil {
@@ -94,9 +94,9 @@ func (w Walker) FindAmqrc(dir string) (AmqrcFile, error) {
 	return AmqrcFile{}, ErrAmqrcNotFound
 }
 
-// ValidateAmqrcInfo refuses an .amqrc that is a symlink or not a regular
+// validateAmqrcInfo refuses an .amqrc that is a symlink or not a regular
 // file.
-func ValidateAmqrcInfo(path string, info os.FileInfo) error {
+func validateAmqrcInfo(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing untrusted .amqrc at %s: symlink", path)
 	}
@@ -128,7 +128,7 @@ func (w Walker) FindAmqrcForRoot(root string) (AmqrcFile, error) {
 		for w.Inspects(dir, ceiling) {
 			rcPath := filepath.Join(dir, ".amqrc")
 			if info, statErr := os.Lstat(rcPath); statErr == nil {
-				if err := ValidateAmqrcInfo(rcPath, info); err != nil {
+				if err := validateAmqrcInfo(rcPath, info); err != nil {
 					return AmqrcFile{}, err
 				}
 				if validateErr := ValidateAmqrcFile(rcPath); validateErr != nil {
@@ -218,7 +218,7 @@ func validateAmqrcProvenance(path string) error {
 	if err != nil {
 		return err
 	}
-	return ValidateAmqrcInfo(path, info)
+	return validateAmqrcInfo(path, info)
 }
 
 // DispatchLead returns the project-local requester for fleet pulls.

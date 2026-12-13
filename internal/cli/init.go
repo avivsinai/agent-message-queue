@@ -57,9 +57,20 @@ func runInit(args []string) error {
 	}
 	root := resolve(*rootFlag)
 	if *addFlag {
+		admission, err := admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
 		return addAgentsToRoot(root, agents)
 	}
 	sort.Strings(agents)
+	// init creates the root and its mailboxes: admit before any mutation.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		return err
 	}

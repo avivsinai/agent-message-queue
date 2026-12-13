@@ -127,6 +127,133 @@ func TestRetroDeliveryJoinsPerDeliveryCIAndReviews(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryCountsChangeRequestsPerReviewedDelivery(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)}
+	delivery := modelHistoryDelivery("t-cr", mergeSHA, "S")
+	delivery["head"] = heads[2]
+	modelHistoryEvent(t, &state, created, "d-cr", "alpha", "alpha-1", "handoff", 30, delivery, "task:t-cr")
+	modelHistoryEvent(t, &state, created, "r-cr-final", "alpha", "alpha-lead", "review_response", 33, modelHistoryReview("t-cr", "pass", 3, false), "task:t-cr")
+	modelHistoryEvent(t, &state, created, "d-open", "alpha", "alpha-1", "handoff", 40, modelHistoryDelivery("t-open", mergeSHA, "S"), "task:t-open")
+	// The land-time model record carries only a final pass. The two typed
+	// changes-requested replies still belong to this exact reviewed PR.
+	if state.Tasks == nil {
+		state.Tasks = map[string]Task{}
+	}
+	state.Tasks["t-cr"] = Task{ID: "t-cr", Title: "typed replies", Aliases: []string{"t-cr", "beads:/work/.beads/embeddeddolt:t-cr"}, Fact: Item{State: StateDone, UpdatedAt: created}}
+	for i, id := range []string{"req-typed-1", "req-typed-2"} {
+		round := i + 1
+		state.Messages["models#"+id] = Message{
+			Namespace: "models", Key: "models#" + id, Root: state.BaseRoot, ID: id,
+			Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: "review_request",
+			Thread: "p2p/alpha-1__alpha-lead", Created: created.Add(time.Duration(30+round) * time.Minute).Format(time.RFC3339Nano),
+			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+			Context: map[string]any{"handoff": map[string]any{"commit": heads[i], "reviewer": "alpha-lead"}, "task_ref": "t-cr"},
+		}
+		response := "resp-typed-" + string(rune('0'+round))
+		state.Messages["models#"+response] = Message{
+			Namespace: "models", Key: "models#" + response, Root: state.BaseRoot, ID: response,
+			Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"}, Kind: "review_response",
+			Thread: "p2p/alpha-1__alpha-lead", Refs: []string{id}, Created: created.Add(time.Duration(31+round) * time.Minute).Format(time.RFC3339Nano),
+			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+			Context: map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": heads[i]}},
+		}
+	}
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if row := retroDeliveryRow(t, report, "d-cr"); row.ChangesRequested == nil || *row.ChangesRequested != 2 {
+		t.Fatalf("reviewed delivery changes_requested = %d, want 2; review=%+v reasons=%v", *row.ChangesRequested, row.Review, row.Reasons)
+	}
+	if row := retroDeliveryRow(t, report, "d-open"); row.ChangesRequested != nil {
+		t.Fatalf("unreviewed delivery changes_requested = %v, want unknown", *row.ChangesRequested)
+	}
+	if got := report.ChangeRequests; got.Count == nil || *got.Count != 2 || got.Covered != 1 || got.Total != 2 {
+		t.Fatalf("change request coverage count=%d covered=%d total=%d", *got.Count, got.Covered, got.Total)
+	}
+}
+
+func TestRetroDeliveryChangeRequestsStayInTheirDeliveryWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		review         int
+		sha            bool
+		multiRecipient bool
+	}{{"legacy", 31, false, false}, {"exact_sha", 31, true, false}, {"exact_sha_before_delivery", 19, true, false}, {"multi_recipient", 31, true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			d1 := modelHistoryDelivery("t-window", strings.Repeat("a", 40), "S")
+			d1["head"] = strings.Repeat("b", 40)
+			d2 := modelHistoryDelivery("t-window", strings.Repeat("c", 40), "S")
+			d2["head"] = strings.Repeat("d", 40)
+			modelHistoryEvent(t, &state, created, "d-window-1", "alpha", "alpha-1", "handoff", 20, d1, "task:t-window")
+			review1 := modelHistoryReview("t-window", "pass", 1, false)
+			if tc.sha {
+				review1["sha"] = strings.Repeat("a", 40)
+			}
+			modelHistoryEvent(t, &state, created, "r-window-1", "alpha", "alpha-lead", "review_response", tc.review, review1, "task:t-window")
+			modelHistoryEvent(t, &state, created, "d-window-2", "alpha", "alpha-1", "handoff", 50, d2, "task:t-window")
+			modelHistoryEvent(t, &state, created, "r-window-2", "alpha", "alpha-lead", "review_response", 61, modelHistoryReview("t-window", "pass", 1, false), "task:t-window")
+			if state.Tasks == nil {
+				state.Tasks = map[string]Task{}
+			}
+			state.Tasks["t-window"] = Task{ID: "t-window", Title: "two deliveries", Aliases: []string{"t-window"}, Fact: Item{State: StateDone, UpdatedAt: created}}
+			state.Messages["models#req-window"] = Message{
+				Namespace: "models", Key: "models#req-window", Root: state.BaseRoot, ID: "req-window",
+				Session: "alpha", From: "alpha-1", To: []string{"alpha-lead", "beta-lead"}, Kind: "review_request",
+				Thread: "review/window", Created: created.Add(10 * time.Minute).Format(time.RFC3339Nano),
+				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead", "beta-lead"}}},
+				Context: map[string]any{"handoff": map[string]any{"commit": strings.Repeat("b", 40), "reviewer": "alpha-lead"}, "task_ref": "t-window"},
+			}
+			state.Messages["models#resp-window"] = Message{
+				Namespace: "models", Key: "models#resp-window", Root: state.BaseRoot, ID: "resp-window",
+				Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"}, Kind: "review_response",
+				Thread: "review/window", Refs: []string{"req-window"}, Created: created.Add(12 * time.Minute).Format(time.RFC3339Nano),
+				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead", "beta-lead"}}},
+				Context: map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": strings.Repeat("b", 40)}},
+			}
+			if tc.multiRecipient {
+				second := state.Messages["models#resp-window"]
+				second.From, second.ID, second.Key = "beta-lead", "resp-second", "models#resp-second"
+				state.Messages[second.Key] = second
+			}
+			until := created.Add(90 * time.Minute)
+			report := state.deliveryHistory(created.Add(time.Minute), until, until)
+			if len(report.Rows) != 2 {
+				t.Fatalf("rows = %d, want 2", len(report.Rows))
+			}
+			for i, want := range []int{1, 0} {
+				if got := report.Rows[i].ChangesRequested; got == nil || *got != want {
+					t.Fatalf("delivery %d changes_requested = %v, want %d", i+1, got, want)
+				}
+			}
+			if got := report.ChangeRequests.Count; got == nil || *got != 1 {
+				t.Fatalf("report changes_requested = %v, want 1", got)
+			}
+			windowed := state.deliveryHistory(created.Add(40*time.Minute), until, until)
+			if len(windowed.Rows) != 1 {
+				t.Fatalf("windowed rows = %d, want 1", len(windowed.Rows))
+			}
+			if got := windowed.Rows[0].ChangesRequested; got == nil || *got != 0 {
+				t.Fatalf("windowed delivery 2 changes_requested = %v, want 0", got)
+			}
+			if got := windowed.ChangeRequests.Count; got == nil || *got != 0 {
+				t.Fatalf("windowed report changes_requested = %v, want 0", got)
+			}
+			historical := state.deliveryHistory(created.Add(time.Minute), created.Add(40*time.Minute), until)
+			if len(historical.Rows) != 1 {
+				t.Fatalf("historical rows = %d, want 1", len(historical.Rows))
+			}
+			if got := historical.Rows[0].ChangesRequested; got == nil || *got != 1 {
+				t.Fatalf("historical delivery 1 changes_requested = %v, want 1", got)
+			}
+			if got := historical.ChangeRequests.Count; got == nil || *got != 1 {
+				t.Fatalf("historical report changes_requested = %v, want 1", got)
+			}
+		})
+	}
+}
+
 func TestRetroDeliveryRejectsWrongTaskNamespaceAndAmbiguousReviews(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)

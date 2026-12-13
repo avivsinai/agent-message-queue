@@ -30,6 +30,8 @@ type Unit struct {
 	Args        []string // the fixed arguments after Exe
 	Dir         string   // working directory; empty for none
 	LogPath     string   // macOS output file; empty for none
+	PathEnv     string   // stored PATH for inspection
+	HasPathEnv  bool     // PathEnv is set, including an explicit empty value
 }
 
 // Path is the unit file: ~/Library/LaunchAgents/<Label>.plist on macOS,
@@ -51,12 +53,14 @@ func (u Unit) Path() (string, error) {
 
 // Installed is a unit file the package read.
 type Installed struct {
-	Owned   bool     // the file exists and the Unit's program wrote it
-	Exe     string   // the binary it runs
-	Args    []string // the ProgramArguments, or the ExecStart words with quotes undone
-	Dir     string   // working directory from the unit
-	LogPath string   // launchd output path
-	Raw     []byte
+	Owned      bool     // the file exists and the Unit's program wrote it
+	Exe        string   // the binary it runs
+	Args       []string // the ProgramArguments, or the ExecStart words with quotes undone
+	Dir        string   // working directory from the unit
+	LogPath    string   // launchd output path
+	PathEnv    string   // PATH stored in the unit
+	HasPathEnv bool     // the unit has a PATH setting, including an empty one
+	Raw        []byte
 }
 
 // Installed reads the unit at path. It refuses a file the Unit's program did
@@ -75,12 +79,15 @@ func (u Unit) Installed(path string) (Installed, error) {
 	}
 	st := Installed{Owned: true, Raw: raw}
 	if runtime.GOOS == "darwin" {
-		st.Args, st.Dir, st.LogPath = plistSettings(raw)
+		st.Args, st.Dir, st.LogPath = plistSettings(raw, &st.PathEnv, &st.HasPathEnv)
 	} else {
 		st.Args = systemdExecArgs(raw)
 		for line := range strings.SplitSeq(string(raw), "\n") {
 			if value, ok := strings.CutPrefix(line, "WorkingDirectory="); ok {
 				st.Dir = filepath.Clean(strings.ReplaceAll(value, "%%", "%"))
+			}
+			if value, ok := systemdPATH(line); ok {
+				st.PathEnv, st.HasPathEnv = value, true
 			}
 		}
 	}
@@ -104,10 +111,17 @@ func Render(platform string, u Unit) ([]byte, error) {
 			return nil, fmt.Errorf("%q contains a control character; a unit file line cannot carry it", field)
 		}
 	}
-	if platform == "darwin" {
-		return u.plist(), nil
+	path := u.PathEnv
+	if !u.HasPathEnv {
+		path = PATH(u.Exe)
 	}
-	return u.systemd(), nil
+	if HasControl(path) {
+		return nil, fmt.Errorf("service PATH contains a control character; a unit file line cannot carry it")
+	}
+	if platform == "darwin" {
+		return u.plist(path), nil
+	}
+	return u.systemd(path), nil
 }
 
 // Load starts the unit at path now, replacing a running one, and reports
@@ -317,14 +331,22 @@ func HasControl(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-// PATH is the PATH the service runs with: this binary's directory first,
-// then the usual system and Homebrew directories.
+// PATH preserves the installing command's tool search path, with the
+// installed binary's directory first. Reinstalling refreshes it.
 func PATH(exe string) string {
-	dirs := []string{filepath.Dir(exe)}
-	for _, d := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
-		if d != dirs[0] {
-			dirs = append(dirs, d)
+	first := filepath.Dir(exe)
+	seen := map[string]bool{first: true}
+	out := []string{first}
+	for i, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if HasControl(dir) {
+			fmt.Fprintf(os.Stderr, "%s: dropping PATH entry %d: contains a control character\n", filepath.Base(exe), i+1)
+			continue
 		}
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		out = append(out, dir)
 	}
-	return strings.Join(dirs, ":")
+	return strings.Join(out, string(os.PathListSeparator))
 }

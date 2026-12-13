@@ -61,6 +61,7 @@ Notes:
 - `reply_to`, `reply_project`, and `from_project` are transport metadata stamped by the CLI.
 - Delivery outcomes are tracked separately in consumer-local receipt files. `drained` means the consumer ingested the message; `dlq` means ingest failed and the message moved to DLQ.
 - `amq drain --for-turn` writes the same `drained` receipt for a passive message it shows as a digest: the consumer ingested the original, which stays in `inbox/cur`, and received its compact representation. Neither the receipt nor the digest proves that the model read every byte of the body or did the work.
+- `amq send`, `amq reply`, `amq handoff`, and `amq dispatch` check outgoing bodies with the same shared secret patterns used for redaction. `amq thread settle` and `amq instruction resolve` apply the same check to reason text. A match warns on stderr with only the pattern kind and one-based line number, never the matched text; delivery continues and the text is not redacted. The scope is message bodies and these two reason flags, not subjects, notes, or context.
 
 ## Delivery results
 
@@ -262,14 +263,41 @@ A record (a message with `decided`) may carry `undo`: one line saying how
 the decision is reversed, which the board prints as `To undo: <undo>`. A
 question may not carry `undo`, and a record may not carry `if_later`.
 
-Preview: the members of `context.decision` and `context.task_ref` can
-change in a minor release.
+Preview: the members of `context.decision`, `context.task_ref` and
+`context.triage` can change in a minor release.
 
 A reader released before these fields shipped behaves differently, and
 this is what it does: 0.173.0 and 0.174.0 refuse the whole decision
 object when it holds a field they do not know, so they show a plain
 question with no options and it is not marked blocking; they keep working
 for a message that only has a top-level `task_ref`.
+
+### Triage facts
+
+A question may carry `context.triage` beside `context.decision` to help the
+owner sort it:
+
+```json
+{"triage": {
+  "look_for": "Is the price the first thing you read?",
+  "effort": "minutes",
+  "links": [{"label": "Preview", "url": "http://localhost:5173/product"}]
+}}
+```
+
+Every field is optional. `look_for` is one non-empty line of at most 120
+Unicode code points. `effort` is `glance` (about 1 min), `minutes` (about 5
+min) or `deep` (15 min or more). `links` has at most 3 entries; each needs a
+non-empty `label` of at most 40 code points and a `url` of at most 2048
+bytes. A URL uses HTTPS, or HTTP to loopback with the exact host
+`localhost`, `127.0.0.1` or `[::1]`.
+`look_for`, link labels and URLs reject control and bidi characters. URLs
+also reject user names and passwords. Unknown fields, case variants,
+incorrect JSON types and nulls are refused.
+`send` and `reply` report these failures as usage errors naming the field.
+The board computes a blocked-card count from tracker relations; an agent
+never declares that count in `triage`. Readers released before this block
+ignore it and keep showing the question and its options.
 
 ### Door, record, and the task the message is about
 

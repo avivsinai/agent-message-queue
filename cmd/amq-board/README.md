@@ -1131,6 +1131,19 @@ channel name, the remote dialog id, and the exact answer hint, alongside the
 `--locate-seat` inspection command. Notices to the other listed recipients, and
 prompts without that explicit dialog linkage, keep `--locate-seat` only.
 The configured `dialog_wait` still controls notices to the listed recipients.
+- `fleet_stalled`: at least three counted seats whose last activity is past
+  `liveness_window` stop inside a two-minute window. Their separate
+  `seat_stalled`, `seat_silent_on_work` and `in_progress_not_worked` problems
+  become one incident naming each seat's reason and last activity. These seats
+  must be a strict majority of the session's counted seats. At least three
+  seats with the same normalized model error inside the same window also form
+  one incident; each individual error still feeds the bounded retry planner.
+  Dead wakes, dialogs and plan limits keep their own findings. The check reads
+  available bytes on the queue root's volume live; below 1 GiB free it states
+  that fact. A failed disk read leaves the shared-activity incident without a
+  disk claim. The disk value is not published. No seat or wake is restarted by
+  this check.
+
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
 wakes dead. One incident per affected handle set stays deduplicated while the
@@ -1332,7 +1345,13 @@ value. Review reasons include
 never zero or passing values. Per-seat `ci` and `reviews` coverage objects
 contain `matched`, `total`, and a reason-to-count map. `history_covered`,
 `history_reason`, and each seat's `history_reason` expose incomplete or
-invalid retained history explicitly. This projection does not change the
+invalid retained history explicitly. Each row's `changes_requested` counts distinct review requests whose typed
+`changes_requested` reply binds to the delivered task and namespace within that
+delivery's chronological review window (0 when reviewed with none). A final
+model-history `pass` does not erase those replies, and `round - 1` is not used. The count is null when
+review data is unknown. The report-level `change_requests`
+object gives `count` (the sum over covered rows, null when none are covered),
+`covered` (rows with known review data) and `total` (all rows). This projection does not change the
 Models view or its `cost_per_accepted` rendering.
 
 ### Propose an owner review audit
@@ -1917,6 +1936,8 @@ Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
+The service PATH is the install command's PATH, with the installed binary's
+directory first and duplicate directories removed. Reinstalling refreshes it.
 
 `--serve` installs a second unit running `amq-board serve` with the same
 working directory and session. A plain reinstall refreshes an existing

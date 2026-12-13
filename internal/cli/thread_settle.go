@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const threadSettleSchema = "amq/thread-settle/v1"
@@ -186,9 +187,21 @@ func runThreadSettle(args []string) error {
 	} else if reason != "" && !replacing {
 		return UsageError("--reason requires --superseded-by or owner withdrawal with --me user --requester")
 	}
+	warnAboutSecretText(reason, "reason")
 	root := absPath(resolveRoot(common.Root))
 	if !dirExists(root) {
 		return NotFoundError("root not found at %s", root)
+	}
+	// thread settle writes decision markers: admit once for the whole run.
+	// --dry-run mutates nothing and skips admission.
+	var admission *zapgate.Handle
+	if !*dryRunFlag {
+		var err error
+		admission, err = admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
 	}
 	scanRoots := []thread.ScanRoot{threadOpenScanRoot(root)}
 	// The caller as a participant of the scanned root. A request is the
@@ -363,6 +376,7 @@ func runThreadSettle(args []string) error {
 			notify:       format.NotifyPassive,
 			outID:        &msgID,
 			silent:       true,
+			admission:    admission,
 		})
 
 		result.Settled = append(result.Settled, threadSettleEntryJSON{

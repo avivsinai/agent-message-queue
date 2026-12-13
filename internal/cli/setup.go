@@ -282,6 +282,12 @@ func runSetup(args []string) (returnErr error) {
 			return writeStdoutLine("Aborted.")
 		}
 	}
+	// setup takes admission before its first write to the queue root.
+	admission, admitErr := admitZapGate(state.queueRoot)
+	if admitErr != nil {
+		return admitErr
+	}
+	defer admission.Release()
 	written, err := commitSetup(state)
 	if err != nil {
 		return err

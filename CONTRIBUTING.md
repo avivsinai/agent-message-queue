@@ -1,6 +1,7 @@
 # Contributing
 
-AMQ accepts focused fixes, features, and documentation improvements.
+AMQ accepts focused fixes, features, and documentation improvements. Read the
+principles in CLAUDE.md (Project Overview) before you design or review a change.
 
 ## Ground rules
 

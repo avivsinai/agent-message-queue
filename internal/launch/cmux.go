@@ -43,7 +43,7 @@ func NewCmuxBackend(binary string) *CmuxBackend {
 	return b
 }
 
-func CmuxProfile() Profile {
+func cmuxProfile() Profile {
 	return Profile{
 		Backend: LauncherCMux, Platform: "darwin",
 		VersionRange: cmuxProfileVersionRange, Version: cmuxProfileVersion,
@@ -52,7 +52,7 @@ func CmuxProfile() Profile {
 }
 
 func (b *CmuxBackend) Detect() DetectResult {
-	profile := CmuxProfile()
+	profile := cmuxProfile()
 	result := DetectResult{Profile: profile}
 	if _, err := b.resolveExecutable(); err != nil {
 		return result
@@ -470,7 +470,7 @@ func (b *CmuxBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		Placement:   req.Journal.Placement,
 	}
 	if !detect.Available || detect.HostIdentity != binding.HostIdentity ||
-		detect.InstanceIdentity != binding.InstanceIdentity || CmuxProfile().Identity() != binding.Profile {
+		detect.InstanceIdentity != binding.InstanceIdentity || cmuxProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "cmux runtime identity changed", Resources: resources}, nil
 	}
 	return ReclaimResult{Status: ReclaimAdoptable, Evidence: "cmux workspace and nonce match the complete journal plan", Resources: resources, Binding: binding}, nil
@@ -527,7 +527,7 @@ func (b *CmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 }
 
 func (b *CmuxBackend) validateBindingContext(binding BindingRecord) error {
-	return checkBindingContext(binding, LauncherCMux, CmuxProfile(), b.hostname,
+	return checkBindingContext(binding, LauncherCMux, cmuxProfile(), b.hostname,
 		func() string { return b.Detect().InstanceIdentity }, "cmux socket is unreachable")
 }
 

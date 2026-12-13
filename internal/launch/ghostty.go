@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,8 @@ const (
 type GhosttyBackend struct {
 	backendTiming
 	run         func(context.Context, ...string) (string, error)
+	ttyColumns  func(string) (int, error)
+	logf        func(string, ...any)
 	hostname    func() (string, error)
 	getenv      func(string) string
 	mu          sync.Mutex
@@ -41,6 +44,7 @@ type GhosttyBackend struct {
 
 func NewGhosttyBackend() *GhosttyBackend {
 	b := &GhosttyBackend{
+		ttyColumns: readGhosttyTTYColumns, logf: log.Printf,
 		hostname: os.Hostname, getenv: os.Getenv,
 		generations: make(map[string]string),
 	}
@@ -48,7 +52,7 @@ func NewGhosttyBackend() *GhosttyBackend {
 	return b
 }
 
-func GhosttyProfile() Profile {
+func ghosttyProfile() Profile {
 	return Profile{
 		Backend: LauncherGhostty, Platform: "darwin",
 		VersionRange: ghosttyProfileVersionRange, Version: ghosttyProfileVersion,
@@ -57,7 +61,7 @@ func GhosttyProfile() Profile {
 }
 
 func (b *GhosttyBackend) Detect() DetectResult {
-	profile := GhosttyProfile()
+	profile := ghosttyProfile()
 	result := DetectResult{Profile: profile}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
@@ -81,6 +85,84 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	result.Available = true
 	result.Effective = append([]Capability(nil), profile.Capabilities...)
 	return result
+}
+
+type ghosttyMainSplit struct {
+	Seat      int
+	Parent    int
+	Direction string
+}
+
+// ghosttyMainSplitPlan creates the bottom row before splitting the lead. Unlike
+// tmux, Ghostty has no full-span split flag, so the first coder owns that row.
+func ghosttyMainSplitPlan(seats, consultants int) []ghosttyMainSplit {
+	plan := make([]ghosttyMainSplit, 0, seats-1)
+	if consultants == 0 {
+		for i, split := range mainSplitPlan(seats, 0) {
+			plan = append(plan, ghosttyMainSplit{Seat: i + 1, Parent: split.Parent, Direction: split.Direction})
+		}
+		return plan
+	}
+	if seats > consultants+1 {
+		plan = append(plan, ghosttyMainSplit{Seat: consultants + 1, Parent: 0, Direction: "down"})
+	}
+	for seat := 1; seat <= consultants; seat++ {
+		plan = append(plan, ghosttyMainSplit{Seat: seat, Parent: seat - 1, Direction: "right"})
+	}
+	for seat := consultants + 2; seat < seats; seat++ {
+		plan = append(plan, ghosttyMainSplit{Seat: seat, Parent: seat - 1, Direction: "right"})
+	}
+	return plan
+}
+
+// ghosttySeatSplitTarget splits the nearest live top-row seat to the left of
+// a consultant. Other seats retain the last-live-pane recovery behavior.
+func (b *GhosttyBackend) ghosttySeatSplitTarget(plan Plan, binding BindingRecord, handle string, live []string) (string, string, error) {
+	if len(live) == 0 {
+		return "", "", errors.New("ghostty recovery has no surviving terminal to split")
+	}
+	parent, direction := live[len(live)-1], paneSplitDirection(binding.Placement.Effective.Layout)
+	layout := binding.Placement.Effective
+	consultants := layout.ConsultantCount()
+	if layout.Layout != PlacementLayoutMain || consultants == 0 {
+		return parent, direction, nil
+	}
+	seat := -1
+	for i, agent := range plan.Agents {
+		if agent.Handle == handle {
+			seat = i
+			break
+		}
+	}
+	if seat < 0 {
+		return "", "", fmt.Errorf("ghostty recovery seat %s is absent from the launch plan", handle)
+	}
+	if seat < 1 || seat > consultants {
+		return parent, direction, nil
+	}
+	for parentSeat := seat - 1; parentSeat >= 0; parentSeat-- {
+		_, parentID, err := ghosttySeatIndex(binding, plan.Agents[parentSeat].Handle)
+		if err != nil {
+			return "", "", fmt.Errorf("locate Ghostty consultant row parent: %w", err)
+		}
+		if !slices.Contains(live, parentID) {
+			continue
+		}
+		if parentSeat != seat-1 {
+			logf := b.logf
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("ghostty consultant recovery for %s: left neighbor is not live; splitting nearest live top-row seat %s right", handle, plan.Agents[parentSeat].Handle)
+		}
+		return parentID, "right", nil
+	}
+	logf := b.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("ghostty consultant recovery for %s: no live top-row seat; splitting the last live pane", handle)
+	return parent, direction, nil
 }
 
 func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
@@ -141,13 +223,16 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, "", false, err)
 	}
-	terminalIDs := []string{firstTerminal}
-	mainPlan := mainSplitPlan(len(req.Plan.Agents), 0)
-	for i, agent := range req.Plan.Agents[1:] {
-		parent, direction := len(terminalIDs)-1, paneSplitDirection(preview.Effective.Layout)
+	terminalIDs := make([]string, len(req.Plan.Agents))
+	terminalIDs[0] = firstTerminal
+	mainPlan := ghosttyMainSplitPlan(len(req.Plan.Agents), preview.Effective.ConsultantCount())
+	for i := 1; i < len(req.Plan.Agents); i++ {
+		split := ghosttyMainSplit{Seat: i, Parent: i - 1, Direction: paneSplitDirection(preview.Effective.Layout)}
 		if preview.Effective.Layout == PlacementLayoutMain {
-			parent, direction = mainPlan[i].Parent, mainPlan[i].Direction
+			split = mainPlan[i-1]
 		}
+		agent := req.Plan.Agents[split.Seat]
+		parent, direction := split.Parent, split.Direction
 		if err := b.staggerPlacement(preview, i+1); err != nil {
 			return CreateResult{}, err
 		}
@@ -167,12 +252,12 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		if splitErr != nil {
 			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, false, fmt.Errorf("ghostty split for %s: %w", agent.Handle, splitErr))
 		}
-		terminalIDs = append(terminalIDs, terminalID)
+		terminalIDs[split.Seat] = terminalID
 	}
 	if err := b.waitHealthy(context.Background(), terminalIDs); err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
 	}
-	if err := b.layoutCreatedTerminals(preview.Effective, terminalIDs); err != nil {
+	if err := b.layoutCreatedTerminals(windowID, preview.Effective, terminalIDs); err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
 	}
 	for i, agent := range req.Plan.Agents {
@@ -218,17 +303,34 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	return CreateResult{Outcome: OutcomeCreated, Profile: binding.Profile, Binding: binding}, nil
 }
 
-func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) error {
+const ghosttyEqualizeRefused = "ghostty equalize refused"
+
+func (b *GhosttyBackend) layoutCreatedTerminals(windowID string, layout Placement, ids []string) error {
 	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
 		return nil
 	}
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("ghostty main layout requires macOS")
+	if layout.ConsultantCount() > 0 {
+		if err := b.layoutGhosttyConsultants(windowID, layout, ids); err != nil {
+			logf := b.logf
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("ghostty consultant ratio was not applied: window %s; retaining the split tree: %v; measured columns %v", windowID, err, b.ghosttyColumnsForLog(ids))
+		}
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
 	call := append([]string{"main-layout"}, ids...)
 	if _, err := b.run(ctx, call...); err != nil {
+		if strings.Contains(err.Error(), ghosttyEqualizeRefused) {
+			logf := b.logf
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("ghostty main layout was not applied; retaining the split tree: %v; measured columns %v", err, b.ghosttyColumnsForLog(ids))
+			return nil
+		}
 		return fmt.Errorf("realize owned ghostty main layout: %w", err)
 	}
 	return nil
@@ -436,7 +538,7 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		Placement:   req.Journal.Placement,
 	}
 	if !detect.Available || detect.HostIdentity != binding.HostIdentity ||
-		detect.InstanceIdentity != binding.InstanceIdentity || GhosttyProfile().Identity() != binding.Profile {
+		detect.InstanceIdentity != binding.InstanceIdentity || ghosttyProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "ghostty runtime identity changed", Resources: resources}, nil
 	}
 	return ReclaimResult{Status: ReclaimAdoptable, Evidence: "ghostty window and terminal UUIDs match the complete journal plan", Resources: resources, Binding: binding}, nil
@@ -588,7 +690,7 @@ func staleConversationHandles(agents []AgentReconcileResult) []string {
 }
 
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {
-	return checkBindingContext(binding, LauncherGhostty, GhosttyProfile(), b.hostname,
+	return checkBindingContext(binding, LauncherGhostty, ghosttyProfile(), b.hostname,
 		func() string { return b.Detect().InstanceIdentity }, "ghostty AppleScript is unreachable")
 }
 
@@ -745,6 +847,22 @@ on run argv
 	end tell
 end run
 `, nil
+	case "resize-split":
+		return `
+on run argv
+	set targetID to item 1 of argv
+	set direction to item 2 of argv
+	set amount to item 3 of argv
+	tell application "Ghostty"
+		set matches to terminals whose id is targetID
+		if (count of matches) is not 1 then error "ghostty terminal not unique"
+		if direction is not "left" and direction is not "right" then error "invalid split resize direction"
+		set accepted to perform action ("resize_split:" & direction & "," & amount) on (item 1 of matches)
+		if accepted is not true then error "ghostty resize refused"
+		return "ok"
+	end tell
+end run
+`, nil
 	case "main-layout":
 		return `
 on run argv
@@ -754,7 +872,8 @@ on run argv
 			if (count of matches) is not 1 then error "ghostty terminal not unique"
 		end repeat
 		set matches to terminals whose id is (item 1 of argv)
-		perform action "equalize_splits" on (item 1 of matches)
+		set accepted to perform action "equalize_splits" on (item 1 of matches)
+		if accepted is not true then error "` + ghosttyEqualizeRefused + `"
 		return "ok"
 	end tell
 end run

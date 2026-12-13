@@ -27,6 +27,25 @@ placement, not the path recorded in the artifact.
 unknown command, missing flag, or a malformed `--at` value — prints the
 usage text and exits 2.
 
+## Registered slots
+
+```sh
+amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+amq-zap slot list [--json]
+amq-zap slot remove ENV [--json]
+```
+
+A slot records the queue root, workspace, private control directory, and
+pinned peer host. The host-local index is `~/.amq/zap/slots/ENV.json`; the
+full record is `C/slot.json`. The root, control, and workspace paths are
+canonicalized at registration. Adding an existing environment returns
+`SLOT_EXISTS`; loading a slot whose root identity changed returns
+`SLOT_MOVED`.
+
+Removal requires an open gate and no transaction in flight. It removes only
+the index and slot record. The queue root, gate binding, and completed
+transaction history remain. Slot commands are supported on macOS and Linux.
+
 ## Artifact
 
 One tar file, three member kinds:
@@ -87,3 +106,70 @@ temporary index file, and writes the sidecar bytes with digest and size
 verification, never through a symlink. The artifact appears at its path only
 when complete (written to a temp file first), and a lock file
 `.git/amq-zap-import.lock` exists only while an import runs.
+
+## Save a paused queue and inspect an offline copy
+
+Use an explicit family base, even when you only need one session. Stop external writers, companions and wake before pausing. A pause controls AMQ writers only. Use a private control directory (mode `0700`). Keep the queue and control directories separate from each other and outside any worktree you plan to transfer. A root operation checks for nested worktrees, including linked worktrees. It cannot check a separate Git export.
+
+On the source, choose a new file outside both directories.
+
+```sh
+amq-zap pause --root "$source"
+amq-zap root export --root "$source" queue.tar
+```
+
+Transfer the file separately. Protect it like the original mail. Compare the printed digest with the source digest through a trusted channel. The digest identifies the manifest and does not authenticate its author.
+
+On the destination, use a separate registered slot with no mail, timers or roster entries. Import checks a private copy and keeps the verified tar offline. It never extracts members, routes mail, installs a queue or grants authority.
+
+```sh
+amq-zap pause --root "$destination"
+amq-zap root import --root "$destination" queue.tar
+amq-zap status --root "$destination" --json
+amq-zap root discard --root "$destination" --digest "$digest"
+```
+
+Export leaves the source closed with reason `manual-pause`. Import leaves the destination closed with reason `staged`. Status shows the digest and `importing`, `complete` or `discarding`. Repeat an interrupted import with the same file, or discard with the recorded digest. Repeat an interrupted discard with that digest. Discard removes only the offline copy and its journal. The family remains paused until an explicit `amq-zap resume --root B`. A slot with no stage reports `no-stage` on discard.
+
+The uncompressed v1 tar starts with `manifest.json` and contains one regular `blobs/<sha256>` member for each distinct digest in sorted order. The manifest lists the source environment and incarnation, logical roots, mailbox membership and sorted entries with lengths and hashes. Message origins retain mailbox, leaf, ID, namespace, host when known, addresses and any capture namespace. The manifest and each record are limited to 16 MiB. Each root command accepts `--json`. Exit 2 means invalid usage, 6 means action required and 1 means unexpected I/O failure.
+
+| Queue state | Export behavior and remedy |
+| --- | --- |
+| Inbox new and cur, sent mail, empty mailboxes | Copy exactly. Cur remains history even without a receipt. Reconcile conflicting claims first. |
+| Receipts, follow-up and news timers, legacy acknowledgments | Copy settled records. Resume for receipt repair if any receipts are pending. |
+| DLQ new and cur | Copy settled envelopes without moving them. Resolve pending or indeterminate retries with the owning tool. |
+| Roster | Only a plain roster is portable. Use a separate plain-roster slot if local policy or extra fields exist. Keep policy intact. |
+| Pending pull, removal, launch or uncertain wake | Finish the operation or retire wake before pausing. |
+| Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
+| Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
+| Presence, identity, hook state, notification journal, locks, slot metadata and turn caches | Leave known local records behind. A handle with only local files creates no mailbox in the copy. |
+| Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
+| Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
+
+## Inspect a transfer
+
+Use the queue root and the transaction ID from the transfer. The ID consists
+of 32 lowercase hexadecimal digits.
+
+```sh
+amq-zap status --root "$root" --tx "$tx" --json
+amq-zap abort --root "$root" "$tx" --json
+amq-zap recover --root "$root" "$tx" --json
+```
+
+All three commands are read-only. They inspect the local journal and gate.
+They never contact a peer, change ownership, or reopen the queue. Omit
+`--json` for text output.
+
+- `status --tx` shows the role, phase, epoch, gate, digest when known,
+  whether abort is safe, and the next step. Without `--tx`, `status` shows
+  the slot and any offline stage.
+- `abort` reports whether the source can still abort. If a grant is already
+  recorded or abort is unsafe, the command exits 6. Use `recover` to inspect
+  the next step.
+- `recover` reports the next step for the local side of the transfer.
+  If the journal and gate leave that step uncertain, the command exits 6.
+  Inspect the journal and gate before continuing.
+
+A successful advice command returns `read_only: true` and `next` in JSON.
+Exit 0 means that the command printed advice. No step has run.

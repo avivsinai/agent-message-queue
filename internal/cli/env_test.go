@@ -697,7 +697,7 @@ func TestGlobalAmqrcFallbackRefusedInUnconfiguredLinkedWorktree(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected implicit ~/.amqrc fallback to be refused in an unconfigured linked worktree")
 	}
-	for _, want := range []string{"Git worktree", linked, "~/.amqrc", "--session", "AMQ_GLOBAL_ROOT"} {
+	for _, want := range []string{"Git worktree", canonicalDiagnosticPath(linked), "~/.amqrc", "--session", "AMQ_GLOBAL_ROOT"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error missing %q: %v", want, err)
 		}

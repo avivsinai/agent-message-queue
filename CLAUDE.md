@@ -24,6 +24,14 @@ builds on the bus.
   user's explicit launch command, and never restarts or reconfigures a user's
   harness. When a capability is missing, it falls back and prints a one-line
   reason.
+- **Portable.** AMQ runs the same on macOS, Linux, and Windows, on a laptop,
+  an on-premises host, or a cloud machine, for any team. Code, docs, and tests
+  assume no particular site, host, or deployment; a deployment-specific fact
+  comes from configuration.
+- **Simple and separated.** Each package owns one concept, and no concept
+  leaks into another layer: a fix lands in the layer that owns the defect
+  (see Architecture). Prefer removing a concept to adding a flag. A cost or
+  performance claim comes from a measurement against a stated target.
 
 ## Release Rules
 
