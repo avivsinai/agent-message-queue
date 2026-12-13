@@ -24,6 +24,10 @@ const (
 
 var cliSecureTempRoot string
 
+// cliTestBuildEnv preserves the caller's Go caches for test-built companion
+// binaries. TestMain replaces HOME before tests run.
+var cliTestBuildEnv []string
+
 // testRealHome is the operator's real home as resolved by TestMain before
 // the override; the home-isolation regression test compares against it.
 var testRealHome string
@@ -52,6 +56,7 @@ func cliTestRepoRoot() (string, error) {
 // a signal set it with t.Setenv, which overrides and restores around this
 // baseline.
 func TestMain(m *testing.M) {
+	cliTestBuildEnv = os.Environ()
 	// A host's legacy TIOCSTI sysctl must not decide which injection path a
 	// wake test exercises; tests that need it stub it themselves.
 	readTIOCSTILegacySysctl = func() ([]byte, error) {
