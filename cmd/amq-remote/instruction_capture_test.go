@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,73 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 				t.Fatal("a prompt containing a wake line became owner evidence")
 			}
 		})
+	}
+}
+
+func TestOwnerPromptCaptureLogsStagedEvidenceAsStaged(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-staged", TargetID: "cc-staged",
+		Instance: "inst-staged", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	unlock := func() { close(release) }
+	defer func() {
+		select {
+		case <-release:
+		default:
+			unlock()
+		}
+	}()
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- instruction.WithOwnerEvidenceLock(root, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("evidence lock was not acquired")
+	}
+	words := "owner words remain staged until locked readback"
+	req := ipc.PromptRequest{TargetID: cfg.TargetID, Instance: cfg.Instance,
+		NativeSession: cfg.NativeSession, Mode: "default", Words: words,
+		EventID: "input-staged-log-001", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	var warnings bytes.Buffer
+	record := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, cfg.Seat, &warnings)
+	record(req)
+	unlock()
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := instruction.Lookup(root, "", req.EventID); !errors.Is(err, instruction.ErrNotFound) {
+		t.Fatalf("staged capture is visible before locked ingestion: %v", err)
+	}
+	if strings.Contains(warnings.String(), "saved evidence") {
+		t.Fatalf("staged capture was reported as saved: %q", warnings.String())
+	}
+	if !strings.Contains(warnings.String(), "staged evidence "+path+"#"+req.EventID) {
+		t.Fatalf("staged capture does not name its staged record: %q", warnings.String())
 	}
 }
 

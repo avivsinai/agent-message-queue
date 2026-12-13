@@ -72,7 +72,11 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 			return
 		}
 		if result.Captured {
-			_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
+			if result.Reason == "capture_staged" {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: staged evidence %s\n", req.EventID, result.ID)
+			} else {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
+			}
 		}
 		if result.Reason == "amq_injected_input" && instruction.HasInjectedWakeLine(req.Words) {
 			warn(errors.New("skipped amq_injected_input: wake line present"))
