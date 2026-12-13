@@ -272,6 +272,7 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		CheckTargetVacant: checkSeatReplaceTargetVacant,
 		PlanStopSeats:     planStopCloseSeats,
 		CheckSeatRuntime:  checkFreshSeatRuntime,
+		GateWarningOutput: os.Stderr,
 	}
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
