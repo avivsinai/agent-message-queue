@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 func startBridgeForTest(t *testing.T, cfg BridgeConfig, completed <-chan struct{}) (chan struct{}, chan error, context.CancelFunc) {
@@ -151,6 +152,53 @@ func TestBridgeRestartDeliversCompletionDuringDowntime(t *testing.T) {
 	}
 	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 1 {
 		t.Fatalf("unchanged third start replayed notices: %q", messages)
+	}
+}
+
+// PR #2463: a failed replayed delivery stays pending across recovery and restart.
+func TestBridgeFailedDeliveryRecoversWithoutReplay(t *testing.T) {
+	_, tasks := setupTasksDir(t, t.Name())
+	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "delivery recovery", "status": TaskStatusInProgress, "assigned_to": "codex"})
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	baselineBridgeForTest(t, cfg)
+	if err := CompleteTask(t.Name(), "one", "codex", "", map[string]any{"ci_status": "green"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(sessionpin.EnvBaseRoot, t.TempDir())
+	t.Setenv(sessionpin.EnvSession, "outside")
+	store, states, deps, resume, err := openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("load baseline: resume = %v, err = %v", resume, err)
+	}
+	cfg.state = store
+	processPollEvents(cfg, states, deps)
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 0 {
+		t.Fatalf("refused delivery produced messages: %q", messages)
+	}
+
+	for _, key := range []string{sessionpin.EnvRoot, sessionpin.EnvBaseRoot, sessionpin.EnvSession, sessionpin.EnvRootID, sessionpin.EnvBaseRootID} {
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+	store, states, deps, resume, err = openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("reload after failed delivery: resume = %v, err = %v", resume, err)
+	}
+	cfg.state = store
+	processPollEvents(cfg, states, deps)
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != 1 || !strings.Contains(messages[0], "task_completed") || !strings.Contains(messages[0], `"ci_status": "green"`) {
+		t.Fatalf("recovered messages = %q, want one completion with evidence", messages)
+	}
+
+	resumeBridgeForTest(t, cfg)
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 1 {
+		t.Fatalf("restart replayed the recovered notice: %q", messages)
 	}
 }
 

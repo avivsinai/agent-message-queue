@@ -29,6 +29,7 @@ type bridgeStateFile struct {
 	Identity          bridgeIdentity    `json:"identity"`
 	LastStates        map[string]string `json:"last_states"`
 	LastDepsSatisfied map[string]bool   `json:"last_deps_satisfied"`
+	PendingEvents     []BridgeEvent     `json:"pending_events,omitempty"`
 }
 
 type bridgeStateStore struct {
@@ -36,6 +37,7 @@ type bridgeStateStore struct {
 	path     string
 	writable bool
 	dirty    bool
+	pending  []BridgeEvent
 }
 
 func newBridgeStateStore(cfg BridgeConfig) (*bridgeStateStore, error) {
@@ -83,6 +85,7 @@ func openBridgeState(cfg BridgeConfig) (*bridgeStateStore, map[string]string, ma
 		valid = true
 	}
 	if valid {
+		store.pending = append([]BridgeEvent(nil), state.PendingEvents...)
 		return store, maps.Clone(state.LastStates), maps.Clone(state.LastDepsSatisfied), true, nil
 	}
 
@@ -119,6 +122,7 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 	data, err := json.MarshalIndent(bridgeStateFile{
 		Version: bridgeStateVersion, Identity: s.identity,
 		LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
+		PendingEvents: append([]BridgeEvent(nil), s.pending...),
 	}, "", "  ")
 	if err == nil {
 		_, err = fsq.WriteStateFile(filepath.Dir(s.path), filepath.Base(s.path), append(data, '\n'), 0o600)

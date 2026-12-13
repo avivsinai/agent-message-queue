@@ -348,12 +348,21 @@ func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsS
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: poll error: %v\n", err)
 		return
 	}
+	var pending []BridgeEvent
+	if cfg.state != nil {
+		pending = cfg.state.pending
+		cfg.state.pending = nil
+	}
+	events = append(pending, events...)
 	for _, event := range events {
 		if err := deliverBridgeEvent(cfg, event); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "bridge: delivery error: %v\n", err)
+			if cfg.state != nil {
+				cfg.state.pending = append(cfg.state.pending, event)
+			}
 		}
 	}
-	changed := !maps.Equal(beforeStates, lastStates) || !maps.Equal(beforeDeps, lastDepsSatisfied)
+	changed := !maps.Equal(beforeStates, lastStates) || !maps.Equal(beforeDeps, lastDepsSatisfied) || len(pending) > 0
 	cfg.state.saveAfterPoll(changed, lastStates, lastDepsSatisfied)
 }
 
