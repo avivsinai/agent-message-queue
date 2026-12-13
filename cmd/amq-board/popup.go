@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/desktopnotice"
@@ -49,6 +50,7 @@ func (p *questionPopup) pass(ctx context.Context, state board.Snapshot, passErr 
 		return
 	}
 	if cfg.Notifications.Popup != board.NotificationPopupBlocking {
+		p.view = board.Snapshot{}
 		p.offer(ctx, nil, false)
 		return
 	}
@@ -61,13 +63,13 @@ func (p *questionPopup) pass(ctx context.Context, state board.Snapshot, passErr 
 		held = p.view
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	view, err := p.run.store.ReadHeldView(readCtx, held)
-	cancel()
 	if err != nil {
 		p.report("amq-board: popup question view: %v\n", err)
 		return
 	}
-	if view.Generation != state.Generation || !popupSourcesHealthy(view) {
+	if !popupSameHealthyPublication(state, view) {
 		return
 	}
 	p.view = view
@@ -77,6 +79,10 @@ func (p *questionPopup) pass(ctx context.Context, state board.Snapshot, passErr 
 		items = append(items, model.Inbox.Older.Owner...)
 	}
 	p.offer(ctx, items, true)
+}
+
+func popupSameHealthyPublication(state, view board.Snapshot) bool {
+	return view.Generation == state.Generation && popupSourcesHealthy(view)
 }
 
 func popupSourcesHealthy(state board.Snapshot) bool {
@@ -105,7 +111,7 @@ func popupButtons(item board.OwnerItem) []string {
 	buttons := []string{popupOpenBoard}
 	if item.Door == "" && len(item.Options) > 0 && len(item.Options) <= 2 {
 		for _, option := range item.Options {
-			if strings.EqualFold(strings.TrimSpace(option.Label), popupOpenBoard) {
+			if strings.EqualFold(normalizePopupLabel(option.Label), popupOpenBoard) {
 				return buttons
 			}
 		}
@@ -114,6 +120,22 @@ func popupButtons(item board.OwnerItem) []string {
 		}
 	}
 	return buttons
+}
+
+// Format-run removal and space folding catch common default-button
+// lookalikes. Letter lookalikes such as Cyrillic are an accepted risk; the
+// positional default still keeps Return on Open board.
+func normalizePopupLabel(s string) string {
+	withoutFormat := strings.Map(func(r rune) rune {
+		if r == '\u200b' {
+			return ' '
+		}
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(withoutFormat), " ")
 }
 
 func (p *questionPopup) offer(ctx context.Context, items []board.OwnerItem, enabled bool) {

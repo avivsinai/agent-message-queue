@@ -456,7 +456,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
-		if held.Generation != 0 && held.evidence == nil {
+		if held.Generation != 0 {
 			current, err := s.pendingContent()
 			if err != nil {
 				return err

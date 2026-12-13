@@ -50,7 +50,7 @@ func ask(ctx context.Context, title, body string, buttons []string, giveUpAfter 
 	out, err := command(ctx, "osascript", "-e", script).Output()
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "User canceled") {
+		if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "(-128)") {
 			return 0, false, nil
 		}
 		if ctx.Err() != nil {

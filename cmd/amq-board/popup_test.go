@@ -31,6 +31,14 @@ func TestPopupButtonsAlwaysDefaultToOpenBoard(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unicode lookalikes", func(t *testing.T) {
+		for _, label := range []string{"Open\u00a0board", "Open\u200bboard", "Open\u2009board"} {
+			item := board.OwnerItem{Options: []board.OwnerOption{{Label: label}, {Label: "Ship"}}}
+			if got := popupButtons(item); !reflect.DeepEqual(got, []string{"Open board"}) {
+				t.Errorf("popupButtons(%q) = %v, normalized %q, want Open board only", label, got, normalizePopupLabel(label))
+			}
+		}
+	})
 }
 
 func TestPopupCandidatesFilterAndNeverRepeat(t *testing.T) {
@@ -83,15 +91,41 @@ func TestPopupPassBadPassPreservesQueueAndOffCancels(t *testing.T) {
 	p.pending = []board.OwnerItem{{ID: "q2"}}
 	cancelled := 0
 	p.cancel = func() { cancelled++ }
+	p.view.Generation = 99
 	cfg.Notifications.Popup = "off"
 	p.pass(context.Background(), board.Snapshot{}, nil, cfg)
-	if len(p.pending) != 0 || cancelled != 1 || p.enabled {
-		t.Fatalf("off did not cancel: pending=%v cancelled=%d enabled=%v", p.pending, cancelled, p.enabled)
+	if len(p.pending) != 0 || cancelled != 1 || p.enabled || p.view.Generation != 0 {
+		t.Fatalf("off did not cancel: pending=%v cancelled=%d enabled=%v view=%d", p.pending, cancelled, p.enabled, p.view.Generation)
 	}
+	healthy := board.Snapshot{Generation: 1, Input: board.Input{Results: []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
+	}}}
 	p = newQuestionPopup(nil, nil)
 	p.platform = "linux"
 	cfg.Notifications.Popup = board.NotificationPopupBlocking
-	p.pass(context.Background(), board.Snapshot{}, nil, cfg) // nil run proves no projection or version read
+	p.pass(context.Background(), healthy, nil, cfg) // nil run proves no projection or version read
+}
+
+func TestPopupRejectsMismatchedView(t *testing.T) {
+	healthy := board.Snapshot{Generation: 7, Input: board.Input{Results: []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
+	}}}
+	if !popupSameHealthyPublication(healthy, healthy) {
+		t.Fatal("same healthy publication refused")
+	}
+	wrongGeneration := healthy
+	wrongGeneration.Generation++
+	if popupSameHealthyPublication(healthy, wrongGeneration) {
+		t.Fatal("newer generation accepted")
+	}
+	degraded := healthy
+	degraded.Input.Results = append([]board.NamedResult(nil), healthy.Input.Results...)
+	degraded.Input.Results[1].Result.Status = board.StatusDegraded
+	if popupSameHealthyPublication(healthy, degraded) {
+		t.Fatal("degraded view accepted")
+	}
 }
 
 func TestQuestionPopupRunsOneAtATimeAndOffCancels(t *testing.T) {
@@ -132,7 +166,11 @@ func TestQuestionPopupRunsOneAtATimeAndOffCancels(t *testing.T) {
 	release <- struct{}{}
 	<-started
 	p.offer(ctx, nil, false)
-	<-cancelled
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("off did not cancel the open dialog")
+	}
 	mu.Lock()
 	if maximum != 1 {
 		t.Fatalf("maximum active dialogs = %d, want 1", maximum)

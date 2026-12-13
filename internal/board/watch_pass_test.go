@@ -51,6 +51,42 @@ func TestWatchPublishesHistoryDeltas(t *testing.T) {
 	}
 }
 
+func TestReadHeldViewReusesGeneration(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	ctx := t.Context()
+	held, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.ReadHeldView(ctx, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.ReadHeldView(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.evidence == nil || second.evidence != first.evidence {
+		t.Fatal("same-generation view did not reuse its evidence reader")
+	}
+	e := thread.Entry{ID: "next", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n"}
+	wire, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err = store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire))}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := store.ReadHeldView(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Generation == second.Generation || third.evidence == second.evidence {
+		t.Fatalf("new generation did not read again: old %d new %d", second.Generation, third.Generation)
+	}
+}
+
 // Review found that the compact watch lost a PR verdict linked by its parent.
 func TestWatchIncludesParentLinkedPRVerdict(t *testing.T) {
 	store, project := acquisitionTestStore(t)
