@@ -79,7 +79,15 @@ func TestSharedStallUsesTwoMinuteBoundaryAndKeepsActiveSeat(t *testing.T) {
 		roster[i].EligibleCount = 1
 		roster[i].OldestUnreadAt = roster[i].OldestEligibleUnreadAt
 	}
-	state := Snapshot{Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Input: Input{Now: now, Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Roster: roster}}}}}
+	workers := make([]WorkerUsage, 0, len(roster))
+	for _, seat := range roster {
+		at := seat.LastReadAt
+		if seat.Handle == "active" {
+			at = now
+		}
+		workers = append(workers, WorkerUsage{Session: seat.Session, Handle: seat.Handle, Usage: []Usage{{Window: usage.Window5h, AsOf: at}}})
+	}
+	state := Snapshot{Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Usage: &UsageView{Accounts: []AccountUsage{{Harness: usage.Pi, Listed: true, Workers: workers}}}, Input: Input{Now: now, Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Roster: roster}}}}}
 	model := state.ProjectCheck(DefaultConfig(), now, Freshness{})
 	problems, err := CheckDispatchWithDisk(model, DefaultConfig(), now, false, nil)
 	if err != nil {
