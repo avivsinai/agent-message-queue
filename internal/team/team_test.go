@@ -77,6 +77,31 @@ func TestEnsureRecordRoundTripsAndPreservesDifferentRecord(t *testing.T) {
 	}
 }
 
+func TestRecordEntryExistsIncludesCorruptAndNonRegularEntries(t *testing.T) {
+	root := initializedRoot(t)
+	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
+		t.Fatalf("absent record = %t, %v", present, err)
+	}
+	if err := EnsureRecord(root, testRecord(root, "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	if present, err := RecordEntryExists(root, "alpha"); err != nil || !present {
+		t.Fatalf("regular record = %t, %v", present, err)
+	}
+	dir := filepath.Join(root, layerDir, "teams")
+	if err := os.WriteFile(filepath.Join(dir, "corrupt.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "directory.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"corrupt", "directory"} {
+		if present, err := RecordEntryExists(root, name); err != nil || !present {
+			t.Errorf("%s entry = %t, %v", name, present, err)
+		}
+	}
+}
+
 func TestEnsureRecordConcurrentDifferentWritersPreserveOne(t *testing.T) {
 	root := initializedRoot(t)
 	first, second := testRecord(root, "alpha"), testRecord(root, "alpha")
