@@ -521,23 +521,36 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	resolve(req.ID, dialog.OutcomeAllowed, "Allow once", dialog.ByBuzz)
 
 	// The typed free-text answer to a question does not.
-	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, OpenedAt: at.Add(-9 * time.Minute)})
+	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, Question: true, OpenedAt: at.Add(-9 * time.Minute)})
 	resolve(q.ID, dialog.OutcomeAnswered, "the owner's own words", dialog.ByBuzz)
+
+	// A multi-question dialog is a question even without a free-text answer.
+	multi := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", Question: true, OpenedAt: at.Add(-8 * time.Minute)})
+	resolve(multi.ID, dialog.OutcomeAnswered, "", dialog.ByTerminal)
 
 	// An expiry reason does not.
 	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(e2.ID, dialog.OutcomeExpired, "the asking agent ended", dialog.ByTimeout)
 
+	missingID := dialog.NewID()
+	missingDir := t.TempDir()
+	if _, err := dialog.Resolve(missingDir, dialog.Resolved{ID: missingID, At: at, Outcome: dialog.OutcomeExpired, By: dialog.ByTimeout}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.keepHistory("alpha", missingDir, missingID) {
+		t.Fatal("missing-request history was not retained")
+	}
 	history, err := dialog.History(req.OpenedAt)
-	if err != nil || len(history.Entries) != 3 {
+	if err != nil || len(history.Entries) != 5 {
 		t.Fatalf("history = %+v, %v", history.Entries, err)
 	}
 	byID := map[string]dialog.HistoryEntry{}
 	for _, e := range history.Entries {
 		byID[e.ID] = e
 	}
-	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != dialog.HistoryKindQuestion {
-		t.Fatalf("history kinds = %q, %q", byID[req.ID].Kind, byID[q.ID].Kind)
+	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != dialog.HistoryKindQuestion ||
+		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[missingID].Kind != "" {
+		t.Fatalf("history kinds = %q, %q, multi=%q, missing=%q", byID[req.ID].Kind, byID[q.ID].Kind, byID[multi.ID].Kind, byID[missingID].Kind)
 	}
 	if e := byID[req.ID]; e.Label != "Allow once" {
 		t.Fatalf("approval label = %q; want Allow once", e.Label)

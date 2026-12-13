@@ -270,6 +270,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	req := dialog.Request{
 		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: tool,
 		FreeText: isQuestion,
+		Question: in.ToolName == toolAskUserQuestion,
 		Text:     text, Complete: complete, Options: options,
 		OpenedAt: opened.UTC(), PID: os.Getpid(),
 		PromptID: dialog.ClaudePromptID(in.SessionID, in.AgentID, in.ToolName, in.ToolUseID),

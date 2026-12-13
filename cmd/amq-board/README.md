@@ -1292,7 +1292,8 @@ Exact bindings and ready conversation records join a dialog to its seat. A missi
 ambiguous, or reused binding keeps the count in a row with `binding` and
 `seat_unresolved: true`; AMQ never guesses from display text. Dialogs outside the
 board roots are skipped. An invalid binding is reported only as `invalid binding`.
-Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`.
+Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`
+with a fixed, path-free `dialog_unavailable_cause`.
 `ask_route_facts` reports unavailable counts, retention lower bounds, malformed
 lines, and undated AMQ questions. The report contains counts and typed identities
 only, never message bodies or dialog prompts. Comparison JSON names the rows

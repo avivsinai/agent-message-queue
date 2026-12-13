@@ -1849,6 +1849,7 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 	default:
 		return nil
 	}
+	d.req.Question = d.req.FreeText
 	text := b.String()
 	if t, cut := protocol.TruncateText(text, maxDialogText); cut {
 		text = t + "\n… full text in the terminal"
