@@ -136,7 +136,17 @@ func boardServeLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
-const watchMemoryLimit = 56 << 20 // Go runtime soft memory limit, in bytes.
+// watchMemoryLimit is a soft limit: the runtime may exceed it, and an
+// explicit GOMEMLIMIT environment value always wins.
+const watchMemoryLimit = 50 << 20
+
+func configureWatchMemoryLimit() func() {
+	if _, set := os.LookupEnv("GOMEMLIMIT"); set {
+		return func() {}
+	}
+	previous := debug.SetMemoryLimit(watchMemoryLimit)
+	return func() { debug.SetMemoryLimit(previous) }
+}
 
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
@@ -179,10 +189,7 @@ func runSync(args []string) int {
 		if err := boardRunFromStore(version); err != nil {
 			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 		}
-		if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
-			previous := debug.SetMemoryLimit(watchMemoryLimit)
-			defer debug.SetMemoryLimit(previous)
-		}
+		defer configureWatchMemoryLimit()()
 	}
 	dir, err := os.Getwd()
 	if err != nil {

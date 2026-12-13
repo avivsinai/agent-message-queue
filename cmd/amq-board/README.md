@@ -1868,7 +1868,8 @@ explicit restart command.
 has one STALE banner; an old loaded page stays old between polls. No
 poll reads a source or retries a failed provider.
 
-`sync --watch` reacts to queue directories and explicit refresh requests. Its
+`sync --watch` uses a 50 MiB Go runtime soft memory limit unless `GOMEMLIMIT` is set; the runtime may exceed a soft limit, and an explicit `GOMEMLIMIT` value wins.
+It reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
 debounce, and spaces event-driven passes at least 60 seconds apart.
 New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
