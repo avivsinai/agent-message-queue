@@ -160,6 +160,14 @@ func TestRealPreparerFreshPlace(t *testing.T) {
 	}
 }
 
+func TestCheckTargetSafetyRejectsNonPortablePaths(t *testing.T) {
+	for _, target := range []string{"", ".", "..", "../escape", "/absolute", `agents\\alice/outbox/sent/one.md`} {
+		if err := checkTargetSafety(target); err == nil || !strings.Contains(err.Error(), "UNSUPPORTED_LAYOUT") {
+			t.Fatalf("target %q error = %v", target, err)
+		}
+	}
+}
+
 func TestStageIncomingBytesStagesSharedBlobPerEntry(t *testing.T) {
 	slot := destinationSlot(t)
 	identity, err := fsq.SnapshotDeliveryRoot(slot.Root)

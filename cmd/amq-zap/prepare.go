@@ -366,10 +366,10 @@ func handoffPresent(incoming *zapstate.Manifest, h zapstate.Handoff) bool {
 // checkTargetSafety refuses absolute or escaping targets and any target inside
 // the reserved host-local transfer directory.
 func checkTargetSafety(target string) error {
-	clean := filepath.Clean(target)
-	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("UNSUPPORTED_LAYOUT: target %q escapes the slot", target)
+	if !zapstate.Safe(target) || filepath.IsAbs(target) {
+		return fmt.Errorf("UNSUPPORTED_LAYOUT: target %q is not a portable relative path", target)
 	}
+	clean := filepath.Clean(target)
 	slash := filepath.ToSlash(clean)
 	if slash == "meta/zap" || strings.HasPrefix(slash, "meta/zap/") {
 		return fmt.Errorf("UNSUPPORTED_LAYOUT: target %q is inside the reserved transfer directory", target)
