@@ -3,16 +3,12 @@ package zaptx
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -263,88 +259,6 @@ func moveEntry(r *fsq.DeliveryRoot, from, to string) error {
 		return err
 	}
 	return r.SyncDir(filepath.Dir(to))
-}
-
-// DigestPlanPath hashes one portable root entry through the pinned delivery root.
-// Prepare and activation use this same algorithm for prior and final identities.
-func DigestPlanPath(r *fsq.DeliveryRoot, name string) (string, error) {
-	if name == "" {
-		return planAbsent, nil
-	}
-	info, err := r.Lstat(name)
-	if os.IsNotExist(err) {
-		return planAbsent, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	if err := digestPlanNode(r, name, "", info, h); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func digestPlanNode(r *fsq.DeliveryRoot, name, relative string, info os.FileInfo, h io.Writer) error {
-	var kind byte
-	switch {
-	case info.IsDir():
-		kind = 1
-	case info.Mode().IsRegular():
-		kind = 2
-	default:
-		return errors.New("portable entry contains a non-regular file")
-	}
-	if err := binary.Write(h, binary.BigEndian, uint32(len(relative))); err != nil {
-		return err
-	}
-	if _, err := io.WriteString(h, relative); err != nil {
-		return err
-	}
-	if _, err := h.Write([]byte{kind}); err != nil {
-		return err
-	}
-	if err := binary.Write(h, binary.BigEndian, uint32(info.Mode().Perm())); err != nil {
-		return err
-	}
-	if kind == 2 {
-		file, _, err := r.OpenRegularNoFollow(name)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = file.Close() }()
-		if err := binary.Write(h, binary.BigEndian, uint64(info.Size())); err != nil {
-			return err
-		}
-		if _, err := io.Copy(h, file); err != nil {
-			return err
-		}
-		return nil
-	}
-	children, err := r.ReadDir(name)
-	if err != nil {
-		return err
-	}
-	names := make([]string, 0, len(children))
-	for _, child := range children {
-		names = append(names, child.Name())
-	}
-	sort.Strings(names)
-	for _, child := range names {
-		childName := filepath.Join(name, child)
-		childRelative := child
-		if relative != "" {
-			childRelative = relative + "/" + child
-		}
-		info, err := r.Lstat(childName)
-		if err != nil {
-			return err
-		}
-		if err := digestPlanNode(r, childName, childRelative, info, h); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func sha256Hex(data []byte) string {
