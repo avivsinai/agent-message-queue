@@ -15,10 +15,17 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+const (
+	HistoryKindQuestion   = "question"
+	HistoryKindPermission = "permission"
+)
+
 // HistoryEntry holds the session, tool, wait and outcome of one resolved dialog.
+// Kind is empty in older records; readers must not infer a question from it.
 type HistoryEntry struct {
 	ID       string    `json:"id"`
 	Binding  string    `json:"binding"`
+	Kind     string    `json:"kind,omitempty"`
 	Harness  string    `json:"harness,omitempty"`
 	Tool     string    `json:"tool,omitempty"`
 	OpenedAt time.Time `json:"opened_at,omitzero"`
@@ -104,47 +111,64 @@ func AppendHistory(e HistoryEntry) error {
 	return fsq.SyncDir(dir)
 }
 
+// HistoryReport contains the retained resolutions and their coverage facts.
+type HistoryReport struct {
+	Entries        []HistoryEntry
+	OldestRetained time.Time
+	Rotated        bool
+	SkippedLines   int
+}
+
 // History reads the retained resolutions from since onwards, oldest first.
 // A retry after an append may have left another line for the same dialog.
-func History(since time.Time) ([]HistoryEntry, error) {
+// Coverage metadata includes valid records older than since and malformed
+// lines, so a caller cannot mistake a cut or damaged window for a full count.
+func History(since time.Time) (HistoryReport, error) {
 	dir, err := Root()
 	if err != nil {
-		return nil, err
+		return HistoryReport{}, err
 	}
 	// Pin the current generation before reading the older one. A rotation
 	// between the reads can expose a duplicate, but cannot skip that generation.
 	current, info, err := fsq.OpenRegularNoFollowBounded(filepath.Join(dir, currentHistory), historyMaxBytes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return HistoryReport{}, err
 	}
 	if current != nil {
 		defer func() { _ = current.Close() }()
 	}
-	older, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, previousHistory), historyMaxBytes)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	older, olderErr := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, previousHistory), historyMaxBytes)
+	if olderErr != nil && !errors.Is(olderErr, os.ErrNotExist) {
+		return HistoryReport{}, olderErr
 	}
+	report := HistoryReport{Entries: []HistoryEntry{}, Rotated: olderErr == nil}
 	var newer []byte
 	if current != nil {
 		newer, err = io.ReadAll(io.NewSectionReader(current, 0, info.Size()))
 		if err != nil {
-			return nil, err
+			return HistoryReport{}, err
 		}
 	}
-	entries := []HistoryEntry{}
 	seen := map[string]bool{}
 	for _, data := range [][]byte{older, newer} {
 		for line := range bytes.Lines(data) {
 			var e HistoryEntry
-			if json.Unmarshal(line, &e) != nil || e.ID == "" || e.Binding == "" || e.At.IsZero() || e.At.Before(since) || seen[e.ID] {
+			if json.Unmarshal(line, &e) != nil || e.ID == "" || e.Binding == "" || e.At.IsZero() {
+				report.SkippedLines++
+				continue
+			}
+			if report.OldestRetained.IsZero() || e.At.Before(report.OldestRetained) {
+				report.OldestRetained = e.At
+			}
+			if e.At.Before(since) || seen[e.ID] {
 				continue
 			}
 			seen[e.ID] = true
-			entries = append(entries, e)
+			report.Entries = append(report.Entries, e)
 		}
 	}
-	slices.SortFunc(entries, func(a, b HistoryEntry) int {
+	slices.SortFunc(report.Entries, func(a, b HistoryEntry) int {
 		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
 	})
-	return entries, nil
+	return report, nil
 }

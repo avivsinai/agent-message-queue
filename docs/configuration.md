@@ -57,6 +57,38 @@ with consultant history exists. After an ordinary launch without consultants
 closes, its close record has no consultant history; a later declaration can
 issue `n: 1` again even if an old mailbox remains.
 
+### Consultant message peers
+
+When consultants are declared, setup reads `.amqrc` `dispatch.lead`. If that
+is unset, it requires exactly one agent with the explicit `lead` role. Setup
+writes `send_peers` to the root `meta/config.json`:
+
+```json
+{
+  "send_peers": {
+    "collab-consultant-2": ["collab-lead"]
+  }
+}
+```
+
+A listed handle may exchange messages only with its listed peers. The human
+owner and self-addressed notices are exempt. The `buzz` and `amq-remote`
+owner carriers are exempt only as recipients, so consultants can answer the
+owner without letting another seat claim a carrier identity. Send, reply, handoff, and direct settlement check both the claimed
+sender and the process-pinned sender, so a consultant cannot claim another
+handle to bypass its rule. A restricted sender with `AM_ME` unset is refused
+even when `--me` names an allowed peer. This is a routing guard for cooperative
+agents, not an identity boundary: `AM_ME` is set by the process itself and can
+be scrubbed by a hostile process.
+
+Unlisted handles and legacy configs without `send_peers` are unchanged.
+Unreadable rosters keep the existing contract: strict sends refuse, while
+non-strict sends warn and continue. A present but invalid `send_peers` rule
+fails closed in both modes. Setup repairs invalid old rules and removes the
+key when no consultants remain. Restricted pairs and the self exemption are
+project-local: a same-named seat in another project cannot use them. Remote
+`--host` sends are not checked.
+
 With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
 the top row and all consultants share the remaining 30% equally. Coders share
 the row below. A detached consultant tmux session uses the caller's terminal

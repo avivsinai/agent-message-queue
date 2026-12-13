@@ -106,6 +106,7 @@ type Request struct {
 	Text     string    `json:"text"`                // the dialog body as Buzz shows it
 	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
+	Kind     string    `json:"kind,omitempty"`      // question or permission; empty in older requests
 	OpenedAt time.Time `json:"opened_at"`
 	// ExpiresAt bounds external dialogs whose opening hook has already exited.
 	// Zero retains the receiver's existing seam-liveness behavior.
