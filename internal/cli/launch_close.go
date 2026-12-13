@@ -64,6 +64,16 @@ func runLaunchClose(args []string) error {
 		pinned, err = openLaunchCloseSession(*session, *root)
 		if err == nil {
 			defer func() { _ = pinned.Close() }()
+			if !*dry {
+				admission, gateErr := admitZapGate(pinned.Base())
+				if gateErr != nil {
+					err = gateErr
+				} else {
+					defer admission.Release()
+				}
+			}
+		}
+		if err == nil {
 			caller := ""
 			if os.Getenv(envSession) == *session {
 				caller = os.Getenv(envMe)
@@ -78,7 +88,7 @@ func runLaunchClose(args []string) error {
 	if err != nil {
 		code := GetExitCode(err)
 		result.ExitCode, result.Outcome = code, "error"
-		result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitError: "local_error"}[code]
+		result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitError: "local_error", ExitActionRequired: "zap_admission_refused"}[code]
 		why := err.Error()
 		result.Remedy = &why
 	}

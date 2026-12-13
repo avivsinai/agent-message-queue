@@ -97,6 +97,11 @@ func TestZapExportExcludesAMQMembersInEveryWorktree(t *testing.T) {
 	zapWrite(t, filepath.Join(wt, ".agent-mail", "agents", "a", "inbox", "msg.md"), "mail", 0o644)
 	zapWrite(t, filepath.Join(wt, ".amqrc"), "roots: []", 0o644)
 	zapWrite(t, filepath.Join(wt, ".amq", "launch.json"), "{}", 0o644)
+	// Review found the slot marker escaped outside .agent-mail.
+	if err := os.MkdirAll(filepath.Join(wt, "meta"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	zapWrite(t, filepath.Join(wt, "meta", "zap-binding"), "local", 0600)
 	zapWrite(t, filepath.Join(wt, "keep.txt"), "keep", 0o644)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
 	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
@@ -111,7 +116,7 @@ func TestZapExportExcludesAMQMembersInEveryWorktree(t *testing.T) {
 		seen = append(seen, file.Path)
 	}
 	for _, path := range seen {
-		if strings.HasPrefix(path, ".agent-mail/") || path == ".amqrc" || path == ".amq/launch.json" {
+		if path == "meta/zap-binding" || strings.HasPrefix(path, ".agent-mail/") || path == ".amqrc" || path == ".amq/launch.json" {
 			t.Fatalf("AMQ member %s moved", path)
 		}
 	}

@@ -444,6 +444,14 @@ func runDLQRetry(args []string) error {
 	}
 	defer func() { _ = deliveryRoot.Close() }()
 
+	// dlq retry moves DLQ -> inbox and writes receipts: admit before any
+	// mutation.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+
 	if *allFlag {
 		return retryAllDLQ(deliveryRoot, me, *forceFlag, common.JSON)
 	}
@@ -716,6 +724,14 @@ func runDLQPurge(args []string) error {
 			return errors.Join(selectionErr, writeStdoutLine("Aborted."))
 		}
 	}
+
+	// dlq purge takes admission after its prompt, then rechecks its
+	// candidates: a pause between the prompt and here refuses the purge.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return errors.Join(selectionErr, err)
+	}
+	defer admission.Release()
 
 	removed := 0
 	var removeErr error

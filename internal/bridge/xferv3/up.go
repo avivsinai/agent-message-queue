@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 var (
@@ -45,6 +47,12 @@ func CheckEmptyLedger(root string, acknowledge bool) error {
 	}
 	ackPath := emptyLedgerAckPath(root)
 	if acknowledge {
+		release, err := zapfence.Guard(root)
+		if err != nil {
+			return err
+		}
+		defer release()
+
 		if err := os.MkdirAll(filepath.Dir(ackPath), 0o700); err != nil {
 			return err
 		}
@@ -125,6 +133,11 @@ func Discard(root string, peer Host, id ID) error {
 }
 
 func SetBackoff(root string, peer Host, id ID, reason string, now time.Time) error {
+	release, err := zapfence.Guard(root)
+	if err != nil {
+		return err
+	}
+	defer release()
 	path := backoffPath(root, peer, id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -166,6 +167,11 @@ func WriteIdentity(root string, key HostKey) error {
 	if len(key.Private) != ed25519.PrivateKeySize {
 		return fmt.Errorf("bridge identity private key must be %d bytes", ed25519.PrivateKeySize)
 	}
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
 		return fmt.Errorf("create bridge directory: %w", err)
 	}
@@ -241,6 +247,11 @@ func DeleteTrusted(root, host string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("trusted host %s must be a regular file", host)
 	}
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("trusted host %s: %w", host, err)
 	}
@@ -269,6 +280,11 @@ func writeTrusted(root, host string, pub ed25519.PublicKey, generation string, r
 		return fmt.Errorf("trusted host public key must be %d bytes", ed25519.PublicKeySize)
 	}
 	dir := filepath.Join(root, "bridge", TrustedDirName)
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create trusted directory: %w", err)
 	}

@@ -87,7 +87,7 @@ const (
 	StateFailed    = "failed"
 	StateInvalid   = "invalid"
 
-	LogFilename   = "notification-attempts.jsonl"
+	LogFilename   = fsq.NotificationJournal
 	RotatedSuffix = ".1"
 	rotatedSuffix = RotatedSuffix
 	lockFilename  = LogFilename + ".lock"
@@ -165,6 +165,7 @@ type Lifecycle struct {
 // local filesystems), writes one JSON line, and closes. A stable sidecar lock
 // gates rotation and readers without serializing ordinary appenders.
 type Writer struct {
+	admit    func(string) (func(), error)
 	root     string
 	agent    string
 	maxBytes int64
@@ -173,6 +174,14 @@ type Writer struct {
 
 func NewWriter(root, agent string) *Writer {
 	return NewWriterWithMaxBytes(root, agent, defaultMaxBytes)
+}
+
+// NewWriterWithAdmission requests admission only to provision a missing
+// receipts directory. Logging in an existing mailbox stays local to this host.
+func NewWriterWithAdmission(root, agent string, admit func(string) (func(), error)) *Writer {
+	w := NewWriter(root, agent)
+	w.admit = admit
+	return w
 }
 
 // NewWriterWithMaxBytes is NewWriter with an explicit journal size cap.
@@ -383,6 +392,17 @@ func (w *Writer) WriteFailure(attemptID string, messageIDs []string, mode string
 	}, OutcomeFailed, detail)
 }
 
+func (w *Writer) provisionReceipts(root *fsq.DeliveryRoot) error {
+	if w.admit != nil {
+		release, err := w.admit(w.root)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	return root.EnsureAgentDir(w.agent, fsq.MailboxReceipts)
+}
+
 // append writes one JSON line to the log with O_APPEND. On local filesystems
 // O_APPEND writes are atomic w.r.t. other O_APPEND writers. If the file would
 // exceed maxBytes, rotation compacts both generations into an atomically
@@ -417,10 +437,17 @@ func (w *Writer) append(record Record) error {
 	// DLQ components as a side effect. A repaired wake writes its result
 	// record after the doorbell lands, and recreating a replaced inbox in
 	// that window races the operator (issue #707).
-	if err := root.EnsureAgentDir(w.agent, fsq.MailboxReceipts); err != nil {
-		return fmt.Errorf("ensure notification attempt receipts dir: %w", err)
+	if err := fsq.ValidateHandle(w.agent); err != nil {
+		return err
 	}
-	dir := filepath.Join("agents", w.agent, "receipts")
+	dir := fsq.MailboxRootRelativePath(w.agent, fsq.MailboxReceipts)
+	if _, err := root.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := w.provisionReceipts(root); err != nil {
+			return fmt.Errorf("ensure notification attempt receipts dir: %w", err)
+		}
+	} else if err != nil {
+		return err
+	}
 	fullPath := filepath.Join(root.Base(), dir, LogFilename)
 
 	// Coordination model: a separate lock file carries the flock; the data file
@@ -445,7 +472,7 @@ func (w *Writer) append(record Record) error {
 	// data file does not orphan a held lock. (flock is per-inode; had we locked
 	// the data file, a rename-based rotation would detach the lock. We truncate
 	// in place anyway, but the separate lock file is robust to either choice.)
-	lockFile, err := root.OpenLockFile(dir, lockFilename, 0o600)
+	lockFile, err := root.OpenNotificationLock(w.agent)
 	if err != nil {
 		return fmt.Errorf("open notification attempt journal lock: %w", err)
 	}
@@ -479,7 +506,7 @@ func (w *Writer) append(record Record) error {
 			rotate = false
 		}
 		if rotate {
-			if err := w.rotateJournal(root, dir, fullPath); err != nil {
+			if err := w.rotateJournal(root, fullPath); err != nil {
 				rotationErr = fmt.Errorf("rotate notification attempt journal: %w", err)
 			}
 		}
@@ -530,7 +557,7 @@ func (w *Writer) append(record Record) error {
 	return nil
 }
 
-func (w *Writer) rotateJournal(root *fsq.DeliveryRoot, dir, fullPath string) error {
+func (w *Writer) rotateJournal(root *fsq.DeliveryRoot, fullPath string) error {
 	records, err := readRecordsUnlocked(root, w.agent)
 	if err != nil {
 		return err
@@ -540,7 +567,7 @@ func (w *Writer) rotateJournal(root *fsq.DeliveryRoot, dir, fullPath string) err
 	if err != nil {
 		return err
 	}
-	if _, err := root.WriteFileAtomic(dir, LogFilename+rotatedSuffix, archive, 0o600); err != nil {
+	if err := root.ReplaceNotificationArchive(w.agent, archive); err != nil {
 		return err
 	}
 

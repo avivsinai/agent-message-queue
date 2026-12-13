@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -207,7 +208,13 @@ func runCoopExec(args []string) error {
 		}
 	}
 	warnShadowedHarness(command, selected, managedTicket)
-	if err := c.provisionRoot(); err != nil {
+	admission, err := admitZapGate(c.root)
+	if err != nil {
+		return err
+	}
+	err = c.provisionRoot()
+	admission.Release()
+	if err != nil {
 		return err
 	}
 	if !*c.noWakeFlag {
@@ -1892,6 +1899,11 @@ func splitDashDash(args []string) ([]string, []string) {
 // start.
 func publishAgentIdentity(root, rootID, handle string, invocation harness.Invocation) {
 	err := func() error {
+		admission, err := admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
 		identity, err := fsq.SnapshotDeliveryRoot(root)
 		if err != nil {
 			return err

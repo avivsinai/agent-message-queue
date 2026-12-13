@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3/internal/canon"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -62,6 +63,11 @@ func inboxName(id ID) string {
 }
 
 func withIDLock(root string, id ID, fn func() error) error {
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	dir := filepath.Dir(lockPath(root, id))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

@@ -1,9 +1,17 @@
-// Command amq-zap moves dirty worktrees between directories or hosts.
+// Command amq-zap moves dirty worktrees between directories or hosts, and
+// registers AMQ roots as zap slots that can pause and resume AMQ writes.
 //
 // Z1 ships the worktree codec:
 //
 //	amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
 //	amq-zap worktree import --repo DIR [--at PATH ...] FILE
+//
+// Z2 ships the slot lifecycle:
+//
+//	amq-zap slot add --root R --control C
+//	amq-zap pause --root R
+//	amq-zap resume --root R
+//	amq-zap status --root R
 //
 // The artifact is one tar file: manifest.json, bundle.pack (a Git bundle
 // carrying the transaction-private refs), and the byte sidecar of every
@@ -13,7 +21,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -21,7 +32,9 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // version is set at build time with -X main.version; go build without it
@@ -37,21 +50,36 @@ func run(args []string) int {
 		fmt.Println(zapVersionText())
 		return 0
 	}
-	if len(args) < 2 || args[0] != "worktree" {
+	if len(args) < 1 {
 		zapUsage()
 		return 2
 	}
-	rest := args[1:]
+	switch args[0] {
+	case "worktree":
+		return runWorktree(args[1:])
+	case "slot", "pause", "resume", "status":
+		return runSlot(args)
+	default:
+		zapUsage()
+		return 2
+	}
+}
+
+func runWorktree(args []string) int {
+	if len(args) < 1 {
+		zapUsage()
+		return 2
+	}
 	jsonOut := false
 	var filtered []string
-	for _, arg := range rest {
+	for _, arg := range args {
 		if arg == "--json" {
 			jsonOut = true
 			continue
 		}
 		filtered = append(filtered, arg)
 	}
-	rest = filtered
+	rest := filtered
 	switch {
 	case len(rest) > 0 && rest[0] == "export":
 		return zapRunExport(rest[1:], jsonOut)
@@ -63,13 +91,57 @@ func run(args []string) int {
 	}
 }
 
+func runSlot(args []string) int {
+	jsonOut := false
+	var filtered []string
+	for _, arg := range args {
+		if arg == "--json" {
+			jsonOut = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	args = filtered
+	if len(args) == 0 {
+		zapUsage()
+		return 2
+	}
+	switch args[0] {
+	case "slot":
+		if len(args) < 2 {
+			zapUsage()
+			return 2
+		}
+		switch args[1] {
+		case "add":
+			return zapRunSlotAdd(args[2:], jsonOut)
+		default:
+			zapUsage()
+			return 2
+		}
+	case "pause":
+		return zapRunPause(args[1:], jsonOut)
+	case "resume":
+		return zapRunResume(args[1:], jsonOut)
+	case "status":
+		return zapRunStatus(args[1:], jsonOut)
+	default:
+		zapUsage()
+		return 2
+	}
+}
+
 func zapUsageText() string {
 	return `usage:
   amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
   amq-zap worktree import --repo DIR [--at PATH ...] FILE
+  amq-zap slot add --root R --control C
+  amq-zap pause --root R
+  amq-zap resume --root R
+  amq-zap status --root R
   amq-zap --version
 
-Both commands accept --json. A usage error exits 2. A typed refusal
+All commands accept --json. A usage error exits 2. A typed refusal
 prints one line and exits 6.`
 }
 
@@ -207,4 +279,198 @@ func shortOID(oid string) string {
 		return oid[:10]
 	}
 	return oid
+}
+
+// --- Z2 slot lifecycle ---
+
+func zapRandomID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+type slotResult struct {
+	Root        string          `json:"root"`
+	Control     string          `json:"control,omitempty"`
+	Env         string          `json:"env,omitempty"`
+	Incarnation string          `json:"incarnation,omitempty"`
+	Gate        zapgate.Gate    `json:"gate"`
+	Marker      *zapgate.Marker `json:"marker,omitempty"`
+}
+
+func zapRootFlag(fs *flag.FlagSet) *string {
+	return fs.String("root", "", "AMQ root (base or any family member)")
+}
+
+// Remote up owns a host registry lock outside the queue family.
+func remoteWriterActive(base string) bool {
+	path, err := registry.DefaultPath()
+	if err != nil {
+		return false
+	}
+	file, err := registry.New(path).Load()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		return false
+	}
+	for _, entry := range file.Entries {
+		if entry.Adapter != "remote" {
+			continue
+		}
+		family, err := zapgate.FamilyBase(entry.Root)
+		if err != nil {
+			continue
+		}
+		other, err := os.Stat(family)
+		if err != nil || !os.SameFile(info, other) {
+			continue
+		}
+		if held, err := registry.ProbeLifetimeLock(path, entry.ID); err == nil && held {
+			return true
+		}
+	}
+	return false
+}
+
+func zapSlotError(err error) int {
+	if err == nil {
+		return 0
+	}
+	var active *zapgate.WritersActiveError
+	if errors.As(err, &active) && remoteWriterActive(active.Root) {
+		if active.Name != "" {
+			active.Name += ", "
+		}
+		active.Name += "amq-remote up"
+	}
+	fmt.Fprintln(os.Stderr, err)
+	if errors.Is(err, zapgate.ErrNotFamilyBase) || errors.Is(err, zapgate.ErrMissingIdentity) {
+		return exitcode.ExitUsage
+	}
+	return exitcode.ExitActionRequired
+}
+
+func zapRunSlotAdd(args []string, jsonOut bool) int {
+	fs := flag.NewFlagSet("slot add", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	root := zapRootFlag(fs)
+	control := fs.String("control", "", "control directory for the slot")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *root == "" || *control == "" {
+		zapUsage()
+		return 2
+	}
+	env, err := zapRandomID()
+	if err != nil {
+		return zapSlotError(err)
+	}
+	incarnation, err := zapRandomID()
+	if err != nil {
+		return zapSlotError(err)
+	}
+	if err := zapgate.SlotAdd(*root, *control, env, incarnation); err != nil {
+		return zapSlotError(err)
+	}
+	g, m, err := zapgate.Status(*root)
+	if err != nil {
+		return zapSlotError(err)
+	}
+	res := slotResult{Root: *root, Control: *control, Env: env, Incarnation: incarnation, Gate: g, Marker: &m}
+	if jsonOut {
+		return zapPrintSlotJSON(res)
+	}
+	fmt.Printf("slot added: root %s control %s env %s incarnation %s state %s\n", *root, *control, env, incarnation, g.State)
+	return 0
+}
+
+func zapRunPause(args []string, jsonOut bool) int {
+	fs := flag.NewFlagSet("pause", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	root := zapRootFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *root == "" {
+		zapUsage()
+		return 2
+	}
+	if err := zapgate.Pause(*root); err != nil {
+		return zapSlotError(err)
+	}
+	g, m, err := zapgate.Status(*root)
+	if err != nil {
+		return zapSlotError(err)
+	}
+	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
+	if jsonOut {
+		return zapPrintSlotJSON(res)
+	}
+	fmt.Printf("paused: root %s state %s reason %s\n", *root, g.State, g.Reason)
+	return 0
+}
+
+func zapRunResume(args []string, jsonOut bool) int {
+	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	root := zapRootFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *root == "" {
+		zapUsage()
+		return 2
+	}
+	if err := zapgate.Resume(*root); err != nil {
+		return zapSlotError(err)
+	}
+	g, m, err := zapgate.Status(*root)
+	if err != nil {
+		return zapSlotError(err)
+	}
+	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
+	if jsonOut {
+		return zapPrintSlotJSON(res)
+	}
+	fmt.Printf("resumed: root %s state %s\n", *root, g.State)
+	return 0
+}
+
+func zapRunStatus(args []string, jsonOut bool) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	root := zapRootFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *root == "" {
+		zapUsage()
+		return 2
+	}
+	g, m, err := zapgate.Status(*root)
+	if err != nil {
+		return zapSlotError(err)
+	}
+	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
+	if jsonOut {
+		return zapPrintSlotJSON(res)
+	}
+	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", *root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
+	return 0
+}
+
+func zapPrintSlotJSON(res slotResult) int {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(res); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }

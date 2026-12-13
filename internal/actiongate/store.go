@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // Call is a classified, fixed tool-call attempt. Facts and Match come from the
@@ -99,6 +100,11 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 	if s.scopeErr != nil {
 		return fmt.Errorf("approval root scope is invalid: %w", s.scopeErr)
 	}
+	admission, err := zapgate.Admit(s.root.Base())
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	return s.root.WithConfigLock(func(root *fsq.DeliveryRoot) error {
 		state, err := load(s.root)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -118,6 +119,11 @@ func StorePeer(root string, peer Peer) error {
 		return err
 	}
 	body = append(body, '\n')
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	return commitBytes(root, peer.host.s+".json", body)
 }
 
@@ -136,6 +142,11 @@ func RemovePeer(root string, host Host) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: peer %s is a symlink", ErrName, host)
 	}
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	return os.Remove(path)
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runPeer(args []string) error {
@@ -122,6 +123,11 @@ func runPeerAdd(args []string) error {
 	if err != nil {
 		return err
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	trustPath := bridge.TrustedPath(*root, recordHost)
 	oldTrust, _ := os.ReadFile(trustPath)
 	wroteTrust := false
@@ -250,6 +256,11 @@ func runPeerRemove(args []string) error {
 	if strings.TrimSpace(*confirmHost) == "" || *confirmHost != host.String() {
 		return fmt.Errorf("pin is not removed until --confirm-host matches --host")
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	if err := xferv3.RemovePeer(*root, host); err != nil && !errors.Is(err, xferv3.ErrNoPeer) {
 		return err
 	}

@@ -169,6 +169,8 @@ Exit codes:
   6  Action required
 
 Use "amq <command> --help" for more information about a command.
+Use "amq-zap slot add --root R --control C" to register a queue family.
+Use "amq-zap pause|status|resume --root R" to control writes to that family.
 ```
 
 ## amq init
