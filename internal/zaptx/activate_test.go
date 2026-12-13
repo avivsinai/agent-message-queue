@@ -119,6 +119,52 @@ func TestActivateTwoRootsAndCrashResume(t *testing.T) {
 	}
 }
 
+func TestActivateResumesDisplacedReplacement(t *testing.T) {
+	tx := strings.Repeat("1", 32)
+	root := t.TempDir()
+	control := filepath.Join(t.TempDir(), "control")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "agents", "b", "inbox", "cur")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "message"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry := PlanEntry{Op: "place", Target: "agents/b/inbox/cur", Stage: filepath.Join("meta", "zap", tx, "stage", "agents/b/inbox/cur"), Displaced: filepath.Join("meta", "zap", tx, "displaced", "agents/b/inbox/cur"), Prior: digestPlanForTest(t, root, "agents/b/inbox/cur")}
+	stage := filepath.Join(root, entry.Stage)
+	if err := os.MkdirAll(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "message"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry.Final = digestPlanForTest(t, root, entry.Stage)
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, entry.Displaced)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	plan := Plan{Version: PlanVersion, Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32), Epoch: 1, Entries: []PlanEntry{entry}, Worktrees: []PlanWorktree{}}
+	grantActivationRoot(t, root, control, "demo-displaced", plan)
+	// Reproduce the observed review crash window: displacement completed, but
+	// its parent sync and the staged rename did not.
+	if err := os.Rename(target, filepath.Join(root, entry.Displaced)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Activate(context.Background(), root, tx, ActivationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(target, "message"))
+	if err != nil || string(data) != "new" {
+		t.Fatalf("resumed replacement: %q %v", data, err)
+	}
+	displaced, err := os.ReadFile(filepath.Join(root, entry.Displaced, "message"))
+	if err != nil || string(displaced) != "old" {
+		t.Fatalf("resumed displacement: %q %v", displaced, err)
+	}
+}
+
 func TestActivateJournalCrashResume(t *testing.T) {
 	tx := strings.Repeat("1", 32)
 	root := t.TempDir()
