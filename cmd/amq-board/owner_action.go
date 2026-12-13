@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -233,7 +234,8 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		if !known {
 			return refuse("owner mailbox route changed")
 		}
-		if _, err := board.SelectView(ctx, "team", state, &model, true); err != nil || !teamSendBinding(&model, plan.session, q.Handle) {
+		records, recordErr := teamlayer.ReadAll(store.BaseRoot)
+		if _, err := board.SelectView(ctx, "team", state, &model, true); err != nil || recordErr != nil || !teamSendRecordOpen(records, plan.session) || !teamSendBinding(&model, plan.session, q.Handle) {
 			return refuse("the team is closed or its lead changed")
 		}
 	}
@@ -327,6 +329,22 @@ type dispatchCommandResult struct {
 	Error        string `json:"error"`
 	TrackerError string `json:"tracker_error"`
 	Assignee     string `json:"assignee"`
+}
+
+func teamSendRecordOpen(records teamlayer.ListResult, session string) bool {
+	// The typed team record is independent closure authority. A Team view
+	// projection must not reopen a closed or unreadable record.
+	for _, record := range records.Teams {
+		if record.Session == session && record.State != "open" {
+			return false
+		}
+	}
+	for _, skipped := range records.Skipped {
+		if skipped.Name == session+".json" {
+			return false
+		}
+	}
+	return true
 }
 
 func teamSendBinding(model *board.Model, session, handle string) bool {
