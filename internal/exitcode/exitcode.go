@@ -5,6 +5,8 @@ package exitcode
 import (
 	"errors"
 	"fmt"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // Exit codes for CLI commands.
@@ -63,11 +65,15 @@ func (e *ExitCodeError) Unwrap() error {
 
 // GetExitCode extracts the exit code from an error.
 // Returns ExitSuccess (0) if err is nil.
-// Returns the wrapped code if err is an *ExitCodeError.
+// A refused queue write requires action even when a caller wraps it.
+// Otherwise return the wrapped code for an *ExitCodeError.
 // Returns ExitError (1) for all other errors.
 func GetExitCode(err error) int {
 	if err == nil {
 		return ExitSuccess
+	}
+	if errors.Is(err, zapfence.ErrUnadmitted) {
+		return ExitActionRequired
 	}
 	var exitErr *ExitCodeError
 	if errors.As(err, &exitErr) {

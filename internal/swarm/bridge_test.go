@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 func TestPollForChanges_NewTask(t *testing.T) {
@@ -322,8 +323,8 @@ func TestDeliverBridgeEventRefusesARootOutsideTheSessionPin(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(sessionguard.EnvBaseRoot, t.TempDir())
-	t.Setenv(sessionguard.EnvSession, "s1")
+	t.Setenv(sessionpin.EnvBaseRoot, t.TempDir())
+	t.Setenv(sessionpin.EnvSession, "s1")
 	cfg := BridgeConfig{TeamName: "pinned-team", AgentHandle: "codex", AgentID: "ext_codex_1", AMQRoot: root}
 	err := deliverBridgeEvent(cfg, BridgeEvent{Type: "task_assigned", TaskID: "t1", Title: "x", Status: TaskStatusInProgress})
 	var refusal *sessionguard.ContextError

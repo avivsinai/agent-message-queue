@@ -228,7 +228,7 @@ func zapRefuseAMQRootWorktree(worktree string) error {
 // the export scope: the codec never carries the environment's AMQ root
 // storage, .amqrc, or .amq/launch.json, wherever they sit in a worktree.
 func zapMembershipExcluded(path string) bool {
-	if path == ".amqrc" || path == ".amq/launch.json" {
+	if path == ".amqrc" || path == ".amq/launch.json" || strings.HasPrefix(path, "meta/zap-") {
 		return true
 	}
 	// Exclude everything under .agent-mail/ at any depth.

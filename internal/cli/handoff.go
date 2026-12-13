@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -264,13 +265,6 @@ func runHandoff(args []string) error {
 		return err
 	}
 	defer func() { _ = sourceFS.Close() }()
-	// One lock covers retry selection, both route authorizations and delivery.
-	// The source and base authorities have separate authenticated capabilities.
-	release, err := lockHandoffs(sourceFS, me)
-	if err != nil {
-		return err
-	}
-	defer release()
 	authority := sourceFS
 	pin, err := loadSessionPin()
 	if err != nil {
@@ -288,6 +282,7 @@ func runHandoff(args []string) error {
 	if ob != nil {
 		reviewerSelector.requesterLabel = participantLabel(ob.Requester)
 	}
+	initialSelector := *reviewerSelector
 	if err := reviewerSelector.resolveReviewer(sourceFS, authority, mine.Session); err != nil {
 		return err
 	}
@@ -375,18 +370,48 @@ func runHandoff(args []string) error {
 	}
 
 	ran := false
-	err = runSendStep(leg1Args, nil, func(m1 outgoingMessage) error {
-		if len(leg2Args) == 0 {
-			ran = true
-			h.handOff(m1, outgoingMessage{})
-			return nil
+	deliver := func(m1, m2 outgoingMessage) error {
+		roots := []string{sourceFS.Base(), m1.deliveryFS.Base()}
+		if m2.deliveryFS != nil {
+			roots = append(roots, m2.deliveryFS.Base())
 		}
-		return runReplyStep(leg2Args, func(m2 outgoingMessage) error {
-			// runHandoff's outer lock covers every outbox look-up and write.
-			ran = true
-			h.handOff(m1, m2)
-			return nil
-		})
+		handles, err := zapgate.AdmitAll(roots...)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			for _, h := range handles {
+				h.Release()
+			}
+		}()
+		if !os.SameFile(sourceFS.FileInfo(), m1.sourceFS.FileInfo()) || (m2.sourceFS != nil && !os.SameFile(sourceFS.FileInfo(), m2.sourceFS.FileInfo())) {
+			return ContextMismatchError("handoff source changed")
+		}
+		release, err := lockHandoffs(sourceFS, me)
+		if err != nil {
+			return err
+		}
+		defer release()
+		// A concurrent retry may have recorded a different automatic selection
+		// while the routes were being planned. Never deliver to a stale choice.
+		if initialSelector.reviewer.Handle == "" {
+			if err := initialSelector.resolveReviewer(sourceFS, authority, mine.Session); err != nil {
+				return err
+			}
+			if initialSelector.reviewer != reviewer {
+				return ActionRequiredError("handoff reviewer changed; retry the handoff")
+			}
+		}
+		m1.admission, m2.admission = handles[0], handles[0]
+		ran = true
+		h.handOff(m1, m2)
+		return nil
+	}
+	err = planSendStep(leg1Args, nil, false, true, func(m1 outgoingMessage) error {
+		if len(leg2Args) == 0 {
+			return deliver(m1, outgoingMessage{})
+		}
+		return runReplyStep(leg2Args, func(m2 outgoingMessage) error { return deliver(m1, m2) })
 	})
 	if !ran {
 		return err
@@ -400,7 +425,7 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 	if !lock.AdvisoryLockAvailable() {
 		return nil, errors.New("a hand-off needs advisory file locks, which this platform lacks")
 	}
-	file, err := root.OpenLockFile(filepath.Join("agents", me), handoffLockName, 0o600)
+	file, err := root.OpenLockFile(fsq.AgentBase("", me), handoffLockName, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("hand-off lock: %w", err)
 	}
@@ -559,7 +584,7 @@ func (h *handoff) handOff(m1, m2 outgoingMessage) {
 func (h *handoff) reviewerPresenceWarning(m outgoingMessage) string {
 	active := func(handle string) bool {
 		var p presence.Presence
-		data, err := m.deliveryFS.ReadRegularNoFollow(filepath.Join("agents", handle, "presence.json"))
+		data, err := m.deliveryFS.ReadRegularNoFollow(filepath.Join(fsq.AgentBase("", handle), "presence.json"))
 		recent := err == nil && presence.Decode(data, &p) == nil && recentPresence(p.LastSeen)
 		return resolvePresenceSource(m.deliveryRoot, handle, recent) != ""
 	}
@@ -684,7 +709,7 @@ type sentMessage struct {
 // a message in it whose header cannot be read, is an error: that message can
 // be the leg, so the leg is not written.
 func (h *handoff) findSent(root *fsq.DeliveryRoot, match func(format.Header) bool) (sentMessage, bool, error) {
-	dir := filepath.Join("agents", h.me, "outbox", "sent")
+	dir := fsq.MailboxRootRelativePath(h.me, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return sentMessage{}, false, nil

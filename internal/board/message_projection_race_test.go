@@ -75,7 +75,7 @@ func projectionRaceEverywhere(t *testing.T, m Model) {
 			_ = publicPathModel(m)
 			_ = WriteHTML(io.Discard, m, "")
 			_ = WriteTextWithNotice(io.Discard, m, "")
-			_ = StatusFromModel(m, []Problem{{Request: projectionRaceKey}})
+			_ = statusFromModel(m, []Problem{{Request: projectionRaceKey}})
 			for _, col := range m.Columns {
 				for _, c := range col.Cards {
 					_ = PublicCard(m, c)

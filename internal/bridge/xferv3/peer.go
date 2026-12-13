@@ -11,11 +11,13 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
-	peersDirName = "peers"
-	txDirName    = "tx"
+	peersDirName        = "peers"
+	maxOfflinePeerBytes = 1 << 20
+	txDirName           = "tx"
 )
 
 var (
@@ -60,6 +62,29 @@ func (p Peer) Host() Host             { return p.host }
 func (p Peer) X25519Public() [32]byte { return p.xPublic }
 func (p Peer) AllowIn() []Handle      { return append([]Handle(nil), p.allow...) }
 
+// LoadPeerFromDeliveryRoot validates a local peer pin without reopening the
+// authorized queue through an ambient path. The pin never becomes portable data.
+func LoadPeerFromDeliveryRoot(root *fsq.DeliveryRoot, host Host) (Peer, error) {
+	if host.s == "" {
+		return Peer{}, ErrName
+	}
+	rel := filepath.Join("bridge", peersDirName, host.s+".json")
+	file, _, err := root.OpenRegularNoFollow(rel)
+	if err != nil {
+		return Peer{}, err
+	}
+	defer func() { _ = file.Close() }()
+	limited := &io.LimitedReader{R: file, N: maxOfflinePeerBytes + 1}
+	peer, err := decodePeer(host, limited)
+	if err != nil {
+		return Peer{}, err
+	}
+	if limited.N == 0 {
+		return Peer{}, fmt.Errorf("%w: peer %s exceeds the offline pin limit", ErrName, host)
+	}
+	return peer, nil
+}
+
 func LoadPeer(root string, host Host) (Peer, error) {
 	if host.s == "" {
 		return Peer{}, ErrName
@@ -75,7 +100,11 @@ func LoadPeer(root string, host Host) (Peer, error) {
 		return Peer{}, err
 	}
 	defer func() { _ = file.Close() }()
-	dec := json.NewDecoder(file)
+	return decodePeer(host, file)
+}
+
+func decodePeer(host Host, input io.Reader) (Peer, error) {
+	dec := json.NewDecoder(input)
 	dec.DisallowUnknownFields()
 	var wire peerFile
 	if err := dec.Decode(&wire); err != nil {
@@ -118,6 +147,11 @@ func StorePeer(root string, peer Peer) error {
 		return err
 	}
 	body = append(body, '\n')
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	return commitBytes(root, peer.host.s+".json", body)
 }
 
@@ -136,6 +170,11 @@ func RemovePeer(root string, host Host) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: peer %s is a symlink", ErrName, host)
 	}
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	return os.Remove(path)
 }
 

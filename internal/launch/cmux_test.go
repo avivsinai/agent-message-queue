@@ -311,7 +311,7 @@ func TestCmuxCloseRefusesDifferentUUIDSameName(t *testing.T) {
 		t.Fatalf("unexpected cmux command: %q", args)
 		return "", nil
 	}
-	binding := BindingRecord{Version: BindingVersion, Backend: LauncherCMux, HostIdentity: "host", InstanceIdentity: cmuxInstancePrefix + socket, Profile: CmuxProfile().Identity(), LaunchNonce: nonce, Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
+	binding := BindingRecord{Version: BindingVersion, Backend: LauncherCMux, HostIdentity: "host", InstanceIdentity: cmuxInstancePrefix + socket, Profile: cmuxProfile().Identity(), LaunchNonce: nonce, Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
 		{OpaqueID: cmuxWorkspacePrefix + other + ":" + nonce}, {OpaqueID: cmuxSurfacePrefix + surface, Agent: "builder"}, {OpaqueID: closeGenerationPrefix + "test-server"},
 	}}}
 	closed, err := backend.Close(CloseRequest{Binding: binding})

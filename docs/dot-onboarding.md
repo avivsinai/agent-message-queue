@@ -8,8 +8,12 @@ operator over an independently verified channel.
 
 ## Setup
 
-1. Install pinned static Linux binaries `amq`, `amq-bridge`, and `dumbpipe`.
-   Check each sha256 and GitHub attestation.
+1. Install pinned static Linux binaries `amq` and `amq-bridge`. Check each
+   sha256 and GitHub attestation. Provide a duplex pipe for the bridge: a
+   bidirectional byte stream between hosts. AMQ authenticates its own envelopes
+   and does not require a particular tunnel implementation.
+   [`dumbpipe`](https://github.com/n0-computer/dumbpipe) is one example; follow
+   its documentation to install it and connect the hosts.
 2. In an operator shell set `AM_ROOT` to the absolute local queue path, `host_id`
    to its assigned alias and `handle` to the receiving handle. Export `AM_ROOT`.
    From the source checkout, run

@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // spawner is the interface for launching a serve child process. The default
@@ -183,6 +184,11 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	if !filepath.IsAbs(c.root) {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: --root must be absolute")
 	}
+	admission, err := zapgate.Admit(c.root)
+	if err != nil {
+		return protocol.ExitActionRequired, err
+	}
+	defer admission.Release()
 	if err := fsq.EnsureRootDirs(c.root); err != nil {
 		return 0, fmt.Errorf("prepare root %s: %w", c.root, err)
 	}
@@ -303,6 +309,9 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 			configured.env = supervisedRemoteEnv(nil, locator)
 		}
 	}
+	// Release admission before the supervision loop. The serve child
+	// holds its own writer lease.
+	admission.Release()
 	return runUpLoop(ctx, cfg, sp, stderr)
 }
 

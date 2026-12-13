@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // mailboxSender is the AMQ handle Buzz prompts come from in a mailbox
@@ -354,6 +355,11 @@ var errEventDecided = errors.New("event already has its outcome")
 // lock wait gives up when the turn stops or its budget ends, and the stop is
 // checked again once the lock is held, so a stopped turn publishes nothing.
 func (s *Agent) publishClaimed(r *boundTurn, budget time.Time, b binding.Binding, threadID, text string) (mailboxClaim, error) {
+	admission, gateErr := zapgate.Admit(b.Root)
+	if gateErr != nil {
+		return mailboxClaim{}, gateErr
+	}
+	defer admission.Release()
 	var claim mailboxClaim
 	publish := func() error {
 		// The claim is created under the lock, so only the attempt that
@@ -544,6 +550,11 @@ func (w *mailboxWatch) poll(withCur bool) (string, string, []string, error) {
 // forward claims the matched replies in new, recovers the matched replies
 // in cur, and returns what this watch owns.
 func (w *mailboxWatch) forward(newHits, curHits []mailprompt.Hit) (string, string, []string, error) {
+	admission, gateErr := zapgate.Admit(w.b.Root)
+	if gateErr != nil {
+		return "", "", nil, gateErr
+	}
+	defer admission.Release()
 	var owned []ownedReply
 	var root *fsq.DeliveryRoot
 	defer func() {

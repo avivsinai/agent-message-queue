@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // runTrust provisions a trusted source host on the destination root.
@@ -35,7 +37,7 @@ func runTrust(args []string) error {
 func runTrustAdd(args []string, stdin io.Reader) error {
 	fs := flag.NewFlagSet("amq-bridge trust add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	host := fs.String("host", "", "source host alias to trust (defaults to the record's host field)")
 	from := fs.String("from", "", "file holding the peer's identity public output or key record (default: stdin)")
 	replace := fs.Bool("replace", false, "rotate an existing trusted host: overwrite atomically, refusing a generation downgrade")
@@ -76,6 +78,11 @@ func runTrustAdd(args []string, stdin io.Reader) error {
 	if effectiveHost == "" {
 		return fmt.Errorf("--host is required: the record carries no host field")
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	if *replace {
 		err = bridge.ReplaceTrusted(*root, effectiveHost, pub, generation)
 	} else {

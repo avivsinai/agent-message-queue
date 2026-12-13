@@ -10,19 +10,20 @@ import (
 // exact pre-merge head. It carries the verdict so a later changes_requested on
 // the same head conflicts with an earlier GO instead of being discarded.
 type retroApprovalEvidence struct {
-	verdict  string
-	created  time.Time
-	response string
+	requestID string
+	reviewer  string
+	verdict   string
+	created   time.Time
+	response  string
 }
 
 // retroApprovalKey joins a delivery to its typed verdicts by task ref,
-// namespace, reviewer and the delivery's exact pre-merge head. The task ref is
-// the opener's task_ref string — the same label the delivery event carries —
-// so an internal task ID that differs from its alias still matches.
+// namespace and pre-merge head. The task ref is the opener's task_ref string —
+// the same label the delivery event carries — so an internal task ID that
+// differs from its alias still matches.
 type retroApprovalKey struct {
 	namespace string
 	taskRef   string
-	reviewer  string
 	head      string
 }
 
@@ -82,16 +83,13 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 			if v == nil || v.ResponseID == "" || v.Created.IsZero() {
 				continue
 			}
-			k := retroApprovalKey{
-				namespace: m.Namespace,
-				taskRef:   taskRef,
-				reviewer:  v.Seat.Handle,
-				head:      openerCommit,
-			}
+			k := retroApprovalKey{namespace: m.Namespace, taskRef: taskRef, head: openerCommit}
 			idx.byKey[k] = append(idx.byKey[k], retroApprovalEvidence{
-				verdict:  v.Verdict,
-				created:  v.Created,
-				response: v.ResponseID,
+				requestID: m.ID,
+				reviewer:  v.Seat.Handle,
+				verdict:   v.Verdict,
+				created:   v.Created,
+				response:  v.ResponseID,
 			})
 		}
 	}
@@ -117,6 +115,28 @@ func retroUniqueContextTask(bindings []RequestTask) bool {
 	return hasContext && len(distinct) == 1
 }
 
+// changesRequested counts distinct requests whose selected typed response
+// requests changes in this delivery's review window (after, through]. A zero
+// after leaves the first delivery unbounded below.
+func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string, after, through time.Time) int {
+	if idx == nil || taskRef == "" {
+		return 0
+	}
+	requests := map[string]bool{}
+	for key, evidence := range idx.byKey {
+		if key.namespace != namespace || key.taskRef != taskRef {
+			continue
+		}
+		for _, response := range evidence {
+			if response.verdict == format.ReviewVerdictChangesRequested && !response.created.IsZero() &&
+				(after.IsZero() || response.created.After(after)) && !response.created.After(through) {
+				requests[response.requestID] = true
+			}
+		}
+	}
+	return len(requests)
+}
+
 // approvalFor returns the actual final-GO approval time for a delivery, or nil
 // when the evidence is missing, conflicting, ambiguous, or after the land-time
 // record. Exactly one distinct GO response must match the delivery's task ref,
@@ -127,7 +147,12 @@ func (idx *retroApprovalIndex) approvalFor(namespace, taskRef, reviewer, head st
 	if idx == nil || head == "" || reviewer == "" || taskRef == "" {
 		return nil
 	}
-	matches := idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, reviewer: reviewer, head: head}]
+	var matches []retroApprovalEvidence
+	for _, evidence := range idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, head: head}] {
+		if evidence.reviewer == reviewer {
+			matches = append(matches, evidence)
+		}
+	}
 	if len(matches) == 0 {
 		return nil
 	}

@@ -1,16 +1,16 @@
 package cli
 
-import "github.com/avivsinai/agent-message-queue/internal/route"
+import "github.com/avivsinai/agent-message-queue/internal/sessionpin"
 
 // cli.go defines the top-level command dispatcher and usage text.
 
 const (
-	envRoot       = "AM_ROOT"
-	envRootID     = "AM_ROOT_ID"
-	envMe         = "AM_ME"
-	envBaseRoot   = route.EnvBaseRoot
-	envBaseRootID = "AM_BASE_ROOT_ID"
-	envSession    = "AM_SESSION"
+	envRoot       = sessionpin.EnvRoot
+	envRootID     = sessionpin.EnvRootID
+	envMe         = sessionpin.EnvMe
+	envBaseRoot   = sessionpin.EnvBaseRoot
+	envBaseRootID = sessionpin.EnvBaseRootID
+	envSession    = sessionpin.EnvSession
 	envGlobalRoot = "AMQ_GLOBAL_ROOT"
 )
 
