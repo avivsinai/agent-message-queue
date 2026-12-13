@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -49,6 +50,30 @@ func TestDoctorFactsReadsTheSelectedProject(t *testing.T) {
 			t.Fatalf("missing worker at %s: %s", root, raw)
 		}
 	}
+}
+
+func TestRunOpsChecksNamesPiSeatWithoutBridge(t *testing.T) {
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"worker"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentidentity.Publish(openDeliveryRootForCLITest(t, root), agentidentity.New("worker", "pi", "", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	result := runOpsChecks(root, "test_source", false)
+	if len(result.Agents) != 1 || result.Agents[0].PiBridge != "not_loaded" {
+		t.Fatalf("agents = %+v, want pi bridge not loaded", result.Agents)
+	}
+	want := `seat worker: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); add ["pi","-e","~/.amq/pi/amq-bridge.ts"] as the seat's command in .amq/launch.json`
+	for _, hint := range result.Hints {
+		if hint.Code == "pi_bridge_not_loaded" && hint.Status == "warn" && hint.Message == want {
+			return
+		}
+	}
+	t.Fatalf("hints = %+v, want %q", result.Hints, want)
 }
 
 func TestRunOpsChecksHidesDisplacedHookActivity(t *testing.T) {

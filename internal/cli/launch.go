@@ -392,6 +392,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 				return err
 			}
 		}
+		if agent.PiBridgeNotice != "" {
+			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
+				return err
+			}
+		}
 		if agent.ApprovalReviewer != "" {
 			if err := writeStdout("  %s: %s\n", agent.Handle, launch.CodexReviewerLine(agent.ApprovalReviewer)); err != nil {
 				return err

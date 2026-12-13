@@ -148,6 +148,13 @@ func TestOutputLaunchResult(t *testing.T) {
 		want   string
 	}{
 		{
+			name: "declared pi seat names the bridge remedy",
+			result: launch.ReconcileResult{
+				Agents: []launch.AgentReconcileResult{{Handle: "pi", ConversationDisposition: launch.DispositionResumed, PiBridgeNotice: launch.PiBridgeNotice("/missing", "pi")}},
+			},
+			want: "  pi: resumed\n  pi: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); add [\"pi\",\"-e\",\"~/.amq/pi/amq-bridge.ts\"] as the seat's command in .amq/launch.json\n",
+		},
+		{
 			name: "inspect evidence names the blocked live state",
 			result: launch.ReconcileResult{Session: "session1", Backend: launch.LauncherTMux,
 				Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Reason: "inspect_unknown",
