@@ -82,7 +82,7 @@ func TestPullReversesRolesOnSameConnection(t *testing.T) {
 	hello := pullHello()
 	served := make(chan zaptx.Hello, 1)
 	peer, _, done := pullPair(t, pullConfig(hello, served))
-	got, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1})
+	got, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestPullReversesRolesOnSameConnection(t *testing.T) {
 
 func TestPullRefusedWithoutCallbacks(t *testing.T) {
 	peer, left, done := pullPair(t, &ServerConfig{Versions: LocalVersions("test"), Peer: "client"})
-	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1})
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
 		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal", err)
@@ -140,7 +140,7 @@ func TestPullRejectsMismatchedSourceHello(t *testing.T) {
 	// Serve's consistency check.
 	cfg.AuthorizePull = func(string, zaptx.Pull) (zaptx.Hello, error) { return hello, nil }
 	peer, left, done := pullPair(t, cfg)
-	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1})
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
 		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal for mismatched hello", err)
@@ -155,7 +155,7 @@ func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
 	cfg := pullConfig(hello, nil)
 	cfg.SourceServe = func(context.Context, *Conn, zaptx.Hello) error { started = true; return nil }
 	peer, left, done := pullPair(t, cfg)
-	if _, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1}); err != nil {
+	if _, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}}); err != nil {
 		t.Fatal(err)
 	}
 	// Answer hello_ok with different versions: the server must refuse before
@@ -186,5 +186,46 @@ func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
 func TestFrameValuesStable(t *testing.T) {
 	if frameAbort != 31 || frameRefuse != 32 || framePull != 33 {
 		t.Fatalf("frame numbering changed: abort=%d refuse=%d pull=%d", frameAbort, frameRefuse, framePull)
+	}
+}
+
+// TestReviewPullAgreement is the regression for the review finding that
+// servePull rewrote the authorized Hello instead of checking agreement: an
+// authorized epoch 9 was overwritten to 2 and a mismatched protocol version on
+// either side still reached SourceServe. The source Hello must be served
+// unchanged and each disagreement must refuse before the source starts.
+func TestReviewPullAgreement(t *testing.T) {
+	for _, bad := range []string{"epoch", "sourceVersions", "destinationVersions"} {
+		t.Run(bad, func(t *testing.T) {
+			h := pullHello()
+			cfg := pullConfig(h, nil)
+			p := zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: cfg.Versions}
+			switch bad {
+			case "epoch":
+				h.Epoch = 9
+			case "sourceVersions":
+				h.Versions = map[string]string{"zap_proto": "999"}
+			case "destinationVersions":
+				p.Versions = map[string]string{"zap_proto": "999"}
+			}
+			served := make(chan zaptx.Hello, 1)
+			cfg = pullConfig(h, served)
+			peer, _, done := pullPair(t, cfg)
+			got, err := peer.Pull(t.Context(), p)
+			if err != nil {
+				return // refused before serving, as required
+			}
+			if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: cfg.Versions}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case s := <-served:
+				t.Fatalf("source started: authorized epoch %d versions %v, pull versions %v, sent epoch %d, served epoch %d versions %v", h.Epoch, h.Versions, p.Versions, got.Epoch, s.Epoch, s.Versions)
+			default:
+			}
+		})
 	}
 }

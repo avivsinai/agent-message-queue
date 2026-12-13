@@ -48,8 +48,7 @@ type ServerConfig struct {
 
 // Serve exchanges frames after the authenticated peer handshake. Probe reads
 // gate and journal evidence without taking control.lock or writing a record.
-// A successful pull runs SourceServe inline on the reversed connection;
-// csdt.12 owns that driver.
+// A successful pull runs SourceServe inline on the reversed connection.
 func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) error {
 	tx := ""
 	var offerFailure error
@@ -194,18 +193,20 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 	if err != nil {
 		return refuseOrError(conn, "NOT_AUTHORIZED", "pull does not match the local source binding", err)
 	}
+	// The authorized Hello is authoritative: check it agrees with the pull
+	// request and this host's advertised versions instead of rewriting it.
+	// The source Hello must advance the destination's own reserved epoch by
+	// exactly one, and neither side may advertise a different protocol set.
 	if hello.Proto != Protocol || hello.Env != pull.Env || hello.DstSlot != pull.DstSlot ||
 		hello.SrcSlot != cfg.Incarnation || hello.Role != zaptx.Source {
 		return conn.Refuse("NOT_AUTHORIZED", "pull source hello does not match the request")
 	}
-	// Bind the epoch to the destination's own reserved epoch and the versions
-	// to this host's advertised set on both legs; never trust either from the
-	// peer or from a callback that could drift.
-	if pull.Epoch == ^uint64(0) {
-		return conn.Refuse("NOT_AUTHORIZED", "pull epoch overflows the next grant")
+	if pull.Epoch == ^uint64(0) || hello.Epoch != pull.Epoch+1 {
+		return conn.Refuse("NOT_AUTHORIZED", "pull source hello does not advance the destination epoch")
 	}
-	hello.Epoch = pull.Epoch + 1
-	hello.Versions = cfg.Versions
+	if !maps.Equal(hello.Versions, cfg.Versions) || !maps.Equal(pull.Versions, cfg.Versions) {
+		return conn.Refuse("VERSION_MISMATCH", "peer changed during transfer")
+	}
 	if err := conn.Reply(frameHello, hello); err != nil {
 		return err
 	}
