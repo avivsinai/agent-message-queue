@@ -13,9 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Co-op hook receivers: amq coop install-hooks writes Claude Code hooks that
@@ -42,8 +46,9 @@ func runCoopHook(args []string) error {
 		"",
 		"session-start prints the co-op preamble as SessionStart additionalContext:",
 		"the agent's handle, session and peers, unread count, up to five owed request",
-		"clocks, the command for all open requests, and whether a wake rings this",
-		"terminal. Without AM_ME or an absolute AM_ROOT, with a session pin",
+		"clocks, active standing orders for the seat, the command for all open",
+		"requests, and whether a wake rings this terminal. Without AM_ME or an",
+		"absolute AM_ROOT, with a session pin",
 		"that does not match AM_ROOT, or when the mailbox does not exist, it prints",
 		"nothing.",
 		"",
@@ -196,6 +201,16 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		b.WriteByte('\n')
 		b.WriteString(strings.TrimSuffix(owedRequestLines(owed, now), "\n"))
 	}
+	if read, err := readStandingOrders(root, me, session, now, false); err != nil {
+		fmt.Fprintf(&b, "\nCould not read standing orders: %s", sanitizeForTTY(err.Error()))
+	} else {
+		if read.warning != nil {
+			fmt.Fprintf(&b, "\nSome standing-order messages could not be read: %s", sanitizeForTTY(read.warning.Error()))
+		}
+		for _, order := range read.orders {
+			fmt.Fprintf(&b, "\nStanding order: %s", coopHookStandingOrderText(order.Body))
+		}
+	}
 	if claimed := coopHookClaimedBeads(me); len(claimed) > 0 {
 		if len(claimed) == 1 {
 			fmt.Fprintf(&b, "\nActive claimed bead: %s (bd show %s; renew lease with bd --actor %s heartbeat %s).", claimed[0], claimed[0], me, claimed[0])
@@ -238,6 +253,153 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	}
 	_, err = fmt.Fprintf(w, "%s\n", out)
 	return err
+}
+
+type standingOrderRead struct {
+	orders      []board.StandingOrder
+	warning     error
+	headerReads int
+}
+
+const standingOrderCacheScanMargin = 5 * time.Minute
+
+func readStandingOrders(root, me, session string, now time.Time, writeCache bool) (standingOrderRead, error) {
+	base := root
+	if pinned := strings.TrimSpace(os.Getenv(envBaseRoot)); filepath.IsAbs(pinned) {
+		pinned = absPath(filepath.Clean(pinned))
+		if session == "" && root == pinned || session != "" && root == filepath.Join(pinned, session) {
+			base = pinned
+		}
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(base)
+	if err != nil {
+		return standingOrderRead{}, err
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(base, identity)
+	if err != nil {
+		return standingOrderRead{}, err
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	cache := loadStandingOrderHeaderCache(deliveryRoot, base)
+	if !cache.loaded && !writeCache {
+		return standingOrderRead{}, deliveryRoot.VerifyBase()
+	}
+	now = now.UTC()
+	cutoff := time.Time{}
+	var previousScan time.Time
+	var cached []thread.Entry
+	if cache.loaded && cache.scannedAt != "" {
+		previousScan, _ = time.Parse(time.RFC3339Nano, cache.scannedAt)
+		if !now.Before(previousScan) {
+			cutoff = previousScan.Add(-standingOrderCacheScanMargin)
+		}
+		for path, record := range cache.records {
+			if record.Header.Thread != board.OrdersThread {
+				continue
+			}
+			absolute := filepath.Join(base, filepath.FromSlash(path))
+			current, stable, err := fsq.LstatVersion(absolute, now)
+			if os.IsNotExist(err) {
+				cutoff = time.Time{}
+				cached = nil
+				break
+			}
+			if err != nil {
+				return standingOrderRead{}, err
+			}
+			previous, ok := fsq.FileVersionFromFields(record.Version)
+			if !ok || !stable || previous != current {
+				cutoff = time.Time{}
+				cached = nil
+				break
+			}
+			entry := thread.EntryFromHeader(record.Header)
+			entry.ContextError = record.ContextError
+			entry.Occurrences = []thread.Occurrence{{Path: absolute, Version: current}}
+			cached = append(cached, entry)
+		}
+	}
+	var scanErrors []error
+	scanStarted := now.UTC()
+	scan, err := thread.CollectAllCached([]thread.ScanRoot{{Root: base, Agents: []string{thread.HumanHandle}, CountReads: true}}, cutoff, cache, func(path string, err error) error {
+		scanErrors = append(scanErrors, fmt.Errorf("%s: %w", path, err))
+		return nil
+	})
+	if err != nil {
+		return standingOrderRead{}, err
+	}
+	entries := make([]thread.Entry, 0, len(scan.Entries)+len(cached))
+	seen := map[string]bool{}
+	for _, entry := range append(slices.Clone(scan.Entries), cached...) {
+		if entry.Thread != board.OrdersThread || seen[entry.ID] {
+			continue
+		}
+		seen[entry.ID] = true
+		entries = append(entries, entry)
+	}
+	cacheComplete := len(scanErrors) == 0
+	for _, entry := range entries {
+		if len(entry.Occurrences) == 0 || !entry.Occurrences[0].Version.Fields().Complete() || !entry.Occurrences[0].Version.Fields().Exists {
+			cacheComplete = false
+			break
+		}
+	}
+	advanceScan := previousScan.IsZero() || !now.Before(previousScan) && now.Sub(previousScan) >= standingOrderCacheScanMargin
+	if cacheComplete {
+		if advanceScan {
+			cache.scannedAt = scanStarted.Format(time.RFC3339Nano)
+		}
+		cache.Store(thread.ScanResult{Entries: entries})
+	} else if writeCache && !cache.loaded {
+		// An owner action leaves an unadvanced baseline after an incomplete
+		// first scan. Seats then rescan fully and report unread files.
+		cache.forceWrite = true
+		cache.Store(thread.ScanResult{Entries: entries})
+	}
+	result := standingOrderRead{headerReads: scan.HeaderReads}
+	if len(scanErrors) > 0 {
+		result.warning = fmt.Errorf("%d file(s), first: %w", len(scanErrors), scanErrors[0])
+	}
+	role := ""
+	agent, err := agentidentity.Read(root, me)
+	if err != nil && !os.IsNotExist(err) {
+		return standingOrderRead{}, fmt.Errorf("read launch role: %w", err)
+	}
+	if err == nil && agent.Launch != nil {
+		role = agent.Launch.Role
+	}
+	orders := board.StandingOrdersForSeat(entries, session, role)
+	result.orders = orders
+	ids := make([]string, len(orders))
+	for i, order := range orders {
+		ids[i] = order.ID
+	}
+	if len(ids) == 0 {
+		return result, deliveryRoot.VerifyBase()
+	}
+	withBodies, err := thread.CollectNamedRoot(deliveryRoot, board.OrdersThread, []string{thread.HumanHandle}, ids, true)
+	if err != nil {
+		return standingOrderRead{}, err
+	}
+	bodies := make(map[string]string, len(withBodies))
+	for _, entry := range withBodies {
+		bodies[entry.ID] = entry.Body
+	}
+	for i := range orders {
+		orders[i].Body = bodies[orders[i].ID]
+	}
+	result.orders = orders
+	return result, deliveryRoot.VerifyBase()
+}
+
+func coopHookStandingOrderText(body string) string {
+	body = strings.Map(func(r rune) rune {
+		if format.IsControl(r) || format.IsBidiControl(r) {
+			return ' '
+		}
+		return r
+	}, body)
+	return strings.Join(strings.Fields(body), " ")
 }
 
 // coopHookPeers lists the other mailboxes under root, with "(active)" on

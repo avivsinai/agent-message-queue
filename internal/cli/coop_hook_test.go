@@ -95,6 +95,308 @@ func TestCoopHookSessionStartPrintsThePreamble(t *testing.T) {
 	}
 }
 
+func TestCoopSessionStartShowsActiveStandingOrders(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runSession([]string{"create", "collab", "--root", base}) }); err != nil {
+		t.Fatal(err)
+	}
+	send := func(body string, labels []string, context string, refs string) string {
+		t.Helper()
+		created := time.Now().UTC()
+		id, err := format.NewMessageID(created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if context != "" {
+			if err := json.Unmarshal([]byte(context), &fields); err != nil {
+				t.Fatal(err)
+			}
+		}
+		message := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "standing-orders", Kind: "decision", Labels: labels, Context: fields, Created: created.Format(time.RFC3339Nano)}, Body: body + "\n"}
+		if refs != "" {
+			message.Header.Refs = []string{refs}
+		}
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, "user"), id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	releaseID := send("Use the release checklist.", []string{"standing-order"}, "", "")
+	send("Review every diff.", []string{"standing-order"}, `{"order_audience_role":"reviewer"}`, "")
+	send("Keep collab synchronized.", []string{"standing-order"}, `{"order_audience_session":"collab"}`, "")
+	send("Builders only.", []string{"standing-order"}, `{"order_audience_role":"builder"}`, "")
+	send("Another session.", []string{"standing-order"}, `{"order_audience_session":"other"}`, "")
+	old := send("Withdraw this order.", []string{"standing-order"}, "", "")
+	send("Standing order withdrawn.", []string{"standing-order-withdrawn"}, "", old)
+
+	root := filepath.Join(base, "collab")
+	identity := []byte(`{"schema":1,"handle":"claude","harness":"claude","observed_at":"2026-12-12T00:00:00Z","launch":{"role":"reviewer"}}`)
+	if err := os.WriteFile(filepath.Join(root, "agents", "claude", "identity.json"), identity, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	setOptionalEnv(t, envSession, "collab", true)
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	warmed, err := readStandingOrders(root, "claude", "collab", time.Now(), true)
+	if err != nil || len(warmed.orders) != 3 {
+		t.Fatalf("warm orders = %+v, err=%v", warmed, err)
+	}
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want none", stderr)
+	}
+	var got struct {
+		HookSpecificOutput struct {
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	context := got.HookSpecificOutput.AdditionalContext
+	for _, want := range []string{"Standing order: Use the release checklist.", "Standing order: Review every diff.", "Standing order: Keep collab synchronized."} {
+		if !strings.Contains(context, want) {
+			t.Errorf("preamble = %q, want %q", context, want)
+		}
+	}
+	for _, unwanted := range []string{"Builders only.", "Another session.", "Withdraw this order."} {
+		if strings.Contains(context, unwanted) {
+			t.Errorf("preamble = %q, must omit %q", context, unwanted)
+		}
+	}
+	t.Setenv(envMe, "user")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envSession, "", false)
+	send("Standing order withdrawn.", []string{"standing-order-withdrawn"}, "", releaseID)
+	send("Use the replacement checklist.", []string{"standing-order"}, "", releaseID)
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	setOptionalEnv(t, envSession, "collab", true)
+	cached, stderr := captureOutput(t, func() error {
+		return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now().Add(15*24*time.Hour))
+	})
+	if stderr != "" || !strings.Contains(cached, "Standing order: Use the replacement checklist.") ||
+		!strings.Contains(cached, "Standing order: Review every diff.") || !strings.Contains(cached, "Standing order: Keep collab synchronized.") ||
+		strings.Contains(cached, "Standing order: Use the release checklist.") {
+		t.Fatalf("cached preamble = %q, stderr = %q", cached, stderr)
+	}
+}
+
+func TestCoopStandingOrderScanCountsOnlyNewHeaders(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("2026-01-01T00-00-00.000Z_pid1_%08x", i)
+		message := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "history", Kind: "status", Created: "2026-01-01T00:00:00Z"}, Body: "old\n"}
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, "user"), id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	now := time.Now()
+	cachePath := filepath.Join(base, "extensions", "thread-turn-cache", "user", "standing-orders-v2.json")
+	first, err := readStandingOrders(base, "claude", "", now, false)
+	if err != nil || first.warning != nil || first.headerReads != 0 || len(first.orders) != 0 {
+		t.Fatalf("read without cache = %+v, err=%v", first, err)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("SessionStart created a cache file: %v", err)
+	}
+	cold, err := readStandingOrders(base, "claude", "", now, true)
+	if err != nil || cold.warning != nil || cold.headerReads != 20 || len(cold.orders) != 0 {
+		t.Fatalf("cold owner read = %+v, err=%v", cold, err)
+	}
+	before, _, err := fsq.LstatVersion(cachePath, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := readStandingOrders(base, "claude", "", now.Add(time.Second), false)
+	if err != nil || second.warning != nil || second.headerReads != 0 {
+		t.Fatalf("warm empty read = %+v, err=%v", second, err)
+	}
+	after, _, err := fsq.LstatVersion(cachePath, now.Add(time.Second))
+	if err != nil || before != after {
+		t.Fatalf("warm SessionStart rewrote the cache: before=%+v after=%+v err=%v", before, after, err)
+	}
+	id, err := format.NewMessageID(now.Add(2 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "standing-orders", Kind: "decision", Labels: []string{"standing-order"}, Created: now.Add(2 * time.Second).UTC().Format(time.RFC3339Nano)}, Body: "new order\n"}
+	data, err := order.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, "user"), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	third, err := readStandingOrders(base, "claude", "", now.Add(2*time.Second), false)
+	if err != nil || third.warning != nil || third.headerReads != 1 || len(third.orders) != 1 {
+		t.Fatalf("read with one new order = %+v, err=%v", third, err)
+	}
+	if _, err := readStandingOrders(base, "claude", "", now.Add(2*time.Second), true); err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := readStandingOrders(base, "claude", "", now.Add(3*time.Second), false)
+	if err != nil || fourth.warning != nil || fourth.headerReads != 0 || len(fourth.orders) != 1 {
+		t.Fatalf("warmed new order read = %+v, err=%v", fourth, err)
+	}
+}
+
+func TestCoopStandingOrderScanIncludesDelayedRename(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	now := time.Now().UTC()
+	t.Setenv(envMe, "user")
+	if _, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", base, "--me", "user", "--to", "user", "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", "standing-orders", "--labels", "standing-order", "--body", "initial order", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(base, "extensions", "thread-turn-cache", "user", "standing-orders-v2.json")
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("owner send did not create the cache: %v", err)
+	}
+	t.Setenv(envMe, "claude")
+	created := now.Add(-50 * time.Millisecond)
+	id, err := format.NewMessageID(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "standing-orders", Kind: "decision", Labels: []string{"standing-order"}, Created: created.Format(time.RFC3339Nano)}, Body: "late order\n"}
+	data, err := order.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, "user"), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, err := readStandingOrders(base, "claude", "", now.Add(time.Millisecond), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, order := range read.orders {
+		if order.Body == "late order\n" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("delayed rename read = %+v", read)
+	}
+}
+
+func TestCoopStandingOrderOwnerActionCreatesWarningBaseline(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runSession([]string{"create", "collab", "--root", base}) }); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(fsq.AgentBase(base, "user"), "inbox", "cur", "2026-01-01T00-00-00.000Z_pid1_deadbeef.md")
+	if err := os.WriteFile(badPath, []byte("not valid frontmatter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "user")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	if _, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", base, "--me", "user", "--to", "user", "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", "standing-orders", "--labels", "standing-order", "--body", "Never skip tests", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(base, "extensions", "thread-turn-cache", "user", "standing-orders-v2.json")
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache turnOwedCacheDocument
+	if err := json.Unmarshal(data, &cache); err != nil || cache.ScannedAt != "" {
+		t.Fatalf("baseline scanned_at = %q, err=%v", cache.ScannedAt, err)
+	}
+	root := filepath.Join(base, "collab")
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	setOptionalEnv(t, envSession, "collab", true)
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
+	if stderr != "" || !strings.Contains(stdout, "Standing order: Never skip tests") || !strings.Contains(stdout, "Some standing-order messages could not be read") {
+		t.Fatalf("preamble = %q, stderr = %q", stdout, stderr)
+	}
+}
+
+func TestCoopStandingOrderScanKeepsUnsettledMove(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	created := time.Now().Add(-time.Hour).UTC()
+	id, err := format.NewMessageID(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "standing-orders", Kind: "decision", Labels: []string{"standing-order"}, Created: created.Format(time.RFC3339Nano)}, Body: "keep me\n"}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(fsq.AgentBase(base, "user"), "inbox", "new", id+".md")
+	if err := os.WriteFile(newPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	now := time.Now()
+	initial, err := readStandingOrders(base, "claude", "", now, true)
+	if err != nil || len(initial.orders) != 1 {
+		t.Fatalf("initial read = %+v, err=%v", initial, err)
+	}
+	curPath := filepath.Join(fsq.AgentBase(base, "user"), "inbox", "cur", id+".md")
+	if err := os.Rename(newPath, curPath); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := readStandingOrders(base, "claude", "", now.Add(time.Second), false)
+	if err != nil || len(moved.orders) != 1 {
+		t.Fatalf("unsettled move read = %+v, err=%v", moved, err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	settled, err := readStandingOrders(base, "claude", "", now.Add(2*time.Second), false)
+	if err != nil || len(settled.orders) != 1 || settled.orders[0].Body != "keep me\n" {
+		t.Fatalf("settled move read = %+v, err=%v", settled, err)
+	}
+}
+
 func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	dir := t.TempDir()

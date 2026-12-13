@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -668,6 +669,10 @@ func runSendStepWithWarnings(args []string, afterBodyRead func(), deliver func(o
 	}
 	if deliver != nil {
 		return deliver(m)
+	}
+	// Create the owner cache before the new message can make its scan unsettled.
+	if common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
+		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now(), true)
 	}
 	return deliverOutgoing(m)
 }
