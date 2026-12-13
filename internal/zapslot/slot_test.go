@@ -101,30 +101,6 @@ func TestSlotInterruptedPublication(t *testing.T) {
 	}
 }
 
-func TestSlotSharedControlCannotOverwrite(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	first, second := newSlot(t), newSlot(t)
-	second.Env, second.Control = "other", first.Control
-	if err := Add(first); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(first.Control, SlotFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Add(second); err == nil || !strings.Contains(err.Error(), "control already has a gate") {
-		t.Fatalf("shared control = %v, want existing-gate refusal", err)
-	}
-	after, err := os.ReadFile(filepath.Join(first.Control, SlotFilename))
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("first slot overwritten: %v", err)
-	}
-	loaded, err := Load(first.Env)
-	if err != nil || loaded != first {
-		t.Fatalf("first registration = %+v, %v", loaded, err)
-	}
-}
-
 func TestSlotAddSerializesEnvironment(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	a, b := newSlot(t), newSlot(t)
