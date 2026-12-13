@@ -4,7 +4,7 @@
 // receipts/, events/, and bridge.liveness.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import childProcess from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -107,23 +107,6 @@ type EventFields = { event: string; text?: string; error?: string; reason?: stri
 // handle pi runs as.
 export type AmqIdentity = { root: string; handle: string };
 
-// OwnerPromptCapture is one typed pi event plus the bridge generation and
-// queue identity it occurred under. The transport receives no authority;
-// it records evidence and keeps these source facts with the exact words.
-export type OwnerPromptCapture = {
-	root: string;
-	seat: string;
-	harness: "pi";
-	native_session: string;
-	target_id: string;
-	instance: string;
-	event_id: string;
-	interactive: true;
-	words: string;
-	observed_at: string;
-	source_body_sha256: string;
-};
-
 // AmqRequest is a request the bridge admitted and hands to a host's
 // delivery. origin is present only when the request carries a valid one
 // (docs/pi-bridge-protocol.md, requests); it is display text, never
@@ -165,10 +148,6 @@ export type AmqBridgeOptions = {
 	// session only. It never changes the manual status, note or last_seen
 	// heartbeat. In another mode it reports nothing. Default: false.
 	seatStatus?: boolean;
-	// captureInput receives only typed TUI input on the serving bridge.
-	// Default: the amq private native-input receiver over stdin. A host that
-	// embeds the bridge may provide its transport; an error is reported in pi.
-	captureInput?: (input: OwnerPromptCapture) => void | Promise<void>;
 };
 
 // AmqDialog is a prompt an extension shows in its own terminal UI and also
@@ -756,7 +735,6 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
 		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
-		observeOriginalInput(ctx, bridge.sessionId);
 		bridge.openPrompts = () => openPrompts;
 		// A pi that takes over while its own prompt is open holds the
 		// doorbell for that prompt from now on.
@@ -865,29 +843,19 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		return !h || h.stale;
 	};
 
-	// Native input capture is opt-in and gated by the serving bridge below.
+	// Pi does not expose the original interactive text before earlier input
+	// handlers can transform it. Configured capture therefore fails closed.
+	// Returning undefined continues Pi's ordinary input delivery unchanged.
 	pi.on("input", (event, ctx) => {
 		const b = bridge;
 		if (event.source !== "interactive" || ctx.mode !== "tui" || !b || !serving()) return undefined;
 		if (event.text === DOORBELL_LINE || event.text === URGENT_STEER_LINE || event.text === ": AMQ doorbell run amq drain --include-body then act on it" ||
 			event.text === "AMQ messages may be pending; run amq drain --include-body" ||
 			event.text === ": AMQ messages may be pending; run amq drain --include-body") return undefined;
-		if (b.sessionId === "") {
-			notify(ctx, "Owner input was not recorded: pi has no safe native session ID", "warning");
-			return undefined;
-		}
-		const nativeSession = sessionIdOf(ctx);
-		if (nativeSession !== b.sessionId) {
-			notify(ctx, "Owner input was not recorded: the pi session changed before capture", "warning");
-			return undefined;
-		}
 		if (!path.isAbsolute(b.identity.root)) {
 			notify(ctx, "Owner input was not recorded: the AMQ root is not absolute", "warning");
 			return undefined;
 		}
-		// Presence only skips work when the feature is off or unconfigured.
-		// The private receiver parses the actual settings on every input, so
-		// turning capture off never requires a reload or drops older evidence.
 		const captureSettingsPath = path.join(b.identity.root, "agents", b.identity.handle, "extensions", "instructions", "capture.json");
 		try {
 			fs.lstatSync(captureSettingsPath);
@@ -896,33 +864,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			notify(ctx, "Owner input was not recorded: capture settings cannot be inspected", "warning");
 			return undefined;
 		}
-		const original = takeOriginalInput(ctx);
-		if (!original || original.sessionId !== nativeSession || original.text !== event.text) {
-			notify(ctx, "Owner input was not recorded: the original input could not be verified before other input handlers", "warning");
-			return undefined;
-		}
-		const eventID = randomUUID();
-		const input: OwnerPromptCapture = {
-			root: b.identity.root,
-			seat: b.identity.handle,
-			harness: "pi",
-			native_session: nativeSession,
-			target_id: "pi:" + b.identity.handle,
-			instance: b.generation,
-			event_id: eventID,
-			interactive: true,
-			words: event.text,
-			observed_at: new Date().toISOString(),
-			source_body_sha256: createHash("sha256").update(event.text, "utf8").digest("hex"),
-		};
-		const capture = options.captureInput ?? ((value: OwnerPromptCapture) => captureThroughCLI(value, (id) => {
-			notify(ctx, `Owner input ${id} saved as raw evidence. No instruction or execution permission was created.`, "info");
-		}));
-		void Promise.resolve()
-			.then(() => capture(input))
-			.catch((err: unknown) => {
-				notify(ctx, `Owner input ${eventID} was not verified as recorded: ${err instanceof Error ? err.message : String(err)}`, "warning");
-			});
+		notify(ctx, "Owner input was not recorded: Pi capture is not supported in this release; input continues normally", "warning");
 		return undefined;
 	});
 
@@ -2436,51 +2378,6 @@ function writeAll(fd: number, text: string): void {
 
 // sessionIdOf is pi's own session id, which a relay share pins and which
 // names the activity file; "" when pi gives none that is safe as a file name.
-type OriginalInput = { sessionId: string; text: string };
-type OriginalInputObserver = { sessionId: string; records: OriginalInput[] };
-type OriginalInputEditor = { addToHistory?: (text: string) => void };
-
-// Pi clears the editor before emitting input, then lets earlier extensions
-// transform event.text. addToHistory is the public pre-transform observation
-// point on the normal interactive submit path. Records stay in memory and are
-// bounded; capture consumes only an exact session-and-text match.
-const originalInputObservers = new WeakMap<object, OriginalInputObserver>();
-
-function originalInputEditor(ctx: ExtensionContext): OriginalInputEditor | undefined {
-	try {
-		return ctx.ui.getEditorComponent() as OriginalInputEditor;
-	} catch {
-		return undefined;
-	}
-}
-
-function observeOriginalInput(ctx: ExtensionContext, sessionId: string): void {
-	const editor = originalInputEditor(ctx);
-	if (!editor || typeof editor.addToHistory !== "function") return;
-	const key = editor as object;
-	let observer = originalInputObservers.get(key);
-	if (!observer) {
-		const created: OriginalInputObserver = { sessionId, records: [] };
-		observer = created;
-		const addToHistory = editor.addToHistory;
-		editor.addToHistory = function (this: unknown, text: string) {
-			if (created.sessionId !== "") {
-				created.records.push({ sessionId: created.sessionId, text });
-				if (created.records.length > 32) created.records.splice(0, created.records.length - 32);
-			}
-			addToHistory.call(this, text);
-		};
-		originalInputObservers.set(key, created);
-	}
-	observer.sessionId = sessionId;
-}
-
-function takeOriginalInput(ctx: ExtensionContext): OriginalInput | undefined {
-	const editor = originalInputEditor(ctx);
-	if (!editor) return undefined;
-	return originalInputObservers.get(editor as object)?.records.pop();
-}
-
 function sessionIdOf(ctx: ExtensionContext): string {
 	try {
 		// ReadonlySessionManager.getSessionId: pi session-manager.d.ts:178,246.
@@ -2980,61 +2877,6 @@ function winnerOf(dir: string, id: string, options: DialogOption[]): AmqDialogAn
 	const n = readDialogFile(dir, "answers", id)?.option;
 	const opt = options.find((o) => o.n === n);
 	return opt ? { by: "buzz", index: opt.n - 1 } : undefined;
-}
-
-// captureThroughCLI is the standard native receiver. JSON on stdin preserves
-// exact words; argv contains only validated routing facts. Errors are returned
-// to the event handler, which reports them without altering the prompt.
-function captureThroughCLI(input: OwnerPromptCapture, onRecorded: (id: string) => void): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const { root, ...payload } = input;
-		const child = childProcess.spawn("amq", ["__instruction-capture", "--root", root, "--me", input.seat],
-			{ stdio: ["pipe", "pipe", "pipe"] });
-		let errors = "";
-		let response = "";
-		let timedOut = false;
-		let done = false;
-		const finish = (err?: Error): void => {
-			if (done) return;
-			done = true;
-			clearTimeout(timer);
-			err ? reject(err) : resolve();
-		};
-		const timer = setTimeout(() => {
-			timedOut = true;
-			child.kill();
-		}, 4000);
-		timer.unref();
-		child.stdout.setEncoding("utf8");
-		child.stdout.on("data", (part: string) => {
-			if (response.length < 16 * 1024) response += part;
-		});
-		child.stderr.setEncoding("utf8");
-		child.stderr.on("data", (part: string) => {
-			if (errors.length < 16 * 1024) errors += part;
-		});
-		child.once("error", (err) => finish(new Error(`cannot start AMQ capture: ${err.message}`)));
-		child.once("close", () => {
-			if (timedOut) return finish(new Error("AMQ capture timed out; the recorded state is unknown"));
-			if (child.exitCode !== 0) return finish(new Error(`AMQ capture refused the event: ${errors.trim()}`));
-			try {
-				const receipt = JSON.parse(response) as { captured?: unknown; id?: unknown; reason?: unknown };
-				if (receipt.captured !== true) {
-					if (["capture_disabled", "amq_injected_input", "amq_granted_stub", "amq_wake_notice", "empty_prompt"].includes(String(receipt.reason))) return finish();
-					return finish(new Error(`AMQ capture returned no verified record: ${String(receipt.reason ?? "unknown")}`));
-				}
-				if (typeof receipt.id !== "string" || !receipt.id.endsWith("#" + input.event_id)) {
-					return finish(new Error("AMQ capture returned the wrong source event ID"));
-				}
-				onRecorded(receipt.id);
-				finish();
-			} catch (err) {
-				finish(new Error(`AMQ capture returned an unreadable receipt: ${String(err)}`));
-			}
-		});
-		child.stdin.once("error", (err) => finish(new Error(`cannot write AMQ capture: ${err.message}`)));
-		child.stdin.end(JSON.stringify(payload));
-	});
 }
 
 function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info"): void {

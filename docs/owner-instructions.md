@@ -35,8 +35,8 @@ or set to `user`:
 
 ```sh
 amq instruction configure --root /path/to/queue --me user \
-  --seat lead --harness pi --native-session sess-abc \
-  --target-id pi:lead --instance inst-abc --enable --json
+  --seat lead --harness claude --native-session sess-abc \
+  --target-id cc-lead --instance inst-abc --enable --json
 ```
 
 Settings live in `agents/<seat>/extensions/instructions/capture.json`. This is
@@ -59,12 +59,13 @@ separate human process. Claude Code prompts use only the live endpoint's in-proc
 Configuration is owner-only and rejects an agent asserting the reserved
 `user` identity.
 
-A configured Pi terminal accepts only `input` events with `source=interactive`
-in `ctx.mode=tui`, from the serving bridge and known native session. A nonempty
-`AMQ_PI_SESSION_ID` must equal that native session. A Claude
-terminal must match its live target, instance, native session, and
-`UserPromptSubmit` report. Ordinary prompt and grant handling continues even
-when capture is disabled or fails.
+Pi owner-input capture is not supported in this release. Earlier Pi input
+handlers can transform `event.text`, and the extension cannot verify the
+original submitted words before those handlers run. A configured Pi terminal
+reports that capture is unsupported and writes no evidence; ordinary typed
+input continues to the agent unchanged. A Claude terminal must match its live
+target, instance, native session, and `UserPromptSubmit` report. Ordinary
+prompt and grant handling continues even when capture is disabled or fails.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native
@@ -115,12 +116,14 @@ the enabled binding, ingests staged records, and verifies complete owner
 messages before making them visible. A conflicting staged record is parked as
 a retention conflict, never deleted as a duplicate.
 A failed record is logged and the next record is attempted. Crash recovery
-accepts only regular files with valid message names. If a new original
-conflicts with a staged copy, recovery parks the conflict under a unique
-hidden name and logs both paths once. A parked copy is removed with its record
-or when it expires. `amq doctor` reports the retained conflict count and staged
-captures older than one cleanup slice, and names `amq cleanup` as the cleanup
-step. Agent-authored messages without lifecycle
+accepts only regular files with valid message or conflict names. If a new
+original conflicts with a staged copy, recovery parks the conflict under a
+unique hidden name and logs both paths once. Conflict preview requires valid
+proof for the capturing seat. A parked copy is selected with its record or
+when it expires, and public deletion requires its exact approved path.
+`amq doctor` reports the retained conflict count and staged captures older
+than one cleanup slice, and names `amq cleanup` as the cleanup step.
+Agent-authored messages without lifecycle
 context retain ordinary history bounds even when they contain
 owner-input-shaped metadata.
 

@@ -110,28 +110,11 @@ posts no option-less copy of a pi prompt beside it.
 
 ## Owner terminal evidence
 
-Owner input capture is opt-in through `amq instruction configure`. The bridge
-requires the current serving TUI, an `interactive` input source, and a known
-native session. It sends the exact text, session, seat, root, target, bridge
-generation, event ID, observation time, and body digest to the private AMQ
-capture receiver. RPC, extension-mode, and non-TUI inputs do not become owner
-terminal evidence. Text beginning with `<cross-session-message` is also
-discarded quietly. This includes native wakes, submitted Buzz answers, and
-injected stub continuations.
-
-The receiver validates the exact enabled binding, writes a raw owner `event`,
-and reads it back before reporting success. It does not change prompt routing,
-classify the text as an instruction, answer a request, or grant execution
-permission. Backend capture runs independently of ordinary input delivery.
-Success gives the operator the source event ID; failure or an uncertain result
-is reported without copying the words into the notice. Read and retain the
-record as described in [Owner instruction evidence](../../docs/owner-instructions.md).
-
-An embedding host may pass `AmqBridgeOptions.captureInput` as its native
-transport. Its `OwnerPromptCapture` argument contains those source facts and
-the exact words. The host must copy and read back evidence before resolving.
-Throw or reject for a refusal, failure, or uncertain outcome. The transport
-never supplies execution authority.
+Pi owner-input capture is not supported in this release. Pi lets earlier input
+handlers transform `event.text`, but this extension cannot verify the original
+submitted words before those handlers run. When capture settings exist, the
+bridge reports that capture is unsupported and writes no owner evidence.
+Ordinary typed input continues to the agent unchanged.
 
 ## Doorbell guard
 
