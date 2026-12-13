@@ -1,9 +1,11 @@
 package testenv
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,20 +15,16 @@ import (
 // keep their configured locations. Optional cleanup runs after the tests and
 // before the private tree is removed.
 func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
-	realHome, err := os.UserHomeDir()
-	if err == nil {
-		realHome, err = filepath.Abs(realHome)
-	}
-	cacheHome, cacheErr := os.UserCacheDir()
-	if err == nil {
-		err = cacheErr
-	}
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "resolve real Go cache homes: %v\n", err)
-		os.Exit(1)
+	realHome, homeErr := os.UserHomeDir()
+	if homeErr == nil {
+		realHome, homeErr = filepath.Abs(realHome)
 	}
 	goPath := os.Getenv("GOPATH")
 	if goPath == "" {
+		if homeErr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "resolve GOPATH without HOME: %v\n", homeErr)
+			os.Exit(1)
+		}
 		goPath = filepath.Join(realHome, "go")
 	}
 	moduleCache := os.Getenv("GOMODCACHE")
@@ -35,11 +33,33 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 	}
 	buildCache := os.Getenv("GOCACHE")
 	if buildCache == "" {
+		cacheHome, err := os.UserCacheDir()
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "resolve GOCACHE without HOME: %v\n", err)
+			os.Exit(1)
+		}
 		buildCache = filepath.Join(cacheHome, "go-build")
 	}
-	root, err := os.MkdirTemp(realHome, ".amq-th-")
+	tempBase := os.TempDir()
+	if runtime.GOOS != "windows" {
+		tempBase = "/tmp"
+	}
+	base, err := filepath.Abs(tempBase)
+	if err == nil {
+		base, err = filepath.EvalSymlinks(base)
+	}
+	var root string
+	if err == nil {
+		root, err = os.MkdirTemp(base, ".amq-th-")
+	}
 	if err == nil {
 		root, err = filepath.EvalSymlinks(root)
+	}
+	if err == nil {
+		err = refuseAncestorAmqrc(root)
+	}
+	if err == nil {
+		err = os.MkdirAll(filepath.Join(root, "home"), 0o700)
 	}
 	if err == nil {
 		err = os.MkdirAll(filepath.Join(root, "tmp"), 0o700)
@@ -48,9 +68,13 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		err = os.MkdirAll(filepath.Join(root, "cache"), 0o700)
 	}
 	if err != nil {
+		if root != "" {
+			_ = os.RemoveAll(root)
+		}
 		_, _ = fmt.Fprintf(os.Stderr, "create private test home: %v\n", err)
 		os.Exit(1)
 	}
+	home := filepath.Join(root, "home")
 	ClearSessionRouting()
 	for _, name := range []string{"AM_ME", "AMQ_REMOTE_BINDING", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
 		_ = os.Unsetenv(name)
@@ -59,10 +83,10 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		{"GOCACHE", buildCache},
 		{"GOMODCACHE", moduleCache},
 		{"GOPATH", goPath},
-		{"HOME", root},
-		{"USERPROFILE", root},
-		{"HOMEDRIVE", filepath.VolumeName(root)},
-		{"HOMEPATH", strings.TrimPrefix(root, filepath.VolumeName(root))},
+		{"HOME", home},
+		{"USERPROFILE", home},
+		{"HOMEDRIVE", filepath.VolumeName(home)},
+		{"HOMEPATH", strings.TrimPrefix(home, filepath.VolumeName(home))},
 		{"TMPDIR", filepath.Join(root, "tmp")},
 		{"TMP", filepath.Join(root, "tmp")},
 		{"TEMP", filepath.Join(root, "tmp")},
@@ -86,4 +110,22 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		code = 1
 	}
 	os.Exit(code)
+}
+
+func refuseAncestorAmqrc(root string) error {
+	for dir := root; ; {
+		path := filepath.Join(dir, ".amqrc")
+		_, err := os.Lstat(path)
+		switch {
+		case err == nil:
+			return fmt.Errorf("refuse private test root with ancestor config %s", path)
+		case !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("check private test root ancestor config %s: %w", path, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }
