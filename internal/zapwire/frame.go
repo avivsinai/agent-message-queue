@@ -262,9 +262,14 @@ func (c *Conn) ReadRequest() (byte, []byte, error) {
 		if c.artifact < len(c.offer.Artifacts) {
 			return 0, nil, errors.New("PROTO_MISMATCH: unconsumed zap artifacts")
 		}
-		if err := decodeJSON(body, &c.offer); err != nil {
+		var offer zaptx.Offer
+		if err := decodeJSON(body, &offer); err != nil {
 			return 0, nil, err
 		}
+		if err := zaptx.ValidateArtifacts(offer.Artifacts); err != nil {
+			return 0, nil, err
+		}
+		c.offer = offer
 		c.artifact, c.artifactOff = 0, 0
 	}
 	return kind, body, nil

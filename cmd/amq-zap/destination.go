@@ -166,24 +166,8 @@ func (d *destination) PreflightOffer(offer zaptx.Offer) error {
 	if d.prepare == nil {
 		return errors.New("NOT_SUPPORTED: destination preparer is not configured")
 	}
-	if len(offer.Artifacts) == 0 {
-		return errors.New("PROTO_MISMATCH: offer carries no artifacts")
-	}
-	names := make(map[string]bool, len(offer.Artifacts))
-	for i, a := range offer.Artifacts {
-		if a.Size < 0 || !validHex(a.SHA256, 64) || names[a.Name] {
-			return errors.New("PROTO_MISMATCH: malformed or duplicate artifact descriptor")
-		}
-		names[a.Name] = true
-		if i == 0 {
-			if a.Name != "root" {
-				return fmt.Errorf("PROTO_MISMATCH: first artifact must be the root archive, got %q", a.Name)
-			}
-			continue
-		}
-		if want := fmt.Sprintf("repo-%d", i-1); a.Name != want {
-			return fmt.Errorf("PROTO_MISMATCH: artifact %d must be %q, got %q", i, want, a.Name)
-		}
+	if err := zaptx.ValidateArtifacts(offer.Artifacts); err != nil {
+		return err
 	}
 	// Validate the exact manifest digest before offer_ok. The digest is the
 	// lowercase-hex sha256 of json.Marshal of the artifact descriptors; it must
