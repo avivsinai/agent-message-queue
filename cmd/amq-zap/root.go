@@ -103,7 +103,7 @@ func runRoot(args []string) int {
 	return 0
 }
 
-func outside(m zapgate.Marker, file string) (string, error) {
+func outside(b, c *fsq.DeliveryRoot, file string) (string, error) {
 	parent, err := filepath.EvalSymlinks(filepath.Dir(file))
 	if err != nil {
 		return "", err
@@ -112,11 +112,8 @@ func outside(m zapgate.Marker, file string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, base := range []string{m.RootPath, m.Control} {
-		rel, err := filepath.Rel(base, parent)
-		if err != nil || filepath.IsLocal(rel) {
-			return "", fmt.Errorf("UNSUPPORTED_STATE: choose a file outside the queue and control directories")
-		}
+	if err := zapgate.CheckOutside(parent, b.FileInfo(), c.FileInfo()); err != nil {
+		return "", err
 	}
 	leaf := filepath.Base(file)
 	if leaf == "." || leaf == ".." || leaf == string(filepath.Separator) {
@@ -130,8 +127,12 @@ func offline(op, root, file, digest string) (result rootResult, err error) {
 		if err := walkSlot(c, "", func(string, bool) error { return nil }); err != nil {
 			return err
 		}
+		if op == "discard" && s == nil {
+			result.State = "no-stage"
+			return nil
+		}
 		if op != "discard" {
-			physical, err := outside(m, file)
+			physical, err := outside(b, c, file)
 			if err != nil {
 				return err
 			}
@@ -147,17 +148,13 @@ func offline(op, root, file, digest string) (result rootResult, err error) {
 		switch op {
 		case "export":
 			result.State = zapgate.ReasonManualPause
-			result.Digest, err = exportRoot(b, m, manifest, file)
+			result.Digest, err = exportRoot(b, c, m, manifest, file)
 			return err
 		case "import":
 			result.State = zapgate.Complete
 			result.Digest, err = importRoot(c, m, g, s, file)
 			return err
 		case "discard":
-			if s == nil {
-				result.State = "no-stage"
-				return nil
-			}
 			result = rootResult{zapgate.ReasonManualPause, digest}
 			return discardRoot(c, g, *s, digest)
 		}
@@ -167,7 +164,7 @@ func offline(op, root, file, digest string) (result rootResult, err error) {
 }
 
 // A temporary output stays private until all bytes and the second scan agree.
-func exportRoot(b *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Manifest, file string) (string, error) {
+func exportRoot(b, c *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Manifest, file string) (string, error) {
 	parent := filepath.Dir(file)
 	id, err := fsq.SnapshotDeliveryRoot(parent)
 	if err != nil {
@@ -178,6 +175,12 @@ func exportRoot(b *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Manife
 		return "", err
 	}
 	defer func() { _ = dir.Close() }()
+	if err := zapgate.CheckOutside(parent, b.FileInfo(), c.FileInfo()); err != nil {
+		return "", err
+	}
+	if err := dir.VerifyBase(); err != nil {
+		return "", err
+	}
 	leaf := filepath.Base(file)
 	if _, err := dir.Lstat(leaf); !os.IsNotExist(err) {
 		return "", fmt.Errorf("UNSUPPORTED_STATE: choose a new export file")

@@ -104,6 +104,9 @@ func TestOfflineExport(t *testing.T) {
 		put(t, b+"/agents/local/presence.json", []byte(`{"schema":1,"handle":"local","note":"SENTINEL"}`))
 		put(t, b+"/agents/local/.presence.lock", nil)
 	})
+	// macOS CI exposes the physical /private/var temp directory through /var.
+	physicalBase, err := filepath.EvalSymlinks(base)
+	mustOK(t, err)
 	before := tree(t, base)
 	file := t.TempDir() + "/export.tar"
 	ready, done := make(chan struct{}), make(chan error, 1)
@@ -129,7 +132,7 @@ func TestOfflineExport(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = exportRoot(b, m, manifest, file)
+		_, err = exportRoot(b, c, m, manifest, file)
 		return err
 	}))
 	raw, err := os.ReadFile(file)
@@ -164,7 +167,7 @@ func TestOfflineExport(t *testing.T) {
 		if !bytes.Equal(blobs["blobs/"+e.SHA256], want[name]) {
 			t.Fatal(name)
 		}
-		if strings.HasSuffix(name, "one.md") && (e.Origin == nil || e.Origin.ID != "one" || e.Origin.From != "alice" || strings.Join(e.Origin.To, ",") != "bob" || e.Origin.Mailbox != strings.Split(e.Path, "/")[1] || e.Origin.Leaf != strings.Join(strings.Split(e.Path, "/")[2:4], "/") || e.Origin.Namespace != filepath.Join(base, strings.TrimSuffix(name, e.Path)) || e.Origin.CaptureNamespace != "original") {
+		if strings.HasSuffix(name, "one.md") && (e.Origin == nil || e.Origin.ID != "one" || e.Origin.From != "alice" || strings.Join(e.Origin.To, ",") != "bob" || e.Origin.Mailbox != strings.Split(e.Path, "/")[1] || e.Origin.Leaf != strings.Join(strings.Split(e.Path, "/")[2:4], "/") || e.Origin.Namespace != filepath.Join(physicalBase, strings.TrimSuffix(name, e.Path)) || e.Origin.CaptureNamespace != "original") {
 			t.Errorf("origin %+v", e.Origin)
 		}
 		delete(want, name)
@@ -284,4 +287,52 @@ func TestOfflineRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Review of #2413 found that aliases and conflicting metadata could let an
+// export change the slot, and no-stage discard rejected ordinary source mail.
+func TestOfflineReviewRefusals(t *testing.T) {
+	t.Run("control alias", func(t *testing.T) {
+		b, c := slot(t, nil)
+		alias := filepath.Join(filepath.Dir(c), "CONTROL")
+		if _, err := os.Stat(alias); os.IsNotExist(err) {
+			t.Skip("case-sensitive volume")
+		}
+		name := filepath.Join(alias, zapgate.StageFile)
+		if _, err := offline("export", b, name, ""); err == nil {
+			t.Fatal("exported into control directory")
+		}
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Fatal("stage created")
+		}
+	})
+	t.Run("gate", func(t *testing.T) {
+		b, c := slot(t, nil)
+		gate := filepath.Join(c, zapgate.GateName)
+		raw, err := os.ReadFile(gate)
+		mustOK(t, err)
+		put(t, gate, append([]byte(`{"reason":"transfer",`), raw[1:]...))
+		if _, err := offline("export", b, t.TempDir()+"/out", ""); err == nil {
+			t.Fatal("ambiguous gate accepted")
+		}
+	})
+	t.Run("retry evidence", func(t *testing.T) {
+		b, _ := slot(t, func(b string) {
+			put(t, b+"/agents/a/dlq/new/x.md", []byte("---\n"+`{"schema":"amq/dlq/v1","id":"x","original_file":"bad.md","failure_reason":"invalid","failure_time":"2026-01-01T00:00:00Z","source_dir":"new","retry_count":1,"retry_pending":true,"retry_pending":false,"retry_state":"ready"}`+"\n---\nbad"))
+		})
+		if _, err := offline("export", b, t.TempDir()+"/out", ""); err == nil {
+			t.Fatal("conflicting retry evidence accepted")
+		}
+	})
+	t.Run("no stage on populated source", func(t *testing.T) {
+		b, _ := slot(t, func(b string) {
+			put(t, b+"/meta/config.json", []byte(`{"version":1,"created_utc":"2026-01-01T00:00:00Z","agents":["a"]}`))
+		})
+		before := tree(t, b)
+		result, err := offline("discard", b, "", strings.Repeat("0", 64))
+		mustOK(t, err)
+		if result.State != "no-stage" || !reflect.DeepEqual(before, tree(t, b)) {
+			t.Fatal("expected no change")
+		}
+	})
 }

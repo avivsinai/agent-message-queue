@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
@@ -819,7 +820,7 @@ func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot
 		return err
 	}
 	control, err := canonical(m.Control)
-	if err != nil || control != m.Control || within(control, base) || within(base, control) {
+	if err != nil || control != m.Control {
 		return fmt.Errorf("UNSUPPORTED_STATE: keep the physical control and queue directories separate")
 	}
 	pin := func(path string) (*fsq.DeliveryRoot, error) {
@@ -839,6 +840,13 @@ func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot
 		return err
 	}
 	defer func() { _ = c.Close() }()
+	if err := CheckOutside(base, c.FileInfo()); err != nil {
+		return err
+	}
+	if err := CheckOutside(control, b.FileInfo()); err != nil {
+		return err
+	}
+
 	if !c.FileInfo().IsDir() || c.FileInfo().Mode().Perm()&0077 != 0 {
 		return fmt.Errorf("UNSUPPORTED_STATE: use a private control directory")
 	}
@@ -874,18 +882,28 @@ func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot
 	if err := c.VerifyBase(); err != nil {
 		return err
 	}
-	if _, err := c.ReadRegularNoFollow(GateName); err != nil {
-		return err
+	var now Marker
+	var g Gate
+	for _, rec := range []struct {
+		dir   *fsq.DeliveryRoot
+		name  string
+		value any
+	}{
+		{c, GateName, &g}, {b, filepath.Join("meta", MarkerName), &now},
+	} {
+		raw, err := rec.dir.ReadRegularNoFollow(rec.name)
+		if err != nil {
+			return err
+		}
+		if format.RejectDuplicateJSONKeysFold(raw, "") != nil || json.Unmarshal(raw, rec.value) != nil {
+			return fmt.Errorf("UNSETTLED_STATE: inspect ambiguous slot metadata in %s", rec.name)
+		}
 	}
-	if _, err := b.ReadRegularNoFollow(filepath.Join("meta", MarkerName)); err != nil {
-		return err
-	}
-	g, now, err := Status(base)
-	if err != nil {
-		return err
-	}
-	if now != m {
+	if now != m || g.Env != m.Env || g.Incarnation != m.Incarnation {
 		return &BindingCopiedError{Root: base}
+	}
+	if err := VerifyBinding(base, now); err != nil {
+		return err
 	}
 	if g.State != StateClosed || (g.Reason != ReasonManualPause && g.Reason != ReasonStaged) {
 		return &Refusal{Root: base, State: g.State, Reason: g.Reason, Remedy: "stop writers and pause the family first"}
@@ -897,7 +915,26 @@ func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot
 	return run(b, c, m, g, stage)
 }
 
-func within(dir, path string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err != nil || filepath.IsLocal(rel)
+// CheckOutside compares physical ancestors of a resolved directory. Distinct
+// spellings can name the same directory on a case-insensitive volume.
+func CheckOutside(dir string, excluded ...os.FileInfo) error {
+	for {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("UNSUPPORTED_STATE: use a physical directory")
+		}
+		for _, base := range excluded {
+			if os.SameFile(base, info) {
+				return fmt.Errorf("UNSUPPORTED_STATE: keep the queue, control directory and archive separate")
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }

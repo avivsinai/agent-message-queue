@@ -144,8 +144,8 @@ func Classify(root Root, name string, data []byte) (Entry, error) {
 		}
 		e.Class = "ack"
 	case "dlq/new", "dlq/cur":
-		env, _, err := fsq.DecodeDLQEnvelope(data)
-		if err != nil || (env.SourceDir != fsq.BoxCur && env.SourceDir != fsq.BoxNew) || env.Schema != fsq.DLQSchemaVersion || env.ID == "" || env.ID+".md" != file || fsq.ValidateMessageFilename(env.OriginalFile) != nil || env.FailureReason == "" || !validTime(env.FailureTime) {
+		env, header, _, err := fsq.DecodeDLQEnvelope(data)
+		if err != nil || format.RejectDuplicateJSONKeysFold(header, "") != nil || (env.SourceDir != fsq.BoxCur && env.SourceDir != fsq.BoxNew) || env.Schema != fsq.DLQSchemaVersion || env.ID == "" || env.ID+".md" != file || fsq.ValidateMessageFilename(env.OriginalFile) != nil || env.FailureReason == "" || !validTime(env.FailureTime) {
 			return e, bad
 		}
 		if env.RetryState != fsq.RetryStateReady && env.RetryState != fsq.RetryStateDelivered {
