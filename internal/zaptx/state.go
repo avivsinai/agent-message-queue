@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -36,6 +37,7 @@ type Begin struct {
 }
 
 type Record struct {
+	At        time.Time     `json:"at,omitzero"`
 	Prior     *zapgate.Gate `json:"prior,omitempty"`
 	Plan      string        `json:"plan,omitempty"`
 	Phase     string        `json:"phase"`
@@ -147,10 +149,11 @@ func (s *state) advance(r Record) error {
 		}
 		expected.GrantHash = GrantDigest(s.tx, s.begin, s.prepared)
 	case "active":
-		if src || s.phase != "granted" {
+		if src || s.phase != "granted" || r.At.IsZero() || r.At.Location() != time.UTC {
 			return ErrConflict
 		}
 		expected.Epoch = s.begin.Epoch
+		expected.At = r.At
 	case "acked":
 		if !src || s.phase != "granted" {
 			return ErrConflict
