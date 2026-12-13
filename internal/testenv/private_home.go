@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // RunWithPrivateHome runs a package's tests with every default queue, home,
@@ -105,11 +106,25 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 	for _, fn := range cleanup {
 		fn()
 	}
-	if err := os.RemoveAll(root); err != nil {
+	if err := removePrivateTree(root); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "remove private test home: %v\n", err)
 		code = 1
 	}
 	os.Exit(code)
+}
+
+func removePrivateTree(root string) error {
+	var err error
+	for attempt := 0; attempt < 10; attempt++ {
+		err = os.RemoveAll(root)
+		if err == nil {
+			return nil
+		}
+		// A child can close its last file just after m.Run returns. Bound this
+		// grace to 100 ms, then report writers that still outlive the tests.
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 func refuseAncestorAmqrc(root string) error {
