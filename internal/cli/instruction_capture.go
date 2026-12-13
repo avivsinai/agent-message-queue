@@ -87,6 +87,11 @@ func runInstructionConfigure(args []string) error {
 	if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
 		return err
 	}
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	declarations := roster.For(rootPath, classifyRoot(rootPath))
 	if declarations.AnyPresent() {
 		registration := roster.ClassifyAt(declarations, rootPath, *seat)
@@ -193,6 +198,11 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	if err := guardOwnerProofWrite(rootPath, wire.Seat); err != nil {
 		return err
 	}
+	admission, err := admitZapGate(root.Base())
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	result, err := instruction.CaptureTerminal(root, wire.TerminalInput)
 	if err != nil {
 		return err
