@@ -36,6 +36,11 @@ func ensureWakeMailbox(agent *wakeAgentDir) error {
 		err := unix.Fstatat(fd, wakeInboxParentDirectoryName, &st, unix.AT_SYMLINK_NOFOLLOW)
 		switch {
 		case errors.Is(err, unix.ENOENT):
+			release, err := agent.guardWrite()
+			if err != nil {
+				return err
+			}
+			defer release()
 			provisioned = true
 			return provisionWakeMailbox(fd, agent.path)
 		case err != nil || st.Mode&unix.S_IFMT == unix.S_IFDIR:

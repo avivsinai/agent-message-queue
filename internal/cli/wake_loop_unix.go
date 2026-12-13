@@ -214,6 +214,11 @@ func (l *wakeLoop) touchPresence() {
 	if l.cfg.touchPresence != nil {
 		_ = l.cfg.touchPresence()
 	} else {
+		h, err := admitZapGate(l.cfg.root)
+		if err != nil {
+			return
+		}
+		defer h.Release()
 		_ = presence.Touch(l.cfg.root, l.cfg.me)
 	}
 }

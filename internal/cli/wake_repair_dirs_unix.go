@@ -927,6 +927,11 @@ func updateWakePresenceInDir(
 	if agentDir == nil {
 		return fmt.Errorf("wake agent directory capability is missing")
 	}
+	release, err := agentDir.guardWrite()
+	if err != nil {
+		return err
+	}
+	defer release()
 	return withWakeLifecycleGuardInDir(agentDir, wakeGuardWait, func(dirfd int) error {
 		return withPresenceLockAt(dirfd, func() error {
 			return updateWakePresenceAt(dirfd, agentDir, me, update)

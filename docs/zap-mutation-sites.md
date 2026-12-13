@@ -31,7 +31,7 @@ every command that uses the operation.
 | fsq/maildir.go | Deliver to new or existing inboxes | TestQueueCommandsRespectPause, TestReplyAdmitsBothProjects |
 | fsq/find.go | Claim mail from new into cur | TestMoveNewToCur |
 | fsq/dlq.go | Quarantine and retry | TestMoveToDLQRecoversOneShotCommittedClaimSyncFailure, TestRetryFromDLQSerializesIndependentDeliveryRoots |
-| notificationattempt/ledger.go | Create receipts, append and rotate the notification journal | TestPausedRawWritersLeaveMailboxAbsent |
+| notificationattempt/ledger.go | Provision a missing receipts directory before opening the host-local journal | TestPausedRawWritersLeaveMailboxAbsent |
 | presence/presence.go | Provision and update presence or hook activity | TestPausedRawWritersLeaveMailboxAbsent |
 | agentidentity/agentidentity.go, team/team.go | Publish via the pinned mailbox or team child | TestMailboxAttachRecordsTheHarness, TestPausedQueueProtectsPinnedDescendants |
 | bridge/auth.go, bridge/xferv3/peer.go | Write identity, change trust and store or remove a peer | TestIdentityInitHonorsPause, TestPeerAddReplaceRollsTrustBackWhenStorePeerFails |
@@ -55,9 +55,11 @@ outside portable mailbox state.
 | thread settle --stale-resolved | Admit both roots of each independent board reply | TestThreadSettleStaleResolvedUsesBoardAuthority, TestThreadSettleStaleResolvedAcceptsPinnedChild |
 | dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
 | drain, read, monitor | Each collection including claims, receipts and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause |
+| wake | Admit presence before the lifecycle lock and mailbox creation before mkdir | TestWakeQueuePause |
 | wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
 | init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
 | setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |
+| launch resume, launch seat replace and remove | Admit before reconciliation or backend changes. Release during the trust prompt and recheck on return. | TestLaunchResumeSessionRequiresExactGeneration, TestSeatChangesRefusePause |
 | launch, session resume, launch close | Reconcile or close the selected session. Trust and rebind prompts release admission and recheck it on return. | TestLaunchCloseRefusesPausedSlot |
 | cleanup | Recheck after confirmation before removal or journal changes | TestMailboxCleanupRespectsPause, TestCleanupIncompleteNativeExecution, TestCleanupLaunchJournalReportsExactTargetAndRequiresExplicitRoot |
 | dlq retry and purge | Queue changes including envelope sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
@@ -67,3 +69,17 @@ outside portable mailbox state.
 | Remote events, mailbox prompts and routed replies | Destination admission before delivery or claim. A transient route failure keeps the command pending. | TestEventCursorCommitsOnlyAfterAdmittedMail, TestMailboxBindingDeliversAndEndsOnTheFinalReply, TestImportCrossProjectRepliesToCallerRoot |
 | amq-board owner action | Admit the base for team record changes | TestPausedQueueProtectsPinnedDescendants |
 | Bridge up, listen and sync, remote serve, ACP host and stdio, swarm bridge and chatwatch | Hold the family writer lease while serving. A conflicting pause returns WRITERS_ACTIVE. | TestStdioRefusesPausedQueue, TestWriterLeaseBlocksPause, TestWriterLeaseRefusesClosedGate, TestWriterReleaseRemovesAdmission |
+
+## Host-local writes during pause
+
+These files remain writable so the host can maintain wake and recovery state.
+Creating a missing mailbox or receipts directory still requires admission.
+Presence updates also require admission.
+
+| Files outside admission | Reason |
+| --- | --- |
+| Coop hook snapshots | host-local, not exported (Z3 skip class) |
+| Wake dialog, lock, owner and repair metadata | host-local, not exported (Z3 skip class) |
+| Notification attempt ledger and rotations | host-local, not exported (Z3 skip class) |
+| Lock files and zap metadata | host-local, not exported (Z3 skip class) |
+| Remote link and credential state | host-local, not exported (Z3 skip class) |

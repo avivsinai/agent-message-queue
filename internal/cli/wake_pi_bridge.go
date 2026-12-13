@@ -1273,7 +1273,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 		} else {
 			detail = fmt.Sprintf("doorbell attempt %s not delivered: %s", res.Attempt, strings.TrimSpace(res.Reason))
 		}
-		writer := notificationattempt.NewWriter(cfg.root, cfg.me)
+		writer := cfg.notificationWriter()
 		prepared, prepareErr := writer.Prepare(ids, wakePiBridgeAttemptMode)
 		if prepareErr != nil && !notificationattempt.IsRotationOnly(prepareErr) {
 			continue // stays unseen: recorded on a later tick
@@ -1607,7 +1607,7 @@ func (cfg *wakeConfig) recordPiBridgePresentedRow(dir, attemptID string, ids []s
 	if cfg.piBridgeAttemptsProcessed[attemptID] || len(ids) == 0 {
 		return false
 	}
-	writer := notificationattempt.NewWriter(cfg.root, cfg.me)
+	writer := cfg.notificationWriter()
 	prepared, prepareErr := writer.Prepare(ids, wakePiBridgeAttemptMode)
 	if prepareErr != nil && !notificationattempt.IsRotationOnly(prepareErr) {
 		return false

@@ -898,6 +898,10 @@ func (r *DeliveryRoot) WriteFileAtomicStream(dir, filename string, perm os.FileM
 	if err := r.root.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	return r.replaceInExistingDir(dir, filename, perm, write)
+}
+
+func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
 	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
 	tmpPath := filepath.Join(dir, tmpName)
 	finalPath := filepath.Join(dir, filename)
@@ -1225,14 +1229,18 @@ func (r *DeliveryRoot) OpenLockFile(dir, filename string, perm os.FileMode) (*os
 	if err := r.root.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	name := filepath.Join(dir, filename)
-	file, err := r.root.OpenFile(name, os.O_CREATE|os.O_RDWR, perm)
+	file, err := r.openExistingDirLock(filepath.Join(dir, filename), perm)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := r.root.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
-		file, err = r.root.OpenFile(name, os.O_CREATE|os.O_RDWR, perm)
+		return r.openExistingDirLock(filepath.Join(dir, filename), perm)
 	}
+	return file, err
+}
+
+func (r *DeliveryRoot) openExistingDirLock(name string, perm os.FileMode) (*os.File, error) {
+	file, err := r.root.OpenFile(name, os.O_CREATE|os.O_RDWR, perm)
 	if err != nil {
 		return nil, err
 	}
