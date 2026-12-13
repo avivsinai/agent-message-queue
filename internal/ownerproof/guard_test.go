@@ -13,6 +13,8 @@ var ownerProofTestMarkers = []string{
 	sessionguard.ClaudeEnv,
 	sessionguard.ClaudeSessionEnv,
 	sessionguard.ClaudeHostSessionEnv,
+	sessionguard.ClaudeChildSessionEnv,
+	sessionguard.AIAgentEnv,
 	sessionguard.CodexThreadEnv,
 	sessionguard.PiSessionEnv,
 	sessionguard.ManagedSessionEnv,

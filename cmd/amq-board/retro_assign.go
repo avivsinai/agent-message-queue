@@ -155,12 +155,8 @@ func runRetroAssign(ctx context.Context, metric, target, owner, seat, window str
 	if err != nil {
 		return exitGeneral
 	}
-	store, env, err := resolveBoardContext(ctx, newEnv(dir, execRunner{}))
+	store, env, err := resolveOwnerBoardContext(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		return exitcode.GetExitCode(err)
-	}
-	if err := guardBoardOwnerWrite(store); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}

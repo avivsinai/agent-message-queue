@@ -61,11 +61,15 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 }
 
 func guardBoardOwnerWrite(store board.Store) error {
+	return guardBoardOwnerRoot(store.BaseRoot)
+}
+
+func guardBoardOwnerRoot(root string) error {
 	// SHORTCUT: any local process that can read the page can post as the
 	// owner; upgrade: keep the write token out of the page the read token serves.
-	// Store.BaseRoot is the pre-routing base for named sessions. The session
+	// The base root is the pre-routing identity for named sessions. The session
 	// router owns the child root selected for delivery.
-	return ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle)
+	return ownerproof.GuardWrite(root, thread.HumanHandle)
 }
 
 func boardOwnerWriteRefusal(store board.Store) (string, bool) {
@@ -79,6 +83,15 @@ func boardOwnerWriteRefusal(store board.Store) (string, bool) {
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	if reason, refused := boardOwnerWriteRefusal(store); refused {
 		result := board.AnswerResult{Reason: reason}
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
+	// The browser runner can carry markers from an explicit child environment.
+	// Refuse every owner action before its specialized dispatch or action journal.
+	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
+	// owner proof must resist a hostile same-user process, not just confusion.
+	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+		result := board.AnswerResult{Reason: boardOwnerIdentityRefusal}
 		result.MarkOwnerIdentityRefusal()
 		return result
 	}
@@ -103,13 +116,6 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
-	}
-	// Owner-audit dispositions also reject markers in the explicit child
-	// environment. The process-wide owner guard above covers every write.
-	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
-	// owner proof must resist a hostile same-user process, not just confusion.
-	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
-		return refuse("Restart the board from the service or an owner terminal")
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {

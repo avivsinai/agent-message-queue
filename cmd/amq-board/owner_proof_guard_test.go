@@ -29,6 +29,8 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 		{name: "noncanonical pin", env: []string{"AM_ME= lead"}},
 		{name: "Claude marker", env: []string{"CLAUDE_CODE_SESSION_ID=agent-session"}},
 		{name: "Claude product marker", env: []string{"CLAUDECODE=1"}},
+		{name: "Claude child marker", env: []string{"CLAUDE_CODE_CHILD_SESSION=agent-session"}},
+		{name: "AI agent marker", env: []string{"AI_AGENT=agent-session"}},
 		{name: "Codex marker", env: []string{"CODEX_THREAD_ID=agent-session"}},
 		{name: "Pi marker", env: []string{"AMQ_PI_SESSION_ID=agent-session"}},
 		{name: "owner pin in agent session", env: []string{"AM_ME=" + thread.HumanHandle, "CLAUDE_CODE_SESSION_ID=agent-session"}},
@@ -99,7 +101,8 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{"dismiss", "--message", fixture.key},
 		{"reopen", "--scope", "action", "--message", fixture.key},
 	} {
-		if code, output := run(home, nil, args); code != 0 {
+		// The fixture store reads its host ID from the test process HOME.
+		if code, output := run(os.Getenv("HOME"), nil, args); code != 0 {
 			t.Fatalf("plain owner terminal %v: exit=%d output=%s", args, code, output)
 		}
 	}
