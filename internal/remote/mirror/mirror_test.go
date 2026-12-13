@@ -423,9 +423,29 @@ func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
 	}
 }
 
+func TestMirrorModeDefaultsOffAndKeepsAStoredChoice(t *testing.T) {
+	dir := t.TempDir()
+	if got := ModeOf(dir); got != ModeOff {
+		t.Fatalf("mode with no stored choice = %s; want %s", got, ModeOff)
+	}
+	if err := writeMode(dir, ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	if got := ModeOf(dir); got != ModeOn {
+		t.Fatalf("stored on mode = %s; want %s", got, ModeOn)
+	}
+	legacy := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacy, switchedFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ModeOf(legacy); got != ModeOn {
+		t.Fatalf("legacy explicit on mode = %s; want %s", got, ModeOn)
+	}
+}
+
 func TestMirrorModeFailureKeepsAnExclusion(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeMarker(dir, offFile, true); err != nil {
+	if err := writeMode(dir, ModeOn); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(dir, peopleFile), 0o700); err != nil {
@@ -433,7 +453,7 @@ func TestMirrorModeFailureKeepsAnExclusion(t *testing.T) {
 	}
 	_ = writeMode(dir, ModePeople) // a directory is not a usable people marker
 	if got := ModeOf(dir); got == ModeOn {
-		t.Fatal("failed off to people transition exposed on mode")
+		t.Fatal("failed on to people transition exposed on mode")
 	}
 }
 

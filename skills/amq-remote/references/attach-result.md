@@ -86,9 +86,9 @@
      number, answers it. A question with one single-select question shows
      its choices; reply with the number or your own text. The first answer,
      in Buzz or in the terminal, wins."
-   - Claude in a machine agent channel: "The channel also shows each turn this
-     session finishes; type `mirror off` there, or run `/amq-remote mirror
-     off`, to stop it."
+   - Claude in a machine agent channel: "The channel shows this session's
+     questions, results and blockers without every turn; type `mirror on`
+     there, or run `/amq-remote mirror on`, for full remote control."
    - Codex on the app-server: the same line, unless the JSON has
      `approval_reviewer` (then the reviewer line above replaces it). A plain
      `codex` TUI session: "Approvals stay in the terminal."

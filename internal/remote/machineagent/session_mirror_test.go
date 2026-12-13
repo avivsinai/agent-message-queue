@@ -211,6 +211,9 @@ func newMirrorFixture(t *testing.T, opts ...func(*relaytest.Relay)) *mirrorFixtu
 		t.Fatal(err)
 	}
 	f.s.mirrorBinding(f.target, f.b, f.now, false) // first sight: at transcript end
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
 	f.read = len(d.relay.Events())
 	return f
 }
@@ -750,8 +753,11 @@ func TestMirrorClearsAnEndedBindingAgainAfterAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.s.dropGoneMirrors(map[string]bool{}, f.now.Add(2*time.Second))
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("the ended session's state stayed after the next pass: %v", err)
+	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
+		t.Fatalf("the stored on mode did not survive cleanup: %s", got)
+	}
+	if _, err := os.Stat(claim); !os.IsNotExist(err) {
+		t.Fatalf("the ended session's claim stayed after the next pass: %v", err)
 	}
 }
 

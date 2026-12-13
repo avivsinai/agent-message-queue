@@ -735,22 +735,31 @@ const (
 	ModePeople Mode = "people"
 )
 
-// The off and people markers select a mode; neither means on.
+// Each marker records an explicit choice. No marker means the off default.
 const (
+	onFile     = "on"
 	offFile    = "off"
 	peopleFile = "people"
 )
 
 // ModeOf reports the mirror mode of the binding whose mirror directory is dir.
-// Off wins if a crash left both markers.
+// Off wins if a crash left both markers. No stored choice is off: remote
+// control is an explicit opt-in.
 func ModeOf(dir string) Mode {
 	switch {
 	case marker(dir, offFile):
 		return ModeOff
 	case marker(dir, peopleFile):
 		return ModePeople
-	default:
+	case marker(dir, onFile):
 		return ModeOn
+	default:
+		// Before the on marker existed, only an explicit on decision wrote
+		// switched. A binding that never chose a mode has no such file.
+		if _, err := switchedAt(dir); err == nil && marker(dir, switchedFile) {
+			return ModeOn
+		}
+		return ModeOff
 	}
 }
 
@@ -784,10 +793,12 @@ func SwitchMode(name string, mode Mode, at time.Time) (applied bool, err error) 
 	return setSwitch(name, mode, at)
 }
 
-// setSwitch records the decision time and then the switch, under the
-// switch lock. A zero at is a terminal decision: made now, and never before
-// the current one; it applies over an unreadable decision time and replaces
-// it. An owner decision is refused while that time is unreadable.
+// setSwitch records the switch and then its decision time, under the
+// switch lock. Mode first keeps a new off/people choice from resembling a
+// legacy explicit on, which had switched but no mode marker. A zero at is a
+// terminal decision: made now, and never before the current one; it applies
+// over an unreadable decision time and replaces it. An owner decision is
+// refused while that time is unreadable.
 func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 	switch mode {
 	case ModeOn, ModeOff, ModePeople:
@@ -818,11 +829,14 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 		if err != nil {
 			return err
 		}
+		if err := writeMode(dir, mode); err != nil {
+			return err
+		}
 		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), stamp, 0o600); err != nil {
 			return err
 		}
 		applied = true
-		return writeMode(dir, mode)
+		return nil
 	})
 	return applied, err
 }
@@ -850,21 +864,37 @@ func switchedAt(dir string) (time.Time, error) {
 }
 
 func writeMode(dir string, mode Mode) error {
-	// Create the target exclusion first: a failure between marker writes must
-	// never expose on. For on, removing people first keeps off as the fallback.
+	// Keep off present until every non-off transition completes: it overrides
+	// both people and the legacy explicit-on fallback. Removing it is the
+	// last step that can expose on, after the target marker exists.
 	switch mode {
 	case ModeOff:
 		if err := writeMarker(dir, offFile, true); err != nil {
 			return err
 		}
+		if err := writeMarker(dir, onFile, false); err != nil {
+			return err
+		}
 		return writeMarker(dir, peopleFile, false)
 	case ModePeople:
+		if err := writeMarker(dir, offFile, true); err != nil {
+			return err
+		}
+		if err := writeMarker(dir, onFile, false); err != nil {
+			return err
+		}
 		if err := writeMarker(dir, peopleFile, true); err != nil {
 			return err
 		}
 		return writeMarker(dir, offFile, false)
 	default:
+		if err := writeMarker(dir, offFile, true); err != nil {
+			return err
+		}
 		if err := writeMarker(dir, peopleFile, false); err != nil {
+			return err
+		}
+		if err := writeMarker(dir, onFile, true); err != nil {
 			return err
 		}
 		return writeMarker(dir, offFile, false)
@@ -933,7 +963,7 @@ func ClearState(dir string) error {
 	var first error
 	for _, e := range entries {
 		switch e.Name() {
-		case offFile, peopleFile, switchedFile, switchLockFile:
+		case onFile, offFile, peopleFile, switchedFile, switchLockFile:
 			kept = true
 			continue
 		}

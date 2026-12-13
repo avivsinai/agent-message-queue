@@ -57,7 +57,7 @@ func statusline(args []string, stdin io.Reader, stdout io.Writer) int {
 			seg = "📡 " + seg
 		}
 		if dir, err := mirror.DirFor(b.Name); err == nil {
-			if mode := mirror.ModeOf(dir); mode != mirror.ModeOn {
+			if mode := mirror.ModeOf(dir); mode != mirror.ModeOff {
 				seg += " (mirror " + string(mode) + ")"
 			}
 		}

@@ -37,7 +37,7 @@ import (
 //	posted/<turn>    the claim of one turn's post, created before the post;
 //	                 a claim with no event id is never posted or edited again
 //	carrier/<msg_id> a frame the native carrier sent (mirror.RecordCarried)
-//	off, people      the owner's selected mirror mode; with switched and
+//	on, off, people  the owner's selected mirror mode; with switched and
 //	                 switched.lock, kept when the binding ends (ClearState)
 //
 // A post is claimed before it is sent, and an unknown send outcome is never

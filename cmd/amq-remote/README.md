@@ -135,8 +135,9 @@ commands that take it are listed under [Common flags](#common). `serve` and
 ## Status line
 
 `amq-remote statusline` prints one status-line segment for a session bound
-to Buzz: `📡 buzz`, `📡 buzz (mirror off)` or `📡 buzz (mirror people)`
-when that mirror mode is selected. It prints nothing for an unknown session,
+to Buzz: `📡 buzz` for the default agent-to-human mode (mirror off),
+`📡 buzz (mirror on)` for remote control, or `📡 buzz (mirror people)`
+when people mode is selected. It prints nothing for an unknown session,
 an ended or detached binding,
 or any error, and always exits 0, so a status line never shows an error. It
 reads only the binding files: no network, no process scan, no lock, no write.
@@ -1488,7 +1489,11 @@ AMQ doorbells, background tasks, other sessions and teammates, scheduled tasks,
 and Buzz turns. Auto-continuations are skipped because the fold does not carry
 the earlier turn's cause. Turns that ended while suppressed are not posted
 after switching to `on`; a turn still running at that switch can post at its
-end. The default is `on`. The mode belongs to the binding name: when the
+end. Agent-to-human is the default: the mirror is off, so the owner gets the
+agent's questions, results and blockers, and approval dialogs, without every
+turn. `mirror on` opts into full remote control. A binding with no stored
+mode now starts off; an explicit `on`, `off` or `people` choice is kept. The
+mode belongs to the binding name: when the
 session ends or detaches, its mirror state is removed but its mode is kept,
 so a session that attaches again under the same name (a restart) is in the
 mode it was in.
