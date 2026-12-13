@@ -10,17 +10,21 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-const PlanVersion = 1
+const (
+	PlanVersion = 1
+	planAbsent  = "absent"
+)
 
-// Plan is the durable, prepared installation program. Activation verifies
-// every identity in it and makes no new content or placement decisions.
+// Plan is the durable, prepared installation program. Fields are declared in
+// JSON key order: encoding/json preserves struct declaration order.
+// Activation verifies every identity and makes no placement decisions.
 type Plan struct {
-	Version   int            `json:"version"`
-	Tx        string         `json:"tx"`
 	Digest    string         `json:"digest"`
-	Nonce     string         `json:"nonce"`
-	Epoch     uint64         `json:"epoch"`
 	Entries   []PlanEntry    `json:"entries"`
+	Epoch     uint64         `json:"epoch"`
+	Nonce     string         `json:"nonce"`
+	Tx        string         `json:"tx"`
+	Version   int            `json:"version"`
 	Worktrees []PlanWorktree `json:"worktrees"`
 }
 
@@ -28,30 +32,40 @@ type Plan struct {
 // delete. Prior and Final are content digests, or "absent" when that side of
 // the tuple does not exist.
 type PlanEntry struct {
-	Op        string `json:"op"`
-	Target    string `json:"target"`
-	Stage     string `json:"stage"`
 	Displaced string `json:"displaced"`
-	Prior     string `json:"prior"`
 	Final     string `json:"final"`
+	Op        string `json:"op"`
+	Prior     string `json:"prior"`
+	Stage     string `json:"stage"`
+	Target    string `json:"target"`
 }
 
-// PlanWorktree records both Git administrations and the exact content,
-// index and ref identities needed to resume a partially applied move.
+// PlanWorktree records parked and incoming Git administrations and the exact
+// content, index and ref identities needed to resume a partially applied move.
 type PlanWorktree struct {
-	Target             string `json:"target"`
-	Stage              string `json:"stage"`
-	Displaced          string `json:"displaced"`
-	CommonDir          string `json:"common_dir"`
 	AdminDir           string `json:"admin_dir"`
-	DisplacedAdminDir  string `json:"displaced_admin_dir"`
 	Branch             string `json:"branch"`
 	BranchOld          string `json:"branch_old"`
+	CommonDir          string `json:"common_dir"`
+	Displaced          string `json:"displaced"`
+	FinalAdminDir      string `json:"final_admin_dir"`
+	FinalCommonDir     string `json:"final_common_dir"`
+	FinalContentDigest string `json:"final_content_digest"`
+	FinalIndexDigest   string `json:"final_index_digest"`
 	Head               string `json:"head"`
 	PriorContentDigest string `json:"prior_content_digest"`
 	PriorIndexDigest   string `json:"prior_index_digest"`
-	FinalContentDigest string `json:"final_content_digest"`
-	FinalIndexDigest   string `json:"final_index_digest"`
+	Stage              string `json:"stage"`
+	Target             string `json:"target"`
+}
+
+// MarshalPlan returns the one canonical representation shared by the writer
+// and reader. The prepared journal's plan hash covers exactly these bytes.
+func MarshalPlan(p Plan) ([]byte, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(p)
 }
 
 // DecodePlan accepts only the canonical representation of one valid plan.
@@ -60,12 +74,9 @@ func DecodePlan(data []byte) (Plan, error) {
 	if format.RejectDuplicateJSONKeysFold(data, "") != nil || json.Unmarshal(data, &p) != nil {
 		return Plan{}, errors.New("PLAN_MISMATCH: invalid plan encoding")
 	}
-	canonical, err := json.Marshal(p)
+	canonical, err := MarshalPlan(p)
 	if err != nil || !bytes.Equal(data, canonical) {
 		return Plan{}, errors.New("PLAN_MISMATCH: plan is not canonical JSON")
-	}
-	if err := p.Validate(); err != nil {
-		return Plan{}, err
 	}
 	return p, nil
 }
@@ -79,10 +90,9 @@ func ReadPlan(r io.Reader, limit int64) (Plan, error) {
 	return DecodePlan(data)
 }
 
-// Validate checks the plan envelope and target ordering. Operation-specific
-// path and identity validation belongs to the installer that owns those paths.
+// Validate checks the plan envelope, operation paths and target ordering.
 func (p Plan) Validate() error {
-	if p.Version != PlanVersion || !ValidTx(p.Tx) || !hexID(p.Digest, 64) || !hexID(p.Nonce, 32) || p.Epoch == 0 {
+	if p.Version != PlanVersion || !ValidTx(p.Tx) || !hexID(p.Digest, 64) || !hexID(p.Nonce, 32) || p.Epoch == 0 || p.Entries == nil || p.Worktrees == nil {
 		return errors.New("PLAN_MISMATCH: invalid plan envelope")
 	}
 	previous := ""
@@ -91,7 +101,18 @@ func (p Plan) Validate() error {
 			return fmt.Errorf("PLAN_MISMATCH: entries are not ordered by unique target")
 		}
 		switch entry.Op {
-		case "keep", "place", "delete":
+		case "keep":
+			if entry.Stage != "" || entry.Displaced != "" || entry.Prior != entry.Final || entry.Prior == planAbsent {
+				return errors.New("PLAN_MISMATCH: keep requires one unchanged identity and no staging paths")
+			}
+		case "place":
+			if entry.Stage == "" || entry.Final == planAbsent || entry.Prior == planAbsent && entry.Displaced != "" || entry.Prior != planAbsent && entry.Displaced == "" {
+				return errors.New("PLAN_MISMATCH: place staging and displacement do not match prior identity")
+			}
+		case "delete":
+			if entry.Stage != "" || entry.Displaced == "" || entry.Prior == planAbsent || entry.Final != planAbsent {
+				return errors.New("PLAN_MISMATCH: delete requires displaced bytes and absent final identity")
+			}
 		default:
 			return fmt.Errorf("PLAN_MISMATCH: invalid entry operation")
 		}
