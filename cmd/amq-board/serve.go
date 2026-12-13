@@ -115,6 +115,8 @@ func runServe(args []string) int {
 		return exitGeneral
 	}
 	live.Submit = ownerAnswer(ctx, store, pinned)
+	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
+	live.GateApprovals = gateApprovals
 	live.ReadRequests()
 	live.Refresh(ctx, false)
 	if ctx.Err() != nil {
