@@ -1561,57 +1561,6 @@ Options:
         Emit the original answer and its provenance
 ```
 
-## amq instruction configure
-
-```text
-$ amq instruction configure --help
-Usage:
-  amq instruction configure --seat <lead> (--enable <binding facts> | --disable) [options]
-
-Opt one exact owner-facing lead terminal into raw evidence capture, or switch it off.
-
-Only an unpinned owner terminal can configure capture. Settings are re-read for every prompt;
-disable takes effect on the next input. An incorrect or incomplete binding records nothing.
-Captured prompts are evidence, never automatic instructions, approval or execution permission.
-Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.
-
-Example:
-  amq instruction configure --seat lead --harness pi --native-session sess-abc --target-id pi:lead --instance inst-abc --enable --json
-  amq instruction configure --seat lead --disable --json
-
-Options:
-  -disable
-        Disable capture on this seat without changing its other settings
-  -enable
-        Enable capture on this exact terminal binding
-  -harness string
-        Native harness: claude or pi
-  -ignore-session-pin
-        With explicit --root, ignore a conflicting AM_SESSION pin
-  -instance string
-        Exact bound attachment instance
-  -json
-        Emit JSON output
-  -max-age duration
-        Whole-second retention age per binding, between one second and one year
-  -max-records int
-        Retention bound per binding, between 1 and 256
-  -me string
-        Agent handle (or AM_ME)
-  -native-session string
-        Exact native session identity
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -seat string
-        Owner-facing lead handle (required; never inferred from role or name)
-  -session string
-        Owner session under the resolved base root
-  -strict
-        Error on unknown handles (default: send and reply warn)
-  -target-id string
-        Exact bound attachment target
-```
-
 ## amq instruction promote
 
 ```text
