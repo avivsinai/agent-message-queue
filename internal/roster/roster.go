@@ -74,14 +74,18 @@ func parse(path string, data []byte, readErr error) Roster {
 	}
 	roster.Present = true
 	var cfg struct {
-		Agents    []string        `json:"agents"`
+		Agents    json.RawMessage `json:"agents"`
 		SendPeers json.RawMessage `json:"send_peers"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		roster.Err = fmt.Errorf("invalid %s: %w", path, err)
 		return roster
 	}
-	roster.Agents = cfg.Agents
+	if len(cfg.Agents) > 0 && string(cfg.Agents) != "null" {
+		if err := json.Unmarshal(cfg.Agents, &roster.Agents); err != nil {
+			roster.Err = fmt.Errorf("invalid agents in %s: %w", path, err)
+		}
+	}
 	if len(cfg.SendPeers) > 0 && string(cfg.SendPeers) != "null" {
 		var peers config.SendPeers
 		if err := json.Unmarshal(cfg.SendPeers, &peers); err != nil {

@@ -314,7 +314,7 @@ func TestReplySendPeers(t *testing.T) {
 	})
 }
 
-func TestSendPeersRulesChangeNoticeSkipsOtherSeats(t *testing.T) {
+func TestSendPeersRulesChangeNoticeKeepsPendingDelivery(t *testing.T) {
 	root := initializedSendMailboxRoot(t, peerTestAgents...)
 	writePeerTestRules(t, root, peerTestRules())
 	writeRulesChangeIdentity(t, root, "team-coder", "coder")
@@ -332,11 +332,25 @@ func TestSendPeersRulesChangeNoticeSkipsOtherSeats(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(fsq.AgentBase(root, "team-consultant-1"), rulesChangeStateFile)); !os.IsNotExist(err) {
 		t.Fatalf("restricted notice recorded state: %v", err)
 	}
+	pending, err := readRulesChangePending(root, "team-consultant-1", "v1.4.0")
+	if err != nil || !pending {
+		t.Fatalf("denied upgrade was not pending: pending=%t err=%v", pending, err)
+	}
+	if err := notifyRulesChangeSeat(root, "team-consultant-1", "v1.4.0", true, false); err != nil {
+		t.Fatalf("restricted SessionStart retry: %v", err)
+	}
+	if got := len(rulesChangeInboxMessages(t, root, "team-consultant-1")); got != 0 {
+		t.Fatalf("restricted SessionStart delivered %d messages", got)
+	}
 	setPeerSender(t, root, "team-consultant-1")
-	if err := notifyRulesChangeSeat(root, "team-consultant-1", "v1.4.0", true, true); err != nil {
-		t.Fatalf("self notice: %v", err)
+	if err := notifyRulesChangeSeat(root, "team-consultant-1", "v1.4.0", true, false); err != nil {
+		t.Fatalf("self SessionStart notice: %v", err)
 	}
 	if got := len(rulesChangeInboxMessages(t, root, "team-consultant-1")); got != 1 {
-		t.Fatalf("self notice delivered %d messages", got)
+		t.Fatalf("self SessionStart delivered %d messages", got)
+	}
+	pending, err = readRulesChangePending(root, "team-consultant-1", "v1.4.0")
+	if err != nil || pending {
+		t.Fatalf("delivered notice stayed pending: pending=%t err=%v", pending, err)
 	}
 }

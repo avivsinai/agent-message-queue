@@ -350,6 +350,16 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
+	dispatchLead := ""
+	if amqrcExists {
+		var selected amqrc
+		if err := json.Unmarshal(amqrcData, &selected); err != nil {
+			return setupState{}, err
+		}
+		if selected.Dispatch != nil {
+			dispatchLead = selected.Dispatch.Lead
+		}
+	}
 	roles, err := launch.ListRoles(options.projectRoot)
 	if err != nil {
 		return setupState{}, err
@@ -463,7 +473,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 
 	handles := projectAgentHandles(projectConfig.Agents)
-	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, projectConfig)
+	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, projectConfig, dispatchLead)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -473,7 +483,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	unionConfig := baseConfig
 	unionConfig.Agents = sortedUnion(currentAgents, handles)
-	unionConfigData, err := marshalSetupBaseConfig(unionConfig, currentBaseData)
+	unionConfigData, err := marshalSetupCompatibleConfig(unionConfig, currentBaseData)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -1157,13 +1167,13 @@ func readOptionalRegular(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-func setupBaseConfig(root string, project launch.ProjectConfig) (config.Config, []byte, []string, error) {
+func setupBaseConfig(root string, project launch.ProjectConfig, dispatchLead string) (config.Config, []byte, []string, error) {
 	path := filepath.Join(root, "meta", "config.json")
 	data, exists, err := readOptionalRegular(path)
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}
-	peers, err := setupSendPeers(project)
+	peers, err := setupSendPeers(project, dispatchLead)
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}
@@ -1188,17 +1198,9 @@ func setupBaseConfig(root string, project launch.ProjectConfig) (config.Config, 
 	return cfg, data, current, nil
 }
 
-func setupSendPeers(project launch.ProjectConfig) (config.SendPeers, error) {
+func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.SendPeers, error) {
 	if len(project.Consultants) == 0 {
 		return nil, nil
-	}
-	dispatchLead := ""
-	rc, err := findAndLoadAmqrc()
-	if err != nil && !errors.Is(err, errAmqrcNotFound) {
-		return nil, err
-	}
-	if err == nil && rc.Config.Dispatch != nil {
-		dispatchLead = rc.Config.Dispatch.Lead
 	}
 	roleLead := ""
 	for _, agent := range project.Agents {
@@ -1233,6 +1235,17 @@ func setupSendPeers(project launch.ProjectConfig) (config.SendPeers, error) {
 		return nil, fmt.Errorf("consultant lead %q must be a declared non-consultant agent", lead)
 	}
 	return peers, nil
+}
+
+// marshalSetupCompatibleConfig changes the compatible agent union without
+// publishing new peer rules or dropping old ones before the final roster write.
+func marshalSetupCompatibleConfig(cfg config.Config, original []byte) ([]byte, error) {
+	cfg.SendPeers = nil
+	data, err := config.MarshalPreservingUnknowns(original, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // marshalSetupBaseConfig serializes the setup config while preserving every

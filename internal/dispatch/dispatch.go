@@ -74,6 +74,7 @@ type Services struct {
 	Sync             func(source.DispatchPR) error
 	Tracker          Tracker
 	PullRequest      func(item, externalRef string, number int) (source.DispatchPR, error)
+	Preflight        func(recipients ...string) error
 	Send             func(threadID string, msg Message) (string, error)
 }
 
@@ -378,6 +379,15 @@ func (o *operation) move() error {
 			o.completedMoveReplay = next.Closed
 		}
 	}
+	recipients := []string{old.Owner.Handle}
+	if next == nil {
+		recipients = append(recipients, o.To)
+	}
+	if o.Preflight != nil {
+		if err := o.Preflight(recipients...); err != nil {
+			return err
+		}
+	}
 	if next == nil {
 		if o.Body == "" {
 			var err error
@@ -453,6 +463,24 @@ func (o *operation) assignmentPR(requester string) (source.DispatchPR, error) {
 	return pr, err
 }
 
+func (o *operation) preflightFinish(current *thread.Obligation) error {
+	if o.Preflight == nil {
+		return nil
+	}
+	seat, requester := current.Owner.Handle, current.Requester.Handle
+	finishRequester := thread.DispatchFinishRequester(o.h.requests, current).Handle
+	inherited := o.Actor == finishRequester && o.Actor != requester
+	authorized := inherited || o.Actor == requester || o.Actor == thread.HumanHandle
+	recipients := []string{requester}
+	if authorized {
+		recipients = []string{seat}
+		if inherited {
+			recipients = append(recipients, thread.HumanHandle)
+		}
+	}
+	return o.Preflight(recipients...)
+}
+
 func (o *operation) finish(landed *source.DispatchPR) error {
 	current, err := o.finishAssignment()
 	if err != nil {
@@ -462,6 +490,9 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 	finishRequester := thread.DispatchFinishRequester(o.h.requests, current).Handle
 	inherited := o.Actor == finishRequester && o.Actor != requester
 	authorized := inherited || o.Actor == requester || o.Actor == thread.HumanHandle
+	if err := o.preflightFinish(current); err != nil {
+		return err
+	}
 	if o.Disposition != "" && !authorized {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
