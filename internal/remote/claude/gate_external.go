@@ -32,6 +32,23 @@ func externalMachineIdentity(home string) (owner, agent string, err error) {
 	return credential.Tag.OwnerPubKey, agents[0], nil
 }
 
+func externalBindingVerifier(scope *gateScope, in permissionInput, verify actiongate.ExternalApprovalVerifier) actiongate.ExternalApprovalVerifier {
+	return func(request actiongate.Request, opened dialog.Request, signed nostr.Event, received, now time.Time) error {
+		name, err := (permissionHook{}).dialogName(in)
+		if err != nil || name == "" || name != request.DialogBinding {
+			return fmt.Errorf("external approval binding does not match this session")
+		}
+		if err := scope.verifyBinding(name, in.SessionID); err != nil {
+			return fmt.Errorf("external approval binding does not match this seat")
+		}
+		bound, err := binding.ReadNamed(name)
+		if err != nil || !bound.SameSession(binding.Binding{Harness: request.Harness, HarnessSession: request.HarnessSession}) {
+			return fmt.Errorf("external approval binding does not match this harness session")
+		}
+		return verify(request, opened, signed, received, now)
+	}
+}
+
 func externalApprovalVerifier(home string, in permissionInput) actiongate.ExternalApprovalVerifier {
 	root := amqhome.Under(home)
 	return func(request actiongate.Request, dialogRequest dialog.Request, event nostr.Event, receivedAt, now time.Time) error {
@@ -85,7 +102,7 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		return deny("external approval binding does not match this session")
 	}
 	bound, err := binding.ReadNamed(name)
-	if err != nil {
+	if err != nil || !bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
 		return deny("external approval binding does not match this session")
 	}
 	if bound.NativeWithoutQueue() {

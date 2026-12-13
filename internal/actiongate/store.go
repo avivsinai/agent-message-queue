@@ -346,9 +346,15 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 					r.Actor != call.Actor || r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness {
 					continue
 				}
-				auth = Authorization{Decision: gate.Deny, Reason: "another external approval is pending for this tool: " + r.ID,
-					Action: call.Match.Action, Target: call.Match.Target, RequestID: r.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
-				return errReadOnly
+				reason := "another external approval is pending for this tool: " + r.ID
+				id, err := newAttemptID()
+				if err != nil {
+					return err
+				}
+				a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
+				auth = Authorization{Decision: gate.Deny, Reason: reason, Action: call.Match.Action, Target: call.Match.Target,
+					RequestID: r.ID, AttemptID: a.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
+				return nil
 			}
 		}
 		if selected == nil && (external == nil || call.Facts.OwnerChannel != "external") && !gate.PermissionModeAsks(call.PermissionMode) {

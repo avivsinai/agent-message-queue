@@ -123,6 +123,18 @@ func TestExternalProofRequiresKindOptionAndDialogReply(t *testing.T) {
 			t.Fatal("event without the dialog reply approved")
 		}
 	})
+	t.Run("mention-prefixed signed reply", func(t *testing.T) {
+		f := newExternalProofFixture(t)
+		f.event.Content = "@agent " + f.event.Content
+		if err := f.event.Sign(nostr.SecretKey{7}); err != nil {
+			t.Fatal(err)
+		}
+		f.answer.SignedEvent, _ = f.event.MarshalJSON()
+		f.answer.Event = f.event.ID.Hex()
+		if _, _, err := VerifyExternalProof(f.dir, f.req, f.answer, nil, f.req.OpenedAt.Add(2*time.Second)); err == nil {
+			t.Fatal("noncanonical signed reply approved")
+		}
+	})
 	t.Run("answer option differs", func(t *testing.T) {
 		f := newExternalProofFixture(t)
 		f.answer.Option = 2

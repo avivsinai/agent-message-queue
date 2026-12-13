@@ -122,7 +122,7 @@ func VerifyExternalProof(dir string, req Request, answer Answer, resolved *Resol
 	if err := buzzevent.Verify(evt, answer.Channel); err != nil {
 		return empty, Option{}, fmt.Errorf("external Buzz event: %w", err)
 	}
-	option, err := ParseExternalApproval(req, buzzevent.DropMentions(evt.Content))
+	option, err := ParseExternalApproval(req, evt.Content)
 	if err != nil || answer.Option != option.N {
 		return empty, Option{}, fmt.Errorf("external answer does not select allow once")
 	}

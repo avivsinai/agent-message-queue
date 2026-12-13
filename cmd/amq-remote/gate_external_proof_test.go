@@ -229,6 +229,24 @@ func TestClaudeGateSignedExternalApprovalAllowsExactlyOneRetry(t *testing.T) {
 	}
 }
 
+func TestClaudeGateExternalApprovalBindingChangeDoesNotConsumeApproval(t *testing.T) {
+	f := newExternalGateProofFixture(t)
+	request, opened := f.start(t)
+	f.answer(t, f.signedAnswer(t, request, opened, f.owner, dialog.ExternalCommand(opened), time.Now(), time.Now()))
+	bound, err := binding.ReadNamed("gate-external-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound.Harness = "codex"
+	if err := binding.WriteNamed(bound); err != nil {
+		t.Fatal(err)
+	}
+	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 42", "PreToolUse"); decision != "deny" || !strings.Contains(reason, "binding") {
+		t.Fatalf("changed binding retry = %q, reason %q", decision, reason)
+	}
+	requireExternalPending(t, f)
+}
+
 func TestClaudeGateExternalApprovalRefusesInvalidEvidence(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -306,6 +324,10 @@ func TestClaudeGateExternalApprovalChangedInputKeepsOriginalApprovalPending(t *t
 		t.Fatalf("changed input = %q, reason %q", decision, reason)
 	}
 	requireExternalPending(t, f)
+	refusals, err := dialog.ExternalRefusals(f.dir, request.ID)
+	if err != nil || len(refusals) != 1 || refusals[0].Attempt == "" || !strings.Contains(refusals[0].Reason, "another external approval is pending") {
+		t.Fatalf("changed input refusal = %+v, %v", refusals, err)
+	}
 	if dialogs, err := dialog.Requests(f.dir); err != nil || len(dialogs) != 1 {
 		t.Fatalf("changed input opened another dialog: %+v, %v", dialogs, err)
 	}

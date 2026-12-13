@@ -1136,7 +1136,7 @@ func (s *Agent) dialogReplyOf(m ownerMsg) (string, dialog.Answer, bool) {
 	}
 	var answer dialog.Answer
 	if dialog.External(req) {
-		if option, err := dialog.ParseExternalApproval(req, dropMentions(evt.Content)); err == nil {
+		if option, err := dialog.ParseExternalApproval(req, evt.Content); err == nil {
 			received := time.Now().UTC()
 			raw, err := evt.MarshalJSON()
 			if err != nil {
@@ -1195,6 +1195,14 @@ func answerTarget(dir string, evt nostr.Event, open []dialog.Request, posted map
 	}
 	if len(here) != 1 || !signedWithin(evt, here[0].OpenedAt.Add(-ownerSkew), now) {
 		return dialog.Request{}, false
+	}
+	if dialog.External(here[0]) {
+		if _, err := dialog.ParseExternalApproval(here[0], evt.Content); err != nil {
+			answer, ok := dialog.ParseAnswer(here[0], dropMentions(evt.Content))
+			if _, deny := dialog.ExternalDeny(here[0], answer); !ok || !deny {
+				return dialog.Request{}, false
+			}
+		}
 	}
 	if bound, err := dialog.BindEvent(dir, evt.ID.Hex(), here[0].ID); err != nil || bound != here[0].ID {
 		return dialog.Request{}, false
