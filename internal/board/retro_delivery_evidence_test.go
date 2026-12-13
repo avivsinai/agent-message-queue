@@ -235,12 +235,25 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 	if len(view.Delivery.Rows) != 10000 || reviewed != 10000 {
 		t.Fatalf("scale regression dropped evidence: rows=%d reviewed=%d", len(view.Delivery.Rows), reviewed)
 	}
+	smallFix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: smallCreated, Period: 2010 * time.Minute}}
 	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: created, Period: period}}
-	for i := 0; i < 5; i++ {
+	smallFixAlloc := measureAllocBytes(func() {
+		if _, err := small.VerifyRetroFix(smallFix, DefaultConfig(), smallNow.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	fixAlloc := measureAllocBytes(func() {
 		if _, err := state.VerifyRetroFix(fix, DefaultConfig(), now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
+	})
+	if smallFixAlloc == 0 {
+		smallFixAlloc = 1
 	}
+	if ratio := float64(fixAlloc) / float64(smallFixAlloc); ratio >= 20 {
+		t.Fatalf("fix-check allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallFixAlloc, fixAlloc, ratio)
+	}
+	t.Logf("fix-check scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallFixAlloc, fixAlloc, float64(fixAlloc)/float64(smallFixAlloc))
 }
 
 func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
