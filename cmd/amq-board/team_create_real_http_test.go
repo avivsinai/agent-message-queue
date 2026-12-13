@@ -173,7 +173,10 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 	if err != nil {
 		t.Fatalf("decode the saved private plan: %v", err)
 	}
-	faces := collectTeamCreatePublicFaces(ctx, t, f, client, ts.URL, readToken, &live, actionResponses)
+	faces, err := collectTeamCreatePublicFaces(ctx, t, f, client, ts.URL, readToken, &live, actionResponses)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertTeamCreatePublicFaces(t, plan, faces)
 
 	stored, err := team.List(f.base)
