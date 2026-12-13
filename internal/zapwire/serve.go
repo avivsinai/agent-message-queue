@@ -111,7 +111,6 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 		case framePrepared, frameGrant, frameActivated, frameAck, frameAbort:
 			if kind == framePrepared && offerFailure != nil {
 				err := offerFailure
-				offerFailure = nil
 				return refuseOrError(conn, "OFFER_FAILED", "offered artifacts were not accepted", err)
 			}
 			if err := serveTransaction(conn, kind, body, tx, cfg); err != nil {

@@ -22,8 +22,8 @@ func TestPinnedPipeOfferAndPrepared(t *testing.T) {
 	helloRequest := zaptx.Hello{Proto: 1, Tx: "0123456789abcdef0123456789abcdef", Env: "test", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Source, Epoch: 2, Predecessor: "0000000000000000000000000000000000000000000000000000000000000000", Nonce: "0123456789abcdef0123456789abcdef", Versions: map[string]string{"amq": "test", "zap_proto": "1", "root_schema": zapstate.Schema}}
 	pending := zaptx.Begin{Env: helloRequest.Env, SrcSlot: helloRequest.SrcSlot, DstSlot: helloRequest.DstSlot, Peer: "client", Role: zaptx.Destination, Epoch: helloRequest.Epoch, Predecessor: helloRequest.Predecessor, Nonce: helloRequest.Nonce}
 	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
+	defer func() { _ = left.Close() }()
+	defer func() { _ = right.Close() }()
 	_, initiator, err := generateTestKey()
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestPinnedPipeOfferAndPrepared(t *testing.T) {
 	if err := peer.Ack(context.Background(), "0123456789abcdef0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
-	left.Close()
+	_ = left.Close()
 	if err := <-serverDone; err != nil && !errors.Is(err, net.ErrClosed) {
 		t.Fatal(err)
 	}
@@ -96,8 +96,8 @@ func TestPinnedPipeOfferAndPrepared(t *testing.T) {
 
 func TestServeRefusesTransfersWithoutHandler(t *testing.T) {
 	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
+	defer func() { _ = left.Close() }()
+	defer func() { _ = right.Close() }()
 	_, initiator, err := generateTestKey()
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestServeRefusesTransfersWithoutHandler(t *testing.T) {
 	if !errors.As(err, &refusal) || refusal.Code != "NOT_SUPPORTED" || refusal.Line != "this amq-zap does not accept transfers yet" {
 		t.Fatalf("transfer refusal = %v", err)
 	}
-	left.Close()
+	_ = left.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -150,8 +150,8 @@ func TestServeRefusesTransfersWithoutHandler(t *testing.T) {
 // A16: an Offer refusal must arrive before a synchronous pipe sender writes chunks.
 func TestServeRefusesOfferBeforeChunks(t *testing.T) {
 	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
+	defer func() { _ = left.Close() }()
+	defer func() { _ = right.Close() }()
 	_, initiator, err := generateTestKey()
 	if err != nil {
 		t.Fatal(err)
@@ -198,8 +198,8 @@ func TestServeRefusesOfferBeforeChunks(t *testing.T) {
 // A16: a failed receiver drains the declared artifact before Prepared refuses.
 func TestOfferReceiverFailureRefusesPrepared(t *testing.T) {
 	left, right := net.Pipe()
-	defer left.Close()
-	defer right.Close()
+	defer func() { _ = left.Close() }()
+	defer func() { _ = right.Close() }()
 	_, initiator, err := generateTestKey()
 	if err != nil {
 		t.Fatal(err)

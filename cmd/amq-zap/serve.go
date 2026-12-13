@@ -67,7 +67,7 @@ func zapServe(ctx context.Context, root string, input io.Reader, output io.Write
 	}
 	cfg := zapwire.ServerConfig{
 		Versions: zapwire.LocalVersions(version), Root: slot.Root,
-		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Peer: slot.PeerHostID},
+		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: slot.PeerHostID, Peer: slot.PeerHostID, Role: zaptx.Destination},
 		Peer: slot.PeerHostID, Incarnation: slot.Incarnation,
 		AuthorizeHello: func(peer string, request zaptx.Hello) error {
 			current, err := zapslot.Load(request.Env)

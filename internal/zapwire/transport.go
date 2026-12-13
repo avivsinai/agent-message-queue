@@ -52,7 +52,7 @@ func Dial(ctx context.Context, cfg commanddial.Config, remoteArgs []string, loca
 	if err != nil {
 		return err
 	}
-	return commanddial.Exchange(ctx, cfg, remoteArgs, commanddial.Options{IdleTimeout: FrameIdleTimeout}, func(ctx context.Context, rw io.ReadWriter) error {
+	return commanddial.Exchange(ctx, cfg, remoteArgs, commanddial.Options{IdleTimeout: FrameIdleTimeout, PreserveChildExit: true}, func(ctx context.Context, rw io.ReadWriter) error {
 		session, err := xferv3.Dial(rw, static, peer.X25519Public(), rand.Reader)
 		if err != nil {
 			return fmt.Errorf("zap pinned-peer handshake: %w", err)
