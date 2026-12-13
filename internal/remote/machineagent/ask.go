@@ -499,6 +499,34 @@ func askDecisionBlock(decision *format.Decision) string {
 	return b.String()
 }
 
+func askShownOptionsMatch(text string, decision format.Decision) bool {
+	lines := strings.Split(text, "\n")
+	start := -1
+	for i, line := range lines {
+		if line == "Options:" {
+			start = i
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	lines = lines[start+1:]
+	for i, option := range decision.Options {
+		prefix := fmt.Sprintf("%d. %s", i+1, option.Label)
+		found := false
+		for _, line := range lines {
+			if line == prefix || strings.HasPrefix(line, prefix+":") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 func askNumericLabel(label string) bool {
 	if dialog.HasOptionNumberForm(label) || dialog.HasOptionNumberForm(norm.NFKC.String(label)) {
 		return true
@@ -616,7 +644,7 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	want, wantErr := json.Marshal(sourceDecision)
 	got, gotErr := json.Marshal(*a.post.Decision)
 	if err != nil || !ok || wantErr != nil || gotErr != nil || !bytes.Equal(want, got) ||
-		!strings.Contains(a.post.Text, askDecisionBlock(a.post.Decision)) {
+		!askShownOptionsMatch(a.post.Text, *a.post.Decision) {
 		return "Answer not sent: the question record changed.", nil
 	}
 	label, ok := askDecisionLabel(*a.post.Decision, a.text)

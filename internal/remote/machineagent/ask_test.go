@@ -665,8 +665,19 @@ func TestUnreadableAskRecordDoesNotBlockDialogReply(t *testing.T) {
 	}
 	evt := f.ownerSignedAt(t, machineChanA, "yes", time.Now(), nostr.Tag{"e", posts[len(posts)-1].ID.Hex(), "", "reply"})
 	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-	old := time.Now().Add(-(thread.DefaultObligationMaxAge + 48*time.Hour))
+	old := time.Now().Add(-90 * 24 * time.Hour)
 	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	validPath := filepath.Join(dir, "valid.json")
+	valid, err := json.Marshal(askPost{Created: time.Now().UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(validPath, valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(validPath, old, old); err != nil {
 		t.Fatal(err)
 	}
 	f.s.pruneAsks(time.Now())
@@ -677,19 +688,24 @@ func TestUnreadableAskRecordDoesNotBlockDialogReply(t *testing.T) {
 	if !errors.Is(pruneErr, os.ErrNotExist) {
 		t.Fatalf("expired corrupt ask was not pruned: %v", pruneErr)
 	}
+	if _, err := os.Stat(validPath); err != nil {
+		t.Fatalf("valid record was pruned by file time instead of creation time: %v", err)
+	}
 }
 
 func TestAskDecisionScanIgnoresOnlyUnrelatedMailboxDamage(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		agent       string
+		badCreated  bool
 		wantAnswers int
 	}{
 		{name: "unrelated mailbox", agent: "zed", wantAnswers: 1},
 		{name: "owner mailbox", agent: thread.HumanHandle, wantAnswers: 0},
+		{name: "owner mailbox bad created", agent: thread.HumanHandle, badCreated: true, wantAnswers: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f, root, _, post, _ := postDecisionForTest(t)
+			f, root, h, post, _ := postDecisionForTest(t)
 			if err := fsq.EnsureAgentDirs(root, test.agent); err != nil {
 				t.Fatal(err)
 			}
@@ -697,7 +713,16 @@ func TestAskDecisionScanIgnoresOnlyUnrelatedMailboxDamage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, test.agent), id+".md"), []byte("not a message"), 0o600); err != nil {
+			data := []byte("not a message")
+			if test.badCreated {
+				header := format.Header{Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{h.From},
+					Thread: h.Thread, Kind: format.KindStatus, Subject: "bad created", Created: "bogus"}
+				data, err = (format.Message{Header: header, Body: "bad"}).Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, test.agent), id+".md"), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			startAskOwner(t, f)
@@ -722,5 +747,20 @@ func TestAskDecisionRejectsOptionsThatDifferFromShownPost(t *testing.T) {
 	replyToDecisionPost(t, f, post, "1", time.Now())
 	if ids := inboxPrompts(t, root); len(ids) != 0 {
 		t.Fatalf("options that differ from the shown post delivered an answer: %v", ids)
+	}
+}
+
+func TestAskDecisionAcceptsOlderRenderedLayout(t *testing.T) {
+	f, root, h, post, record := postDecisionForTest(t)
+	record.Text = strings.Replace(record.Text, "Options:\n", "Options:\n\n", 1)
+	record.Text = strings.Replace(record.Text, "Recommended: Ship\n", "", 1)
+	record.QuestionDigest = askQuestionDigest(record.Text)
+	if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("valid option lines in an older layout were refused: %v", ids)
 	}
 }
