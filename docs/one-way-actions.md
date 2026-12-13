@@ -351,7 +351,8 @@ ownership, just as for any other permission configuration.
 
 `Edit` and `Write` calls that target recognized Git or agent configuration
 paths ask. Git paths include `.git/config`, `.git/config.worktree`,
-configurations under `.git/worktrees` and `.git/modules`, `.gitconfig`, and
+configurations under `.git/worktrees` and `.git/modules`, hooks under
+`.git/hooks` and `.git/modules/**/hooks`, `.gitconfig`, and
 `.config/git/config`. Agent paths are `.claude/settings*.json`,
 `.codex/config.toml`, and `.codex/rules/*.rules` directly in those
 directories. Absolute, project-relative, and Windows path forms are
@@ -367,10 +368,12 @@ indirection remains subject to harness and OS permissions.
 
 Program matching uses the normalized executable name, including full and
 relative paths. Matching `gh` and `glab` pull/merge-request merges, approvals, closes,
-reopens, and write-method API calls ask. `gh pr ready`, `gh pr edit`,
-`glab mr ready`, and `glab mr edit` ask. A non-approve `gh pr review` or
-`glab mr review` with `--body` or `--body-file` asks; the same review without
-a body keeps ordinary handling. API data flags (`-f`, `-F`,
+reopens, and write-method API calls ask. `gh pr ready` and `gh pr edit` ask.
+Any non-help `glab mr update` asks as an edit, and `glab mr delete` asks.
+A non-approve `gh pr review` with `--body` or `--body-file` asks; the same
+review without a body keeps ordinary handling. `glab mr note` and its
+`comment` alias ask as external messages, except for `note list` and help.
+API data flags (`-f`, `-F`,
 `--field`, `--raw-field`, `--input`) imply POST without an explicit method.
 GET, HEAD, and OPTIONS keep ordinary harness handling; other, missing, or
 conflicting explicit methods ask. `gh alias set` and `gh alias import`, and

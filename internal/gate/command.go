@@ -623,11 +623,24 @@ repoFlags:
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
 		return []match{{"pr_" + verb, target}}
 	}
-	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
+	if unit == "glab" && noun == "mr" && verb == "update" {
+		if forgeHelp(words[verbIndex+1:]) {
+			return nil
+		}
+		return []match{{"mr_edit", target}}
+	}
+	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen" || verb == "delete") {
 		return []match{{"mr_" + verb, target}}
 	}
-	if (noun == "pr" || noun == "mr") && verb == "review" {
-		return forgeReview(words[verbIndex+1:], target, noun)
+	if noun == "pr" && verb == "review" {
+		return forgeReview(words[verbIndex+1:], target)
+	}
+	if unit == "glab" && noun == "mr" && (verb == "note" || verb == "comment") {
+		args := words[verbIndex+1:]
+		if len(args) > 0 && args[0] == "list" || forgeHelp(args) {
+			return nil
+		}
+		return []match{{"external_message", target}}
 	}
 	if noun == "pr" && verb == "comment" || noun == "issue" && verb == "comment" {
 		return []match{{"external_message", target}}
@@ -661,15 +674,27 @@ func knownForgeVerb(unit, noun, verb string) bool {
 	}
 	if unit == "glab" && noun == "mr" {
 		switch verb {
-		case "approve", "checkout", "close", "comment", "create", "diff", "edit", "list", "lock",
-			"merge", "ready", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
+		case "approve", "checkout", "close", "comment", "create", "delete", "diff", "edit", "list", "lock",
+			"merge", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
 			return true
 		}
 	}
 	return false
 }
 
-func forgeReview(args []string, target, actionPrefix string) []match {
+func forgeHelp(args []string) bool {
+	for _, word := range args {
+		if word == "--" {
+			break
+		}
+		if word == "-h" || word == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func forgeReview(args []string, target string) []match {
 	approve, body := false, false
 	for index := 0; index < len(args); index++ {
 		word := args[index]
@@ -760,10 +785,10 @@ func forgeReview(args []string, target, actionPrefix string) []match {
 		}
 	}
 	if approve {
-		return []match{{actionPrefix + "_approve", target}}
+		return []match{{"pr_approve", target}}
 	}
 	if body {
-		return []match{{actionPrefix + "_review", target}}
+		return []match{{"pr_review", target}}
 	}
 	return nil
 }
@@ -1266,14 +1291,26 @@ func normalizeConfigPath(path string) string {
 	return cases.Fold().String(strings.Join(parts, "/"))
 }
 
+func gitPathRemainder(path, marker string) (string, bool) {
+	index := strings.Index(path, marker)
+	if index < 0 || index > 0 && path[index-1] != '/' {
+		return "", false
+	}
+	return path[index+len(marker):], true
+}
+
 func gitConfigPath(path string) bool {
 	gitMetadata := strings.HasPrefix(path, ".git/") || strings.Contains(path, "/.git/")
-	const modules = ".git/modules/"
-	if index := strings.Index(path, modules); index >= 0 && (index == 0 || path[index-1] == '/') {
-		remainder := path[index+len(modules):]
+	if remainder, ok := gitPathRemainder(path, ".git/modules/"); ok {
 		if strings.HasSuffix(remainder, "/config") {
 			return true
 		}
+		if index := strings.LastIndex(remainder, "/hooks/"); index >= 0 && index+len("/hooks/") < len(remainder) {
+			return true
+		}
+	}
+	if remainder, ok := gitPathRemainder(path, ".git/hooks/"); ok && remainder != "" {
+		return true
 	}
 	if path == ".git/config" || strings.HasSuffix(path, "/.git/config") ||
 		path == ".git/config.worktree" || strings.HasSuffix(path, "/.git/config.worktree") ||
