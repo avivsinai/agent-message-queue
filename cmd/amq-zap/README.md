@@ -183,6 +183,30 @@ amq-zap recover --root "$root" "$tx" --json
 open the destination gate. It returns the resulting transaction view, not
 read-only advice.
 
+## Reclaim a retired owner
+
+Use `amq-zap reclaim ENV` only after the owner has confirmed that the
+recorded peer and every copy that can restart it are stopped. Reclaim never
+uses a timeout, bridge failure, or unreachable dial as evidence that an
+owner is gone. The local slot must be registered and closed with
+`transfer-fence` or `surrendered`, and its journal must contain a locally
+held transaction. An open gate refuses with `this host already owns ENV`.
+
+Both standard input and standard output must be terminals. The command
+first shows the last transaction, peer host, and last locally held record
+time. Type the environment name after `Work done on PEER after TIME is
+lost.`, then type `retired PEER` after `Stop every seat on PEER and any
+copy that can restart them.` There is no `--yes`, environment-variable, or
+JSON bypass. A mismatched confirmation changes nothing.
+
+Reclaim durably records both UTC confirmation times and a `superseded`
+journal record with reason `reclaim`, then mints a new incarnation. The
+gate remains closed with reason `recovery`; it does not reopen ordinary
+writes. A retry after a crash resumes the same attested incarnation.
+Historical transactions remain readable as lineage, but a late transaction
+or recovery from the retired incarnation returns `SUPERSEDED` and sends no
+grant. Archive and backlog reconciliation are separate follow-up work.
+
 ## Check a transfer
 
 Run `amq-zap plan ENV --to HOST [--json] [--no-handoff SEAT]` before a
