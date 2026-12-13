@@ -14,6 +14,7 @@ const (
 	ghosttyColumnQuantizationMargin = 0.75
 	ghosttySettleTimeout            = 2 * time.Second
 	ghosttySettlePoll               = 50 * time.Millisecond
+	ghosttySettlePollCount          = int(ghosttySettleTimeout / ghosttySettlePoll)
 )
 
 // SHORTCUT: measure through ttys because Ghostty's AppleScript has no pane
@@ -21,7 +22,7 @@ const (
 // upgrade to one resize when Ghostty exposes a split ratio or pane size.
 // Equalize the fresh window once, then move only the lead divider. Its outer
 // move scales the equal consultant subtree proportionally.
-func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string) (err error) {
+func (b *GhosttyBackend) layoutGhosttyConsultants(windowID string, layout Placement, ids []string) (err error) {
 	adjustment := dividerAdjustment{}
 	consultants := layout.ConsultantCount()
 	if consultants < 1 || len(ids) < consultants+1 {
@@ -103,7 +104,7 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 	if logf == nil {
 		logf = log.Printf
 	}
-	logf("ghostty consultant layout applied: resize moves %d; measured columns %v; window columns %d", adjustment.moves, b.ghosttyColumnsForLog(ids), totalColumns)
+	logf("ghostty consultant layout applied: window %s; resize moves %d; measured columns %v; window columns %d", windowID, adjustment.moves, final, totalColumns)
 	return nil
 }
 
@@ -228,10 +229,9 @@ func (b *GhosttyBackend) ghosttyColumnsForLog(ids []string) []string {
 }
 
 func (b *GhosttyBackend) settledGhosttyColumns(ctx context.Context, tty string, unlike int) (int, error) {
-	deadline := time.Now().Add(ghosttySettleTimeout)
 	last := -1
 	var lastErr error
-	for {
+	for poll := 0; ; poll++ {
 		cols, err := b.ttyColumns(tty)
 		if err == nil && cols > 0 && cols != unlike && cols == last {
 			return cols, nil
@@ -243,7 +243,7 @@ func (b *GhosttyBackend) settledGhosttyColumns(ctx context.Context, tty string, 
 		}
 		unchanged := err == nil && cols > 0 && cols == last
 		last = cols
-		if time.Now().After(deadline) {
+		if poll == ghosttySettlePollCount {
 			if unchanged && cols == unlike {
 				return cols, nil
 			}

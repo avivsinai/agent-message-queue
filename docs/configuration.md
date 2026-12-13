@@ -60,7 +60,7 @@ issue `n: 1` again even if an old mailbox remains.
 With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
 the top row and all consultants share the remaining 30% equally. Coders share
 the row below. A detached consultant tmux session uses the caller's terminal
-size. Before creating a pane, AMQ refuses a width that gives each consultant
+size. Before creating a pane, tmux refuses a width that gives each consultant
 fewer than 10 columns after accounting for pane dividers. Allocation at the
 `9999` high-water mark refuses another identity.
 

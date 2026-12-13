@@ -207,7 +207,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err := b.waitHealthy(context.Background(), terminalIDs); err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
 	}
-	if err := b.layoutCreatedTerminals(preview.Effective, terminalIDs); err != nil {
+	if err := b.layoutCreatedTerminals(windowID, preview.Effective, terminalIDs); err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
 	}
 	for i, agent := range req.Plan.Agents {
@@ -255,7 +255,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 
 const ghosttyEqualizeRefused = "ghostty equalize refused"
 
-func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) error {
+func (b *GhosttyBackend) layoutCreatedTerminals(windowID string, layout Placement, ids []string) error {
 	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
 		return nil
 	}
@@ -263,12 +263,12 @@ func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) 
 		return fmt.Errorf("ghostty main layout requires macOS")
 	}
 	if layout.ConsultantCount() > 0 {
-		if err := b.layoutGhosttyConsultants(layout, ids); err != nil {
+		if err := b.layoutGhosttyConsultants(windowID, layout, ids); err != nil {
 			logf := b.logf
 			if logf == nil {
 				logf = log.Printf
 			}
-			logf("ghostty consultant ratio was not applied; retaining the split tree: %v; measured columns %v", err, b.ghosttyColumnsForLog(ids))
+			logf("ghostty consultant ratio was not applied: window %s; retaining the split tree: %v; measured columns %v", windowID, err, b.ghosttyColumnsForLog(ids))
 		}
 		return nil
 	}
