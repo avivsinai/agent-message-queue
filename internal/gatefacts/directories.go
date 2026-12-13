@@ -48,9 +48,8 @@ func ResolveDirectories(facts gate.Facts) gate.Facts {
 		if !resolvableOperand(cwd, operand) {
 			continue
 		}
-		parent := rawParentPath(absolutePreservingParents(cwd, operand))
-		key := filepath.Clean(parent)
-		resolveDirectory(facts.ResolvedDirectories, key, key, parent)
+		key, logicalPath, physicalPath := gate.DeletionResolutionTarget(cwd, operand)
+		resolveDirectory(facts.ResolvedDirectories, key, logicalPath, physicalPath)
 	}
 	return facts
 }
@@ -70,28 +69,15 @@ func resolveDirectory(directories map[string]gate.ResolvedDirectory, key, logica
 	logical, logicalErr := filepath.EvalSymlinks(logicalPath)
 	physical, physicalErr := filepath.EvalSymlinks(physicalPath)
 	if logicalErr != nil || physicalErr != nil || !filepath.IsAbs(logical) || !filepath.IsAbs(physical) {
-		delete(directories, key)
+		directories[key] = gate.ResolvedDirectory{}
 		return
 	}
 	resolved := gate.ResolvedDirectory{Logical: logical, Physical: physical}
-	if previous, ok := directories[key]; ok && previous != resolved {
-		delete(directories, key)
+	if previous, ok := directories[key]; ok {
+		if previous != resolved {
+			directories[key] = gate.ResolvedDirectory{}
+		}
 		return
 	}
 	directories[key] = resolved
-}
-
-func rawParentPath(path string) string {
-	path = strings.TrimRight(path, string(filepath.Separator))
-	if path == "" {
-		return string(filepath.Separator)
-	}
-	index := strings.LastIndex(path, string(filepath.Separator))
-	if index < 0 {
-		return "."
-	}
-	if index == 0 {
-		return string(filepath.Separator)
-	}
-	return path[:index]
 }

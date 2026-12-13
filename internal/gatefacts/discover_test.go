@@ -81,6 +81,23 @@ func TestDirectoryChangeThroughSymlinkAsks(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(linked, "inside"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	for _, directory := range []string{"a", "b"} {
+		if err := os.Mkdir(filepath.Join(linked, directory), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(primary, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(linked, "a", "b"): primary,
+		filepath.Join(linked, "up"):     base,
+		filepath.Join(linked, "ps"):     filepath.Join(primary, "sub"),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, test := range []struct {
 		name, command, decision, action string
 	}{
@@ -90,6 +107,13 @@ func TestDirectoryChangeThroughSymlinkAsks(t *testing.T) {
 		{name: "bare cd", command: "cd && git status", decision: gate.Ask, action: "unverified_shell"},
 		{name: "CDPATH", command: "CDPATH=/tmp cd inside && git status", decision: gate.Ask, action: "unverified_shell"},
 		{name: "deletion through linked parent", command: "rm -rf primary-link/x", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "deletion through trailing slash", command: "rm -rf primary-link/", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "deletion through relative trailing slash", command: "rm -rf ./primary-link/", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "deletion through nested trailing slash", command: "rm -rf a/b/", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "deletion through parent trailing slash", command: "rm -rf up/", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "physical parent with unclean path", command: "rm -rf ps/../x", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "conflicting resolution stays closed", command: "rm -f a ps/../x b", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "relative deletion after cd", command: "cd a && rm -rf b/x", decision: gate.Ask, action: "file_delete_outside_worktree"},
 		{name: "git deletion through linked parent", command: "git rm -- primary-link/x", decision: gate.Ask, action: "file_delete_outside_worktree"},
 		{name: "double dash inside", command: "cd -- inside && git status", decision: gate.Allow},
 		{name: "physical flag inside", command: "cd -P inside && git status", decision: gate.Allow},
@@ -104,6 +128,13 @@ func TestDirectoryChangeThroughSymlinkAsks(t *testing.T) {
 				t.Fatalf("%s = %+v, %v; want %s %s", test.command, result, err, test.decision, test.action)
 			}
 		})
+	}
+
+	input, _ = json.Marshal(map[string]string{"path": "primary-link/"})
+	facts = ResolveDirectories(gate.Facts{Cwd: linked, OwnerChannel: "terminal", ToolName: "Delete", ToolInput: input, Repository: repository})
+	result, err = gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Ask || result.Action != "file_delete_outside_worktree" {
+		t.Fatalf("Delete tool through trailing slash = %+v, %v; want ask", result, err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(primary, "a", "b", "c"), 0o700); err != nil {
