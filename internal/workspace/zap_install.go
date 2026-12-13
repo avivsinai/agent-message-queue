@@ -76,7 +76,7 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 			if err := moveWorktree(ctx, zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
 				return err
 			}
-			target, displaced = '-', 'P'
+			displaced = 'P'
 			if err := secureDisplacedWorktree(ctx, w); err != nil {
 				return err
 			}
