@@ -8,8 +8,8 @@ import (
 // ZapVerifyClosure proves a worktree artifact is complete in a private
 // scratch repository before any destination accepts it: the bundle digest
 // matches the manifest, every sidecar digest and size matches, the bundle
-// carries exactly the head and index refs the manifest names, and those refs
-// resolve to objects of the declared id and type. The fetch itself proves the
+// carries the head and index refs the manifest names, and those refs resolve
+// to objects of the declared id and type. The fetch itself proves the
 // object closure: git fetch runs a connectivity check (check_connected in
 // builtin/fetch.c) that refuses to update a ref unless every object reachable
 // from it is present, so a successful fetch means the head's history and the
