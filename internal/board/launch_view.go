@@ -49,25 +49,15 @@ type pageSessionAction struct {
 	Enabled    bool
 }
 
-func addLaunchSessions(f *pageFloor, m Model) {
-	publishedLeads := publishedLeadHandles(m)
-	bySession := map[string]int{}
-	for i := range f.Sessions {
-		bySession[f.Sessions[i].Session] = i
-		f.Sessions[i].LeadHandle = publishedLeads[f.Sessions[i].Session]
-	}
-	for _, launch := range m.LaunchSessions {
-		i, present := bySession[launch.Name]
-		if !present {
-			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(launch.Name)), Session: launch.Name, Anchor: floorSessionAnchor(launch.Name), Count: "0 seats"})
-			i = len(f.Sessions) - 1
-			bySession[launch.Name] = i
-		}
-		applyLaunchState(&f.Sessions[i], launch, m.Conversations)
-	}
+type sessionLaunchView struct {
+	LaunchState  string
+	CloseOutcome string
+	LeadHandle   string
+	CloseAction  *pageSessionAction
+	ResumeAction *pageSessionAction
 }
 
-func applyLaunchState(page *pageFloorSession, launch SessionInfo, conversations []Conversation) {
+func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations []Conversation) {
 	if launch.Close != nil {
 		page.CloseOutcome = launch.Close.Outcome
 	}
