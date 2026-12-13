@@ -234,7 +234,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectedWorktrees = append(expectedWorktrees, zaptx.PlanWorktree{
-			AdminDir: "", Branch: entry.Branch, BranchOld: "absent", CommonDir: "",
+			AdminDir: "", Branch: entry.Branch, BranchOld: "absent", CommonDir: "", PriorHead: "absent", PriorBranch: "",
 			Displaced: "", FinalAdminDir: workspace.ZapWorktreeAdminDir(actual.Stage), FinalCommonDir: common,
 			FinalContentDigest: content, FinalIndexDigest: entry.IndexTree, Head: entry.HeadOID,
 			PriorContentDigest: "absent", PriorIndexDigest: "absent", Stage: actual.Stage,

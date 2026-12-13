@@ -459,6 +459,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		target    string
 		stage     string
 		displaced string
+		parked    workspace.ZapWorktreeIdentity
 	}
 	targets := make([]target, 0)
 	for i := range bound {
@@ -498,8 +499,8 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		}
 	}
 	for i := range targets {
-		a := targets[i]
-		parkedContent, parkedIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, a.target, prior[a.repoID+"\x00"+pathRelative(p.slot.Workspace, a.target)].IndexTree, a.entry.IndexTree)
+		a := &targets[i]
+		parkedContent, _, err := workspace.ZapInspectWorktreeAgainst(ctx, a.target, prior[a.repoID+"\x00"+pathRelative(p.slot.Workspace, a.target)].IndexTree, a.entry.IndexTree)
 		if err != nil {
 			return nil, err
 		}
@@ -512,9 +513,14 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 				return nil, fmt.Errorf("PARKED_DIVERGED: retained worktree %s/%s is absent from the previous seal", a.repoID, a.entry.ID)
 			}
 			sealedContent, err := workspace.DigestWorktreeFiles(sealed)
-			if err != nil || parkedContent != sealedContent || parkedIndex != sealed.IndexTree {
-				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s/%s differs from the previous seal", a.repoID, a.entry.ID)
+			if err != nil {
+				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s has unreadable sealed evidence", a.target)
 			}
+			identity, err := workspace.VerifyZapWorktreeIdentity(ctx, workspace.ZapWorktreeIdentity{Path: a.target, Head: sealed.HeadOID, Branch: sealed.Branch, ContentDigest: sealedContent, IndexTree: sealed.IndexTree})
+			if err != nil {
+				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s differs from the previous seal: %v", a.target, err)
+			}
+			a.parked = identity
 		}
 		if err := workspace.ZapCheckPrepareTarget(a.repoRoot, a.target, p.slot.Root, p.slot.Control); err != nil {
 			return nil, err
@@ -581,21 +587,10 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		if err := workspace.ZapLinkedWorktreeIdentity(ctx, item.stage, finalCommon); err != nil {
 			return nil, err
 		}
-		w := zaptx.PlanWorktree{Stage: item.stage, Target: item.target, Head: entry.HeadOID, Branch: entry.Branch, BranchOld: "absent", FinalCommonDir: finalCommon, FinalAdminDir: workspace.ZapWorktreeAdminDir(item.stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", FinalContentDigest: finalContent, FinalIndexDigest: finalIndex}
-		priorContent, priorIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, item.target, prior[item.repoID+"\x00"+pathRelative(p.slot.Workspace, item.target)].IndexTree, item.entry.IndexTree)
-		if err != nil {
-			return nil, err
-		}
-		if priorContent != "absent" {
-			if priorIndex == "" {
-				return nil, errors.New("UNSUPPORTED_LAYOUT: parked worktree has an unreadable index")
-			}
-			w.PriorContentDigest, w.PriorIndexDigest, w.Displaced = priorContent, priorIndex, item.displaced
-			w.CommonDir, err = workspace.ZapGitCommonDir(ctx, item.target)
-			if err != nil {
-				return nil, err
-			}
-			w.AdminDir = workspace.ZapWorktreeAdminDir(item.target)
+		w := zaptx.PlanWorktree{Stage: item.stage, Target: item.target, Head: entry.HeadOID, Branch: entry.Branch, BranchOld: "absent", FinalCommonDir: finalCommon, FinalAdminDir: workspace.ZapWorktreeAdminDir(item.stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", PriorHead: "absent", PriorBranch: "", FinalContentDigest: finalContent, FinalIndexDigest: finalIndex}
+		if item.parked.Path != "" {
+			w.PriorContentDigest, w.PriorIndexDigest, w.PriorHead, w.PriorBranch = item.parked.ContentDigest, item.parked.IndexTree, item.parked.Head, item.parked.Branch
+			w.Displaced, w.CommonDir, w.AdminDir = item.displaced, item.parked.CommonDir, item.parked.AdminDir
 			w.BranchOld, err = workspace.ZapWorktreeBranchOld(ctx, item.target, entry.Branch)
 			if err != nil {
 				return nil, err

@@ -133,6 +133,14 @@ func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
 }
 
 func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
+	testRealPreparerWorktreeReplacement(t, false)
+}
+
+func TestRealPreparerRefusesParkedSymrefDivergence(t *testing.T) {
+	testRealPreparerWorktreeReplacement(t, true)
+}
+
+func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	t.Setenv("HOME", t.TempDir())
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -283,8 +291,20 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	}
 	put(t, filepath.Join(staging, "artifact-repo-0"), data)
 	id := prepareIdentity{Tx: tx, Digest: hello.Predecessor, Nonce: hello.Nonce, Epoch: 1}
-	if _, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0", RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: incoming.ID, Path: "delta"}}}}); err != nil {
-		t.Fatal(err)
+	if switchBranch {
+		if out, err := zapTestGit("-C", target, "switch", "-c", "diverged"); err != nil {
+			t.Fatalf("switch parked branch: %v\n%s", err, out)
+		}
+	}
+	_, prepareErr := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0", RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: incoming.ID, Path: "delta"}}}})
+	if switchBranch {
+		if prepareErr == nil || !strings.Contains(prepareErr.Error(), "PARKED_DIVERGED") || !strings.Contains(prepareErr.Error(), target) {
+			t.Fatalf("parked symref divergence error = %v, want absolute target", prepareErr)
+		}
+		return
+	}
+	if prepareErr != nil {
+		t.Fatal(prepareErr)
 	}
 	planFile, err := os.Open(filepath.Join(slot.Control, "plans", tx+".json"))
 	if err != nil {
@@ -304,7 +324,7 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	if replacement == nil {
 		t.Fatal("replacement plan missing")
 	}
-	if replacement.Target != target || replacement.Displaced == "" || replacement.CommonDir != beforeCommon || replacement.AdminDir != beforeAdmin || replacement.PriorContentDigest != beforeContent || replacement.PriorIndexDigest != beforeIndex || replacement.BranchOld != beforeBranch {
+	if replacement.Target != target || replacement.Displaced == "" || replacement.CommonDir != beforeCommon || replacement.AdminDir != beforeAdmin || replacement.PriorContentDigest != beforeContent || replacement.PriorIndexDigest != beforeIndex || replacement.PriorHead != retainedEntries[0].HeadOID || replacement.PriorBranch != retainedEntries[0].Branch || replacement.BranchOld != beforeBranch {
 		t.Fatalf("replacement parked evidence differs\nwant target=%s common=%s admin=%s content=%s index=%s branch=%s\ngot %+v", target, beforeCommon, beforeAdmin, beforeContent, beforeIndex, beforeBranch, *replacement)
 	}
 	for _, entry := range plan.Entries {
