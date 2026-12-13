@@ -102,7 +102,34 @@ func TestAskShowsSettledInChat(t *testing.T) {
 	}
 }
 
-func TestLateReplyToSettledAskIsNotDelivered(t *testing.T) {
+func assertOrdinaryOwnerMail(t *testing.T, root, requester string, before []string, body, eventID string) {
+	t.Helper()
+	after := inboxPrompts(t, root)
+	var added []string
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			added = append(added, id)
+		}
+	}
+	if len(added) != 1 {
+		t.Fatalf("new owner mail = %v, before %v, after %v", added, before, after)
+	}
+	for _, dir := range []string{fsq.AgentInboxNew(root, requester), fsq.AgentInboxCur(root, requester)} {
+		path := filepath.Join(dir, added[0]+".md")
+		m, err := format.ReadMessageFile(path)
+		if err != nil {
+			continue
+		}
+		if m.Header.From != thread.HumanHandle || m.Header.Kind != format.KindStatus || len(m.Header.Refs) != 0 ||
+			m.Body != body+"\n" || !slices.Contains(m.Header.Labels, "nostr:"+eventID) {
+			t.Fatalf("ordinary owner mail = %+v body=%q", m.Header, m.Body)
+		}
+		return
+	}
+	t.Fatalf("new owner mail %s is unreadable", added[0])
+}
+
+func TestLateReplyToSettledAskBecomesOrdinaryMail(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())
 	posts := f.agentMessages(machineChanA)
@@ -117,11 +144,14 @@ func TestLateReplyToSettledAskIsNotDelivered(t *testing.T) {
 	t.Cleanup(func() { close(quit); f.s.owners.stop() })
 	evt := f.ownerSignedAt(t, machineChanA, "too late", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	if after := inboxPrompts(t, root); !slices.Equal(after, before) {
-		t.Fatalf("late reply delivered mail: before %v, after %v", before, after)
-	}
-	if got := f.lastAgentPost(machineChanA); got != "This request was already closed; no answer delivered." {
+	assertOrdinaryOwnerMail(t, root, h.From, before, "too late", evt.ID.Hex())
+	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; request was already closed." {
 		t.Fatalf("acknowledgement = %q", got)
+	}
+	beforeReplay := inboxPrompts(t, root)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if after := inboxPrompts(t, root); !slices.Equal(after, beforeReplay) {
+		t.Fatalf("event replay delivered twice: before %v, after %v", beforeReplay, after)
 	}
 }
 
@@ -139,11 +169,69 @@ func TestReplyBeforeAskTickSeesLiveSettlement(t *testing.T) {
 	t.Cleanup(func() { close(quit); f.s.owners.stop() })
 	evt := f.ownerSignedAt(t, machineChanA, "raced the next scan", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	if after := inboxPrompts(t, root); !slices.Equal(after, before) {
-		t.Fatalf("raced reply delivered mail: before %v, after %v", before, after)
-	}
-	if got := f.lastAgentPost(machineChanA); got != "This request was already closed; no answer delivered." {
+	assertOrdinaryOwnerMail(t, root, h.From, before, "raced the next scan", evt.ID.Hex())
+	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; request was already closed." {
 		t.Fatalf("acknowledgement = %q", got)
+	}
+}
+
+func TestAskDeliveryAndSettlementOrders(t *testing.T) {
+	for _, order := range []string{"answer first", "settlement first"} {
+		t.Run(order, func(t *testing.T) {
+			_, root, h := sessionQuestion(t)
+			a := askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created},
+				id: h.ID, text: "race"}
+			if order == "settlement first" {
+				settleSessionQuestionInChat(t, root, h)
+			}
+			text, err := a.deliver()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if order == "answer first" {
+				settleSessionQuestionInChat(t, root, h)
+				if text != "Answered." {
+					t.Fatalf("acknowledgement = %q", text)
+				}
+			} else if text != "Delivered as an ordinary message; request was already closed." {
+				t.Fatalf("acknowledgement = %q", text)
+			}
+			var delivered int
+			for _, id := range inboxPrompts(t, root) {
+				m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), id+".md"))
+				if err != nil || m.Body != "race\n" {
+					continue
+				}
+				delivered++
+				if order == "settlement first" && len(m.Header.Refs) != 0 {
+					t.Fatalf("settlement-first reply is an answer: %+v", m.Header)
+				}
+				if order == "answer first" && !slices.Equal(m.Header.Refs, []string{h.ID}) {
+					t.Fatalf("answer-first reply lost its answer link: %+v", m.Header)
+				}
+			}
+			if delivered != 1 {
+				t.Fatalf("owner reply deliveries = %d", delivered)
+			}
+			_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: root}}, time.Now().Add(-thread.DefaultObligationMaxAge), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ob := range reduced.Obligations {
+				if ob.Opener.ID != h.ID {
+					continue
+				}
+				wantKind := format.KindDecision
+				if order == "answer first" {
+					wantKind = format.KindAnswer
+				}
+				if ob.ClosedBy == nil || ob.ClosedBy.Kind != wantKind {
+					t.Fatalf("history closer = %+v, want kind %s", ob.ClosedBy, wantKind)
+				}
+				return
+			}
+			t.Fatal("question obligation missing")
+		})
 	}
 }
 

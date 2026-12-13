@@ -450,29 +450,47 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 
 func (a askReply) deliver() (string, error) {
 	now := time.Now()
-	closed, err := a.closedForDelivery(now)
+	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
-	if closed {
-		return "This request was already closed; no answer delivered.", nil
+	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
+	if err != nil {
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
-	id, err := format.NewMessageID(now)
-	if err == nil {
-		rec := a.post
-		kind, labels := thread.ClosingReply(rec.Kind)
-		subject := rec.Subject
-		if subject == "" {
-			subject = "Re: (no subject)"
-		} else if !strings.HasPrefix(subject, "Re: ") {
-			subject = "Re: " + subject
+	defer func() { _ = root.Close() }()
+	ack := ""
+	err = thread.WithObligationReplyLock(root, a.id, func() error {
+		closed, err := a.closedForDelivery(now)
+		if err != nil {
+			return err
 		}
-		err = publishPromptAt(rec.Root, id, now, mailprompt.Prompt{To: rec.From, From: thread.HumanHandle,
-			Thread: rec.Thread, Subject: subject, Kind: kind, Labels: append(labels, "buzz", "nostr:"+a.event.ID.Hex()),
-			Refs: []string{a.id}, Context: eventContext(a.event), Body: a.text})
-	}
+		id, err := format.NewMessageID(now)
+		if err != nil {
+			return err
+		}
+		rec := a.post
+		kind, subject := format.KindStatus, "Buzz message"
+		labels := []string{"buzz", "nostr:" + a.event.ID.Hex()}
+		var refs []string
+		ack = "Delivered as an ordinary message; request was already closed."
+		if !closed {
+			kind, labels = thread.ClosingReply(rec.Kind)
+			labels = append(labels, "buzz", "nostr:"+a.event.ID.Hex())
+			subject = rec.Subject
+			if subject == "" {
+				subject = "Re: (no subject)"
+			} else if !strings.HasPrefix(subject, "Re: ") {
+				subject = "Re: " + subject
+			}
+			refs = []string{a.id}
+			ack = "Answered."
+		}
+		return mailprompt.Publish(root, id, now, mailprompt.Prompt{To: rec.From, From: thread.HumanHandle,
+			Thread: rec.Thread, Subject: subject, Kind: kind, Labels: labels, Refs: refs, Context: eventContext(a.event), Body: a.text})
+	})
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
-	return "Answered.", nil
+	return ack, nil
 }

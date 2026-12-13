@@ -382,26 +382,33 @@ func runThreadSettle(args []string) error {
 			continue
 		}
 		msgID := ""
-		err := deliverOutgoing(outgoingMessage{
-			deliveryFS:   deliveryFS,
-			sourceFS:     deliveryFS,
-			deliveryRoot: root,
-			verb:         "settled",
-			me:           me,
-			recipients:   []string{anc.Owner.Handle},
-			thread:       anc.Opener.Thread,
-			subject:      subject,
-			body:         body,
-			refs:         append(append([]string{}, anc.Opener.Refs...), anc.Opener.ID),
-			kind:         format.KindDecision,
-			priority:     format.PriorityLow,
-			labels:       []string{thread.SettledThrough},
-			context:      context,
-			notify:       format.NotifyPassive,
-			outID:        &msgID,
-			silent:       true,
-			admission:    admission,
-		})
+		publish := func() error {
+			return deliverOutgoing(outgoingMessage{
+				deliveryFS:   deliveryFS,
+				sourceFS:     deliveryFS,
+				deliveryRoot: root,
+				verb:         "settled",
+				me:           me,
+				recipients:   []string{anc.Owner.Handle},
+				thread:       anc.Opener.Thread,
+				subject:      subject,
+				body:         body,
+				refs:         append(append([]string{}, anc.Opener.Refs...), anc.Opener.ID),
+				kind:         format.KindDecision,
+				priority:     format.PriorityLow,
+				labels:       []string{thread.SettledThrough},
+				context:      context,
+				notify:       format.NotifyPassive,
+				outID:        &msgID,
+				silent:       true,
+				admission:    admission,
+			})
+		}
+		if chatSettlement {
+			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, publish)
+		} else {
+			err = publish()
+		}
 
 		result.Settled = append(result.Settled, threadSettleEntryJSON{
 			Thread:    g.Thread,
