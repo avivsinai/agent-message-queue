@@ -438,7 +438,10 @@ func (a *Attachment) finalReply(root *fsq.DeliveryRoot, ent entry, created time.
 // when another consumer moved it since.
 func (a *Attachment) replyBody(root *fsq.DeliveryRoot, inbox string, r mailprompt.Reply) (string, error) {
 	var err error
-	leaf := fsq.MailboxLeaf("inbox/" + r.Box)
+	leaf := fsq.MailboxInboxNew
+	if r.Box == fsq.BoxCur {
+		leaf = fsq.MailboxInboxCur
+	}
 	for _, candidate := range []fsq.MailboxLeaf{leaf, fsq.MailboxInboxCur} {
 		var msg format.Message
 		msg, err = format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(inbox, candidate), r.Name))
