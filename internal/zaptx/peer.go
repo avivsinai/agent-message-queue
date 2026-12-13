@@ -1,0 +1,96 @@
+// Package zaptx records one slot's side of a transfer. A journal is evidence,
+// never permission to enable writes or to trust a remote host.
+package zaptx
+
+import (
+	"context"
+	"errors"
+	"io"
+)
+
+// Peer exchanges a single transaction over an authenticated connection.
+// Offer streams the artifacts in descriptor order.
+type Peer interface {
+	Hello(context.Context, Hello) (HelloOK, error)
+	Offer(context.Context, Offer, io.Reader) error
+	Prepared(context.Context) (Prepared, error)
+	Grant(context.Context, Grant) error
+	Activated(context.Context) (Activated, error)
+	Ack(ctx context.Context, tx string) error
+	Abort(ctx context.Context, tx string) error
+}
+
+type Hello struct {
+	Proto       int               `json:"proto"`
+	Tx          string            `json:"tx"`
+	Env         string            `json:"env"`
+	SrcSlot     string            `json:"src_slot"`
+	DstSlot     string            `json:"dst_slot"`
+	Role        string            `json:"role"`
+	Epoch       uint64            `json:"epoch"`
+	Predecessor string            `json:"predecessor_grant"`
+	Nonce       string            `json:"nonce"`
+	Versions    map[string]string `json:"versions"`
+}
+
+type HelloOK struct {
+	Versions map[string]string `json:"versions"`
+}
+
+type Artifact struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+type Offer struct {
+	Tx             string     `json:"tx"`
+	ManifestDigest string     `json:"manifest_digest"`
+	Artifacts      []Artifact `json:"artifacts"`
+}
+type Prepared struct {
+	Tx     string `json:"tx"`
+	Digest string `json:"digest"`
+	Nonce  string `json:"nonce"`
+}
+type Grant struct {
+	Tx        string `json:"tx"`
+	GrantHash string `json:"grant_hash"`
+	Epoch     uint64 `json:"epoch"`
+}
+type Activated struct {
+	Tx    string `json:"tx"`
+	Epoch uint64 `json:"epoch"`
+}
+
+// Slot is an operator binding or reservation read locally, never from a frame.
+// Role is this host's role. History describes the last consumed grant and
+// any outstanding attempt, under the same slot lock.
+type Slot struct{ Env, Local, Remote, Peer, Role string }
+type History struct {
+	Epoch     uint64
+	GrantHash string
+	PendingTx string
+	Pending   *Begin
+}
+
+var ErrUnauthorized = errors.New("NOT_AUTHORIZED: peer or transaction does not match the local slot")
+
+// Authorize checks the authenticated host and remote role before reading
+// artifacts. A reconnect must identify the same attempt as the journal.
+func Authorize(peerHostID string, h Hello, slot Slot, history History) error {
+	if h.Proto != 1 {
+		return errors.New("PROTO_MISMATCH: expected zap protocol 1")
+	}
+	b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: slot.Role, Peer: peerHostID, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
+	if !ValidTx(h.Tx) || !b.valid() || slot.Peer != peerHostID || slot.Env != h.Env ||
+		slot.Local != b.local() || slot.Remote != b.remote() || h.Role != opposite(slot.Role) ||
+		history.GrantHash != h.Predecessor || history.Epoch+1 != h.Epoch {
+		return ErrUnauthorized
+	}
+	if history.Pending != nil || history.PendingTx != "" {
+		if history.Pending == nil || history.PendingTx != h.Tx || *history.Pending != b {
+			return ErrUnauthorized
+		}
+	}
+	return nil
+}

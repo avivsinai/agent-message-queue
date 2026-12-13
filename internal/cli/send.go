@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runSend(args []string) error {
@@ -33,16 +34,25 @@ func runSendWithAfterBodyRead(args []string, afterBodyRead func()) error {
 // check a send runs, reads no body and no stdin, and ends in deliver with the
 // authorized message, whose capabilities stay open while deliver runs.
 func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessage) error) error {
-	return runSendStepWithWarnings(args, afterBodyRead, deliver, true)
+	return runAdmittedSendStep(args, afterBodyRead, nil, deliver)
 }
 
-// runSendStepQuiet retains every send guard for an internal delivery while
-// suppressing notes meant for a person who explicitly typed --root or --me.
-func runSendStepQuiet(args []string, deliver func(outgoingMessage) error) error {
-	return runSendStepWithWarnings(args, nil, deliver, false)
+func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMessage, deliver func(outgoingMessage) error) error {
+	return planSendStep(args, afterBodyRead, deliver == nil, true, func(m outgoingMessage) error {
+		if outer != nil {
+			if outer.admission == nil || !os.SameFile(outer.deliveryFS.FileInfo(), m.deliveryFS.FileInfo()) || !os.SameFile(outer.sourceFS.FileInfo(), m.sourceFS.FileInfo()) {
+				return ContextMismatchError("dispatch queue changed")
+			}
+			m.admission = outer.admission
+			return deliver(m)
+		}
+		return withOutgoingAdmission(m, deliver)
+	})
 }
 
-func runSendStepWithWarnings(args []string, afterBodyRead func(), deliver func(outgoingMessage) error, showContextWarnings bool) error {
+// planSendStep keeps both capabilities open so a multi-leg operation can
+// admit all its routes together before acquiring any domain locks.
+func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -495,7 +505,7 @@ func runSendStepWithWarnings(args []string, afterBodyRead func(), deliver func(o
 	}
 
 	body := ""
-	if deliver == nil {
+	if readMessageBody {
 		body, err = readBody(*bodyFlag, *allowEmptyFlag)
 		if err != nil {
 			return err
@@ -667,14 +677,33 @@ func runSendStepWithWarnings(args []string, afterBodyRead func(), deliver func(o
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
+	return deliver(m)
+}
+
+// withOutgoingAdmission owns the complete delivery unit, including nested
+// writes. Receipt waiting and output start only after releasing both roots.
+func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	handles, err := zapgate.AdmitAll(m.sourceFS.Base(), m.deliveryFS.Base())
+	if err != nil {
+		return err
+	}
+	release := func() {
+		for _, h := range handles {
+			h.Release()
+		}
+	}
+	m.admission = handles[0]
 	if deliver != nil {
+		defer release()
 		return deliver(m)
 	}
 	// Create the owner cache before the new message can make its scan unsettled.
-	if common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
-		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now(), true)
+	if m.me == thread.HumanHandle && m.thread == board.OrdersThread && m.kind == format.KindDecision {
+		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
-	return deliverOutgoing(m)
+	out, err := sendOutgoing(m)
+	release()
+	return reportOutgoing(m, out, err)
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

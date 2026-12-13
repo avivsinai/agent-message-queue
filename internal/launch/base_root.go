@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 const (
@@ -140,7 +141,7 @@ func readExactProjectAMQRC(projectRoot *fsq.DeliveryRoot) (projectAMQRC, []byte,
 		return projectAMQRC{}, nil, "", "", err
 	}
 	defer func() { _ = file.Close() }()
-	if err := validateExactAMQRCFileInfo(info); err != nil {
+	if err := route.ValidateAmqrcFileInfo(filepath.Join(projectRoot.Base(), ".amqrc"), info); err != nil {
 		return projectAMQRC{}, nil, "", "", err
 	}
 	data, err := io.ReadAll(file)

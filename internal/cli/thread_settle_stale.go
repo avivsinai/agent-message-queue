@@ -204,7 +204,7 @@ func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (
 		return "", UsageError("settlement plan is missing")
 	}
 	finalRoot := absPath(settlement.Root)
-	if finalRoot != absPath(common.Root) {
+	if !sameTreeIdentity(finalRoot, absPath(common.Root)) {
 		return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
 	}
 	actor := settlement.OwedBy
@@ -225,7 +225,8 @@ func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (
 		message.strict = common.Strict
 		message.silent = true
 		message.outID = &id
-		return deliverOutgoing(message)
+		// Each independently reported settlement can have a different reply route.
+		return withOutgoingAdmission(message, nil)
 	})
 	return id, err
 }

@@ -3,12 +3,14 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runDial(args []string) error {
@@ -18,7 +20,7 @@ func runDial(args []string) error {
 	action := args[0]
 	fs := flag.NewFlagSet("amq-bridge dial "+action, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peer := fs.String("peer", "", "pinned peer host")
 	remoteRoot := fs.String("remote-root", "", "remote AMQ root")
 	remoteBin := fs.String("remote-bin", "", "absolute remote amq-bridge path")
@@ -53,6 +55,11 @@ func runDial(args []string) error {
 		if err != nil {
 			return err
 		}
+		admission, gateErr := zapgate.Admit(*root)
+		if gateErr != nil {
+			return gateErr
+		}
+		defer admission.Release()
 		if _, err := bridge.SaveDialConfig(cfg); err != nil {
 			return err
 		}
@@ -66,6 +73,11 @@ func runDial(args []string) error {
 		fmt.Print(cfg.String())
 		return nil
 	case "clear":
+		admission, gateErr := zapgate.Admit(*root)
+		if gateErr != nil {
+			return gateErr
+		}
+		defer admission.Release()
 		return bridge.ClearDialConfig(*root, *peer)
 	default:
 		return usageError("dial needs set, show, or clear")

@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"syscall"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -88,10 +90,35 @@ func runLaunchExec(args []string) error {
 			_ = writeStderr("Buzz approvals: terminal only: %s\n", prepared.TerminalOnlyReason)
 		}
 	}
+	startManagedCodexNaming(prepared, *rootFlag, time.Now())
 	execErr := launchExecProcess(*targetFlag, resolvedArgv, environment)
 	if execErr == nil {
 		execErr = fmt.Errorf("provider exec returned without replacing process")
 	}
 	revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
 	return errors.Join(execErr, revertErr)
+}
+
+// startManagedCodexNaming gives a managed codex TUI the same conversation
+// name a managed Claude launch gets through --name. It reuses the coop naming
+// sidecar, which sets the name only when the conversation has none and never
+// blocks the launch. Daemon seats name their thread through the daemon.
+func startManagedCodexNaming(ticket launch.ExecutionTicket, root string, execStart time.Time) {
+	if ticket.Provider != launch.CodexProvider || ticket.PreSpawnAcquire ||
+		ticket.Execution == nil || !ticket.Execution.Named {
+		return
+	}
+	name := ticket.Handle
+	if session := os.Getenv(envSession); session != "" {
+		name = session + "/" + ticket.Handle
+	}
+	// The sidecar resolves and stats the provider executable, so pass the
+	// trusted absolute ticket path, not a basename resolved against cwd.
+	binary := ticket.ProviderExecutable
+	if binary == "" {
+		binary = "codex"
+	}
+	if err := startCoopNamedTUIInjector(name, binary, harness.Codex, root, ticket.Handle, execStart, ""); err != nil {
+		_ = writeStderr("%s\n", coopNamedTUIManualReminder(name, binary, err.Error()))
+	}
 }

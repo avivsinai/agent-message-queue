@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 var testTime = time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
@@ -352,5 +353,24 @@ func TestAuditIsBoundedAndOmitsToolInput(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(s.root.Base(), statePath)); err != nil || info.Mode().Perm() != 0o600 || info.Size() > maxStateSize {
 		t.Fatalf("state file = %+v, %v", info, err)
+	}
+}
+
+// Review found that the write fence denied classified actions even on an open slot.
+func TestRegisteredSlotPrepare(t *testing.T) {
+	s := newTestStore(t)
+	base := s.root.Base()
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Prepare(classified("tool-1"), testTime)
+	if err != nil || result.Decision != gate.Ask {
+		t.Fatalf("expected approval request, got %v: %v", result.Decision, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // The terminal backend owns only in-memory leaves. Registration, trust,
@@ -144,6 +145,16 @@ func TestLaunchResumeSessionRequiresExactGeneration(t *testing.T) {
 				boot = "current"
 			}
 			generation, conversationID := prepareRebootSession(t, project, "collab", boot)
+			// Review found resume could not write its journal on an open registered family.
+			if !test.changedGeneration && !test.sameBoot {
+				base := filepath.Join(project, defaultCoopRoot)
+				if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			requested := generation
 			if test.changedGeneration {
 				requested = "changed-generation"

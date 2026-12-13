@@ -212,8 +212,30 @@ func cleanupMailbox(rootPath, handle string, jsonOutput, dryRun, yes bool) error
 		defer survey.close()
 		return c.preview(survey)
 	}
-	survey.close()
-	err = root.WithMailboxRemovalLock(c.run)
+	defer survey.close()
+	if survey.present && survey.live.refusal() != "" {
+		return c.refuseLiveBlocked(survey)
+	}
+	if !c.yes {
+		prompt := fmt.Sprintf("Remove empty mailbox %s with its outbox and receipts (read history in inbox/cur included)?", c.report.Path)
+		if !survey.present {
+			prompt = fmt.Sprintf("Finish %d interrupted removal(s) of mailbox %s?", len(survey.clean)+len(survey.dirty), c.handle)
+		}
+		confirmed, err := confirmPrompt(prompt)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return writeStdoutLine("Aborted.")
+		}
+	}
+
+	admission, err := admitZapGate(rootPath)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+	err = root.WithMailboxRemovalLock(func() error { return c.run(survey) })
 	if errors.Is(err, fsq.ErrLockBusy) {
 		return c.refuse(mailboxRefusalBusy, "another cleanup --mailbox is running on %s; try again", c.report.Root)
 	}
@@ -301,12 +323,15 @@ func (c *mailboxCleanup) preview(s *mailboxSurvey) error {
 }
 
 // run acts under the removal lock on a fresh survey.
-func (c *mailboxCleanup) run() error {
+func (c *mailboxCleanup) run(before *mailboxSurvey) error {
 	s, err := c.survey()
 	if err != nil {
 		return c.refuseUnsafe(err)
 	}
 	defer s.close()
+	if before.present != s.present || (s.present && !os.SameFile(before.original, s.original)) {
+		return ActionRequiredError("mailbox changed during cleanup; inspect the mailbox and try again")
+	}
 	c.apply(s)
 	if s.present && s.live.refusal() != "" {
 		return c.refuseLiveBlocked(s)
@@ -314,20 +339,6 @@ func (c *mailboxCleanup) run() error {
 	if !s.present && len(s.clean)+len(s.dirty) == 0 {
 		return c.finish()
 	}
-	if !c.yes {
-		prompt := fmt.Sprintf("Remove empty mailbox %s with its outbox and receipts (read history in inbox/cur included)?", c.report.Path)
-		if !s.present {
-			prompt = fmt.Sprintf("Finish %d interrupted removal(s) of mailbox %s?", len(s.clean)+len(s.dirty), c.handle)
-		}
-		confirmed, err := confirmPrompt(prompt)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			return writeStdoutLine("Aborted.")
-		}
-	}
-
 	if s.present {
 		if s.removing == nil {
 			if s.removing, err = openMailboxRemovalDir(c.root, true); err != nil {

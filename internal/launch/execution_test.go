@@ -904,7 +904,7 @@ func TestCodexDaemonRetriesAfterCreationWasNotRequested(t *testing.T) {
 func TestGhosttyReplanPreservesAcknowledgedDaemonTicket(t *testing.T) {
 	fixture := newExecutionFixture(t)
 	nonce := testLaunchNonce
-	ticket, envelope := seedCodexDaemonTicket(t, fixture, nonce, GhosttyProfile())
+	ticket, envelope := seedCodexDaemonTicket(t, fixture, nonce, ghosttyProfile())
 	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
 	prepared, err := prepareExecution(fixture.root, ticket.Handle, nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
 	if err != nil || prepared.GhosttySeat.Holder == nil {
@@ -923,7 +923,7 @@ func TestGhosttyReplanPreservesAcknowledgedDaemonTicket(t *testing.T) {
 	req := ReconcileRequest{Root: fixture.root, ProjectRoot: fixture.project}
 	req.Config.RecoverExitedSeats = true
 	planned := []plannedAgent{{plan: plan, adapter: NewCodexAdapter(ticket.ProviderExecutable), providerVersion: CodexDaemonMinimumVersion}}
-	if err := writeExecutionTickets(req, lease, planned, fixture.amq, LauncherGhostty, GhosttyProfile().Identity()); err != nil {
+	if err := writeExecutionTickets(req, lease, planned, fixture.amq, LauncherGhostty, ghosttyProfile().Identity()); err != nil {
 		t.Fatal(err)
 	}
 	after, err := LoadExecutionTicket(fixture.root, ticket.Handle)

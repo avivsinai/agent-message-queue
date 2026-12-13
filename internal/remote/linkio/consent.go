@@ -157,7 +157,7 @@ func verifySignedSubmit(view *ConsentView, m SignedSubmit, now time.Time) (*prot
 	if err != nil {
 		return nil, "", Binding{}, nil, err
 	}
-	d, err := DecodeConsent(doc)
+	d, err := decodeConsent(doc)
 	if err != nil {
 		return nil, "", Binding{}, nil, refuse(CodeConsentInvalid, "%v", err)
 	}
@@ -200,9 +200,9 @@ func checkConsentTime(issuedAt, expiresAt string, now time.Time, maxLife time.Du
 	return nil
 }
 
-// DecodeConsent decodes the signed bytes strictly (decodeJCS), and the
+// decodeConsent decodes the signed bytes strictly (decodeJCS), and the
 // command must be a valid submit with its defaults written out.
-func DecodeConsent(doc []byte) (*ConsentDocument, error) {
+func decodeConsent(doc []byte) (*ConsentDocument, error) {
 	var d ConsentDocument
 	if err := decodeJCS(doc, &d); err != nil {
 		return nil, err

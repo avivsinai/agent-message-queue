@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 var version = "dev"
@@ -86,6 +88,9 @@ func runRetainedCommand(name string, run func() error) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "amq-bridge %s: %v\n", name, err)
+	if exitcode.GetExitCode(err) == exitcode.ExitActionRequired {
+		return exitError{code: 6}
+	}
 	var command commandError
 	if errors.As(err, &command) {
 		return exitError{code: command.code}

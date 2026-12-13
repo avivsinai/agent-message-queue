@@ -13,10 +13,16 @@ func ValidateAmqrcFile(path string) error {
 	if err != nil {
 		return err
 	}
-	// Windows has no portable Unix ownership or mode bits. Symlinked project
-	// configs are nevertheless rejected so lookup cannot escape its root.
+	return ValidateAmqrcFileInfo(path, info)
+}
+
+// ValidateAmqrcFileInfo applies ValidateAmqrcFile's rule to an already-opened
+// file's metadata. Windows has no portable Unix ownership or mode bits, so only
+// the symlink check applies: a symlinked project config is rejected so lookup
+// cannot escape its root.
+func ValidateAmqrcFileInfo(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf(".amqrc at %s is a symlink", path)
 	}
-	return err
+	return nil
 }

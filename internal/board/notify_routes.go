@@ -24,6 +24,7 @@ const (
 
 var noticeRoutes = map[ProblemKind]noticeRoute{
 	ProblemSeatStalled:            routeFloorWithAffectedOwner,
+	ProblemFleetStalled:           routeFloor,
 	ProblemSeatAtLimit:            routeFloorWithAffectedOwner,
 	ProblemAccountNearCap:         routeFloor,
 	ProblemReadyNotBegun:          routeReadySeat,

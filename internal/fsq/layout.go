@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // handleRe matches the historical safe single-component handle character set.
@@ -220,6 +222,11 @@ func AgentFollowUps(root, agent string) string {
 }
 
 func EnsureRootDirs(root string) error {
+	release, guardErr := zapfence.Guard(root)
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	// os.MkdirAll below creates the queue root itself when it is missing
 	// (`amq init` / `amq session create` on a fresh path). Whoever creates a
 	// directory entry owns the fsync that makes it durable, so note what was
@@ -274,6 +281,11 @@ func EnsureRootDirs(root string) error {
 }
 
 func EnsureAgentDirs(root, agent string) error {
+	release, guardErr := zapfence.Guard(root)
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if err := ValidateHandle(agent); err != nil {
 		return err
 	}
@@ -353,6 +365,10 @@ type MailboxInventory struct {
 	AgentsState        MailboxPathState
 	AgentsIssue        string
 	RepairAuthorized   bool
+	// AuditNote records that part of the audit did not run on this platform
+	// (for example the per-directory mode audit). It is informational only and
+	// never changes a mailbox or check status.
+	AuditNote string
 }
 
 type MailboxRepairFailure struct {
@@ -647,6 +663,7 @@ func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxAct
 		ActiveConfigIssue:  configIssue,
 		ConfiguredAgents:   append([]string(nil), cfg.Agents...),
 		RepairAuthorized:   configStatus == "ok",
+		AuditNote:          mailboxModeAuditNote,
 	}
 
 	configured := make(map[string]bool, len(cfg.Agents))

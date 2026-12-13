@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const followUpHelp = "Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time"
@@ -98,6 +98,11 @@ type outgoingMessage struct {
 
 	// propagateOutboxReportError returns a failed outbox warning write.
 	propagateOutboxReportError bool
+
+	// admission is the zap slot handle for this unit. sendOutgoing requires
+	// it: the embedding command admitted at its root and passes the handle
+	// here so nested work never re-reads the gate.
+	admission *zapgate.Handle
 }
 
 // outgoingOutcome is what sendOutgoing did after delivery: the message id,
@@ -118,6 +123,10 @@ type outgoingOutcome struct {
 // message.
 func deliverOutgoing(m outgoingMessage) error {
 	o, err := sendOutgoing(m)
+	return reportOutgoing(m, o, err)
+}
+
+func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 	if err != nil {
 		if m.json && !m.silent {
 			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
@@ -129,11 +138,23 @@ func deliverOutgoing(m outgoingMessage) error {
 		// (only write failures, never success toasts) through the caller.
 		return o.OutboxErr
 	}
+	if m.waitFor != "" {
+		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, o.ID, m.recipients[0], m.waitFor, m.waitTimeout, 1*time.Second)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			o.Wait = &waitForResult{Event: "timeout", Stage: m.waitFor, Timeout: m.waitTimeout.String()}
+			o.WaitErr = TimeoutError("%s --wait-for %s timed out after %s%s", m.command, m.waitFor, m.waitTimeout, m.waitTimeoutHint)
+		} else if err != nil {
+			o.Wait = &waitForResult{Event: "error", Stage: m.waitFor, Detail: err.Error()}
+			o.WaitErr = fmt.Errorf("%s --wait-for: %w", m.command, err)
+		} else {
+			o.Wait = &waitForResult{Event: "matched", Stage: m.waitFor, Receipt: &r}
+		}
+	}
 	return printOutgoing(m, o)
 }
 
 // sendOutgoing builds, delivers, and records one authorized message, then
-// arms its clocks and waits as --wait-for asks; it prints nothing. Local
+// arms its clocks; it prints nothing. Local
 // delivery verifies its mailbox authorization last; cross-project delivery
 // re-checks both rosters and never creates peer directories; any routed
 // delivery verifies the source base first. Its error means not delivered,
@@ -141,6 +162,9 @@ func deliverOutgoing(m outgoingMessage) error {
 // after the outbox copy, with no clocks.
 func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	var o outgoingOutcome
+	if m.admission == nil {
+		return o, errors.New("sendOutgoing: admission handle is required")
+	}
 	priority := m.priority
 	if m.kind != "" && priority == "" {
 		priority = format.DefaultPriority(m.kind)
@@ -264,7 +288,7 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	// The sender's outbox copy is written after delivery: the opposite order
 	// would record a send that never happened.
 	// It is an audit record in the source root.
-	outboxDir := filepath.Join("agents", m.me, "outbox", "sent")
+	outboxDir := fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent)
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
 	}
@@ -282,18 +306,6 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 
-	if m.waitFor != "" {
-		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, id, m.recipients[0], m.waitFor, m.waitTimeout, 1*time.Second)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			o.Wait = &waitForResult{Event: "timeout", Stage: m.waitFor, Timeout: m.waitTimeout.String()}
-			o.WaitErr = TimeoutError("%s --wait-for %s timed out after %s%s", m.command, m.waitFor, m.waitTimeout, m.waitTimeoutHint)
-		} else if err != nil {
-			o.Wait = &waitForResult{Event: "error", Stage: m.waitFor, Detail: err.Error()}
-			o.WaitErr = fmt.Errorf("%s --wait-for: %w", m.command, err)
-		} else {
-			o.Wait = &waitForResult{Event: "matched", Stage: m.waitFor, Receipt: &r}
-		}
-	}
 	return o, nil
 }
 

@@ -200,8 +200,8 @@ func (e *notDeliveredError) Error() string { return e.reason }
 func InboxHasMessage(root *fsq.DeliveryRoot, handle, messageID string) (bool, error) {
 	name := messageID + ".md"
 	for _, rel := range []string{
-		filepath.Join("agents", handle, "inbox", "new", name),
-		filepath.Join("agents", handle, "inbox", "cur", name),
+		filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxInboxNew), name),
+		filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxInboxCur), name),
 	} {
 		msg, err := format.ReadMessageFileRoot(root, rel)
 		if err == nil {
