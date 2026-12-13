@@ -1,10 +1,12 @@
 package machineagent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 )
 
 func sessionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
@@ -297,6 +300,65 @@ func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	}
 	if ids := inboxPrompts(t, root); len(ids) != 1 {
 		t.Fatalf("retry answers = %v, want one", ids)
+	}
+}
+
+type phoneAckSignalPosts struct {
+	posts
+	once    sync.Once
+	ack     chan struct{}
+	eventID string
+}
+
+func (p *phoneAckSignalPosts) Send(ctx context.Context, m buzzop.Message) buzzop.Result {
+	if m.Key == finalKey(p.eventID) {
+		p.once.Do(func() { close(p.ack) })
+	}
+	return p.posts.Send(ctx, m)
+}
+
+func TestAskDecisionPhonePickDuringCloseEditDoesNotDeliverTwice(t *testing.T) {
+	f, root, h, post, _ := postDecisionForTest(t)
+	startAskOwner(t, f)
+	signal := &phoneAckSignalPosts{posts: f.s.posts, ack: make(chan struct{})}
+	f.s.posts = signal
+	var closeEdit, replied, hookTimedOut atomic.Bool
+	var ownerDone <-chan struct{}
+	f.relay.BeforePublish = func(nostr.Event) {
+		if !closeEdit.Load() || !replied.CompareAndSwap(false, true) {
+			return
+		}
+		evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+		signal.eventID = evt.ID.Hex()
+		ownerDone = f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt})
+		select {
+		case <-signal.ack:
+		case <-time.After(5 * time.Second):
+			hookTimedOut.Store(true)
+		}
+	}
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, id, now, mailprompt.Prompt{
+		To: h.From, From: "user", Thread: h.Thread, Subject: "Re: " + h.Subject,
+		Kind: format.KindAnswer, Refs: []string{h.ID}, Body: "Wait",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	closeEdit.Store(true)
+	f.s.askTick(time.Now())
+	if !replied.Load() {
+		t.Fatal("close edit did not run the phone-reply probe")
+	}
+	if hookTimedOut.Load() {
+		t.Fatal("phone reply did not start its acknowledgment")
+	}
+	waitClosed(t, ownerDone)
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("answers after phone reply during close edit = %v", ids)
 	}
 }
 

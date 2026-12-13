@@ -1351,8 +1351,9 @@ always and deny accepts only a number as an approval, and a dialog that asks
 for text takes any reply. The first answer
 wins, in Buzz or in the terminal, and
 the message is edited with the outcome. A Claude Code question with one
-single-select question shows its choices; a reply with the number, or with
-other text, is the answer. A question with more than one part, a multi-select
+single-select question shows its choices; a reply with ASCII digits and an
+optional trailing dot picks that number. Other text is the answer only when
+the dialog accepts free text. A question with more than one part, a multi-select
 question and a plan approval show their text and are answered in the terminal.
 
 Once the Claude hook is installed, every Claude Code session on the machine
@@ -1418,7 +1419,9 @@ answer. An exact retry of the same signed event writes nothing new. A question
 without a valid decision keeps free-text replies. A numeric-looking label,
 a summary with a control character, or a decision post over the text bound
 uses the plain-question form instead. New sends and replies reject summary
-control characters; older messages remain readable.
+control characters; older messages remain readable. A terminal answer marks
+the record `closing` before the post edit, so a later phone reply cannot add
+a second answer while the edit is retried.
 
 The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 `→ Answered` for another AMQ answer from the owner, `→ Closed by <handle>`

@@ -37,6 +37,7 @@ type askPost struct {
 	Decision       *format.Decision `json:"decision,omitempty"`
 	QuestionDigest string           `json:"question_digest,omitempty"`
 	Answer         *askAnswer       `json:"answer,omitempty"`
+	Closing        bool             `json:"closing,omitempty"`
 	Root           string           `json:"root"`
 	From           string           `json:"from"`
 	Thread         string           `json:"thread"`
@@ -270,6 +271,23 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 			continue
 		}
 		path := filepath.Join(dir, id+".json")
+		if rec.Event != "" {
+			s.asks.mu.Lock()
+			fresh, found, readErr := readAskPost(dir, id)
+			if readErr == nil && found && !fresh.Closing {
+				fresh.Closing = true
+				readErr = s.writeAskPostState(dir, id, fresh)
+			}
+			s.asks.mu.Unlock()
+			if readErr != nil {
+				settled = false
+				continue
+			}
+			if !found {
+				continue
+			}
+			rec = fresh
+		}
 		if now.Before(s.asks.edits[path].until) {
 			settled = false
 			continue
@@ -516,6 +534,9 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	}
 	if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest {
 		return "Answer not sent: the question record changed.", nil
+	}
+	if fresh.Closing {
+		return "Already answered. No new answer was sent.", nil
 	}
 	a.post = fresh
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
