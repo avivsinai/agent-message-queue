@@ -194,7 +194,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 
 func queueDir(name string, mail map[string]bool) error {
 	switch name {
-	case "agents", "threads", "meta", "meta/launch", "meta/removing", "bridge", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
+	case "agents", "threads", "meta", "meta/launch", "meta/removing", "bridge", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
 		return nil
 	}
 	p := strings.Split(name, "/")
@@ -324,6 +324,16 @@ func bridgeRecord(dir *fsq.DeliveryRoot, root *zapstate.Root, name string) error
 		switch {
 		case len(p) == 3 && p[1] == "trusted":
 			_, _, err = bridge.LoadTrustedFromDeliveryRoot(dir, p[2])
+		case len(p) == 3 && p[1] == "peers":
+			hostname, ok := strings.CutSuffix(p[2], ".json")
+			var host xferv3.Host
+			if !ok {
+				return unsupported(name)
+			}
+			host, err = xferv3.ParseHost(hostname)
+			if err == nil {
+				_, err = xferv3.LoadPeerFromDeliveryRoot(dir, host)
+			}
 		case len(p) == 5 && strings.HasPrefix(name, "bridge/ledger/v3/"):
 			text, isLock := strings.CutSuffix(p[4], ".lock")
 			id, err := xferv3.ParseID(text)

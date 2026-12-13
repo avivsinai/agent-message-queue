@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ func runDial(args []string) error {
 	action := args[0]
 	fs := flag.NewFlagSet("amq-bridge dial "+action, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peer := fs.String("peer", "", "pinned peer host")
 	remoteRoot := fs.String("remote-root", "", "remote AMQ root")
 	remoteBin := fs.String("remote-bin", "", "absolute remote amq-bridge path")

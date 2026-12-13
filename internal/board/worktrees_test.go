@@ -165,6 +165,11 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if real, err := filepath.EvalSymlinks(tmp); err == nil {
 		tmp = real
 	}
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
 	origin := filepath.Join(tmp, "origin.git")
 	repo := filepath.Join(tmp, "repo")
 	wtMergedClean := filepath.Join(tmp, "wt-merged-clean")
