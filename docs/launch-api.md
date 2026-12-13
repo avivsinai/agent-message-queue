@@ -76,6 +76,43 @@ vocabulary before they prepare a request, for example `current-window` to
 `current_window`, `vertical` to `columns`, and `horizontal` to `rows`. These
 are client mappings, not decoder aliases.
 
+## Optional consultant seats
+
+A project declaration can add numbered consultants beside the lead. They are
+off by default. `program` selects a built-in launch provider and `model` is
+checked by that provider's committed launch rule; an unknown program or
+invalid model is refused before launch side effects. Optional `effort` is
+stored exactly as declared and checked by the same adapter rules. Claude, agy,
+and grok receive `--effort`; Codex receives
+`-c model_reasoning_effort=<effort>`. Providers without an effort argument
+refuse the field clearly.
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [{"handle": "collab-lead", "command": ["claude"]}],
+  "layout": {"type": "main"},
+  "consultants": [
+    {"n": 2, "program": "codex", "model": "gpt-5", "effort": "xhigh"}
+  ]
+}
+```
+
+Each entry requires a positive `n`, and its derived launch handle is
+`<default_session>-consultant-<n>`. Supported programs are `claude`, `codex`,
+`agy`, `pi`, `cursor-agent`, and `grok`. Consultants join the ordinary launch
+roster and trust plan, but the serialized declaration retains only the
+`consultants` list, not duplicate agent entries. The numbered handle namespace
+is reserved against ordinary agent declarations.
+
+On tmux, consultants share 30% of the lead's row and the lead retains 70%. The
+first coder split spans the full width below that row. The coder row stays
+flat and evenly sized, as in the existing tmux main layout. Other backends use
+their ordinary columns layout and report `layout_fallback`. Omitting
+`consultants` or declaring an empty list preserves the existing declaration,
+placement, and split plan.
+
 ## Providers
 
 `PreviewV1.capabilities` reports the static adapter grammar of the selected

@@ -83,6 +83,24 @@ func TestReconcileRefusesUngatedSeatBeforeBackendCreation(t *testing.T) {
 	}
 }
 
+func TestReconcileRefusesUngatedConsultant(t *testing.T) {
+	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	req := ungatedReconcileFixture(t, backend)
+	req.Config.Agents = []ProjectAgentConfig{{Handle: "collab-lead", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled}}
+	req.Config.Consultants = []ProjectConsultantConfig{{N: 1, Program: CodexProvider, Model: "gpt-5"}}
+	req.Adapters[ClaudeProvider] = reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AggregateCode != 6 || result.Reason != "gate_adapter_unavailable" || len(result.Agents) != 1 || result.Agents[0].Handle != "collab-consultant-1" {
+		t.Fatalf("result = %#v", result)
+	}
+	if result.Remedy != gateAdmissionRemedy || backend.creates != 0 {
+		t.Fatalf("remedy = %q, backend Create calls = %d", result.Remedy, backend.creates)
+	}
+}
+
 func TestReconcileGateAdmissionCoversResumeAndReboot(t *testing.T) {
 	for _, test := range []struct {
 		name   string

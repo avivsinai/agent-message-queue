@@ -6,6 +6,20 @@ terminal and Buzz paths supply owner evidence. Claude approval is bound to the
 exact call, spent on success, and retained for a limited retry only after proven
 started failure. AMQ stores a bounded, sanitized approval and audit record.
 
+When the policy is enabled, every gate decision appends one JSON line to
+`~/.amq/gate-decisions.jsonl`. A disabled or missing policy creates no AMQ
+home, log, or lock and records no decision. The record contains only `time`,
+`decision`, `rule_id`, and `tool_name`. It
+never contains tool input, arguments, targets, reasons, or session paths.
+Control characters in tool names become `?`, and names are capped at 160 bytes.
+On Unix, the current and rotated files have mode `0600`; Windows uses the user
+profile's ACLs because Go's Unix mode bits do not apply there. When the next
+record would exceed 1 MiB, AMQ renames the complete current log to
+`gate-decisions.jsonl.1` and starts a new current log. A stable
+`gate-decisions.jsonl.lock` serializes concurrent appends and rotation, with a
+500 ms acquisition bound. A log lock, write, or rotation failure is reported
+privately once per process and never changes the gate decision.
+
 ## Enable Claude
 
 The receiver installation and the policy are separate opt-ins:
@@ -69,6 +83,28 @@ its gate reservation promptly. Without it, some cancellations emit no tool
 result or post-tool event. A later state transaction then closes the
 unresolved reservation and the new call asks again. This never
 turns a denial or cancellation into approval.
+
+## Doctor self-test
+
+When Claude settings exist, `amq doctor` locates the installed AMQ
+`PreToolUse` command and runs its executable as
+`amq-remote claude gate-hook --self-test` on six canned calls: an ordinary
+command, a pull-request merge, a force push, a Git configuration edit, an
+ordinary file read, and a malformed command. It compares each result with the
+active policy and repository facts, so custom `ask` rules do not create false
+mismatches. A disabled policy still checks the ordinary allow path and is
+reported as disabled.
+
+A missing, duplicated, unreadable, or unrecognized hook produces a clear
+doctor warning. A failing call or decision mismatch names that call; a
+mismatch also includes the actual and expected decisions.
+
+The self-test is read-only. Doctor first checks a no-write capability response,
+so an older installed binary is rejected before a canned call can reach its
+approval path. The self-test does not open an approval dialog, reserve or
+change approval state, or write files. It exercises the same scope, policy
+loading, repository discovery, and decision code as the installed hook, then
+stops before approval handling.
 
 ## Enable Pi
 

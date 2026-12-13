@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/collect"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -78,11 +79,11 @@ func historyViewStore(fx edge.Effects) (edge.HistoryViewPersistence, error) {
 }
 
 func readHistoryViewStore() (edge.HistoryViewPersistence, error) {
-	fx, err := limitsEffects()
+	store, err := usagecache.OpenReadOnly()
 	if err != nil {
 		return nil, err
 	}
-	return historyViewStore(fx)
+	return historyViewStore(edge.Effects{Store: store})
 }
 
 func loadHistoryView(store edge.HistoryViewPersistence) (*boardusage.HistoryViewSnapshot, error) {
@@ -356,7 +357,8 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 }
 
 // applyHistoryView attaches only a verified local document. Missing data is
-// a reading state, not a complete zero. HTTP never reads transcripts or prices.
+// a reading state, not a complete zero. HTTP never reads source transcripts.
+// Exact task costs use compact history records and the last good price config.
 func applyHistoryView(model board.Model, snapshot *boardusage.HistoryViewSnapshot, err error) board.Model {
 	enabled := model.UsageState != board.UsageOff
 	if err != nil {

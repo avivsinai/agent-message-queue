@@ -3,6 +3,8 @@ package launch
 import (
 	"context"
 	"fmt"
+	"log"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -194,6 +196,52 @@ func (b *TmuxBackend) stagger(ctx context.Context, req CreateRequest, index int)
 	return b.sleep(ctx, time.Duration(req.Placement.StaggerMS)*time.Millisecond)
 }
 
+func tmuxMainSplitArgs(split MainSplit) []string {
+	direction := "-v"
+	if split.Direction == "right" {
+		direction = "-h"
+	}
+	args := []string{"split-window", direction}
+	if split.Full {
+		args = append(args, "-f")
+	}
+	if split.Length != "" {
+		args = append(args, "-l", split.Length)
+	} else if split.Percentage > 0 {
+		args = append(args, "-p", strconv.Itoa(split.Percentage))
+	}
+	return args
+}
+
+const consultantMinimumWidth = 10
+
+func validateConsultantWidth(width, consultants int) error {
+	available := width*3/10 - (consultants - 1)
+	if consultants > 0 && available < consultants*consultantMinimumWidth {
+		return fmt.Errorf("consultants need at least %d columns each in the 30%% lead row, including dividers; window width %d is too small for %d consultants", consultantMinimumWidth, width, consultants)
+	}
+	return nil
+}
+
+func (b *TmuxBackend) detachedSessionSize() (int, int, bool) {
+	width, height, err := b.terminalSize()
+	return width, height, err == nil && width > 0 && height > 0
+}
+
+func (b *TmuxBackend) sessionConsultantWidth(ctx context.Context, consultants int) (int, error) {
+	if width, _, ok := b.detachedSessionSize(); ok {
+		return width, validateConsultantWidth(width, consultants)
+	}
+	out, err := b.run(ctx, b.args("show-options", "-g", "-v", "default-size")...)
+	width := 80
+	if err == nil {
+		if parsed, parseErr := strconv.Atoi(strings.SplitN(strings.TrimSpace(out), "x", 2)[0]); parseErr == nil && parsed > 0 {
+			width = parsed
+		}
+	}
+	return width, validateConsultantWidth(width, consultants)
+}
+
 func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
 	name, err := tmuxSessionName(req.ProjectRoot, req.Session)
 	if err != nil {
@@ -208,21 +256,55 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	if present {
 		return CreateResult{}, fmt.Errorf("tmux session %q already exists; journal recovery must classify it", name)
 	}
+	if consultants := req.Placement.ConsultantCount(); consultants > 0 {
+		if _, err := b.sessionConsultantWidth(ctx, consultants); err != nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: err}
+		}
+	}
 	first := req.Plan.Agents[0]
-	out, err := b.runNewSessionWithTransientRetry(ctx, b.args("new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
-		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment+"="+first.LaunchNonce, agentCommand(req, first))...)
+	args := []string{"new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
+		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
+	if req.Placement.ConsultantCount() > 0 {
+		if width, height, ok := b.detachedSessionSize(); ok {
+			args = append(args, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
+		}
+	}
+	args = append(args, agentCommand(req, first))
+	out, err := b.runNewSessionWithTransientRetry(ctx, b.args(args...)...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux session: %w", err)
 	}
+	var sessionID, windowID, paneID string
+	keepConsultantContainer := false
+	if req.Placement.ConsultantCount() > 0 {
+		defer func() {
+			if keepConsultantContainer {
+				return
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+			defer cancel()
+			if !tmuxObjectID(sessionID, '$') {
+				return
+			}
+			if _, err := b.run(cleanupCtx, b.args("kill-session", "-t", sessionID)...); err != nil {
+				log.Printf("tmux consultant cleanup %q failed: %q", sessionID, err.Error())
+			}
+		}()
+	}
 	fields := strings.Split(strings.TrimSpace(out), tmuxFieldSeparator)
-	if len(fields) != 3 || fields[0] == "" || fields[1] == "" || fields[2] == "" {
+	if len(fields) != 3 || !tmuxObjectID(fields[0], '$') || !tmuxObjectID(fields[1], '@') || !tmuxPaneID(fields[2]) {
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
-	sessionID, windowID, paneID := fields[0], fields[1], fields[2]
+	sessionID, windowID, paneID = fields[0], fields[1], fields[2]
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
+	if req.Placement.ConsultantCount() > 0 {
+		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxSessionResource(sessionID, name)}, panes, paneID)
+		keepConsultantContainer = err == nil
+		return created, err
+	}
 	for i, agent := range req.Plan.Agents[1:] {
 		if err := b.stagger(ctx, req, i+1); err != nil {
 			return CreateResult{}, err
@@ -260,17 +342,48 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	if err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: err}
 	}
+	consultants := req.Placement.ConsultantCount()
+	if consultants > 0 {
+		out, widthErr := b.run(ctx, b.args("display-message", "-p", "-t", sessionID, "#{window_width}")...)
+		width, parseErr := strconv.Atoi(strings.TrimSpace(out))
+		if widthErr != nil || parseErr != nil || width <= 0 {
+			return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("read tmux window width for consultants")}
+		}
+		if err := validateConsultantWidth(width, consultants); err != nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: err}
+		}
+	}
 	first := req.Plan.Agents[0]
 	out, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
 		"-t", sessionID, "-n", first.Handle, agentCommand(req, first))...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux window: %w", err)
 	}
+	windowID := ""
+	keepConsultantContainer := false
+	if req.Placement.ConsultantCount() > 0 {
+		defer func() {
+			if keepConsultantContainer {
+				return
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
+			defer cancel()
+			if !tmuxObjectID(windowID, '@') {
+				return
+			}
+			if _, err := b.run(cleanupCtx, b.args("kill-window", "-t", windowID)...); err != nil {
+				log.Printf("tmux consultant cleanup %q failed: %q", windowID, err.Error())
+			}
+		}()
+	}
 	fields := strings.Split(strings.TrimSpace(out), tmuxFieldSeparator)
-	if len(fields) != 2 || fields[0] == "" || !tmuxPaneID(fields[1]) {
+	if len(fields) > 0 {
+		windowID = fields[0]
+	}
+	if len(fields) != 2 || !tmuxObjectID(fields[0], '@') || !tmuxPaneID(fields[1]) {
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid window identities %q", strings.TrimSpace(out))
 	}
-	windowID, paneID := fields[0], fields[1]
+	paneID := fields[1]
 	if err := b.markOwnedWindow(ctx, windowID, first.LaunchNonce); err != nil {
 		return CreateResult{}, err
 	}
@@ -278,6 +391,14 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
+	if consultants > 0 {
+		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)
+		if err != nil {
+			return created, err
+		}
+		keepConsultantContainer = true
+		return created, nil
+	}
 	for i, agent := range req.Plan.Agents[1:] {
 		if err := b.stagger(ctx, req, i+1); err != nil {
 			return CreateResult{}, err
@@ -346,6 +467,48 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 		return CreateResult{}, fmt.Errorf("create moved or destroyed launcher pane %s", launcher)
 	}
 	return b.createdBinding(detect, req.Plan.Agents[0].LaunchNonce, panes, preview)
+}
+
+func (b *TmuxBackend) createConsultantPanes(ctx context.Context, req CreateRequest, detect DetectResult, preview PlacementPreview, container ResourceIdentity, panes []ResourceIdentity, leadPane string) (CreateResult, error) {
+	consultants := req.Placement.ConsultantCount()
+	if consultants < 1 || len(req.Plan.Agents) < consultants+1 {
+		return CreateResult{}, fmt.Errorf("consultant placement count does not fit the launch plan")
+	}
+	paneIDs := []string{leadPane}
+	plan := mainSplitPlan(len(req.Plan.Agents), consultants)
+	for i, agent := range req.Plan.Agents[1:] {
+		if err := b.stagger(ctx, req, i+1); err != nil {
+			return CreateResult{}, err
+		}
+		split := plan[i]
+		args := append(tmuxMainSplitArgs(split), "-t", paneIDs[split.Parent], "-P", "-F", "#{pane_id}", agentCommand(req, agent))
+		out, err := b.run(ctx, b.args(args...)...)
+		if err != nil {
+			return CreateResult{}, fmt.Errorf("create tmux pane for %s: %w", agent.Handle, err)
+		}
+		paneID := strings.TrimSpace(out)
+		if !tmuxPaneID(paneID) {
+			return CreateResult{}, fmt.Errorf("tmux returned no pane identity for %s", agent.Handle)
+		}
+		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
+			return CreateResult{}, err
+		}
+		paneIDs = append(paneIDs, paneID)
+		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
+	}
+	if coderCount := len(paneIDs) - consultants - 1; coderCount > 1 {
+		width := strconv.Itoa(100/coderCount) + "%"
+		for _, paneID := range paneIDs[consultants+1:] {
+			if _, err := b.run(ctx, b.args("resize-pane", "-x", width, "-t", paneID)...); err != nil {
+				return CreateResult{}, fmt.Errorf("equalize tmux coder row: %w", err)
+			}
+		}
+	}
+	resources := append([]ResourceIdentity{container}, panes...)
+	if issues := tmuxAgentInventoryIssues(resources, req.Plan, 1); len(issues) != 0 {
+		return CreateResult{}, fmt.Errorf("created tmux inventory differs from plan: %s", strings.Join(issues, ","))
+	}
+	return b.createdBinding(detect, req.Plan.Agents[0].LaunchNonce, resources, preview)
 }
 
 func (b *TmuxBackend) applyMainLayout(ctx context.Context, target, layout string) error {
