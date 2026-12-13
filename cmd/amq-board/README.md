@@ -156,8 +156,10 @@ confirmation, with the required action ID and its allowed choices.
 After committed launch, the owner handle `user` sends Mission once directly
 to `<team>-lead` in the authenticated child session created by that action,
 with strict recipient validation. It uses the same owner-send path as the Team
-page, never a browser-supplied path or invented source session. The brief
-preserves Mission verbatim. For the single published seat with role
+page, never a browser-supplied path or invented source session. Owner-send
+also reads the typed team record directly, so a closed or unreadable record
+refuses even when the Team view says open. The brief preserves Mission
+verbatim. For the single published seat with role
 `coordinator`, it includes this upward relay command (substituting the seat's
 actual handle and session):
 
