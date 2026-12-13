@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/machineid"
 )
 
@@ -163,12 +164,26 @@ func CompareHostIdentity(recorded, currentHostname string) HostComparison {
 	}
 }
 
-// OverrideMachineIdentityForTest forces the stable machine identity reader to
-// return a fixed value ("" disables it), and returns a restore function. It
-// exists so tests in other packages (e.g. internal/cli) can keep host-name
-// fixtures deterministic instead of reading the real machine identity.
-func OverrideMachineIdentityForTest(value string) (restore func()) {
-	prev := currentMachineIdentity
-	currentMachineIdentity = func() string { return value }
-	return func() { currentMachineIdentity = prev }
+// migrateLegacyBindingToMachine heals a legacy host-name binding to the
+// verified current machine identity on a non-adoption recovery path, before
+// the baseline is frozen for a seat or join intent. It runs under the launch
+// lease after the caller has proven: no existing journal, the on-disk binding
+// is unchanged, and the binding plus an explicit request identity both match
+// the same backend detection. Only HostIdentity changes; generation and
+// resources are preserved. The persisted record is returned and must be used
+// everywhere afterward, so the journal baseline, dispatch, and publication all
+// compare the same machine-keyed record. A write error fails closed.
+//
+// It is a no-op (returning the input unchanged) when no machine identity is
+// readable or the binding is already machine-keyed.
+func migrateLegacyBindingToMachine(root *fsq.DeliveryRoot, lease *Lease, base BindingRecord, detect DetectResult) (BindingRecord, error) {
+	if detect.HostIdentity == "" || base.HostIdentity == detect.HostIdentity {
+		return base, nil
+	}
+	migrated := base
+	migrated.HostIdentity = detect.HostIdentity
+	if err := WriteBinding(root, lease, migrated); err != nil {
+		return BindingRecord{}, err
+	}
+	return LoadBinding(root)
 }

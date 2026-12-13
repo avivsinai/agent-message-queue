@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/update"
@@ -66,7 +65,7 @@ func TestMain(m *testing.M) {
 	// Keep launch host-name fixtures deterministic: the real stable machine
 	// identity must not turn a raw-host-name request into a machine-keyed one.
 	// Tests that exercise machine identity set it themselves.
-	defer launch.OverrideMachineIdentityForTest("")()
+	launchHostIdentity = func(hostname string) string { return hostname }
 	runTestHelperProcess(m)
 	guardTestProcessReplacement()
 	clearRoutingEnv()

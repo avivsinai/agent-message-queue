@@ -702,6 +702,15 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	if err != nil {
 		return refuse(err.Error(), nil)
 	}
+	// seatAuthority proved the binding and any explicit request identity match
+	// this machine, no journal exists, and the disk binding is unchanged. Heal
+	// a legacy host-name binding to the machine identity under the lease before
+	// the baseline is frozen, and use the persisted record everywhere below.
+	if migrated, err := migrateLegacyBindingToMachine(r.Root, lease, base, detect); err != nil {
+		return refuse("cannot migrate the layout binding to the machine identity", err)
+	} else {
+		base = migrated
+	}
 	inspection, inv, err := b.inspectInventory(ctx, base)
 	if err == nil && inspection.Status != InspectPresent {
 		err = errors.New(inspection.Evidence)

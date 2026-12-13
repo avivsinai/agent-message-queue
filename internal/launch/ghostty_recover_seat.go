@@ -286,6 +286,13 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err != nil {
 		return err
 	}
+	// Heal a legacy host-name binding to the machine identity under the lease
+	// before the baseline is frozen, then use the persisted record throughout.
+	if migrated, err := migrateLegacyBindingToMachine(r.Root, lease, base, detect); err != nil {
+		return err
+	} else {
+		base = migrated
+	}
 	window, live, err := b.seatInventory(r.Context, base)
 	if err != nil {
 		return err

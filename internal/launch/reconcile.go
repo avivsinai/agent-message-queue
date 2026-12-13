@@ -2170,6 +2170,13 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 		return nil, pending + "; nothing was adopted. Run amq launch again to settle it, or inspect it with amq cleanup --launch-journal --root " +
 			shellQuote(request.Root.Base()) + " --dry-run", nil
 	}
+	// Adoption has proven the adopter changed only instance/resources. Heal a
+	// legacy host-name binding to the verified current machine identity on the
+	// write, preserving generation and resources, so the persisted baseline the
+	// recovery loads is already machine-keyed.
+	if boundDetect.HostIdentity != "" {
+		adopted.HostIdentity = boundDetect.HostIdentity
+	}
 	if err := WriteBinding(request.Root, lease, adopted); err != nil {
 		return nil, "", err
 	}
