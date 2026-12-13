@@ -45,7 +45,7 @@ func collectNamed(display func(string) string, read func(string) (format.Message
 		var accepted *format.Message
 		for _, agent := range agents {
 			for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
-				path := filepath.Join("agents", agent, string(leaf), id+".md")
+				path := filepath.Join(fsq.MailboxRootRelativePath(agent, leaf), id+".md")
 				message, err := read(path)
 				if os.IsNotExist(err) {
 					continue

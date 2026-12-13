@@ -125,6 +125,10 @@ func init() {
 			},
 		},
 		{Name: "upgrade", Summary: "Upgrade amq to the latest release", Handler: runUpgradeRegistry},
+		{
+			Name: "zap", Summary: "Move an environment to another host and back", Handler: runZap,
+			LongDescription: []string{"Run the amq-zap companion with the supplied arguments unchanged. Install the companion next to amq or on PATH."},
+		},
 		{Name: "env", Summary: "Output shell commands to set environment variables", Handler: runEnv},
 		{
 			Name:        "coop",

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -28,19 +29,25 @@ func (seatReplaceClaudeAdapter) Capabilities(context.Context) AdapterCapabilitie
 }
 
 type seatReplaceFixture struct {
-	t           *testing.T
-	req         SeatReplaceRequest
-	backend     *TmuxBackend
-	binding     BindingRecord
-	holder      HolderIdentity
-	panes       map[string]*tmuxSeatView
-	closedPanes []string
-	respawned   []string
-	onRespawn   func(pane, nonce string) string
+	t               *testing.T
+	req             SeatReplaceRequest
+	backend         *TmuxBackend
+	binding         BindingRecord
+	holder          HolderIdentity
+	panes           map[string]*tmuxSeatView
+	closedPanes     []string
+	respawned       []string
+	onRespawn       func(pane, nonce string) string
+	ackDelay        chan struct{}
+	ackDone         chan struct{}
+	ackAfterCleanup chan struct{}
+	ackReleaseOnce  sync.Once
+	ackWG           sync.WaitGroup
 }
 
 func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *seatReplaceFixture {
 	t.Helper()
+	f := &seatReplaceFixture{t: t}
 	baseReq := reconcileFixture(t, &reconcileBackend{name: LauncherTMux})
 	holder, err := HolderOf(os.Getpid())
 	if err != nil {
@@ -79,12 +86,9 @@ func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *s
 	b.binary = amqPath
 	b.hostname = func() (string, error) { return baseReq.HostIdentity, nil }
 
-	f := &seatReplaceFixture{
-		t:       t,
-		backend: b,
-		holder:  holder,
-		panes:   make(map[string]*tmuxSeatView),
-	}
+	f.backend = b
+	f.holder = holder
+	f.panes = make(map[string]*tmuxSeatView)
 	b.run = f.runTmux
 
 	binding := BindingRecord{
@@ -216,15 +220,42 @@ func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *s
 		v.dead = false
 		v.deadTime = ""
 		v.panePID = siblingPID
-		go f.ackReplacement(v.handle, pane, nonce, siblingPID)
+		f.startAcknowledgement(v.handle, pane, nonce, siblingPID)
 		return "dispatched"
 	}
+	t.Cleanup(func() {
+		f.releaseAcknowledgement()
+		f.ackWG.Wait()
+	})
 	return f
 }
 
+func (f *seatReplaceFixture) startAcknowledgement(handle, pane, nonce string, livePID int) {
+	f.ackWG.Add(1)
+	go func() {
+		defer f.ackWG.Done()
+		f.ackReplacement(handle, pane, nonce, livePID)
+	}()
+}
+
+func (f *seatReplaceFixture) releaseAcknowledgement() {
+	if f.ackDelay != nil {
+		f.ackReleaseOnce.Do(func() { close(f.ackDelay) })
+	}
+}
+
 func (f *seatReplaceFixture) ackReplacement(handle, pane, nonce string, livePID int) {
+	if f.ackDone != nil {
+		defer close(f.ackDone)
+	}
+	if f.ackDelay != nil {
+		<-f.ackDelay
+	}
 	lease, err := acquireExecutionLease(f.req.Root, nonce)
 	if err != nil {
+		if f.ackAfterCleanup != nil && errors.Is(err, os.ErrNotExist) {
+			close(f.ackAfterCleanup)
+		}
 		return
 	}
 	defer func() { _ = lease.Release() }()

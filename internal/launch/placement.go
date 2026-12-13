@@ -112,10 +112,10 @@ func legacyPlacement(backend string) Placement {
 	}
 }
 
-// PlacementSupported reports whether the backend can realize a concrete
+// placementSupported reports whether the backend can realize a concrete
 // placement. main is not a tuple it can execute directly: ResolvePlacement
 // handles it as the general value below.
-func PlacementSupported(backend string, requested Placement) bool {
+func placementSupported(backend string, requested Placement) bool {
 	if err := requested.Validate(); err != nil {
 		return false
 	}
@@ -169,7 +169,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 			preview.ReasonCode = PlacementFallbackReason
 			// The fallback changes only the effective layout. Requested retains
 			// consultant identities for allocation history.
-			preview.Supported = backend == LauncherCommands || PlacementSupported(backend, preview.Effective)
+			preview.Supported = backend == LauncherCommands || placementSupported(backend, preview.Effective)
 			if !preview.Supported {
 				preview.ReasonCode = PlacementUnsupportedReason
 			}
@@ -189,7 +189,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		}
 		return preview, nil
 	}
-	preview.Supported = PlacementSupported(backend, *requested)
+	preview.Supported = placementSupported(backend, *requested)
 	if !preview.Supported {
 		preview.ReasonCode = PlacementUnsupportedReason
 	}

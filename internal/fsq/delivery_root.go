@@ -1280,7 +1280,7 @@ func (r *DeliveryRoot) RemoveDLQEnvelopeLock(agent, filename string) error {
 	if err := ValidateMessageFilename(filename); err != nil {
 		return err
 	}
-	err := r.Remove(filepath.Join("agents", agent, "dlq", "locks", filename+".lock"))
+	err := r.Remove(filepath.Join(MailboxRootRelativePath(agent, MailboxDLQLocks), filename+".lock"))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -1307,7 +1307,7 @@ func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*Deli
 		return fmt.Errorf("DLQ envelope lock callback is nil")
 	}
 	return r.WithPinnedBatch(func(batch *DeliveryRoot) error {
-		lockDir := filepath.Join("agents", agent, "dlq", "locks")
+		lockDir := MailboxRootRelativePath(agent, MailboxDLQLocks)
 		if err := batch.root.MkdirAll(lockDir, 0o700); err != nil {
 			return fmt.Errorf("prepare DLQ envelope lock directory: %w", err)
 		}

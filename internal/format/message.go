@@ -129,8 +129,8 @@ type Message struct {
 	Body   string
 }
 
-// ValidPriorities returns the list of valid priority values.
-func ValidPriorities() []string {
+// validPriorities returns the list of valid priority values.
+func validPriorities() []string {
 	return []string{PriorityUrgent, PriorityNormal, PriorityLow}
 }
 
@@ -164,7 +164,7 @@ func IsValidPriority(p string) bool {
 	if p == "" {
 		return true
 	}
-	for _, v := range ValidPriorities() {
+	for _, v := range validPriorities() {
 		if p == v {
 			return true
 		}
