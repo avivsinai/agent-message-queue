@@ -506,6 +506,36 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil || changedDigest != firstDigest {
 		t.Fatalf("dynamic Pi session changed trust digest: %s != %s, %v", changedDigest, firstDigest, err)
 	}
+	mismatchedMarker := fresh
+	mismatchedMarker.EnvOverlay = cloneEnv(fresh.EnvOverlay)
+	mismatchedMarker.EnvOverlay[sessionguard.PiSessionEnv] = testConversationID
+	mismatchedDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{mismatchedMarker}})
+	if err != nil || mismatchedDigest == firstDigest {
+		t.Fatalf("mismatched Pi marker kept trust digest %s, %v", mismatchedDigest, err)
+	}
+	literalPlaceholder := fresh
+	literalPlaceholder.EnvOverlay = cloneEnv(fresh.EnvOverlay)
+	literalPlaceholder.EnvOverlay[sessionguard.PiSessionEnv] = "${conversation_id}"
+	literalDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{literalPlaceholder}})
+	if err != nil || literalDigest == firstDigest {
+		t.Fatalf("literal Pi placeholder kept dynamic trust digest %s, %v", literalDigest, err)
+	}
+	withoutConversationSlot := fresh
+	withoutConversationSlot.Argv = slices.Clone(fresh.Argv)
+	withoutConversationSlot.Argv = withoutConversationSlot.Argv[:len(withoutConversationSlot.Argv)-2]
+	withoutConversationSlot.DynamicArgv = nil
+	changedStaticSession := withoutConversationSlot
+	changedStaticSession.EnvOverlay = cloneEnv(withoutConversationSlot.EnvOverlay)
+	changedStaticSession.ConversationID = testConversationID
+	changedStaticSession.EnvOverlay[sessionguard.PiSessionEnv] = testConversationID
+	staticDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{withoutConversationSlot}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedStaticDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{changedStaticSession}})
+	if err != nil || changedStaticDigest == staticDigest {
+		t.Fatalf("static Pi session marker kept trust digest %s, %v", changedStaticDigest, err)
+	}
 	for _, model := range []string{"", "-x"} {
 		invalid := request
 		invalid.CommittedArgs = []string{"--model", model}

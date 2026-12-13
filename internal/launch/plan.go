@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const PlanVersion = 1
@@ -255,6 +254,7 @@ type staticAgentPlan struct {
 	Handle          string                   `json:"handle"`
 	Argv            []canonicalArgument      `json:"argv"`
 	EnvOverlay      map[string]string        `json:"env_overlay,omitempty"`
+	ConversationEnv []string                 `json:"conversation_env,omitempty"`
 	Cwd             string                   `json:"cwd"`
 	Worktree        *staticWorktreePlan      `json:"worktree,omitempty"`
 	AdapterMode     AdapterMode              `json:"adapter_mode"`
@@ -363,14 +363,22 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 			}
 		}
 		envOverlay := cloneEnv(agent.EnvOverlay)
-		// The Pi marker duplicates the adapter-minted conversation ID. Bind its
-		// dynamic shape, not a different random value from each planning pass.
-		if agent.ConversationID != "" && envOverlay[sessionguard.PiSessionEnv] == agent.ConversationID &&
-			slices.ContainsFunc(agent.DynamicArgv, func(dynamic DynamicArg) bool { return dynamic.Kind == DynamicArgConversationID }) {
-			envOverlay[sessionguard.PiSessionEnv] = "${conversation_id}"
+		var conversationEnv []string
+		if agent.ConversationID != "" && slices.ContainsFunc(agent.DynamicArgv, func(dynamic DynamicArg) bool {
+			return dynamic.Kind == DynamicArgConversationID
+		}) {
+			// Values that exactly duplicate a dynamic conversation ID are dynamic
+			// selectors too. Typed key names avoid literal-placeholder collisions.
+			for key, value := range envOverlay {
+				if value == agent.ConversationID {
+					conversationEnv = append(conversationEnv, key)
+					delete(envOverlay, key)
+				}
+			}
+			slices.Sort(conversationEnv)
 		}
 		agents[i] = staticAgentPlan{
-			Handle: agent.Handle, Argv: argv, EnvOverlay: envOverlay,
+			Handle: agent.Handle, Argv: argv, EnvOverlay: envOverlay, ConversationEnv: conversationEnv,
 			Cwd: agent.Cwd, Worktree: canonicalWorktreePlan(agent.Worktree), AdapterMode: agent.AdapterMode, ResumePolicy: agent.ResumePolicy,
 			PreSpawnAcquire: agent.PreSpawnAcquire, Execution: canonicalPlanExecution(agent.Execution),
 			InitialInput: initial, Wrapper: cloneWrapper(agent.Wrapper),
