@@ -10,19 +10,19 @@ import (
 // exact pre-merge head. It carries the verdict so a later changes_requested on
 // the same head conflicts with an earlier GO instead of being discarded.
 type retroApprovalEvidence struct {
+	reviewer string
 	verdict  string
 	created  time.Time
 	response string
 }
 
 // retroApprovalKey joins a delivery to its typed verdicts by task ref,
-// namespace, reviewer and the delivery's exact pre-merge head. The task ref is
+// namespace and the delivery's exact pre-merge head. The task ref is
 // the opener's task_ref string — the same label the delivery event carries —
 // so an internal task ID that differs from its alias still matches.
 type retroApprovalKey struct {
 	namespace string
 	taskRef   string
-	reviewer  string
 	head      string
 }
 
@@ -82,13 +82,9 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 			if v == nil || v.ResponseID == "" || v.Created.IsZero() {
 				continue
 			}
-			k := retroApprovalKey{
-				namespace: m.Namespace,
-				taskRef:   taskRef,
-				reviewer:  v.Seat.Handle,
-				head:      openerCommit,
-			}
+			k := retroApprovalKey{namespace: m.Namespace, taskRef: taskRef, head: openerCommit}
 			idx.byKey[k] = append(idx.byKey[k], retroApprovalEvidence{
+				reviewer: v.Seat.Handle,
 				verdict:  v.Verdict,
 				created:  v.Created,
 				response: v.ResponseID,
@@ -123,11 +119,31 @@ func retroUniqueContextTask(bindings []RequestTask) bool {
 // namespace, reviewer and exact pre-merge head; any changes_requested on the
 // same head, or more than one distinct GO response, is ambiguous. Delivery or
 // merge time is never used as the approval.
+// changesRequested counts distinct requests whose selected typed response
+// requests changes on the exact pre-merge head.
+func (idx *retroApprovalIndex) changesRequested(namespace, taskRef, head string) int {
+	if idx == nil || head == "" || taskRef == "" {
+		return 0
+	}
+	count := 0
+	for _, evidence := range idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, head: head}] {
+		if evidence.verdict == format.ReviewVerdictChangesRequested {
+			count++
+		}
+	}
+	return count
+}
+
 func (idx *retroApprovalIndex) approvalFor(namespace, taskRef, reviewer, head string, reviewedAt time.Time) *time.Time {
 	if idx == nil || head == "" || reviewer == "" || taskRef == "" {
 		return nil
 	}
-	matches := idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, reviewer: reviewer, head: head}]
+	var matches []retroApprovalEvidence
+	for _, evidence := range idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, head: head}] {
+		if evidence.reviewer == reviewer {
+			matches = append(matches, evidence)
+		}
+	}
 	if len(matches) == 0 {
 		return nil
 	}
