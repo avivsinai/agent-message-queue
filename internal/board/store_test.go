@@ -1145,3 +1145,21 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 		t.Fatalf("second unchanged PublishPass published generation %d, want quiet %d", quiet.Generation, reconciled.Generation)
 	}
 }
+
+func TestBoardReadOfUninitializedStoreNamesSyncInit(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Read(); err == nil || !strings.Contains(err.Error(), "amq-board sync --init") {
+		t.Fatalf("read of a never-initialized store = %v, want remedy naming sync --init", err)
+	}
+}

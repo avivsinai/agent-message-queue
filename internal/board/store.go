@@ -374,6 +374,9 @@ func readBounded(path string, limit int64) ([]byte, error) {
 func (s Store) safeDirectory() error {
 	for _, dir := range []string{filepath.Dir(s.Dir), s.Dir} {
 		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("board directory missing; recovery required (if this project never had a board, run `amq-board sync --init`)")
+		}
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return errors.New("board directory missing or unsafe; recovery required")
 		}
