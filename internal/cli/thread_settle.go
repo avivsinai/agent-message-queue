@@ -183,6 +183,7 @@ func runThreadSettle(args []string) error {
 	} else if reason != "" && !replacing {
 		return UsageError("--reason requires --superseded-by or owner withdrawal with --me user --requester")
 	}
+	warnAboutSecretText(reason, "reason")
 	root := absPath(resolveRoot(common.Root))
 	if !dirExists(root) {
 		return NotFoundError("root not found at %s", root)

@@ -108,10 +108,10 @@ is reserved against ordinary agent declarations.
 
 On tmux, consultants share 30% of the lead's row and the lead retains 70%. The
 first coder split spans the full width below that row. The coder row stays
-flat and evenly sized, as in the existing tmux main layout. Other backends use
-their ordinary columns layout and report `layout_fallback`. Omitting
-`consultants` or declaring an empty list preserves the existing declaration,
-placement, and split plan.
+flat and evenly sized, as in the existing tmux main layout. Ghostty uses the
+same lead-row ratio. Cmux, Rex, and commands use their ordinary columns layout
+and report `layout_fallback`. Omitting `consultants` or declaring an empty
+list preserves the existing declaration, placement, and split plan.
 
 ## Providers
 

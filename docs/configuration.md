@@ -57,13 +57,20 @@ with consultant history exists. After an ordinary launch without consultants
 closes, its close record has no consultant history; a later declaration can
 issue `n: 1` again even if an old mailbox remains.
 
-With consultants, tmux uses the main layout: the lead keeps 70% of the top row
-and all consultants share the remaining 30% equally. Coders share the row below.
-A detached consultant tmux session uses the caller's terminal size. Before
-creating a pane, AMQ refuses a width that gives each consultant fewer than 10
-columns after accounting for pane dividers. Allocation at the `9999` high-water
-mark refuses another identity. Other backends launch the seats in their
-ordinary columns layout and report `layout_fallback`.
+With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
+the top row and all consultants share the remaining 30% equally. Coders share
+the row below. A detached consultant tmux session uses the caller's terminal
+size. Before creating a pane, tmux refuses a width that gives each consultant
+fewer than 10 columns after accounting for pane dividers. Allocation at the
+`9999` high-water mark refuses another identity.
+
+Ghostty equalizes the fresh window once, measures terminal columns, and then
+adjusts only the lead divider. After a failure that follows observed divider
+movement, it equalizes once more to restore the even split and logs the cause.
+The same 10-column minimum applies. Unavailable, stalled, or undersized
+geometry leaves the valid split tree in place and logs the reason without
+failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
+columns layout and report `layout_fallback`.
 
 ## Renamed harness executables
 
