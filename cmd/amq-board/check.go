@@ -75,7 +75,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
 			return exitGeneral
 		}
-		problems, err := board.CheckDispatch(model, cfg.Board, now, dispatchNext)
+		problems, err := board.CheckDispatchWithDisk(model, cfg.Board, now, dispatchNext, board.DiskFreeQueueRoot(store.BaseRoot))
 		return writeCheck(*asJSON, now, model, problems, err)
 	}
 	for handle := range strings.SplitSeq(*notify, ",") {

@@ -1131,6 +1131,19 @@ channel name, the remote dialog id, and the exact answer hint, alongside the
 `--locate-seat` inspection command. Notices to the other listed recipients, and
 prompts without that explicit dialog linkage, keep `--locate-seat` only.
 The configured `dialog_wait` still controls notices to the listed recipients.
+- `fleet_stalled`: at least three counted seats whose last activity is past
+  `liveness_window` stop inside a two-minute window. Their separate
+  `seat_stalled`, `seat_silent_on_work` and `in_progress_not_worked` problems
+  become one incident naming each seat's reason and last activity. These seats
+  must be a strict majority of the session's counted seats. At least three
+  seats with the same normalized model error inside the same window also form
+  one incident; each individual error still feeds the bounded retry planner.
+  Dead wakes, dialogs and plan limits keep their own findings. The check reads
+  available bytes on the queue root's volume live; below 1 GiB free it states
+  that fact. A failed disk read leaves the shared-activity incident without a
+  disk claim. The disk value is not published. No seat or wake is restarted by
+  this check.
+
 A `seat_wake_dead` incident goes to the listed recipients with the owner
 mailbox (`user`) always included: the dark seats cannot read mail with their
 wakes dead. One incident per affected handle set stays deduplicated while the
