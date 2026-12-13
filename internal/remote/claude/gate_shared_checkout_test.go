@@ -96,7 +96,7 @@ func setupSharedCheckoutApproval(t *testing.T) (repo, home string) {
 		runGateGit(t, context.Background(), repo, command...)
 	}
 	runGateGit(t, context.Background(), repo, "worktree", "add", "-b", "feature", linked)
-	_, home = externalGateFixture(t)
+	home, _ = externalGateFixture(t)
 	root := filepath.Join(home, "root")
 	files := map[string]string{
 		filepath.Join(root, "meta", "config.json"):              `{"version":1,"agents":["user","lead"],"one_way_actions":{"enabled":true}}`,

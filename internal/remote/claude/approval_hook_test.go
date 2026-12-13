@@ -187,10 +187,18 @@ func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				matched := false
 				for _, request := range requests {
-					if request.ID == req.ApprovalRequest && (request.DialogID != req.ID || request.ToolCallID != req.ToolCallID) {
+					if request.ID != req.ApprovalRequest {
+						continue
+					}
+					matched = true
+					if request.DialogID != req.ID || request.ToolCallID != req.ToolCallID {
 						return fmt.Errorf("dialog published before its reservation was bound")
 					}
+				}
+				if !matched {
+					return fmt.Errorf("dialog published without a matching reservation")
 				}
 				return dialog.Open(dir, req)
 			}
@@ -217,6 +225,28 @@ func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGateApprovalRejectsChangedAllowWithPendingReservation(t *testing.T) {
+	repo, home := setupSharedCheckoutApproval(t)
+	dir, err := dialog.DirFor("gate-native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, input := approvalFixtureAtHome(t, home, dir, repo, "git restore .")
+	var in permissionInput
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
+		t.Fatal(err)
+	}
+	in.Cwd = filepath.Join(filepath.Dir(repo), "linked")
+	approval, err := openGateApproval(home, in, "gate-native", dialog.Request{ID: dialog.NewID()}, time.Now(), func(dialog.Request) error {
+		return fmt.Errorf("unexpected dialog publish")
+	})
+	if err == nil || approval == nil {
+		t.Fatalf("changed Allow with a pending reservation = approval %p, err %v", approval, err)
+	}
+	_, _, _ = approval.deny("stale approval facts", time.Now())
+	approval.Close()
 }
 
 func TestGateBindingFailurePublishesNothing(t *testing.T) {

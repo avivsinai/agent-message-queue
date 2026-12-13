@@ -37,6 +37,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	// receiver can deny it instead of falling through to an ordinary allow.
 	// Only a covered shared-checkout command opens queue scope this early.
 	var scope *gateScope
+	decision := ""
 	if policyErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -61,12 +62,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			}
 		}
 		match, _ := gate.Decide(policy, facts)
-		if match.Decision == gate.Allow {
-			if scope != nil {
-				scope.Close()
-			}
-			return nil, nil
-		}
+		decision = match.Decision
 	}
 	if scope == nil {
 		var err error
@@ -102,7 +98,13 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		if scope.readErr != nil {
 			return nil, scope.readErr
 		}
+		if decision == gate.Allow {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("one-way call has no pending approval reservation")
+	}
+	if decision == gate.Allow {
+		return g, fmt.Errorf("one-way facts changed after approval; retry the tool")
 	}
 	g.identity.ToolCallID = request.ToolCallID
 	g.request = request
