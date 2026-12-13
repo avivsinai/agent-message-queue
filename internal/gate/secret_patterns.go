@@ -52,6 +52,11 @@ func redactJSONSecrets(value, marker string) (string, int) {
 		}
 		// Structured display has already decoded its map keys. Only this raw
 		// command-text path needs JSON string decoding before the shared check.
+		escaped := value[start] == '\\'
+		if escaped {
+			// The shell-quoted form has one more backslash layer.
+			key = strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(key)
+		}
 		var decoded string
 		if json.Unmarshal([]byte(`"`+key+`"`), &decoded) == nil {
 			key = decoded
@@ -60,7 +65,6 @@ func redactJSONSecrets(value, marker string) (string, int) {
 			search = valueStart
 			continue
 		}
-		escaped := value[start] == '\\'
 		end, open, closing, ok := scanJSONSecretValue(value, valueStart, escaped)
 		if !ok {
 			search = valueStart
