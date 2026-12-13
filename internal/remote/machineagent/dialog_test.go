@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -310,15 +311,15 @@ func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
 	f.startMachine(t)
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
 	msgs := f.agentMessages(machineChanA)
-	var got string
+	var replies []string
 	for _, msg := range msgs {
 		if msg.Content != "This session's activity is not available here" {
-			got = msg.Content
+			replies = append(replies, msg.Content)
 		}
 	}
 	const want = "People mode was removed. The mirror setting did not change. Use `mirror off` to stop sharing turns."
-	if got != want {
-		t.Fatalf("legacy mirror people reply = %q; want %q", got, want)
+	if !slices.Equal(replies, []string{want}) {
+		t.Fatalf("legacy mirror people replies = %q; want %q", replies, []string{want})
 	}
 	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
 		t.Fatalf("mirror people changed mode to %s; want on", got)
