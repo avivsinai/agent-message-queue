@@ -85,6 +85,9 @@ func TestSharedStallUsesTwoMinuteBoundaryAndKeepsActiveSeat(t *testing.T) {
 		if seat.Handle == "active" {
 			at = now
 		}
+		if at.IsZero() {
+			at = now.Add(-time.Hour)
+		}
 		workers = append(workers, WorkerUsage{Session: seat.Session, Handle: seat.Handle, Usage: []Usage{{Window: usage.Window5h, AsOf: at}}})
 	}
 	state := Snapshot{Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Usage: &UsageView{Accounts: []AccountUsage{{Harness: usage.Pi, Listed: true, Workers: workers}}}, Input: Input{Now: now, Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Roster: roster}}}}}

@@ -65,7 +65,7 @@ func groupSharedStalls(m Model, cfg Config, now time.Time, problems []Problem, d
 		if len(group.stations) < sharedStallMinimumSeats || len(group.stations)*2 <= counted[group.stations[0].Session] {
 			continue
 		}
-		if best == nil || len(group.stations) > len(best.stations) {
+		if best == nil || len(group.stations) > len(best.stations) || len(group.stations) == len(best.stations) && group.first.Before(best.first) {
 			best = group
 		}
 	}
