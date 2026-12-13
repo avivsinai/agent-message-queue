@@ -1,15 +1,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
-// Transaction commands inspect local evidence. They never replay a step or change the gate.
+// Transaction commands inspect local evidence. Recover replays durable prepared operations; status and abort remain read-only.
 func zapRunInspection(op string, args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet(op, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -46,8 +48,22 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	if op == "status" {
 		return zapPrintTransaction(view, jsonOut)
 	}
-	if view.Next == "inspect" {
+	if view.Next == "inspect" && op != "recover" {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
+	}
+	if op == "recover" {
+		if err := zaptx.Activate(context.Background(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees}); err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		view, err = zaptx.Read(*root, tx)
+		if err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		if jsonOut {
+			return zapPrintJSON(view)
+		}
+		fmt.Printf("recovered %s phase %s epoch %d\n", tx, view.Phase, view.Epoch)
+		return 0
 	}
 	next := view.Next
 	if op == "abort" {

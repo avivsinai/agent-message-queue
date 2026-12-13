@@ -42,7 +42,11 @@ func (f *fakePreparer) Prepare(_ context.Context, id prepareIdentity, staging st
 	}
 	f.staged = staging
 	if f.plan == nil {
-		f.plan = []byte(`{"tx":"` + id.Tx + `","nonce":"` + id.Nonce + `"}`)
+		plan, err := zaptx.MarshalPlan(zaptx.Plan{Version: zaptx.PlanVersion, Tx: id.Tx, Digest: id.Digest, Nonce: id.Nonce, Epoch: id.Epoch, Entries: []zaptx.PlanEntry{}, Worktrees: []zaptx.PlanWorktree{}})
+		if err != nil {
+			return "", err
+		}
+		f.plan = plan
 	}
 	plans := filepath.Join(f.control, "plans")
 	if err := os.MkdirAll(plans, 0700); err != nil {
@@ -171,12 +175,11 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 		t.Fatalf("grant: %v", err)
 	}
 
-	// Activation is a separate concern: the prepare handler refuses, never fakes a success.
-	if _, err := d.Activated(zaptx.Activated{Tx: tx, Epoch: 1}); !errors.Is(err, errNotActivated) {
-		t.Fatalf("activated must refuse: %v", err)
+	if _, err := d.Activated(zaptx.Activated{Tx: tx, Epoch: 1}); err != nil {
+		t.Fatalf("activated: %v", err)
 	}
-	if err := d.Ack(tx); !errors.Is(err, errNotActivated) {
-		t.Fatalf("ack must refuse: %v", err)
+	if err := d.Ack(tx); err != nil {
+		t.Fatalf("ack: %v", err)
 	}
 
 	if err := d.Close(); err != nil {
