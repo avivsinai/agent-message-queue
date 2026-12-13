@@ -18,9 +18,10 @@ const (
 )
 
 var (
-	ErrConflict = errors.New("TX_CONFLICT: transaction evidence does not match")
-	ErrBusy     = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
-	ErrJournal  = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
+	ErrConflict   = errors.New("TX_CONFLICT: transaction evidence does not match")
+	ErrBusy       = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
+	ErrJournal    = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
+	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by reclaim")
 )
 
 // Begin binds the authenticated remote peer and both incarnations. Role
@@ -99,10 +100,12 @@ type state struct {
 	digest     string
 	prepared   Prepared
 	records    []Record
+	heldAt     time.Time
+	recordedAt time.Time
 }
 
 func (s *state) terminal() bool {
-	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active"
+	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active" || s.phase == "superseded"
 }
 
 // advance validates the exact shape of each step. On the destination,
@@ -163,6 +166,11 @@ func (s *state) advance(r Record) error {
 			return ErrConflict
 		}
 		expected.Reason = r.Reason
+	case "superseded":
+		if s.phase == "" || (s.phase != "granted" && s.terminal()) || r.Reason != "reclaim" || r.At.IsZero() || r.At.Location() != time.UTC {
+			return ErrConflict
+		}
+		expected.Reason, expected.At = r.Reason, r.At
 	default:
 		return ErrConflict
 	}
