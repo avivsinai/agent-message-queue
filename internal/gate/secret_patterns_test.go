@@ -22,6 +22,7 @@ func TestRedactJSONSecretValues(t *testing.T) {
 		{name: "escaped quote in truncated raw value", input: `{"password":"ab\"cd`, want: `{"password":"***`},
 		{name: "escaped quote in shell value", input: `-d "{\"password\":\"a\\\"b\"}"`, want: `-d "{\"password\":\"***\"}"`},
 		{name: "array value", input: `{"token":["V"]}`, want: `{"token":[***]}`},
+		{name: "nested structured values", input: `curl -d '{"token":["V",{"x":"]"}],"password":{"nested":"V"}}'`, want: `curl -d '{"token":[***],"password":{***}}'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Redact(tc.input); got != tc.want {
@@ -38,11 +39,11 @@ func TestRedactJSONSecretValues(t *testing.T) {
 }
 
 func TestDisplayToolInputRedactsCompoundSecretKeys(t *testing.T) {
-	display := DisplayToolInput(json.RawMessage(`{"db_admin_password":"V","github_api_token":"V"}`))
+	display := DisplayToolInput(json.RawMessage(`{"db_admin_password":"V","github_api_token":"V","2fa_token":"V","db.admin_password":"V"}`))
 	if strings.Contains(display, `"V"`) {
 		t.Fatalf("compound secret-key values reached display: %q", display)
 	}
-	for _, key := range []string{"db_admin_password", "github_api_token"} {
+	for _, key := range []string{"db_admin_password", "github_api_token", "2fa_token", "db.admin_password"} {
 		if !strings.Contains(display, key) {
 			t.Fatalf("display lost key %q: %q", key, display)
 		}
