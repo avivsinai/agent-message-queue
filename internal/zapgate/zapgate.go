@@ -461,10 +461,17 @@ func SlotAdd(root, control, env, incarnation string) error {
 	return SlotAddWithPublication(root, control, env, incarnation, nil)
 }
 
-// SlotAddWithPublication runs publish after the binding commit, while the
-// same control, idle-writer and registration locks are still held. Registry
-// records published here cannot interleave with a same-control removal.
-func SlotAddWithPublication(root, control, env, incarnation string, publish func(Marker) error) error {
+// SlotPublication prepares durable slot state before the binding commit,
+// then publishes its host-visible registration after that commit.
+type SlotPublication struct {
+	Prepare func(Marker) error
+	Publish func(Marker) error
+}
+
+// SlotAddWithPublication runs both publication phases while the same
+// control, idle-writer and registration locks are held. Prepare prevents a
+// binding without its slot record; Publish completes the host registry.
+func SlotAddWithPublication(root, control, env, incarnation string, publication *SlotPublication) error {
 	if runtime.GOOS == "windows" {
 		return ErrUnsupportedOS
 	}
@@ -515,11 +522,16 @@ func SlotAddWithPublication(root, control, env, incarnation string, publish func
 					return err
 				}
 				m := Marker{Env: env, Incarnation: incarnation, Control: control, RootPath: base, RootToken: token}
+				if publication != nil && publication.Prepare != nil {
+					if err := publication.Prepare(m); err != nil {
+						return err
+					}
+				}
 				if err := publishSlot(m); err != nil {
 					return err
 				}
-				if publish != nil {
-					return publish(m)
+				if publication != nil && publication.Publish != nil {
+					return publication.Publish(m)
 				}
 				return nil
 			})

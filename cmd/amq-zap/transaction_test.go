@@ -4,11 +4,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -59,6 +61,42 @@ func TestZapSlotLifecycle(t *testing.T) {
 	}
 	if listed := list(); listed == nil || len(listed) != 0 {
 		t.Fatalf("empty slot list = %#v, want non-nil empty slice", listed)
+	}
+}
+
+func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	root, workspace, control := filepath.Join(dir, "queue"), filepath.Join(dir, "workspace"), filepath.Join(dir, "control")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, os.Mkdir(workspace, 0700))
+	identity, err := fsq.StableTreeIdentity(root)
+	mustOK(t, err)
+	stored := zapslot.Slot{Version: 1, Env: "demo", Root: root, RootIdentity: identity,
+		Workspace: workspace, Control: control, PeerHostID: "remote", Incarnation: strings.Repeat("a", 32), Created: time.Now().UTC()}
+	// The durable pre-commit records remain when host-index publication fails.
+	raw, err := json.Marshal(stored)
+	mustOK(t, err)
+	_, err = fsq.WriteStateFile(control, zapslot.SlotFilename, raw, 0600)
+	mustOK(t, err)
+	marker, err := json.Marshal(zapgate.Marker{Env: stored.Env, Incarnation: stored.Incarnation, Control: control, RootPath: root, RootToken: identity})
+	mustOK(t, err)
+	mustOK(t, os.WriteFile(zapgate.BindingPath(root), marker, 0600))
+	gate, err := json.Marshal(zapgate.Gate{State: zapgate.StateOpen, Env: stored.Env, Incarnation: stored.Incarnation})
+	mustOK(t, err)
+	mustOK(t, os.WriteFile(filepath.Join(control, zapgate.GateName), gate, 0600))
+	if _, err := zapslot.Load(stored.Env); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted registry is visible: %v", err)
+	}
+	args := []string{"slot", "add", stored.Env, "--root", root, "--workspace", workspace,
+		"--control", control, "--peer", stored.PeerHostID, "--json"}
+	if code := run(args); code != 0 {
+		t.Fatalf("interrupted CLI retry: exit %d", code)
+	}
+	got, err := zapslot.Load(stored.Env)
+	if err != nil || got != stored {
+		t.Fatalf("CLI retry = %+v, %v; stored = %+v", got, err, stored)
 	}
 }
 

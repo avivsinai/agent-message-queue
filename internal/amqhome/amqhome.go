@@ -31,16 +31,40 @@ func Under(home string) string {
 	return filepath.Join(home, dirName)
 }
 
-// ZapSlotIndex is the host-local index entry for one named zap environment.
-func ZapSlotIndex(env string) (string, error) {
+// ZapSlotsDir returns the host's slot registry. The boolean is false when
+// AMQ's home is absent; listing does not create it.
+func ZapSlotsDir() (string, bool, error) {
 	dir, err := Dir()
 	if err != nil {
+		return "", false, err
+	}
+	_, err = os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return filepath.Join(dir, "zap", "slots"), true, nil
+}
+
+// ZapSlotIndex is the host-local index entry for one named zap environment.
+func ZapSlotIndex(env string) (string, error) {
+	if err := ValidateZapEnv(env); err != nil {
 		return "", err
 	}
-	if fsq.ValidateHandle(env) != nil {
-		return "", fmt.Errorf("SLOT_INVALID: environment name is invalid")
+	dir, exists, err := ZapSlotsDir()
+	if err != nil || !exists {
+		return "", err
 	}
-	return filepath.Join(dir, "zap", "slots", env+".json"), nil
+	return filepath.Join(dir, env+".json"), nil
+}
+
+func ValidateZapEnv(env string) error {
+	if fsq.ValidateHandle(env) != nil {
+		return fmt.Errorf("SLOT_INVALID: environment name is invalid")
+	}
+	return nil
 }
 
 // LockZapSlot serializes registration and removal of one environment. Its
@@ -101,17 +125,24 @@ func ReadZapSlotIndex(env string) (data []byte, present bool, err error) {
 
 // WriteZapSlotIndex atomically publishes through a no-follow state root.
 func WriteZapSlotIndex(env string, data []byte) error {
-	dir, err := Dir()
+	if err := ValidateZapEnv(env); err != nil {
+		return err
+	}
+	root, err := zapStateRoot()
 	if err != nil {
 		return err
 	}
-	_, err = fsq.WriteStateFile(filepath.Join(dir, "zap"), filepath.Join("slots", env+".json"), data, 0600)
+	defer func() { _ = root.Close() }()
+	_, err = root.WriteFileAtomic("slots", env+".json", data, 0600)
 	return err
 }
 
 // RemoveZapSlotIndex removes the current index. The caller holds the
 // environment lock and has revalidated its identity before removal.
 func RemoveZapSlotIndex(env string) error {
+	if err := ValidateZapEnv(env); err != nil {
+		return err
+	}
 	root, err := zapStateRoot()
 	if err != nil {
 		return err

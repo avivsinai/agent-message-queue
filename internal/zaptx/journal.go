@@ -119,9 +119,11 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 }
 
 type index struct {
-	pending string
-	epoch   uint64
-	grant   string
+	fenced    bool
+	activated bool
+	pending   string
+	epoch     uint64
+	grant     string
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -150,6 +152,10 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		item, err := load(c, g, id)
 		if err != nil {
 			return state{}, idx, err
+		}
+		for _, record := range item.records {
+			idx.fenced = idx.fenced || record.Phase == "fenced"
+			idx.activated = idx.activated || record.Phase == "active"
 		}
 		if item.phase == "acked" || item.phase == "active" {
 			if consumed[item.begin.Epoch] {
@@ -275,7 +281,9 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 // Observation describes durable local evidence without taking control.lock.
 // It cannot substitute for an authorization check at transaction start.
 type Observation struct {
-	Epoch uint64
+	Fenced    bool
+	Activated bool
+	Epoch     uint64
 }
 
 // Observe refuses competing or incomplete attempts. Callers hold the
@@ -296,7 +304,7 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{}, ErrBusy
 	}
-	return Observation{Epoch: idx.epoch}, nil
+	return Observation{Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
 }
 
 // Read returns advice only. It does not contact the peer or change admission.

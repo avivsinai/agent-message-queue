@@ -86,8 +86,15 @@ func TestSlotInterruptedPublication(t *testing.T) {
 	if _, err := fsq.WriteStateFile(s.Control, SlotFilename, mustJSON(t, s), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Add(s); err != nil {
-		t.Fatalf("resume interrupted publication: %v", err)
+	retry := s
+	retry.Incarnation = strings.Repeat("f", 32)
+	retry.Created = s.Created.Add(time.Hour)
+	if err := Add(retry); err != nil {
+		t.Fatalf("resume interrupted publication with CLI-generated identity: %v", err)
+	}
+	loaded, err := Load(s.Env)
+	if err != nil || loaded != s {
+		t.Fatalf("recovered slot = %+v, %v; stored = %+v", loaded, err, s)
 	}
 	if err := Add(s); !errors.Is(err, ErrExists) {
 		t.Fatalf("published add = %v, want %v", err, ErrExists)
@@ -194,7 +201,7 @@ func TestSlotRemoveRetainsReplacementIndex(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("stale removal deleted a replacement index")
 	}
-	entry, _, err := readIndex(s.Env)
+	entry, err := readIndex(s.Env)
 	if err != nil || entry.Control != replacement.Control {
 		t.Fatalf("replacement index = %+v, %v", entry, err)
 	}
