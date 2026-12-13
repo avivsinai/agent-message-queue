@@ -102,7 +102,6 @@ type state struct {
 	digest     string
 	prepared   Prepared
 	records    []Record
-	heldAt     time.Time
 	recordedAt time.Time
 }
 
