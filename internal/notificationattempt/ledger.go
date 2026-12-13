@@ -773,7 +773,7 @@ func foldLifecycle(prepared Record, events []Record, legacyResult *Record) Attem
 // history around it. (An audit log that refuses to read because one line is
 // bad would hide evidence of every other attempt.)
 func readRecords(root *fsq.DeliveryRoot, agent string) ([]Record, error) {
-	dir := filepath.Join("agents", agent, "receipts")
+	dir := fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts)
 	if LedgerSupported {
 		lockFile, err := openExistingLockFile(root, dir)
 		if err != nil {
@@ -807,7 +807,7 @@ func openExistingLockFile(root *fsq.DeliveryRoot, dir string) (*os.File, error) 
 }
 
 func readRecordsUnlocked(root *fsq.DeliveryRoot, agent string) ([]Record, error) {
-	dir := filepath.Join("agents", agent, "receipts")
+	dir := fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts)
 	var records []Record
 	// Read .1 (older) first, then the current file, so records are in
 	// append order across the rotation boundary.

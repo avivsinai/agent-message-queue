@@ -150,7 +150,7 @@ func findBaseBacklogs(root string, agents []string) []baseBacklog {
 			continue
 		}
 		seen[normalized] = true
-		entries, err := baseRoot.ReadDir(filepath.Join("agents", normalized, "inbox", "new"))
+		entries, err := baseRoot.ReadDir(fsq.MailboxRootRelativePath(normalized, fsq.MailboxInboxNew))
 		if err != nil {
 			continue
 		}
