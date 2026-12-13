@@ -77,10 +77,10 @@ func writeRefresh(root string, p Presence) error {
 	return fsq.WriteStateFileUnsynced(root, filepath.Join(fsq.AgentBase("", p.Handle), "presence.json"), data, 0o600)
 }
 
-// WriteDeliveryRoot writes presence through an already authorized root
+// writeDeliveryRoot writes presence through an already authorized root
 // capability. Send/reply use this form so a path alias change cannot redirect a
 // best-effort presence update outside the authorized tree.
-func WriteDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
+func writeDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
 	data, err := marshal(p)
 	if err != nil {
 		return err
@@ -128,8 +128,8 @@ func Update(root, handle string, change func(*Presence)) (Presence, error) {
 	return p, nil
 }
 
-// UpdateDeliveryRoot is Update through a pinned root capability.
-func UpdateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Presence)) (Presence, error) {
+// updateDeliveryRoot is Update through a pinned root capability.
+func updateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Presence)) (Presence, error) {
 	dir := fsq.AgentBase("", handle)
 	f, err := root.OpenLockFile(dir, LockName, 0o600)
 	if err != nil {
@@ -148,7 +148,7 @@ func UpdateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Pres
 	if change == nil {
 		return p, writeRefreshDeliveryRoot(root, p)
 	}
-	return p, WriteDeliveryRoot(root, p)
+	return p, writeDeliveryRoot(root, p)
 }
 
 // Decode reads presence, mapping a cut JSON write to absence. Subpackages
@@ -271,7 +271,7 @@ func setHookActivity(root, handle, state, sessionID string, background *bool, re
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.
 func SetStatusDeliveryRoot(root *fsq.DeliveryRoot, handle, status, note string) (Presence, error) {
-	return UpdateDeliveryRoot(root, handle, statusChange(status, note))
+	return updateDeliveryRoot(root, handle, statusChange(status, note))
 }
 
 func noteAtNow(note string, now time.Time) string {
@@ -299,7 +299,7 @@ func Touch(root, handle string) error {
 
 // TouchDeliveryRoot updates presence through a pinned root capability.
 func TouchDeliveryRoot(root *fsq.DeliveryRoot, handle string) error {
-	_, err := UpdateDeliveryRoot(root, handle, nil)
+	_, err := updateDeliveryRoot(root, handle, nil)
 	return err
 }
 

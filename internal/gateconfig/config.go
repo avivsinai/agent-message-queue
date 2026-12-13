@@ -78,7 +78,7 @@ func ForHook(home string) (gate.Policy, error) {
 		if err := sessionguard.VerifyEnvPin(""); err != nil {
 			return gate.Policy{}, err
 		}
-		return NativeAt(home)
+		return nativeAt(home)
 	}
 	return RootAtPath(root, sessionguard.VerifyEnvPinOn)
 }
@@ -92,8 +92,8 @@ func Native() (gate.Policy, error) {
 	return nativeFile(filepath.Join(dir, "one-way-actions.json"))
 }
 
-// NativeAt is Native for a harness receiver that was handed its home.
-func NativeAt(home string) (gate.Policy, error) {
+// nativeAt is Native for a harness receiver that was handed its home.
+func nativeAt(home string) (gate.Policy, error) {
 	return nativeFile(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
 }
 

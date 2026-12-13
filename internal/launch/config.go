@@ -71,7 +71,7 @@ type ProjectAgentConfig struct {
 	Wrapper           *Wrapper             `json:"wrapper,omitempty"`
 }
 
-func ResolveAgentNamed(agent, project *bool) bool {
+func resolveAgentNamed(agent, project *bool) bool {
 	if agent != nil {
 		return *agent
 	}
@@ -82,7 +82,7 @@ func ResolveAgentNamed(agent, project *bool) bool {
 }
 
 func (cfg ProjectConfig) EffectiveAgentNamed(agent ProjectAgentConfig) bool {
-	return ResolveAgentNamed(agent.Named, cfg.Named)
+	return resolveAgentNamed(agent.Named, cfg.Named)
 }
 
 type LayoutIntent struct {
