@@ -16,7 +16,7 @@ func TestConfigureWatchMemoryLimit(t *testing.T) {
 		set  bool
 		want int64
 	}{
-		{name: "default", want: watchMemoryLimit},
+		{name: "default", want: 50 << 20},
 		{name: "environment wins", env: "80MiB", set: true, want: existingLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,6 +39,9 @@ func TestConfigureWatchMemoryLimit(t *testing.T) {
 				t.Fatalf("memory limit = %d, want %d", got, tc.want)
 			}
 			restore()
+			if got := debug.SetMemoryLimit(-1); got != existingLimit {
+				t.Fatalf("restored memory limit = %d, want %d", got, existingLimit)
+			}
 		})
 	}
 }
