@@ -27,7 +27,7 @@ import (
 // its linked worktree. Expected identities come independently from the source
 // archive and Git, rather than from the plan builder under test.
 func TestRealPreparerTwoRootFamily(t *testing.T) {
-	t.Skip("awaiting digest-bound destination worktree target mapping")
+	t.Skip("A21 main-worktree target conflicts with prepare safety refusal")
 	t.Setenv("HOME", t.TempDir())
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -111,11 +111,13 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	slot := destinationSlot(t)
 	slot.Incarnation = "fedcba9876543210fedcba9876543210"
 	slot.Env = "proj"
-	slot.Workspace = filepath.Join(base, "destination-repo")
+	slot.Workspace = filepath.Dir(slot.Root)
+	put(t, filepath.Join(slot.Workspace, ".amq", "zap.json"), []byte(`{"version":1,"env":"proj","root":"root","sessions":[],"repositories":[{"id":"app","anchor":".","worktrees":[".","delta"]}],"seats":[],"tracker":{"kind":"none","remote":""}}`))
 	for _, args := range [][]string{
 		{"init", "-q", "-b", "main", slot.Workspace},
 		{"-C", slot.Workspace, "config", "user.email", "zap@example.invalid"},
 		{"-C", slot.Workspace, "config", "user.name", "zap"},
+		{"-C", slot.Workspace, "add", ".amq/zap.json"},
 		{"-C", slot.Workspace, "commit", "-qm", "init", "--allow-empty"},
 	} {
 		if out, err := zapTestGit(args...); err != nil {
@@ -127,7 +129,11 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	}
 	d := newDestination(context.Background(), slot)
 	d.withPreparer(newRealPreparer(slot))
-	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: "00112233445566778899aabbccddeeff", SrcSlot: "aabbccddeeff00112233445566778899", DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
+	sourceMarker, present, err := zapgate.LoadMarker(sourceRoot)
+	if err != nil || !present {
+		t.Fatalf("source marker: present=%v err=%v", present, err)
+	}
+	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: "00112233445566778899aabbccddeeff", SrcSlot: sourceMarker.Incarnation, DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
 	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +145,16 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	}
 	put(t, filepath.Join(staging, "artifact-root"), rootBytes)
 	put(t, filepath.Join(staging, "artifact-repo-0"), worktreeBytes)
-	digest, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0"}})
+	bindings := make([]zaptx.WorktreeBinding, 0, len(entries))
+	for _, entry := range entries {
+		path := "."
+		if entry.ID == linked.ID {
+			path = "delta"
+		}
+		bindings = append(bindings, zaptx.WorktreeBinding{EntryID: entry.ID, Path: path})
+	}
+	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Path < bindings[j].Path })
+	digest, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0", RepoID: "app", Worktrees: bindings}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +244,12 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 			Displaced: "", FinalAdminDir: workspace.ZapWorktreeAdminDir(actual.Stage), FinalCommonDir: common,
 			FinalContentDigest: content, FinalIndexDigest: entry.IndexTree, Head: entry.HeadOID,
 			PriorContentDigest: "absent", PriorIndexDigest: "absent", Stage: actual.Stage,
-			Target: filepath.Join(slot.Workspace, filepath.FromSlash(entry.Path)),
+			Target: func() string {
+				if entry.ID == linked.ID {
+					return filepath.Join(slot.Workspace, "delta")
+				}
+				return slot.Workspace
+			}(),
 		})
 	}
 	sort.Slice(expectedWorktrees, func(i, j int) bool { return expectedWorktrees[i].Target < expectedWorktrees[j].Target })
