@@ -66,6 +66,20 @@ type ProbeOK struct {
 	PendingTransfers   *ProbeTransfers   `json:"pending_transfers,omitempty"`
 }
 
+// Pull asks the authenticated peer to become the source of a return
+// transfer. DstSlot is the dialing (destination) side's local incarnation
+// and Epoch is the destination's own reserved epoch from its local evidence;
+// the source never synthesizes the peer epoch from its own history. The
+// destination revalidates gate, epoch, tracker and bindings before HelloOK.
+// No path, waiver or grant is delegated to the frame.
+type Pull struct {
+	Proto    int               `json:"proto"`
+	Env      string            `json:"env"`
+	DstSlot  string            `json:"dst_slot"`
+	Epoch    uint64            `json:"epoch"`
+	Versions map[string]string `json:"versions"`
+}
+
 type Hello struct {
 	TrackerRemote string            `json:"tracker_remote,omitempty"`
 	Proto         int               `json:"proto"`
