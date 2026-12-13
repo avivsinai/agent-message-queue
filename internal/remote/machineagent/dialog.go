@@ -875,10 +875,11 @@ type ownerMsg struct {
 
 // The kinds of owner decision, as a claim records them.
 const (
-	decidedAsk     = "ask"
-	decidedMirror  = "mirror"
-	decidedCommand = "command"
-	decidedDialog  = "dialog"
+	decidedAsk          = "ask"
+	decidedMirror       = "mirror"
+	decidedMirrorPeople = "mirror_people"
+	decidedCommand      = "command"
+	decidedDialog       = "dialog"
 )
 
 // decision is an owner message handled outside the session's turn queue.
@@ -913,6 +914,9 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
 		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
 	}
+	if s.legacyMirrorPeopleOf(m) {
+		return decision{kind: decidedMirrorPeople}, true
+	}
 	// The owner's slash command is typed into the terminal; while a dialog
 	// is open it waits, so it is never taken as an answer.
 	if cmd, ok := s.ownerCommandOf(m); ok {
@@ -932,6 +936,8 @@ func (s *Agent) act(channel string, d decision) (string, error) {
 		return s.deliverAsk(d.ask)
 	case decidedMirror:
 		return setMirror(d.name, d.mode, d.at), nil
+	case decidedMirrorPeople:
+		return mirrorPeopleReply, nil
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
 	}

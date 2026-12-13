@@ -970,14 +970,17 @@ func parseContext(raw string) (map[string]any, error) {
 	return context, nil
 }
 
-// validateDecisionContext checks context.decision and context.task_ref at
-// the write boundary. A record (decided) is a message, not a request; the
-// one-way rules live in the format.
+// validateDecisionContext checks context.decision, context.task_ref and
+// context.triage at the write boundary. A record (decided) is a message, not
+// a request; the one-way rules live in the format.
 func validateDecisionContext(context map[string]any) error {
 	if err := format.ValidateDecisionForWrite(context); err != nil {
 		return UsageError("%v", err)
 	}
 	if _, _, err := format.ParseTaskRef(context); err != nil {
+		return UsageError("%v", err)
+	}
+	if _, _, err := format.ParseTriage(context); err != nil {
 		return UsageError("%v", err)
 	}
 	return nil
