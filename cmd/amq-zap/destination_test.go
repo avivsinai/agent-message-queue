@@ -23,10 +23,10 @@ import (
 // versions returns the local component-version map a hello must carry.
 func versions() map[string]string { return zapwire.LocalVersions(version) }
 
-// fakePreparer writes a canonical plan for the tx into <control>/plans and
-// returns its digest, recording the staged path it was given. It performs no
-// live mutation; it stands in for the real prepare builder so the happy-path
-// test can drive the full prepare handler contract.
+// fakePreparer writes a minimal two-field fixture ({tx,nonce}) to
+// <control>/plans/<tx>.json and returns its digest, recording the staged path
+// it was given. It performs no live mutation and is not a real canonical plan;
+// it stands in for the prepare builder so tests can drive the handler contract.
 type fakePreparer struct {
 	control string
 	staged  string
@@ -331,6 +331,34 @@ func TestDestinationFreshHandlerAcceptsOriginalGrant(t *testing.T) {
 	}
 	if err := fresh.Grant(grant); err != nil {
 		t.Fatalf("fresh handler must accept the original valid grant: %v", err)
+	}
+}
+
+// After an abort the durable phase is terminal: Prepared must refuse rather
+// than rebuild from a stale in-memory phase, on the same handler and on a fresh
+// handler that replays the hello.
+func TestDestinationPreparedRefusesAfterAbort(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, _, hello, _ := prepareDestination(t)
+	slot := d.slot
+	if err := d.Abort(hello.Tx); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if _, err := d.Prepared(); err == nil {
+		t.Fatal("Prepared must refuse after abort, not rebuild from a stale cached phase")
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := newDestination(context.Background(), slot)
+	fresh.withPreparer(&fakePreparer{control: slot.Control})
+	defer func() { _ = fresh.Close() }()
+	if err := fresh.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("fresh authorize: %v", err)
+	}
+	if _, err := fresh.Prepared(); err == nil {
+		t.Fatal("fresh handler must refuse Prepared after abort")
 	}
 }
 

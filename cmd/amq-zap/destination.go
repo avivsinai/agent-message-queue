@@ -70,9 +70,6 @@ type destination struct {
 	prepared  zaptx.Prepared
 	artifacts []zaptx.Artifact
 	staging   *fsq.DeliveryRoot
-	// phase and plan mirror the durable journal state restored on reconnect.
-	phase string
-	plan  string
 	// closed reports whether Close ran. Close never deletes staged evidence.
 	closed bool
 }
@@ -145,15 +142,13 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 	// On a reconnect after prepare, restore the durable prepared evidence so a
 	// duplicate Prepared is idempotent and the original Grant still verifies.
 	// A mismatch between the restored begin and this hello is rejected.
-	phase, begin, prepared, plan, err := zaptx.DestinationEvidence(d.slot.Root, request.Tx)
+	_, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, request.Tx)
 	if err != nil {
 		return err
 	}
 	if begin != d.begin {
 		return zaptx.ErrConflict
 	}
-	d.phase = phase
-	d.plan = plan
 	if prepared.Tx != "" {
 		d.prepared = prepared
 	}
@@ -203,9 +198,14 @@ func (d *destination) PreflightOffer(offer zaptx.Offer) error {
 	if offer.ManifestDigest == "" || offer.ManifestDigest != digest {
 		return errors.New("PROTO_MISMATCH: manifest digest missing or does not match the artifact descriptors")
 	}
-	// Reject a duplicate offer for an already-prepared transaction rather than
-	// re-staging or clobbering the restored prepared evidence.
-	if d.prepared.Nonce != "" {
+	// A new offer is valid only from the begin phase. Read the durable phase
+	// under lock so an aborted (by this or another handler) or already-prepared
+	// transaction refuses rather than re-staging or clobbering evidence.
+	phase, begin, _, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
+	if err != nil {
+		return err
+	}
+	if begin != d.begin || phase != "begin" {
 		return zaptx.ErrConflict
 	}
 	d.artifacts = offer.Artifacts
@@ -244,11 +244,36 @@ func (d *destination) Prepared() (zaptx.Prepared, error) {
 	if d.tx == "" || d.prepared.Tx == "" {
 		return zaptx.Prepared{}, zaptx.ErrConflict
 	}
-	// Idempotent replay: if the journal already records this transaction as
-	// prepared (or beyond), return the durable prepared evidence without
-	// rebuilding, minting a new nonce, or overwriting the plan.
-	if d.prepared.Nonce != "" && (d.phase == "prepared" || d.phase == "granted" || d.phase == "active" || d.phase == "acked") {
+	// Re-read the durable phase under lock before replaying or building: the
+	// cached d.phase is stale if this or another handler aborted the
+	// transaction. An aborted or otherwise terminal transaction is refused
+	// before any preparer call.
+	phase, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
+	if err != nil {
+		return zaptx.Prepared{}, err
+	}
+	if begin != d.begin {
+		return zaptx.Prepared{}, zaptx.ErrConflict
+	}
+	switch phase {
+	case "prepared", "granted", "active", "acked":
+		// Idempotent replay: the journal already records this transaction as
+		// prepared (or beyond). Return the durable prepared evidence without
+		// rebuilding, minting a new nonce, or overwriting the plan.
+		if prepared.Nonce == "" {
+			return zaptx.Prepared{}, zaptx.ErrConflict
+		}
+		d.prepared = prepared
 		return d.prepared, nil
+	case "begin":
+		// A new build is allowed only from the begin phase with the staged bytes
+		// already read by Offer.
+		if d.prepared.Digest == "" || d.staging == nil {
+			return zaptx.Prepared{}, zaptx.ErrConflict
+		}
+	default:
+		// aborted, recovered, or any other terminal phase: refuse to build.
+		return zaptx.Prepared{}, zaptx.ErrConflict
 	}
 	if d.prepare == nil {
 		return zaptx.Prepared{}, errors.New("NOT_SUPPORTED: destination preparer is not configured")
@@ -267,14 +292,10 @@ func (d *destination) Prepared() (zaptx.Prepared, error) {
 	}
 	d.prepared.Nonce = nonce
 	// Journal prepared{digest,nonce,plan}; the append precedes any external
-	// effect.
+	// effect and re-validates the phase transition under lock.
 	if err := zaptx.Append(d.slot.Root, d.tx, zaptx.Record{Phase: "prepared", Digest: d.prepared.Digest, Nonce: nonce, Plan: planDigest}); err != nil {
 		return zaptx.Prepared{}, err
 	}
-	// Reflect the durable phase so a duplicate Prepared on this handler is
-	// idempotent rather than re-appending a conflicting prepared record.
-	d.phase = "prepared"
-	d.plan = planDigest
 	return d.prepared, nil
 }
 
@@ -285,7 +306,17 @@ func (d *destination) Grant(grant zaptx.Grant) error {
 	if d.tx == "" || grant.Tx != d.tx || grant.Epoch != d.begin.Epoch {
 		return zaptx.ErrConflict
 	}
-	want := zaptx.GrantDigest(d.tx, d.begin, d.prepared)
+	// Verify against the durable prepared evidence under lock, so a grant is
+	// accepted only from the prepared phase and an aborted or never-prepared
+	// transaction is refused even on a fresh handler.
+	phase, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
+	if err != nil {
+		return err
+	}
+	if begin != d.begin || phase != "prepared" || prepared.Nonce == "" {
+		return zaptx.ErrConflict
+	}
+	want := zaptx.GrantDigest(d.tx, begin, prepared)
 	if grant.GrantHash != want {
 		return zaptx.ErrConflict
 	}

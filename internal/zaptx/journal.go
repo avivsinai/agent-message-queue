@@ -443,13 +443,14 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	return Observation{Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
 
-// Read returns advice only. It does not contact the peer or change admission.
-func Read(root, tx string) (View, error) {
+// withTransaction runs fn under control.lock with the scanned state for tx,
+// after validating tx and rejecting an unknown transaction. Read and
+// DestinationEvidence share this single locked lookup.
+func withTransaction(root, tx string, fn func(s state, g zapgate.Gate) error) error {
 	if !ValidTx(tx) {
-		return View{}, ErrConflict
+		return ErrConflict
 	}
-	var v View
-	err := withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+	return withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
 		s, _, err := scan(c, g, tx)
 		if err != nil {
 			return err
@@ -457,6 +458,14 @@ func Read(root, tx string) (View, error) {
 		if s.phase == "" {
 			return errors.New("TX_UNKNOWN: no local transaction record")
 		}
+		return fn(s, g)
+	})
+}
+
+// Read returns advice only. It does not contact the peer or change admission.
+func Read(root, tx string) (View, error) {
+	var v View
+	err := withTransaction(root, tx, func(s state, g zapgate.Gate) error {
 		v = s.view(g)
 		return nil
 	})
@@ -470,17 +479,7 @@ func Read(root, tx string) (View, error) {
 // so a duplicate Prepared is idempotent and the original Grant still verifies.
 // An unknown transaction or a non-destination transaction is rejected.
 func DestinationEvidence(root, tx string) (phase string, begin Begin, prepared Prepared, plan string, err error) {
-	if !ValidTx(tx) {
-		return "", Begin{}, Prepared{}, "", ErrConflict
-	}
-	err = withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		s, _, err := scan(c, g, tx)
-		if err != nil {
-			return err
-		}
-		if s.phase == "" {
-			return errors.New("TX_UNKNOWN: no local transaction record")
-		}
+	err = withTransaction(root, tx, func(s state, _ zapgate.Gate) error {
 		if s.begin.Role != Destination {
 			return ErrUnauthorized
 		}
