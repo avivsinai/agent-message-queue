@@ -9,7 +9,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func TestRenamedPiResumesOnlyTheSessionReportedByItsProcess(t *testing.T) {
@@ -136,7 +135,7 @@ func dispatchTestPi(t *testing.T, req ReconcileRequest, handle string) Execution
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err = PrepareExecution(req.Root, handle, ticket.LaunchNonce, ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution, Environment: []string{sessionguard.PiSessionEnv + "=" + ticket.ConversationID}})
+	ticket, err = PrepareExecution(req.Root, handle, ticket.LaunchNonce, ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution})
 	if err != nil {
 		t.Fatal(err)
 	}

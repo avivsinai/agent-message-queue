@@ -2854,9 +2854,9 @@ function winnerOf(dir: string, id: string, options: DialogOption[]): AmqDialogAn
 	return opt ? { by: "buzz", index: opt.n - 1 } : undefined;
 }
 
-function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info"): void {
+function notify(ctx: ExtensionContext, message: string): void {
 	try {
-		ctx.ui.notify(message, level);
+		ctx.ui.notify(message, "info");
 	} catch {
 		console.error(message);
 	}

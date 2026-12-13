@@ -13,8 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const (
@@ -489,68 +487,6 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
-	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID ||
-		!slices.Equal(fresh.ConversationEnv, []string{sessionguard.PiSessionEnv}) {
-		t.Fatalf("fresh Pi agent marker = %#v, declared = %q", fresh.EnvOverlay, fresh.ConversationEnv)
-	}
-	changedSession := fresh
-	changedSession.Argv = slices.Clone(fresh.Argv)
-	changedSession.EnvOverlay = cloneEnv(fresh.EnvOverlay)
-	changedSession.ConversationID = testConversationID
-	changedSession.Argv[changedSession.DynamicArgv[0].Index] = testConversationID
-	changedSession.EnvOverlay[sessionguard.PiSessionEnv] = testConversationID
-	firstDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{fresh}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changedDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{changedSession}})
-	if err != nil || changedDigest != firstDigest {
-		t.Fatalf("dynamic Pi session changed trust digest: %s != %s, %v", changedDigest, firstDigest, err)
-	}
-	literalLANG := fresh
-	literalLANG.EnvOverlay = cloneEnv(fresh.EnvOverlay)
-	literalLANG.EnvOverlay["LANG"] = fresh.ConversationID
-	changedLiteralLANG := changedSession
-	changedLiteralLANG.EnvOverlay = cloneEnv(changedSession.EnvOverlay)
-	changedLiteralLANG.EnvOverlay["LANG"] = testConversationID
-	literalLANGDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{literalLANG}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changedLiteralLANGDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{changedLiteralLANG}})
-	if err != nil || changedLiteralLANGDigest == literalLANGDigest {
-		t.Fatalf("literal LANG values shared dynamic trust digest %s, %v", changedLiteralLANGDigest, err)
-	}
-	mismatchedMarker := fresh
-	mismatchedMarker.EnvOverlay = cloneEnv(fresh.EnvOverlay)
-	mismatchedMarker.EnvOverlay[sessionguard.PiSessionEnv] = testConversationID
-	mismatchedDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{mismatchedMarker}})
-	if err != nil || mismatchedDigest == firstDigest {
-		t.Fatalf("mismatched Pi marker kept trust digest %s, %v", mismatchedDigest, err)
-	}
-	literalPlaceholder := fresh
-	literalPlaceholder.EnvOverlay = cloneEnv(fresh.EnvOverlay)
-	literalPlaceholder.EnvOverlay[sessionguard.PiSessionEnv] = "${conversation_id}"
-	literalDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{literalPlaceholder}})
-	if err != nil || literalDigest == firstDigest {
-		t.Fatalf("literal Pi placeholder kept dynamic trust digest %s, %v", literalDigest, err)
-	}
-	withoutConversationSlot := fresh
-	withoutConversationSlot.Argv = slices.Clone(fresh.Argv)
-	withoutConversationSlot.Argv = withoutConversationSlot.Argv[:len(withoutConversationSlot.Argv)-2]
-	withoutConversationSlot.DynamicArgv = nil
-	changedStaticSession := withoutConversationSlot
-	changedStaticSession.EnvOverlay = cloneEnv(withoutConversationSlot.EnvOverlay)
-	changedStaticSession.ConversationID = testConversationID
-	changedStaticSession.EnvOverlay[sessionguard.PiSessionEnv] = testConversationID
-	staticDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{withoutConversationSlot}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changedStaticDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{changedStaticSession}})
-	if err != nil || changedStaticDigest == staticDigest {
-		t.Fatalf("static Pi session marker kept trust digest %s, %v", changedStaticDigest, err)
-	}
 	for _, model := range []string{"", "-x"} {
 		invalid := request
 		invalid.CommittedArgs = []string{"--model", model}
@@ -585,9 +521,6 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
-	}
-	if resume.EnvOverlay[sessionguard.PiSessionEnv] != testConversationID {
-		t.Fatalf("resume Pi agent marker = %#v", resume.EnvOverlay)
 	}
 	withResumeInput := request
 	withResumeInput.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}

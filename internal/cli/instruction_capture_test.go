@@ -66,6 +66,59 @@ func TestInstructionConfigureRejectsPiCapture(t *testing.T) {
 	}
 }
 
+func TestLegacyPiCaptureCanBeDisabledMigratedAndCleaned(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "agents", "lead", "extensions", "instructions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "capture.json")
+	legacy := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead", RootNamespace: root,
+		Harness: "pi", NativeSession: "sess-abc", TargetID: "pi:lead", Instance: "inst-abc", MaxRecords: 2, MaxAgeSeconds: 60}
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--root", root, "--history-older-than", "1ns", "--dry-run", "--json"},
+		{"--root", root, "--history-older-than", "1ns", "--yes", "--json"},
+	} {
+		if _, _, err := captureEnvOutput(t, func() error { return runCleanup(args) }); err != nil {
+			t.Fatalf("legacy Pi cleanup %v: %v", args, err)
+		}
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--disable", "--json"})
+	}); err != nil {
+		t.Fatalf("disable legacy Pi capture: %v", err)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--harness", "claude",
+			"--native-session", "sess-abc", "--target-id", "cc-lead", "--instance", "inst-abc", "--enable", "--json"})
+	}); err != nil {
+		t.Fatalf("migrate legacy Pi capture to Claude: %v", err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var migrated instruction.CaptureConfig
+	if err := json.Unmarshal(data, &migrated); err != nil {
+		t.Fatal(err)
+	}
+	if !migrated.Enabled || migrated.Harness != "claude" || migrated.TargetID != "cc-lead" {
+		t.Fatalf("migrated configuration = %#v", migrated)
+	}
+}
+
 func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false) // An owner configures from an unpinned owner terminal.
 	clearInstructionAgentMarkers(t)
