@@ -485,8 +485,15 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	}
 	if reused {
 		if !verify && (held.bodyless || held.evidence != nil) {
+			var publicKeys map[string]string
+			if held.evidence != nil {
+				publicKeys = held.evidence.publicKeys
+			}
+			if publicKeys == nil {
+				publicKeys = publicMessageKeyIndex(held.Messages)
+			}
 			held.evidence = newMessageSource(ctx, s)
-			held.evidence.publicKeys = publicMessageKeyIndex(held.Messages)
+			held.evidence.publicKeys = publicKeys
 		}
 		return held, nil
 	}

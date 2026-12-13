@@ -72,6 +72,16 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 	if first.evidence == nil || second.evidence == nil || second.evidence == first.evidence {
 		t.Fatal("same-generation view retained the earlier call's evidence reader")
 	}
+	if reflect.ValueOf(second.Messages).UnsafePointer() != reflect.ValueOf(first.Messages).UnsafePointer() {
+		t.Fatal("same-generation view decoded a new message map")
+	}
+	verified, err := store.ReadPublication(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.evidence != nil {
+		t.Fatal("verified publication retained an unchecked evidence reader")
+	}
 	e := thread.Entry{ID: "next", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n"}
 	wire, err := json.Marshal(e)
 	if err != nil {
@@ -99,8 +109,8 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := reused.HistoryLoad(ctx, message.Key); err != nil || got.Body != e.Body {
-		t.Fatalf("reuse after cancel returned body %q, err %v", got.Body, err)
+	if got, ok := reused.verifiedMessageStatus(message.Key); !ok || got.Body != e.Body {
+		t.Fatalf("reuse after cancel returned body %q, readable %v", got.Body, ok)
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -110,10 +120,9 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 			defer wg.Done()
 			view, err := store.ReadHeldView(ctx, old)
 			if err == nil {
-				var got Message
-				got, err = view.HistoryLoad(ctx, message.Key)
-				if err == nil && got.Body != e.Body {
-					err = fmt.Errorf("body %q", got.Body)
+				got, ok := view.verifiedMessageStatus(message.Key)
+				if !ok || got.Body != e.Body {
+					err = fmt.Errorf("body %q, readable %v", got.Body, ok)
 				}
 			}
 			errs <- err
