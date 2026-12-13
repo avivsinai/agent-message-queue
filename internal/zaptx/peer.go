@@ -11,6 +11,7 @@ import (
 // Peer exchanges a single transaction over an authenticated connection.
 // Offer streams the artifacts in descriptor order.
 type Peer interface {
+	Probe(context.Context, Probe) (ProbeOK, error)
 	Hello(context.Context, Hello) (HelloOK, error)
 	Offer(context.Context, Offer, io.Reader) error
 	Prepared(context.Context) (Prepared, error)
@@ -20,17 +21,41 @@ type Peer interface {
 	Abort(ctx context.Context, tx string) error
 }
 
+// Probe checks a pinned destination without starting a transaction.
+type Probe struct {
+	Proto         int    `json:"proto"`
+	Env           string `json:"env"`
+	SrcSlot       string `json:"src_slot"`
+	TrackerRemote string `json:"tracker_remote,omitempty"`
+}
+
+type ProbeGate struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+}
+
+type ProbeOK struct {
+	Versions           map[string]string `json:"versions"`
+	DstSlotReserved    bool              `json:"dst_slot_reserved"`
+	DstSlotIncarnation string            `json:"dst_slot_incarnation"`
+	Gate               ProbeGate         `json:"gate"`
+	Epoch              uint64            `json:"epoch"`
+	Activated          bool              `json:"activated"`
+	TrackerRemote      string            `json:"tracker_remote,omitempty"`
+}
+
 type Hello struct {
-	Proto       int               `json:"proto"`
-	Tx          string            `json:"tx"`
-	Env         string            `json:"env"`
-	SrcSlot     string            `json:"src_slot"`
-	DstSlot     string            `json:"dst_slot"`
-	Role        string            `json:"role"`
-	Epoch       uint64            `json:"epoch"`
-	Predecessor string            `json:"predecessor_grant"`
-	Nonce       string            `json:"nonce"`
-	Versions    map[string]string `json:"versions"`
+	TrackerRemote string            `json:"tracker_remote,omitempty"`
+	Proto         int               `json:"proto"`
+	Tx            string            `json:"tx"`
+	Env           string            `json:"env"`
+	SrcSlot       string            `json:"src_slot"`
+	DstSlot       string            `json:"dst_slot"`
+	Role          string            `json:"role"`
+	Epoch         uint64            `json:"epoch"`
+	Predecessor   string            `json:"predecessor_grant"`
+	Nonce         string            `json:"nonce"`
+	Versions      map[string]string `json:"versions"`
 }
 
 type HelloOK struct {

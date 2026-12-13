@@ -24,6 +24,26 @@ type entry struct {
 	Record
 }
 
+func openControl(m zapgate.Marker) (*fsq.DeliveryRoot, error) {
+	physical, err := filepath.EvalSymlinks(m.Control)
+	if err != nil || physical != m.Control {
+		return nil, ErrJournal
+	}
+	id, err := fsq.SnapshotDeliveryRoot(physical)
+	if err != nil {
+		return nil, err
+	}
+	c, err := fsq.OpenDeliveryRoot(physical, id)
+	if err != nil {
+		return nil, err
+	}
+	if c.FileInfo().Mode().Perm()&0077 != 0 {
+		_ = c.Close()
+		return nil, ErrJournal
+	}
+	return c, nil
+}
+
 // withControl takes the same lock as pause and resume. Revalidate the
 // binding after locking and read the gate through the pinned directory.
 func withControl(root string, run func(*fsq.DeliveryRoot, zapgate.Gate) error) error {
@@ -31,22 +51,11 @@ func withControl(root string, run func(*fsq.DeliveryRoot, zapgate.Gate) error) e
 	if err != nil {
 		return err
 	}
-	physical, err := filepath.EvalSymlinks(m.Control)
-	if err != nil || physical != m.Control {
-		return ErrJournal
-	}
-	id, err := fsq.SnapshotDeliveryRoot(physical)
-	if err != nil {
-		return err
-	}
-	c, err := fsq.OpenDeliveryRoot(physical, id)
+	c, err := openControl(m)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if c.FileInfo().Mode().Perm()&0077 != 0 {
-		return ErrJournal
-	}
 	f, info, err := c.OpenRegularNoFollow(zapgate.ControlLockName)
 	if err != nil {
 		return err
@@ -107,10 +116,41 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	return s, nil
 }
 
+// Observation describes durable local evidence without taking control.lock.
+// It cannot substitute for an authorization check at transaction start.
+type Observation struct {
+	Fenced    bool
+	Activated bool
+	Epoch     uint64
+}
+
+// Observe refuses competing or incomplete attempts. Callers recheck the
+// binding and gate after the probe and before acting.
+func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
+	if g.Env != m.Env || g.Incarnation != m.Incarnation {
+		return Observation{}, ErrJournal
+	}
+	c, err := openControl(m)
+	if err != nil {
+		return Observation{}, err
+	}
+	defer func() { _ = c.Close() }()
+	_, idx, err := scan(c, g, "")
+	if err != nil {
+		return Observation{}, err
+	}
+	if idx.pending != "" {
+		return Observation{}, ErrBusy
+	}
+	return Observation{Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
+}
+
 type index struct {
-	pending string
-	epoch   uint64
-	grant   string
+	fenced    bool
+	activated bool
+	pending   string
+	epoch     uint64
+	grant     string
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -139,6 +179,10 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		item, err := load(c, g, id)
 		if err != nil {
 			return state{}, idx, err
+		}
+		for _, record := range item.records {
+			idx.fenced = idx.fenced || record.Phase == "fenced"
+			idx.activated = idx.activated || record.Phase == "active"
 		}
 		if item.phase == "acked" || item.phase == "active" {
 			if consumed[item.begin.Epoch] {
