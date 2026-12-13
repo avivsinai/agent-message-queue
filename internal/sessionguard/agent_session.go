@@ -15,9 +15,6 @@ const (
 	ClaudeChildSessionEnv = "CLAUDE_CODE_CHILD_SESSION"
 	AIAgentEnv            = "AI_AGENT"
 	CodexThreadEnv        = "CODEX_THREAD_ID"
-	// PiSessionEnv is an agent-session marker for a Pi conversation ID.
-	// Launch sets it after validating the committed environment; user config
-	// cannot declare or spoof it through an adapter overlay.
 	PiSessionEnv = "AMQ_PI_SESSION_ID"
 	// ManagedSessionEnv marks every managed co-op seat, independent of harness.
 	ManagedSessionEnv = "AMQ_MANAGED_SESSION"
