@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,6 +95,14 @@ func bridgeMessagesForTest(t *testing.T, root, handle string) []string {
 	return messages
 }
 
+func clearBridgeSessionPinForTest(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{sessionpin.EnvRoot, sessionpin.EnvBaseRoot, sessionpin.EnvSession, sessionpin.EnvRootID, sessionpin.EnvBaseRootID} {
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+}
+
 func stderrForTest(t *testing.T, fn func()) string {
 	t.Helper()
 	read, write, err := os.Pipe()
@@ -176,21 +185,43 @@ func TestBridgeFailedDeliveryRecoversWithoutReplay(t *testing.T) {
 		t.Fatalf("load baseline: resume = %v, err = %v", resume, err)
 	}
 	cfg.state = store
-	processPollEvents(cfg, states, deps)
+	failureLog := stderrForTest(t, func() { processPollEvents(cfg, states, deps) })
+	if strings.Count(failureLog, "delivery error") != 1 {
+		t.Fatalf("first failed delivery logged %q, want one error", failureLog)
+	}
 	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 0 {
 		t.Fatalf("refused delivery produced messages: %q", messages)
 	}
-
-	for _, key := range []string{sessionpin.EnvRoot, sessionpin.EnvBaseRoot, sessionpin.EnvSession, sessionpin.EnvRootID, sessionpin.EnvBaseRootID} {
-		t.Setenv(key, "")
-		_ = os.Unsetenv(key)
+	unchangedTime := time.Unix(1, 0)
+	if err := os.Chtimes(store.path, unchangedTime, unchangedTime); err != nil {
+		t.Fatal(err)
 	}
+	retryLog := stderrForTest(t, func() {
+		for range 20 {
+			processPollEvents(cfg, states, deps)
+		}
+	})
+	if strings.Contains(retryLog, "delivery error") {
+		t.Fatalf("unchanged pending retries logged new errors: %q", retryLog)
+	}
+	info, err := os.Stat(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(unchangedTime) {
+		t.Fatalf("unchanged pending retries rewrote state at %v", info.ModTime())
+	}
+
+	clearBridgeSessionPinForTest(t)
 	store, states, deps, resume, err = openBridgeState(cfg)
 	if err != nil || !resume {
 		t.Fatalf("reload after failed delivery: resume = %v, err = %v", resume, err)
 	}
 	cfg.state = store
-	processPollEvents(cfg, states, deps)
+	recoveryLog := stderrForTest(t, func() { processPollEvents(cfg, states, deps) })
+	if strings.Count(recoveryLog, "delivery recovered") != 1 {
+		t.Fatalf("recovery logged %q, want one recovery line", recoveryLog)
+	}
 	messages := bridgeMessagesForTest(t, root, "codex")
 	if len(messages) != 1 || !strings.Contains(messages[0], "task_completed") || !strings.Contains(messages[0], `"ci_status": "green"`) {
 		t.Fatalf("recovered messages = %q, want one completion with evidence", messages)
@@ -199,6 +230,122 @@ func TestBridgeFailedDeliveryRecoversWithoutReplay(t *testing.T) {
 	resumeBridgeForTest(t, cfg)
 	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 1 {
 		t.Fatalf("restart replayed the recovered notice: %q", messages)
+	}
+}
+
+func TestBridgePendingBoundDropsOldestAndSummarizesOnce(t *testing.T) {
+	_, _ = setupTasksDir(t, t.Name())
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	clearBridgeSessionPinForTest(t)
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1005 {
+		store.pending = append(store.pending, BridgeEvent{
+			Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", i), Title: "pending", Status: TaskStatusInProgress,
+			Evidence: map[string]any{"payload": strings.Repeat("x", 2048)},
+		})
+	}
+	store.save(map[string]string{}, map[string]bool{})
+	if len(store.pending) > 1000 {
+		t.Fatalf("pending events = %d, want at most 1000", len(store.pending))
+	}
+	if store.dropped < 5 {
+		t.Fatalf("dropped events = %d, want at least 5", store.dropped)
+	}
+	info, err := os.Stat(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() >= 2<<20 {
+		t.Fatalf("state file = %d bytes, want under 2 MiB", info.Size())
+	}
+	if first := store.pending[0].TaskID; first != fmt.Sprintf("task-%04d", store.dropped) {
+		t.Fatalf("first retained event = %s after %d drops; oldest events were not dropped first", first, store.dropped)
+	}
+	dropped := store.dropped
+	// The cap and file-size checks above cover the full queue. Deliver one
+	// retained row here so this recovery test does not fsync 1000 messages.
+	store.pending = store.pending[:1]
+	store.save(map[string]string{}, map[string]bool{})
+	retained := len(store.pending)
+
+	cfg.state = store
+	processPollEvents(cfg, map[string]string{}, map[string]bool{})
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != retained+1 {
+		t.Fatalf("recovered messages = %d, want %d retained notices and one summary", len(messages), retained+1)
+	}
+	wantSummary := fmt.Sprintf("%d task notices were dropped while delivery was failing: check the task list", dropped)
+	summaries := 0
+	for _, message := range messages {
+		if strings.Contains(message, "bridge_notices_dropped") {
+			summaries++
+			if !strings.Contains(message, wantSummary) {
+				t.Errorf("summary does not contain %q", wantSummary)
+			}
+		}
+	}
+	if summaries != 1 {
+		t.Fatalf("drop summaries = %d, want one", summaries)
+	}
+	resumeBridgeForTest(t, cfg)
+	if after := bridgeMessagesForTest(t, root, "codex"); len(after) != len(messages) {
+		t.Fatalf("restart added notices: before = %d, after = %d", len(messages), len(after))
+	}
+}
+
+func TestBridgeResetNoticeRetriesAfterDeliveryFailure(t *testing.T) {
+	_, _ = setupTasksDir(t, t.Name())
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sessionpin.EnvBaseRoot, t.TempDir())
+	t.Setenv(sessionpin.EnvSession, "outside")
+	store, states, deps, resume, err := openBridgeState(cfg)
+	if err != nil || resume {
+		t.Fatalf("open corrupt state: resume = %v, err = %v", resume, err)
+	}
+	states, deps, err = initialScan(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.save(states, deps)
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 0 {
+		t.Fatalf("refused reset delivery produced messages: %q", messages)
+	}
+
+	clearBridgeSessionPinForTest(t)
+	store, states, deps, resume, err = openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("reload reset state: resume = %v, err = %v", resume, err)
+	}
+	cfg.state = store
+	processPollEvents(cfg, states, deps)
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != 1 || !strings.Contains(messages[0], "bridge_state_reset") {
+		t.Fatalf("recovered reset messages = %q, want one reset notice", messages)
+	}
+	resumeBridgeForTest(t, cfg)
+	if after := bridgeMessagesForTest(t, root, "codex"); len(after) != 1 {
+		t.Fatalf("restart replayed reset notice: %q", after)
 	}
 }
 

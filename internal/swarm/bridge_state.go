@@ -14,7 +14,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-const bridgeStateVersion = 1
+const (
+	bridgeStateVersion  = 1
+	maxPendingEvents    = 1000
+	maxBridgeStateBytes = 2 << 20
+)
 
 type bridgeIdentity struct {
 	AMQRoot     string `json:"amq_root"`
@@ -30,6 +34,7 @@ type bridgeStateFile struct {
 	LastStates        map[string]string `json:"last_states"`
 	LastDepsSatisfied map[string]bool   `json:"last_deps_satisfied"`
 	PendingEvents     []BridgeEvent     `json:"pending_events,omitempty"`
+	DroppedEvents     int               `json:"dropped_events,omitempty"`
 }
 
 type bridgeStateStore struct {
@@ -38,6 +43,7 @@ type bridgeStateStore struct {
 	writable bool
 	dirty    bool
 	pending  []BridgeEvent
+	dropped  int
 }
 
 func newBridgeStateStore(cfg BridgeConfig) (*bridgeStateStore, error) {
@@ -86,6 +92,7 @@ func openBridgeState(cfg BridgeConfig) (*bridgeStateStore, map[string]string, ma
 	}
 	if valid {
 		store.pending = append([]BridgeEvent(nil), state.PendingEvents...)
+		store.dropped = state.DroppedEvents
 		return store, maps.Clone(state.LastStates), maps.Clone(state.LastDepsSatisfied), true, nil
 	}
 
@@ -110,6 +117,7 @@ func (s *bridgeStateStore) resetNotice(cfg BridgeConfig, details string) {
 	}
 	if err := deliverBridgeEvent(cfg, reset); err != nil {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: deliver state reset notice: %v\n", err)
+		s.pending = append(s.pending, reset)
 	}
 }
 
@@ -119,11 +127,32 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 	}
 	failedBefore := s.dirty
 	s.dirty = true
-	data, err := json.MarshalIndent(bridgeStateFile{
-		Version: bridgeStateVersion, Identity: s.identity,
-		LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
-		PendingEvents: append([]BridgeEvent(nil), s.pending...),
-	}, "", "  ")
+	droppedBefore := s.dropped
+	if excess := len(s.pending) - maxPendingEvents; excess > 0 {
+		s.pending = append([]BridgeEvent(nil), s.pending[excess:]...)
+		s.dropped += excess
+	}
+	var data []byte
+	var err error
+	for {
+		data, err = json.MarshalIndent(bridgeStateFile{
+			Version: bridgeStateVersion, Identity: s.identity,
+			LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
+			PendingEvents: append([]BridgeEvent(nil), s.pending...), DroppedEvents: s.dropped,
+		}, "", "  ")
+		if err != nil || len(data)+1 <= maxBridgeStateBytes || len(s.pending) == 0 {
+			break
+		}
+		drop := len(s.pending) / 2
+		if drop == 0 {
+			drop = 1
+		}
+		s.pending = s.pending[drop:]
+		s.dropped += drop
+	}
+	if s.dropped > droppedBefore {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
+	}
 	if err == nil {
 		_, err = fsq.WriteStateFile(filepath.Dir(s.path), filepath.Base(s.path), append(data, '\n'), 0o600)
 	}

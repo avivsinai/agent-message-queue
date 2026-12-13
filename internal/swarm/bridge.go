@@ -349,20 +349,50 @@ func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsS
 		return
 	}
 	var pending []BridgeEvent
+	dropped := 0
 	if cfg.state != nil {
-		pending = cfg.state.pending
+		pending, dropped = cfg.state.pending, cfg.state.dropped
 		cfg.state.pending = nil
 	}
 	events = append(pending, events...)
-	for _, event := range events {
-		if err := deliverBridgeEvent(cfg, event); err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "bridge: delivery error: %v\n", err)
+	recovered, newFailed := 0, 0
+	var firstNewError error
+	for i, event := range events {
+		err := deliverBridgeEvent(cfg, event)
+		wasPending := i < len(pending)
+		if err != nil {
+			if !wasPending {
+				if firstNewError == nil {
+					firstNewError = err
+				}
+				newFailed++
+			}
 			if cfg.state != nil {
 				cfg.state.pending = append(cfg.state.pending, event)
 			}
+			continue
+		}
+		if wasPending {
+			recovered++
 		}
 	}
-	changed := !maps.Equal(beforeStates, lastStates) || !maps.Equal(beforeDeps, lastDepsSatisfied) || len(pending) > 0
+	if newFailed > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "bridge: %d new delivery error(s); first error: %v\n", newFailed, firstNewError)
+	}
+	if cfg.state != nil && dropped > 0 {
+		summary := BridgeEvent{
+			Type: "bridge_notices_dropped", TaskID: "bridge-state", Status: "running",
+			Title: fmt.Sprintf("%d task notices were dropped while delivery was failing: check the task list", dropped),
+		}
+		if err := deliverBridgeEvent(cfg, summary); err == nil {
+			cfg.state.dropped = 0
+			recovered++
+		}
+	}
+	if recovered > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "bridge: delivery recovered for %d pending event(s)\n", recovered)
+	}
+	changed := !maps.Equal(beforeStates, lastStates) || !maps.Equal(beforeDeps, lastDepsSatisfied) || newFailed > 0 || recovered > 0
 	cfg.state.saveAfterPoll(changed, lastStates, lastDepsSatisfied)
 }
 
