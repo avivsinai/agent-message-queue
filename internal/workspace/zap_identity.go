@@ -20,6 +20,19 @@ type ZapWorktreeIdentity struct {
 // VerifyZapWorktreeIdentity verifies one checkout as a whole before a caller
 // records or changes it. The first differing field names the absolute path.
 func VerifyZapWorktreeIdentity(ctx context.Context, expected ZapWorktreeIdentity) (ZapWorktreeIdentity, error) {
+	var err error
+	for _, item := range []struct {
+		name  string
+		value *string
+	}{{"path", &expected.Path}, {"admin dir", &expected.AdminDir}, {"common dir", &expected.CommonDir}} {
+		if *item.value == "" {
+			continue
+		}
+		*item.value, err = canonicalZapWorktreePath(*item.value)
+		if err != nil {
+			return ZapWorktreeIdentity{}, zapRefuse("REPAIR_REQUIRED", "cannot resolve worktree %s: %v", item.name, err)
+		}
+	}
 	actual, err := worktreeGitIdentity(ctx, expected.Path)
 	if err != nil {
 		return ZapWorktreeIdentity{}, err
