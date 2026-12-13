@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+)
+
+func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed struct {
+		TeamCreatePlan map[string]bool `json:"team_create_plan"`
+	}
+	if err := json.Unmarshal(data, &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	typeOfPlan := reflect.TypeOf(teamCreatePlan{})
+	jsonNames := map[string]string{
+		"Version": "version", "Request": "request", "Repository": "repository", "Coordinator": "coordinator",
+		"SessionRoot": "session_root", "SessionRootID": "session_root_id", "HubConfigSHA256": "hub_config_sha256",
+		"Fleet": "-", "FleetData": "fleet_data", "FleetPath": "fleet_path", "Launcher": "launcher", "Created": "created",
+		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Mission": "mission",
+	}
+	for i := 0; i < typeOfPlan.NumField(); i++ {
+		field := typeOfPlan.Field(i)
+		if field.PkgPath != "" {
+			continue
+		}
+		jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if jsonName != jsonNames[field.Name] {
+			t.Errorf("teamCreatePlan.%s JSON key = %q, want %q", field.Name, jsonName, jsonNames[field.Name])
+		}
+		public, classified := reviewed.TeamCreatePlan[field.Name]
+		if !classified {
+			t.Errorf("unclassified teamCreatePlan field: %s", field.Name)
+		} else if public {
+			t.Errorf("teamCreatePlan.%s is classified public", field.Name)
+		}
+	}
+	if public, classified := reviewed.TeamCreatePlan["Repository.ProjectRoot"]; !classified || public {
+		t.Errorf("teamCreatePlan.Repository.ProjectRoot: classified=%t public=%t", classified, public)
+	}
+	for path := range reviewed.TeamCreatePlan {
+		root, _, _ := strings.Cut(path, ".")
+		if _, ok := typeOfPlan.FieldByName(root); !ok {
+			t.Errorf("stale teamCreatePlan privacy marker: %s", path)
+		}
+	}
+}
+
+func teamPrivateValuePresent(data []byte, value string) bool {
+	if value == "" {
+		return false
+	}
+	encoded, _ := json.Marshal(value)
+	for _, form := range []string{value, html.EscapeString(value), string(encoded[1 : len(encoded)-1])} {
+		if bytes.Contains(data, []byte(form)) {
+			return true
+		}
+	}
+	return false
+}
+
+func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[string][]byte) {
+	t.Helper()
+	if plan.SessionRoot == "" || plan.FleetPath == "" || plan.Repository.ProjectRoot == "" || len(plan.FleetData) == 0 {
+		t.Fatal("saved team plan lacks the planted private values")
+	}
+	privateValues := map[string]string{
+		"session root":             plan.SessionRoot,
+		"fleet path":               plan.FleetPath,
+		"project root":             plan.Repository.ProjectRoot,
+		"fleet bytes":              string(plan.FleetData),
+		"fleet JSON byte encoding": base64.StdEncoding.EncodeToString(plan.FleetData),
+		"launch generation":        plan.LaunchGeneration,
+	}
+	privateKeys := []string{"session_root", "session_root_id", "fleet_data", "fleet_path", "project_root", "hub_config_sha256", "declaration_files", "declaration_dir_created", "launch_generation"}
+	if len(faces) == 0 {
+		t.Fatal("no public team faces collected")
+	}
+	for name, data := range faces {
+		if len(data) == 0 {
+			t.Errorf("%s returned no bytes", name)
+		}
+		for kind, value := range privateValues {
+			if teamPrivateValuePresent(data, value) {
+				t.Errorf("%s exposed the saved %s", name, kind)
+			}
+		}
+		for _, key := range privateKeys {
+			if teamPrivateValuePresent(data, `"`+key+`"`) {
+				t.Errorf("%s embedded the private plan key %s", name, key)
+			}
+		}
+	}
+}
+
+func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
+	t.Helper()
+	boardExe := filepath.Join(t.TempDir(), "amq-board")
+	build := exec.CommandContext(ctx, "go", "build", "-o", boardExe, ".")
+	build.WaitDelay = time.Second
+	output, err := build.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return boardExe, output, fmt.Errorf("build board CLI: %w", ctxErr)
+	}
+	if err != nil {
+		return boardExe, output, fmt.Errorf("build board CLI: %w", err)
+	}
+	return boardExe, output, nil
+}
+
+func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) (map[string][]byte, error) {
+	t.Helper()
+	boardExe, output, err := buildTeamBoardCLI(ctx, t)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, output)
+	}
+	runner := f.env.Run.(execRunner)
+	bin := t.TempDir()
+	if err := os.Symlink(runner.amqExe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	environ := []string{
+		"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
+		"SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"AM_ROOT=" + f.base, "AMQ_NO_UPDATE_CHECK=1",
+	}
+	run := func(args ...string) []byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, boardExe, args...)
+		cmd.Dir = f.base
+		// Do not inherit an ambient base, child session, or root identity.
+		cmd.Env = environ
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("amq-board %s: %v: %s", strings.Join(args, " "), err, output)
+		}
+		return output
+	}
+	faces := map[string][]byte{
+		"cli/model.json": run("--json"),
+		"cli/pane.json":  run("--pane-json"),
+		"cli/page.html":  run("--html"),
+	}
+	for _, view := range board.ViewNames() {
+		faces["cli/"+view+"/text"] = run("--view", view)
+		faces["cli/"+view+"/json"] = run("--view", view, "--json")
+	}
+	return faces, nil
+}
+
+func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken string, live *board.Live) map[string][]byte {
+	t.Helper()
+	faces := map[string][]byte{}
+	get := func(path string) []byte {
+		t.Helper()
+		response, err := client.Get(serverURL + "/" + readToken + "/" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+		_ = response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		want := http.StatusOK
+		if path == "refresh" {
+			want = http.StatusAccepted
+		}
+		if response.StatusCode != want {
+			t.Fatalf("served %s: HTTP %d: %s", path, response.StatusCode, data)
+		}
+		return data
+	}
+	for _, path := range []string{"", "model.json", "pane.json"} {
+		faces["served/"+path] = get(path)
+	}
+	faces["served/refresh"] = get("refresh")
+	live.Wait()
+	faces["served/model-after-refresh.json"] = get("model.json")
+	return faces
+}
+
+func collectTeamCreatePublicFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture, client *http.Client, serverURL, readToken string, live *board.Live, responses map[string][]byte) (map[string][]byte, error) {
+	t.Helper()
+	faces := map[string][]byte{}
+	for name, data := range responses {
+		faces[name] = data
+	}
+	cliFaces, err := teamBoardCLIFaces(ctx, t, f)
+	if err != nil {
+		return nil, fmt.Errorf("collect CLI faces: %w", err)
+	}
+	for name, data := range cliFaces {
+		faces[name] = data
+	}
+	for name, data := range teamServedFaces(t, client, serverURL, readToken, live) {
+		faces[name] = data
+	}
+	return faces, nil
+}

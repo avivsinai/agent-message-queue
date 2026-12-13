@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runEnqueue(args []string) error {
@@ -106,6 +107,11 @@ func putPinned(cfg bridge.EnqueueConfig, dest xferv3.Dest, message []byte) error
 	if err != nil {
 		return err
 	}
+	admission, gateErr := zapgate.Admit(cfg.Root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	_, err = xferv3.PutTx(cfg.Root, key.Private, rec, message)
 	return err
 }

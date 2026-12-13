@@ -6,9 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func TestCoopExecAbsentRootRefusesPlantedSymlink(t *testing.T) {
@@ -95,5 +97,30 @@ func TestCoopExecAbsentRootCreatesExclusiveQueue(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(root, "agents", "alice", "inbox", "new")); statErr != nil {
 		t.Fatalf("created mailbox: %v", statErr)
+	}
+}
+
+// Review found that coop exec released admission before provisioning the selected queue.
+func TestCoopExecAdmitsSelectedQueueThroughProvision(t *testing.T) {
+	root, _ := probeZapRoot(t)
+	sentinel := errors.New("reached exec")
+	old := coopExecProcess
+	coopExecProcess = func(string, []string, []string) error { return sentinel }
+	t.Cleanup(func() { coopExecProcess = old })
+	run := func() error {
+		return runCoopExec([]string{"--root", filepath.Join(root, "late"), "--me", "alice", "--no-wake", "-y", "sh"})
+	}
+	if err := zapgate.Pause(root); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTreeDigest(t, root)
+	if err := run(); err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") || snapshotTreeDigest(t, root) != before {
+		t.Fatalf("paused provisioning: %v", err)
+	}
+	if err := zapgate.Resume(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); !errors.Is(err, sentinel) {
+		t.Fatalf("resumed provisioning: %v", err)
 	}
 }

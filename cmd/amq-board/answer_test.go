@@ -361,7 +361,7 @@ func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 		b + "#" + id: {Key: b + "#" + id, ID: id},
 	}}
 	public := board.PublicMessageKey(a + "#" + id)
-	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
+	for _, action := range []string{"answer", "overrule", "withdraw-order", "change-order"} {
 		t.Run(action, func(t *testing.T) {
 			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
 			if err == nil || !strings.Contains(err.Error(), "message not found") {

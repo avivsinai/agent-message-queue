@@ -311,10 +311,10 @@ func syncEventClaim(root *fsq.DeliveryRoot, me, eventID string) error {
 	if err := root.SyncDir(filepath.Dir(journalPath)); err != nil {
 		return fmt.Errorf("sync the event claim directory: %w", err)
 	}
-	if err := root.SyncDir(filepath.Join("agents", me, "outbox")); err != nil {
+	if err := root.SyncDir(filepath.Dir(fsq.MailboxRootRelativePath(me, fsq.MailboxOutboxSent))); err != nil {
 		return fmt.Errorf("sync the outbox directory: %w", err)
 	}
-	if err := root.SyncDir(filepath.Join("agents", me)); err != nil {
+	if err := root.SyncDir(fsq.AgentBase("", me)); err != nil {
 		return fmt.Errorf("sync the agent directory: %w", err)
 	}
 	return nil
@@ -376,8 +376,8 @@ func writeEventClaimExclusive(root *fsq.DeliveryRoot, me string, rec eventRecord
 func provenCreated(root *fsq.DeliveryRoot, handle, messageID string) (time.Time, error) {
 	name := messageID + ".md"
 	for _, rel := range []string{
-		filepath.Join("agents", handle, "inbox", "new", name),
-		filepath.Join("agents", handle, "inbox", "cur", name),
+		filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxInboxNew), name),
+		filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxInboxCur), name),
 	} {
 		msg, err := format.ReadMessageFileRoot(root, rel)
 		if err == nil {

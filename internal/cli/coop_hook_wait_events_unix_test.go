@@ -22,12 +22,13 @@ import (
 )
 
 func TestCoopWaitEventsWakeOnlyForFilesTheWaiterReads(t *testing.T) {
-	agent := t.TempDir()
-	inbox := filepath.Join(agent, "inbox", "new")
+	root := t.TempDir()
+	agent := fsq.AgentBase(root, "claude")
+	inbox := fsq.AgentInboxNew(root, "claude")
 	if err := os.MkdirAll(inbox, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	events := newCoopWaitEvents(agent)
+	events := newCoopWaitEvents(root, "claude")
 	defer events.close()
 	if !events.live() {
 		t.Fatal("no watcher on a plain agent directory")

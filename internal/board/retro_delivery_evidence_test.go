@@ -182,20 +182,6 @@ func retroDeliveryScaleSnapshot(t *testing.T, n int) (Snapshot, time.Time) {
 	return state, created
 }
 
-func retroDeliveryBestOfThree(t *testing.T, state Snapshot, since, now time.Time) (time.Duration, RetroView) {
-	t.Helper()
-	best := time.Duration(1<<63 - 1)
-	var view RetroView
-	for i := 0; i < 3; i++ {
-		started := time.Now()
-		view = state.Retro(since, now, DefaultConfig())
-		if elapsed := time.Since(started); elapsed < best {
-			best = elapsed
-		}
-	}
-	return best, view
-}
-
 // retroDeliveryScaleSnapshot builds n delivered+reviewed tasks split across two
 // sessions; retroDeliveryScaleObservations appends n model observations.
 func retroDeliveryScaleObservations(state *Snapshot, created time.Time, n int) {
@@ -236,12 +222,7 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 		t.Fatalf("retro allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallAlloc, alloc, ratio)
 	}
 	t.Logf("retro scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallAlloc, alloc, float64(alloc)/float64(smallAlloc))
-	// Keep a generous absolute wall-time sanity cap so a pathological slowdown
-	// is still caught, but without the noisy relative-ratio assertion.
-	elapsed, view := retroDeliveryBestOfThree(t, state, created, now)
-	if elapsed > 5*time.Second {
-		t.Fatalf("10k retro with 10k observations took %s", elapsed)
-	}
+	view := state.Retro(created, now, DefaultConfig())
 	if view.Delivery == nil {
 		t.Fatal("public retro lost delivery evidence")
 	}
@@ -254,16 +235,25 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 	if len(view.Delivery.Rows) != 10000 || reviewed != 10000 {
 		t.Fatalf("scale regression dropped evidence: rows=%d reviewed=%d", len(view.Delivery.Rows), reviewed)
 	}
+	smallFix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: smallCreated, Period: 2010 * time.Minute}}
 	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: created, Period: period}}
-	started := time.Now()
-	for i := 0; i < 5; i++ {
+	smallFixAlloc := measureAllocBytes(func() {
+		if _, err := small.VerifyRetroFix(smallFix, DefaultConfig(), smallNow.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	fixAlloc := measureAllocBytes(func() {
 		if _, err := state.VerifyRetroFix(fix, DefaultConfig(), now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
+	})
+	if smallFixAlloc == 0 {
+		smallFixAlloc = 1
 	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("five 10k fix checks took %s", elapsed)
+	if ratio := float64(fixAlloc) / float64(smallFixAlloc); ratio >= 20 {
+		t.Fatalf("fix-check allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallFixAlloc, fixAlloc, ratio)
 	}
+	t.Logf("fix-check scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallFixAlloc, fixAlloc, float64(fixAlloc)/float64(smallFixAlloc))
 }
 
 func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
@@ -433,7 +423,7 @@ func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
 // still matches; a ref naming two tasks, a second distinct GO response, or a
 // conflicting verdict on the same head all stay null.
 func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
-	for _, scenario := range []string{"alias", "beadsAlias", "sameTask", "attachmentOnly", "tasks", "beadsCollision", "duplicate", "conflict"} {
+	for _, scenario := range []string{"alias", "beadsAlias", "beadsRetired", "beadsRetiredOnly", "sameTask", "attachmentOnly", "tasks", "beadsCollision", "duplicate", "conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			mergeSHA := strings.Repeat("b", 40)
@@ -490,6 +480,26 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 					"task-a": {ID: "task-a", Aliases: []string{"beads:/work/one/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
 					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
 				}
+			case "beadsRetired":
+				// Live shape: two beads namespaces both held item id t-go, but the
+				// second store was retired (its alias fact is Missing). A retired
+				// alias is historical, not a current binding target, so the bare ref
+				// must resolve to only the active task and approve rather than stay
+				// ambiguous. Retirement is per-alias, so mark the fact Missing.
+				state.Tasks = map[string]Task{
+					"task-a": {ID: "task-a", Aliases: []string{"beads:/work/one/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+				}
+				state.Facts = map[string]AliasFact{"beads:/work/two/.beads:t-go": {Alias: "beads:/work/two/.beads:t-go", Missing: true}}
+			case "beadsRetiredOnly":
+				// Historical-only edge: a single retired task holds the bare id and
+				// no active task does. The bare ref still resolves to that one
+				// historical task (unambiguous), so it must approve rather than drop
+				// the binding.
+				state.Tasks = map[string]Task{
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+				}
+				state.Facts = map[string]AliasFact{"beads:/work/two/.beads:t-go": {Alias: "beads:/work/two/.beads:t-go", Missing: true}}
 			case "duplicate", "conflict":
 				q, r := state.Messages["models#req-go"], state.Messages["models#resp-go"]
 				q.Key, q.ID = "models#q2", "q2"
@@ -503,7 +513,7 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 			}
 			until := created.Add(90 * time.Minute)
 			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
-			if scenario == "alias" || scenario == "beadsAlias" || scenario == "sameTask" {
+			if scenario == "alias" || scenario == "beadsAlias" || scenario == "beadsRetired" || scenario == "beadsRetiredOnly" || scenario == "sameTask" {
 				if row.Review == nil || row.Review.ApprovedAt == nil {
 					t.Fatalf("%s: unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", scenario, row.Review)
 				}

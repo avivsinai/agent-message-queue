@@ -211,13 +211,8 @@ type pageFloorSession struct {
 	// the unnamed base-root group must never collide with a session called
 	// "base". A leading '-' is not a valid session name, so floor--base is
 	// reserved.
-	Anchor       string
-	Stations     []pageStation
-	LaunchState  string
-	CloseOutcome string
-	LeadHandle   string
-	CloseAction  *pageSessionAction
-	ResumeAction *pageSessionAction
+	Anchor   string
+	Stations []pageStation
 }
 
 type pageStation struct {
@@ -439,7 +434,6 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}
-	addLaunchSessions(&f, m)
 	f.Coverage = coverageGaps(m.Sources, func(source SourceView) bool { return source.Name == "amq" })
 	return f
 }

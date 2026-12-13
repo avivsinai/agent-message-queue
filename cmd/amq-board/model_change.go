@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func submitOwnerModelChange(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
@@ -102,7 +103,9 @@ func ownerModelChangeSpec() ownerActionSpec {
 			if err != nil || !applied {
 				return ownerActionPlan{}, false
 			}
-			plan.resume, plan.teamUsable = true, teamSendBinding(&projection, q.Session, plan.recipient)
+			records, recordErr := team.ReadAll(store.BaseRoot)
+			plan.resume = true
+			plan.teamUsable = recordErr == nil && teamSendRecordOpen(records, q.Session) && teamSendBinding(&projection, q.Session, plan.recipient)
 			return plan, true
 		},
 		plan: func(store board.Store, q board.AnswerRequest, projection board.Model) (ownerActionPlan, string) {
@@ -111,7 +114,8 @@ func ownerModelChangeSpec() ownerActionSpec {
 				return ownerActionPlan{}, "coder, team lead, current model or declared model choices changed; refresh first"
 			}
 			plan := ownerActionPlan{root: delivery.root, session: delivery.session, recipient: delivery.recipient, thread: delivery.thread, argv: delivery.argv, stdin: delivery.body}
-			plan.teamUsable = teamSendBinding(&projection, q.Session, plan.recipient)
+			records, recordErr := team.ReadAll(store.BaseRoot)
+			plan.teamUsable = recordErr == nil && teamSendRecordOpen(records, q.Session) && teamSendBinding(&projection, q.Session, plan.recipient)
 			return plan, ""
 		},
 		preReserve: func(_ context.Context, store board.Store, _ board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
@@ -231,6 +235,12 @@ func recordModelChange(base string, plan ownerActionPlan, q board.AnswerRequest)
 	for i := range record.Coders {
 		if record.Coders[i].Handle == q.Handle {
 			record.Coders[i].Model = q.Model
+			// Zap gate: team.EnsureRecord mutates portable state.
+			admission, err := zapgate.Admit(base)
+			if err != nil {
+				return err
+			}
+			defer admission.Release()
 			return team.EnsureRecord(base, record)
 		}
 	}

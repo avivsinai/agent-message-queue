@@ -14,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/swarm"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // validateTeamName checks that a team name is safe and well-formed.
@@ -606,6 +607,12 @@ func runSwarmBridge(args []string) error {
 	if err := validateKnownHandles(root, common.Strict, me); err != nil {
 		return err
 	}
+	// Writer lease: hold LOCK_SH on zap-writers.lock for the process lifetime.
+	lease, lerr := zapgate.AcquireWriterLease(root)
+	if lerr != nil {
+		return lerr
+	}
+	defer lease.Release()
 
 	// Auto-detect agent_id from team config
 	agentID := *agentIDFlag

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/fake"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // TestImportCommandAndPublishResult is the AMQ carrier happy path: a peer
@@ -550,6 +552,24 @@ func TestImportCrossProjectRepliesToCallerRoot(t *testing.T) {
 	}
 	_ = droot.Close()
 
+	if runtime.GOOS != "windows" {
+		// Review found a paused peer could lose a command before its reply was admitted.
+		if err := zapgate.SlotAdd(callerRoot, t.TempDir(), "e", "i"); err != nil {
+			t.Fatal(err)
+		}
+		if err := zapgate.Pause(callerRoot); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := carrier.ImportOnce(); err != nil || n != 0 {
+			t.Fatalf("paused import=%d err=%v", n, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(fsq.AgentInboxNew(endpointRoot, DefaultHandle), id+".md")); err != nil || string(got) != string(data) {
+			t.Fatalf("command changed while paused: %v", err)
+		}
+		if err := zapgate.Resume(callerRoot); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := carrier.ImportOnce(); err != nil {
 		t.Fatalf("import: %v", err)
 	}

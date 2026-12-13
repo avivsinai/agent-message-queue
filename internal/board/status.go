@@ -22,6 +22,7 @@ type StatusView struct {
 	NotOnTeam           []TeamSeat          `json:"not_on_team"`
 	Coverage            []SourceView        `json:"coverage"`
 	NeedsYou            []OwnerItem         `json:"needs_you"`
+	NeedsYouUnavailable string              `json:"needs_you_unavailable,omitempty"`
 	LeadTurns           []SeatTurns         `json:"lead_turns"`
 	TeamsWorking        *int                `json:"teams_working,omitempty"`
 	TeamsTotal          int                 `json:"teams_total"`
@@ -50,13 +51,18 @@ const (
 	statusMissingTeamRoles  = "team_roles_unavailable"
 	statusMissingLocalFacts = "local_services_unpublished"
 	statusMissingAskLink    = "ask_opener_id_unavailable"
+	statusMissingApprovals  = "tool_approvals_unavailable"
 )
 
-// StatusFromModel is the one pure Status projection shared by all faces.
+// statusFromModel is the one pure Status projection shared by all faces.
 // problems must come from healthProblems for this same Model and time.
-func StatusFromModel(m Model, problems []Problem) StatusView {
+func statusFromModel(m Model, problems []Problem) StatusView {
 	openRequests := openRequestCount(m)
 	teamView := readTeam(m.Roster, m.Stations, m.Usage)
+	needsYouUnavailable := ""
+	if m.Inbox.ToolApprovalsUnavailable || m.ToolApprovals != nil && m.ToolApprovals.State == "unavailable" {
+		needsYouUnavailable = statusMissingApprovals
+	}
 	needsYou := append([]OwnerItem{}, m.Inbox.Items...)
 	for i := range needsYou {
 		// Status links to Inbox for action. Do not duplicate executable
@@ -64,13 +70,14 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		needsYou[i].Answer, needsYou[i].Read, needsYou[i].Notes = nil, nil, nil
 	}
 	v := StatusView{
-		Problems:     PublicProblems(problems),
-		Seats:        []StatusSeat{},
-		Coverage:     []SourceView{},
-		NeedsYou:     needsYou,
-		LeadTurns:    []SeatTurns{},
-		TurnCoverage: []string{},
-		Teams:        teamView.Sessions, NotOnTeam: teamView.NotOnTeam,
+		Problems:            PublicProblems(problems),
+		Seats:               []StatusSeat{},
+		Coverage:            []SourceView{},
+		NeedsYou:            needsYou,
+		NeedsYouUnavailable: needsYouUnavailable,
+		LeadTurns:           []SeatTurns{},
+		TurnCoverage:        []string{},
+		Teams:               teamView.Sessions, NotOnTeam: teamView.NotOnTeam,
 		TeamsWorking: new(int), CodersWorking: new(int),
 		Missing:      []string{},
 		OpenRequests: &openRequests, OpenRequestsPartial: !m.Requests.Coverage.Complete,
@@ -167,7 +174,7 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 
 func statusForModel(m Model) StatusView {
 	var unavailable string
-	v := StatusFromModel(m, floorProblems(m, m.GeneratedAt, &unavailable))
+	v := statusFromModel(m, floorProblems(m, m.GeneratedAt, &unavailable))
 	v.Unavailable = unavailable
 	if unavailable != "" {
 		v.TeamsWorking, v.CodersWorking, v.OpenRequests = nil, nil, nil
@@ -248,6 +255,7 @@ type statusPage struct {
 	Tiles          []statusTile
 	Missing        []statusMissingFact
 	Needs          []statusOwnerItem
+	NeedsEmpty     string
 	MoreNeeds      int
 	Problems       []pageProblem
 	Empty          string
@@ -318,8 +326,15 @@ func statusViewPage(page *pageData, m Model) any {
 	if len(v.NeedsYou) > 0 {
 		needsNote = "in the Inbox"
 	}
+	if v.NeedsYouUnavailable != "" {
+		needsYou, needsNote = "-", "tool approvals unknown"
+	}
 	if v.Unavailable != "" {
 		needsYou, needsNote = "-", "check unavailable"
+	}
+	p.NeedsEmpty = "Nothing waits for you."
+	if v.NeedsYouUnavailable != "" {
+		p.NeedsEmpty = "Tool approval state is unknown; other requests may be missing."
 	}
 	openRequests, openNote := "-", "check unavailable"
 	if v.OpenRequests != nil {
@@ -336,7 +351,7 @@ func statusViewPage(page *pageData, m Model) any {
 		}
 	}
 	p.Tiles = []statusTile{
-		{Label: "Needs you", Value: needsYou, Note: needsNote, Link: "#view-inbox", Hot: len(v.NeedsYou) > 0 && v.Unavailable == ""},
+		{Label: "Needs you", Value: needsYou, Note: needsNote, Link: "#view-inbox", Hot: len(v.NeedsYou) > 0 && v.Unavailable == "" && v.NeedsYouUnavailable == ""},
 		{Label: "Teams working", Value: teamsWorking, Note: teamsNote},
 		{Label: "Coders working", Value: codersWorking, Note: codersNote},
 		{Label: "Problems", Value: problemCount, Note: problemNote, Hot: len(v.Problems) > 0},
@@ -582,7 +597,11 @@ func writeStatus(b *strings.Builder, m Model) {
 		b.WriteString("Coders working: check unavailable\n")
 		b.WriteString("Open requests: check unavailable\n")
 	} else {
-		fmt.Fprintf(b, "Needs you: %d\n", len(v.NeedsYou))
+		if v.NeedsYouUnavailable != "" {
+			b.WriteString("Needs you: unknown (tool approvals unavailable)\n")
+		} else {
+			fmt.Fprintf(b, "Needs you: %d\n", len(v.NeedsYou))
+		}
 		if v.TeamsWorking == nil {
 			reason := "no declared team roles"
 			if v.TeamsTotal > 0 {

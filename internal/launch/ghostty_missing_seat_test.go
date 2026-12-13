@@ -268,7 +268,14 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 	r.Config.Agents = nil
 	r.AMQPath = writeGhosttySleepAMQ(t)
 	for _, h := range handles {
+		if n, parseErr := strconv.Atoi(strings.TrimPrefix(h, "collab-consultant-")); parseErr == nil && strings.HasPrefix(h, "collab-consultant-") {
+			r.Config.Consultants = append(r.Config.Consultants, ProjectConsultantConfig{N: n, Program: ClaudeProvider, Model: "test-model"})
+			continue
+		}
 		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
+	}
+	if len(r.Config.Consultants) > 0 {
+		r.Config.Layout = LayoutIntent{Type: LayoutMain}
 	}
 	result, err := Reconcile(r)
 	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {

@@ -178,7 +178,7 @@ func (f ownerFixture) captureCopyConflict(t *testing.T) {
 
 func TestLookupSentRequiresOwnerOutboxOrigin(t *testing.T) {
 	f := newOwnerFixture(t, format.KindDecision, "owner decision")
-	if _, err := LookupSent(f.root, "", testMessageID); err != nil {
+	if _, err := lookupSent(f.root, "", testMessageID); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(f.path, "agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")); err != nil {
@@ -188,7 +188,7 @@ func TestLookupSentRequiresOwnerOutboxOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.write(t, filepath.Join("agents", thread.HumanHandle, "inbox", "cur"), f.data)
-	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotFound) {
+	if _, err := lookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("inbox-only sent lookup error = %v", err)
 	}
 	if _, err := Lookup(f.root, "", testMessageID); err != nil {
@@ -202,7 +202,7 @@ func TestLookupSentRequiresOwnerOutboxOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), data)
-	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotOwner) {
+	if _, err := lookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("agent-sent copy error = %v", err)
 	}
 }

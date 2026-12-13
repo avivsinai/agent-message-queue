@@ -5,6 +5,8 @@ package exitcode
 import (
 	"errors"
 	"fmt"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // Exit codes for CLI commands.
@@ -36,6 +38,12 @@ const (
 	ExitActionRequired = 6
 )
 
+// SilentExitError preserves a companion's status after it wrote its own
+// diagnostic. The amq entry point prints no second line for it.
+type SilentExitError struct{ Code int }
+
+func (e *SilentExitError) Error() string { return fmt.Sprintf("exit code %d", e.Code) }
+
 // SessionContextError identifies an unsafe or incoherent mailbox context.
 // It is distinct from a usage error: the command syntax was valid.
 type SessionContextError struct {
@@ -63,11 +71,19 @@ func (e *ExitCodeError) Unwrap() error {
 
 // GetExitCode extracts the exit code from an error.
 // Returns ExitSuccess (0) if err is nil.
-// Returns the wrapped code if err is an *ExitCodeError.
+// A refused queue write requires action even when a caller wraps it.
+// Otherwise return the wrapped code for an *ExitCodeError.
 // Returns ExitError (1) for all other errors.
 func GetExitCode(err error) int {
 	if err == nil {
 		return ExitSuccess
+	}
+	if errors.Is(err, zapfence.ErrUnadmitted) {
+		return ExitActionRequired
+	}
+	var silentExit *SilentExitError
+	if errors.As(err, &silentExit) {
+		return silentExit.Code
 	}
 	var exitErr *ExitCodeError
 	if errors.As(err, &exitErr) {

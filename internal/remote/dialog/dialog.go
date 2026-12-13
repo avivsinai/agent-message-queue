@@ -107,7 +107,10 @@ type Request struct {
 	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
 	OpenedAt time.Time `json:"opened_at"`
-	PID      int       `json:"pid"` // the waiting seam process
+	// ExpiresAt bounds external dialogs whose opening hook has already exited.
+	// Zero retains the receiver's existing seam-liveness behavior.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	PID       int       `json:"pid"` // the waiting seam process
 	// Turn is the native turn the dialog belongs to, when the seam has it
 	// in hand (Codex). Empty where no harness reports one.
 	Turn string `json:"turn,omitempty"`
@@ -143,6 +146,18 @@ type Answer struct {
 	// typed this answer; "" for a reaction. One event answers at most one
 	// dialog (BindEvent).
 	Event string `json:"event,omitempty"`
+	// SignedEvent and ReceivedAt retain external owner proof for independent
+	// verification on retry. Agent identifies the enrolled machine credential;
+	// Channel and PostEvent bind the signed reply to the published dialog.
+	SignedEvent json.RawMessage `json:"signed_event,omitempty"`
+	ReceivedAt  time.Time       `json:"received_at,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Channel     string          `json:"channel,omitempty"`
+	PostEvent   string          `json:"post_event,omitempty"`
+	// NoticePending and NoticeAttempts are machine-agent delivery metadata,
+	// not owner proof. External answers commit with a pending retry notice.
+	NoticePending  bool `json:"notice_pending,omitempty"`
+	NoticeAttempts int  `json:"notice_attempts,omitempty"`
 }
 
 // Resolution outcomes and closers.
@@ -160,9 +175,9 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
-	// ByBoard marks a decision made through an authenticated board handler.
-	// The gate receiver rejects board-originated decisions; this string alone
-	// is not evidence.
+	// ByBoard marks a denial made through an authenticated board handler.
+	// The gate receiver requires exact private denial proof and rejects board
+	// approval; this string alone is not evidence.
 	ByBoard = "board"
 )
 
@@ -428,6 +443,14 @@ func Requests(dir string) ([]Request, error) {
 
 // WriteAnswer writes answers/<id>.json; false when an answer exists already.
 func WriteAnswer(dir string, a Answer) (bool, error) {
+	var req Request
+	found, err := readID(dir, "requests", a.ID, &req)
+	if err != nil {
+		return false, err
+	}
+	if found && External(req) {
+		a.NoticePending = true
+	}
 	return createExclusive(filepath.Join(dir, "answers"), a.ID, a)
 }
 
@@ -880,6 +903,34 @@ func AnswerHint(r Request) string {
 	return strings.Join(how, ", ")
 }
 
+// HasOptionNumberForm reports whether reply has the phone's numeric form:
+// ASCII digits with one optional trailing dot. It does not require the value
+// to fit in an int, so callers can recognize every numeric-looking label.
+func HasOptionNumberForm(reply string) bool {
+	text := strings.TrimSpace(reply)
+	text = strings.TrimSuffix(text, ".")
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// OptionNumber parses the phone's numeric pick. Values outside int range
+// have numeric form but are not valid picks.
+func OptionNumber(reply string) (int, bool) {
+	if !HasOptionNumberForm(reply) {
+		return 0, false
+	}
+	text := strings.TrimSuffix(strings.TrimSpace(reply), ".")
+	number, err := strconv.Atoi(text)
+	return number, err == nil
+}
+
 // ParseAnswer maps a Buzz reply to an answer: "N" picks option N;
 // "yes"/"y"/"approve"/"✅" picks the narrowest approval scope; "no"/"n"/"reject"/"❌" picks the
 // Deny option; any other non-empty text is a free-text answer when
@@ -890,7 +941,7 @@ func ParseAnswer(r Request, reply string) (Answer, bool) {
 	pick := func(n int) (Answer, bool) {
 		return Answer{ID: r.ID, Option: n, By: ByBuzz, At: time.Now().UTC()}, true
 	}
-	if n, err := strconv.Atoi(word); err == nil {
+	if n, ok := OptionNumber(text); ok {
 		for _, o := range r.Options {
 			if o.N == n {
 				return pick(n)

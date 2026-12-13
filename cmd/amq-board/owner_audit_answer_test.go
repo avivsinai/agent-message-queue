@@ -175,7 +175,7 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	const refusal = "Restart the board from the service or an owner terminal"
-	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		runner := f.env.Run.(execRunner)
 		runner.amqEnv = append(slices.Clone(runner.amqEnv), marker+"=agent-session")
 		f.env.Run = runner

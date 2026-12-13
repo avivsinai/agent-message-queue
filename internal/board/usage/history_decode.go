@@ -17,6 +17,18 @@ type historyDecoder struct{}
 // the live usage readers. It does not establish a second reader.
 func NewHistoryDecoder() edge.HistoryDecoder { return historyDecoder{} }
 
+// HistoryReadsHarness reports whether compact history records decode this
+// harness. It is the single capability check for consumers that must not
+// mistake a mapped but unread conversation for idle work.
+func HistoryReadsHarness(harness string) bool {
+	switch harness {
+	case Claude, Pi:
+		return true
+	default:
+		return false
+	}
+}
+
 func historyCounts(in Counts) edge.HistoryCounts {
 	return edge.HistoryCounts{In: in.In, Out: in.Out, CacheRead: in.CacheRead, CacheWrite: in.CacheWrite, CacheWrite1h: in.CacheWrite1h,
 		Cost: in.Cost, CostKind: in.CostKind}

@@ -150,6 +150,10 @@ const (
 // Mailbox reports whether b delivers through an AMQ handle.
 func (b Binding) Mailbox() bool { return b.Carrier == CarrierMailbox }
 
+// NativeWithoutQueue reports whether b has no queue seat that can receive a
+// retry wake. Its owner needs a Buzz instruction instead.
+func (b Binding) NativeWithoutQueue() bool { return !b.Mailbox() && b.Seat.Handle == "" }
+
 // Same reports whether two bindings name the same destination.
 func (b Binding) Same(o Binding) bool {
 	if b.Mailbox() != o.Mailbox() {

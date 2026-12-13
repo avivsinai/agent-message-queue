@@ -1,0 +1,916 @@
+package board
+
+import (
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+	"github.com/avivsinai/agent-message-queue/usage/taskcost"
+)
+
+const (
+	modelCostReasonPartialCoverage       = "partial_coverage"
+	modelCostReasonHistoryPartial        = "usage_history_incomplete"
+	modelCostReasonStartUnknown          = "start_unknown"
+	modelCostReasonEndUnknown            = "end_unknown"
+	modelCostReasonTakeoverUnmeasured    = "takeover_unmeasured"
+	modelCostReasonLeadHistoryUnmeasured = "lead_history_unavailable"
+)
+
+// WithModelCostHistory attaches exact, deduplicated response rows to an
+// in-memory snapshot. The map is read-only after attachment. Native session
+// IDs never enter a published snapshot, model report, or rendered face.
+// partial marks an incomplete or unavailable history read, not a zero cost.
+func (s Snapshot) WithModelCostHistory(rows map[usage.SessionRef][]edge.HistoryLine, partial bool) Snapshot {
+	s.modelCostHistory = rows
+	s.modelCostHistoryPartial = partial
+	return s
+}
+
+type modelCostTaskKey struct {
+	root, id string
+}
+
+type modelCostMessageKey struct {
+	root, id string
+}
+
+type modelCostSeatKey struct {
+	root string
+	seat usage.RosterKey
+}
+
+type modelCostEventKind uint8
+
+const (
+	modelCostRecordIgnored modelCostEventKind = iota
+	modelCostRecordParticipant
+	modelCostRecordOpens
+	modelCostRecordDelivers
+	modelCostRecordCloses
+)
+
+type modelCostEventIndex struct {
+	events       map[modelCostSeatKey][]taskcost.TaskEvent
+	participants map[modelCostTaskKey]map[modelCostSeatKey]bool
+	leads        map[modelCostTaskKey]map[modelCostSeatKey]bool
+	bad          map[modelCostTaskKey]map[modelCostSeatKey]bool
+}
+
+func (index *modelCostEventIndex) markBad(task modelCostTaskKey, seats ...modelCostSeatKey) {
+	if index.bad[task] == nil {
+		index.bad[task] = map[modelCostSeatKey]bool{}
+	}
+	for _, seat := range seats {
+		index.bad[task][seat] = true
+	}
+}
+
+func (index modelCostEventIndex) isBad(task modelCostTaskKey, seat modelCostSeatKey) bool {
+	return index.bad[task][seat]
+}
+
+func modelCostMessageRoot(message Message) string {
+	if message.Root != "" {
+		return message.Root
+	}
+	return message.Namespace
+}
+
+func modelCostMessageScopes(message Message) []modelEventScope {
+	scopes := modelMessageScopes(message)
+	if message.Session != "" || len(scopes) < 2 {
+		return scopes
+	}
+	// Model history infers a scope name from a non-empty root. A physical
+	// base copy with an empty session is still the canonical base message.
+	root := modelCostMessageRoot(message)
+	result := scopes[:1]
+	for _, scope := range scopes[1:] {
+		if scope.root == root && scope.session == "" {
+			continue
+		}
+		result = append(result, scope)
+	}
+	return result
+}
+
+func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
+	index := modelCostEventIndex{
+		events:       make(map[modelCostSeatKey][]taskcost.TaskEvent),
+		participants: make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
+		bad:          make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
+	}
+	keys := make([]string, 0, len(messages))
+	for key := range messages {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, aErr := time.Parse(time.RFC3339Nano, messages[keys[i]].Created)
+		b, bErr := time.Parse(time.RFC3339Nano, messages[keys[j]].Created)
+		if aErr == nil && bErr == nil && !a.Equal(b) {
+			return a.Before(b)
+		}
+		return keys[i] < keys[j]
+	})
+	openers := map[modelCostMessageKey]modelCostTaskKey{}
+	for _, key := range keys {
+		message := messages[key]
+		if message.Kind != format.KindTodo || message.ID == "" {
+			continue
+		}
+		event, _, kind, valid := modelCostEvent(message)
+		if valid && kind == modelCostRecordOpens {
+			for _, scope := range modelCostMessageScopes(message) {
+				openers[modelCostMessageKey{root: scope.root, id: message.ID}] = modelCostTaskKey{root: scope.root, id: event.ID}
+			}
+		}
+	}
+	type activeTask struct {
+		workers map[modelCostSeatKey]bool
+		open    bool
+	}
+	active := map[modelCostTaskKey]activeTask{}
+	seen := map[modelCostMessageKey]bool{}
+	taskEvents := map[modelCostTaskKey][]taskcost.TaskEvent{}
+	workerEvents := map[modelCostSeatKey][]taskcost.TaskEvent{}
+	leadParticipants := map[modelCostTaskKey]map[modelCostSeatKey]bool{}
+	reviewers := map[modelCostTaskKey]map[modelCostSeatKey]bool{}
+	// Review time belongs to its task, but is outside that task's working
+	// intervals. Keep it as other-task work so it cannot leak into the next task.
+	reviewOpen := map[modelCostTaskKey]time.Time{}
+	reviewEvents := map[modelCostTaskKey][]taskcost.TaskEvent{}
+	closeReview := func(taskKey modelCostTaskKey, at time.Time) {
+		start, open := reviewOpen[taskKey]
+		if !open {
+			return
+		}
+		delete(reviewOpen, taskKey)
+		if start.Before(at) {
+			id := taskKey.id + "\x00review"
+			reviewEvents[taskKey] = append(reviewEvents[taskKey], taskcost.TaskEvent{ID: id, At: start}, taskcost.TaskEvent{ID: id, At: at, Closed: true})
+		}
+	}
+	for _, key := range keys {
+		original := messages[key]
+		canonicalKey := modelCostMessageKey{root: modelCostMessageRoot(original), id: original.ID}
+		if original.ID != "" && seen[canonicalKey] {
+			continue
+		}
+		for i, scope := range modelCostMessageScopes(original) {
+			message := original
+			message.Root = scope.root
+			message.Session = scope.session
+			if i == 0 {
+				// A base-root message has an empty session name. The model
+				// history scope fallback is not a native seat identity.
+				message.Session = original.Session
+			}
+			if i > 0 {
+				// The sender is evidence in its canonical root only. Other
+				// physical copies prove recipient participation in that root.
+				message.From = ""
+			}
+			root := scope.root
+			event, sender, kind, valid := modelCostEvent(message)
+			if kind == modelCostRecordIgnored {
+				event, sender, kind, valid = modelCostDispatchClose(message, openers)
+			}
+			if kind == modelCostRecordIgnored {
+				continue
+			}
+			taskKey := modelCostTaskKey{root: root, id: event.ID}
+			senderSeat := modelCostSeatKey{root: root, seat: sender}
+			recipients := modelCostRecipientSeats(message, root)
+			seats := append([]modelCostSeatKey{}, recipients...)
+			if sender.Handle != "" {
+				seats = append(seats, senderSeat)
+			}
+			if !valid {
+				// Unreadable or conflicting work history cannot prove exclusivity.
+				// Scope the refusal to its explicit task, or to the assignments
+				// it touched when its task identity is not trustworthy.
+				if taskKey.id != "" {
+					index.markBad(taskKey, seats...)
+				} else {
+					for activeKey, current := range active {
+						if !current.open {
+							continue
+						}
+						for _, seat := range seats {
+							if current.workers[seat] || leadParticipants[activeKey][seat] {
+								index.markBad(activeKey, seat)
+							}
+						}
+					}
+				}
+				continue
+			}
+			if index.participants[taskKey] == nil {
+				index.participants[taskKey] = map[modelCostSeatKey]bool{}
+			}
+			for _, seat := range seats {
+				index.participants[taskKey][seat] = true
+			}
+			if leadParticipants[taskKey] == nil {
+				leadParticipants[taskKey] = map[modelCostSeatKey]bool{}
+			}
+			current := active[taskKey]
+			if kind == modelCostRecordDelivers && len(message.To) == 1 && message.To[0] == message.From && !current.open {
+				// Dispatch land records the merge to its own actor after the pass
+				// review. It is evidence of that actor, not another work close.
+				kind = modelCostRecordParticipant
+			}
+			switch kind {
+			case modelCostRecordParticipant:
+				closeReview(taskKey, event.At)
+				if sender.Handle != "" {
+					if reviewers[taskKey] == nil {
+						reviewers[taskKey] = map[modelCostSeatKey]bool{}
+					}
+					reviewers[taskKey][senderSeat] = true
+				}
+			case modelCostRecordOpens:
+				name, _ := message.Context["event"].(string)
+				if name == "reviewed" {
+					closeReview(taskKey, event.At)
+					if sender.Handle != "" {
+						if reviewers[taskKey] == nil {
+							reviewers[taskKey] = map[modelCostSeatKey]bool{}
+						}
+						reviewers[taskKey][senderSeat] = true
+					}
+				}
+				switch {
+				case message.Kind == format.KindTodo, name == "reviewed":
+					if len(recipients) > 0 {
+						current.workers = modelCostSeatSet(recipients)
+					}
+				case !current.open || len(current.workers) == 0:
+					current.workers = modelCostSeatSet(recipients)
+				}
+				if len(current.workers) == 0 && sender.Handle != "" {
+					current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+				}
+				modelCostAppendEvents(workerEvents, current.workers, event)
+				if sender.Handle != "" {
+					lead := senderSeat
+					if pull, ok := message.Context[format.DispatchPullRequester].(string); ok && pull != "" {
+						lead = modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: pull}}
+						index.participants[taskKey][lead] = true
+					}
+					leadParticipants[taskKey][lead] = true
+				}
+				current.open = true
+			case modelCostRecordDelivers:
+				if sender.Handle != "" {
+					if current.open && len(current.workers) > 0 && !current.workers[senderSeat] {
+						index.markBad(taskKey, senderSeat)
+						for seat := range current.workers {
+							index.markBad(taskKey, seat)
+						}
+					}
+					workerEvents[senderSeat] = append(workerEvents[senderSeat], event)
+					current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+					current.open = false
+					if _, open := reviewOpen[taskKey]; !open {
+						reviewOpen[taskKey] = event.At
+					}
+				}
+				for _, seat := range recipients {
+					leadParticipants[taskKey][seat] = true
+				}
+			case modelCostRecordCloses:
+				workers := modelCostSeatSet(recipients)
+				if len(workers) == 0 {
+					workers = current.workers
+				}
+				modelCostAppendEvents(workerEvents, workers, event)
+				_, finish := message.Context[format.DispatchFinish]
+				if finish || modelCostSeatSetsOverlap(current.workers, workers) {
+					current.workers = workers
+					current.open = false
+				}
+				if sender.Handle != "" {
+					leadParticipants[taskKey][senderSeat] = true
+				}
+			}
+			active[taskKey] = current
+			if kind != modelCostRecordParticipant {
+				taskEvents[taskKey] = append(taskEvents[taskKey], event)
+			}
+		}
+		if original.ID != "" {
+			seen[canonicalKey] = true
+		}
+	}
+	for taskKey, start := range reviewOpen {
+		reviewEvents[taskKey] = append(reviewEvents[taskKey], taskcost.TaskEvent{ID: taskKey.id + "\x00review", At: start})
+	}
+	for taskKey, seats := range index.participants {
+		for seat := range seats {
+			if leadParticipants[taskKey][seat] {
+				index.events[seat] = append(index.events[seat], taskEvents[taskKey]...)
+			} else {
+				for _, event := range workerEvents[seat] {
+					if event.ID == taskKey.id {
+						index.events[seat] = append(index.events[seat], event)
+					}
+				}
+			}
+			if reviewers[taskKey][seat] || leadParticipants[taskKey][seat] {
+				index.events[seat] = append(index.events[seat], reviewEvents[taskKey]...)
+			}
+		}
+	}
+	index.leads = leadParticipants
+	return index
+}
+
+func modelCostRecipientSeats(message Message, root string) []modelCostSeatKey {
+	seen := map[modelCostSeatKey]bool{}
+	var seats []modelCostSeatKey
+	for _, handle := range message.To {
+		seat := modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: handle}}
+		if handle == "" || seen[seat] {
+			continue
+		}
+		seen[seat] = true
+		seats = append(seats, seat)
+	}
+	return seats
+}
+
+func modelCostSeatSet(seats []modelCostSeatKey) map[modelCostSeatKey]bool {
+	set := make(map[modelCostSeatKey]bool, len(seats))
+	for _, seat := range seats {
+		set[seat] = true
+	}
+	return set
+}
+
+func modelCostSeatSetsOverlap(a, b map[modelCostSeatKey]bool) bool {
+	for seat := range a {
+		if b[seat] {
+			return true
+		}
+	}
+	return false
+}
+
+func modelCostAppendEvents(events map[modelCostSeatKey][]taskcost.TaskEvent, seats map[modelCostSeatKey]bool, event taskcost.TaskEvent) {
+	for seat := range seats {
+		events[seat] = append(events[seat], event)
+	}
+}
+
+func modelCostDispatchClose(message Message, openers map[modelCostMessageKey]modelCostTaskKey) (taskcost.TaskEvent, usage.RosterKey, modelCostEventKind, bool) {
+	seat := usage.RosterKey{Session: message.Session, Handle: message.From}
+	if message.Kind != format.KindDecision {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	_, finish := message.Context[format.DispatchFinish]
+	if !finish && !slices.Contains(message.Labels, thread.SettledThrough) {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	root := modelCostMessageRoot(message)
+	taskKey, found := modelCostTaskKey{}, false
+	for _, ref := range message.Refs {
+		candidate, ok := openers[modelCostMessageKey{root: root, id: ref}]
+		if !ok {
+			continue
+		}
+		if found && candidate != taskKey {
+			return taskcost.TaskEvent{}, seat, modelCostRecordCloses, false
+		}
+		taskKey, found = candidate, true
+	}
+	if !found {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	at, err := time.Parse(time.RFC3339Nano, message.Created)
+	if err != nil {
+		return taskcost.TaskEvent{}, seat, modelCostRecordCloses, false
+	}
+	return taskcost.TaskEvent{ID: taskKey.id, At: at.UTC(), Closed: true}, seat, modelCostRecordCloses, true
+}
+
+// modelCostEvent admits only records that can prove participation or a work
+// boundary. Dispatch todos and direct assignments open the first interval;
+// a reviewed fix verdict opens rework; explicit delivered events close it.
+// Pass/takeover reviews prove participation but do not reopen work. Audits,
+// owner dispositions, and arbitrary task-labelled records have no cost effect.
+func modelCostEvent(m Message) (taskcost.TaskEvent, usage.RosterKey, modelCostEventKind, bool) {
+	seat := usage.RosterKey{Session: m.Session, Handle: m.From}
+	name := ""
+	if value, present := m.Context["event"]; present && value != nil {
+		var ok bool
+		name, ok = value.(string)
+		if !ok {
+			return taskcost.TaskEvent{}, seat, modelCostRecordOpens, false
+		}
+	}
+	kind := modelCostRecordIgnored
+	switch name {
+	case "assigned":
+		kind = modelCostRecordOpens
+	case "delivered":
+		kind = modelCostRecordDelivers
+	case "reviewed":
+		kind = modelCostRecordParticipant
+		verdict, ok := m.Context["verdict"].(string)
+		if !ok {
+			return taskcost.TaskEvent{}, seat, kind, false
+		}
+		switch verdict {
+		case "fix":
+			kind = modelCostRecordOpens
+		case "pass", "takeover":
+		default:
+			return taskcost.TaskEvent{}, seat, kind, false
+		}
+	case "audited", "review_disposition":
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	case "":
+		if m.Kind == "todo" {
+			if _, present := m.Context["task_ref"]; present {
+				kind = modelCostRecordOpens
+			}
+		}
+	default:
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	if kind == modelCostRecordIgnored {
+		return taskcost.TaskEvent{}, seat, kind, true
+	}
+	contextTask, hasTask, valid := modelCostStringField(m.Context, "task")
+	if !valid {
+		return taskcost.TaskEvent{}, seat, kind, false
+	}
+	taskRef, hasRef, valid := modelCostStringField(m.Context, "task_ref")
+	if !valid || hasTask && hasRef && contextTask != taskRef {
+		return taskcost.TaskEvent{}, seat, kind, false
+	}
+	if !hasTask {
+		contextTask = taskRef
+	}
+	if kind == modelCostRecordDelivers && !hasTask && !hasRef {
+		// A task label can select model-quality history, but it is not an
+		// explicit delivery binding and cannot close a cost interval.
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	if !hasTask && !hasRef && firstTaskLabel(m.Labels) == "" {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	id, err := modelEventTaskID(contextTask, m.Labels)
+	if err != nil {
+		return taskcost.TaskEvent{}, seat, kind, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, m.Created)
+	if err != nil {
+		return taskcost.TaskEvent{}, seat, kind, false
+	}
+	return taskcost.TaskEvent{ID: id, At: at.UTC(), Delivered: kind == modelCostRecordDelivers}, seat, kind, true
+}
+
+func modelCostStringField(context map[string]any, name string) (string, bool, bool) {
+	raw, present := context[name]
+	if !present || raw == nil {
+		return "", false, true
+	}
+	value, ok := raw.(string)
+	return value, true, ok
+}
+
+func (index modelCostEventIndex) seatInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
+	var found modelCostSeatKey
+	seen := false
+	for seat := range index.participants[taskKey] {
+		if seat.seat.Handle != handle {
+			continue
+		}
+		if seen && seat != found {
+			return modelCostSeatKey{}, false
+		}
+		found, seen = seat, true
+	}
+	return found, seen
+}
+
+func (index modelCostEventIndex) leadInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
+	if seat, found := index.seatInTask(taskKey, handle); found && index.leads[taskKey][seat] {
+		return seat, true
+	}
+	// A reviewer who was not assigned or given a delivery is not the task's
+	// lead. A single dispatch/delivery lead remains unambiguous.
+	if len(index.leads[taskKey]) == 1 {
+		for seat := range index.leads[taskKey] {
+			return seat, true
+		}
+	}
+	return modelCostSeatKey{}, false
+}
+
+type modelCostIntervalCache map[modelCostSeatKey]map[string]taskcost.IntervalResult
+
+func (cache modelCostIntervalCache) forTask(index modelCostEventIndex, seat modelCostSeatKey, taskID string) taskcost.IntervalResult {
+	byTask, cached := cache[seat]
+	if !cached {
+		byTask = taskcost.ExclusiveIntervalsByTask(index.events[seat])
+		cache[seat] = byTask
+	}
+	if result, found := byTask[taskID]; found {
+		return result
+	}
+	return taskcost.IntervalResult{Valid: true, StartUnknown: true}
+}
+
+// ModelCostHistoryFilter bounds native responses to every retained settled
+// task, independent of the later report window. Exact task intervals are used
+// where known; incomplete interval evidence conservatively retains that seat's
+// conversation so the existing unknown/partial reason remains truthful.
+func ModelCostHistoryFilter(s Snapshot) (usage.HistoryResponseFilter, error) {
+	empty := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
+	var first, last time.Time
+	for _, message := range s.Messages {
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			continue
+		}
+		if first.IsZero() || at.Before(first) {
+			first = at
+		}
+		if last.IsZero() || at.After(last) {
+			last = at
+		}
+	}
+	if first.IsZero() {
+		return empty, nil
+	}
+	history, err := s.modelHistoryEvents(first, last.Add(time.Nanosecond))
+	if err != nil {
+		return empty, err
+	}
+	history.Tasks, history.Findings, history.reviewCycles = s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered)
+	mapping := UsageMapping(s.nativeConversations())
+	index := newModelCostEventIndex(s.Messages)
+	return modelCostHistoryFilter(mapping, index, history.Tasks, history.Report.Window, modelCostIntervalCache{}), nil
+}
+
+func modelCostHistoryFilter(mapping usage.Mapping, index modelCostEventIndex, tasks []ModelTask, window ModelsWindow, intervals modelCostIntervalCache) usage.HistoryResponseFilter {
+	filter := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
+	refs := map[usage.RosterKey][]usage.SessionRef{}
+	for ref, seat := range mapping {
+		if ref.Harness != "" && ref.ID != "" && seat.Handle != "" {
+			refs[seat] = append(refs[seat], ref)
+		}
+	}
+	add := func(seat modelCostSeatKey, taskID string) {
+		result := intervals.forTask(index, seat, taskID)
+		for _, ref := range refs[seat.seat] {
+			if !result.Valid || result.StartUnknown || result.EndUnknown {
+				filter.Windows[ref] = []usage.HistoryWindow{{}}
+				continue
+			}
+			if _, found := filter.Windows[ref]; !found {
+				filter.Windows[ref] = []usage.HistoryWindow{}
+			}
+			for i, span := range result.Spans {
+				if i < len(result.Exclusive) && result.Exclusive[i] {
+					filter.Windows[ref] = append(filter.Windows[ref], usage.HistoryWindow{Since: span.Start, Until: span.End})
+				}
+			}
+		}
+	}
+	for _, task := range SettledModelTasks(tasks, window) {
+		taskKey := modelCostTaskKey{root: task.seatRoot, id: task.Task}
+		if worker, found := index.seatInTask(taskKey, task.Seat); found {
+			add(worker, task.Task)
+		}
+		if task.Lead != nil {
+			leadTaskKey := modelCostTaskKey{root: task.leadRoot, id: task.Task}
+			if lead, found := index.leadInTask(leadTaskKey, *task.Lead); found {
+				add(lead, task.Task)
+			}
+		}
+	}
+	for ref, windows := range filter.Windows {
+		sort.Slice(windows, func(i, j int) bool {
+			if !windows[i].Since.Equal(windows[j].Since) {
+				return windows[i].Since.Before(windows[j].Since)
+			}
+			return windows[i].Until.Before(windows[j].Until)
+		})
+		merged := windows[:0]
+		for _, next := range windows {
+			if next.Since.IsZero() && next.Until.IsZero() {
+				merged = []usage.HistoryWindow{{}}
+				break
+			}
+			if len(merged) == 0 {
+				merged = append(merged, next)
+				continue
+			}
+			last := &merged[len(merged)-1]
+			if last.Until.IsZero() || !next.Since.After(last.Until) {
+				if last.Until.IsZero() || next.Until.IsZero() || next.Until.After(last.Until) {
+					last.Until = next.Until
+				}
+				continue
+			}
+			merged = append(merged, next)
+		}
+		filter.Windows[ref] = merged
+	}
+	return filter
+}
+
+func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
+	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
+		return
+	}
+	mapping := UsageMapping(s.nativeConversations())
+	index := newModelCostEventIndex(s.Messages)
+	refs := make([]usage.SessionRef, 0, len(mapping))
+	for ref, seat := range mapping {
+		if ref.Harness == "" || ref.ID == "" || seat.Handle == "" {
+			// An incomplete conversation identity must not bind to another record.
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Harness != refs[j].Harness {
+			return refs[i].Harness < refs[j].Harness
+		}
+		return refs[i].ID < refs[j].ID
+	})
+	intervalCache := modelCostIntervalCache{}
+	filter := modelCostHistoryFilter(mapping, index, h.Tasks, h.Report.Window, intervalCache)
+	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(filter.Windows))
+	for ref := range filter.Windows {
+		lines := s.modelCostHistory[ref]
+		selected := make([]edge.HistoryLine, 0, len(lines))
+		for _, line := range lines {
+			for _, window := range filter.Windows[ref] {
+				if (window.Since.IsZero() || !line.At.Before(window.Since)) && (window.Until.IsZero() || line.At.Before(window.Until)) {
+					selected = append(selected, line)
+					break
+				}
+			}
+		}
+		if len(selected) > 0 {
+			sort.SliceStable(selected, func(i, j int) bool { return selected[i].At.Before(selected[j].At) })
+			costRows[ref] = selected
+		}
+	}
+	accepted := map[modelCostTaskKey]bool{}
+	for _, task := range SettledModelTasks(h.Tasks, h.Report.Window) {
+		accepted[modelCostTaskKey{root: task.seatRoot, id: task.Task}] = true
+	}
+	for i := range h.Tasks {
+		task := &h.Tasks[i]
+		taskKey := modelCostTaskKey{root: task.seatRoot, id: task.Task}
+		if !accepted[taskKey] {
+			continue
+		}
+		workerSeat, workerKnown := index.seatInTask(taskKey, task.Seat)
+		if !workerKnown {
+			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
+			continue
+		}
+		workerIntervals := intervalCache.forTask(index, workerSeat, task.Task)
+		switch {
+		case workerIntervals.StartUnknown:
+			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: modelCostReasonStartUnknown}
+			continue
+		case index.isBad(taskKey, workerSeat):
+			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
+			continue
+		}
+
+		leadSeat, leadKnown := modelCostSeatKey{}, false
+		selfLed := false
+		leadIntervals := taskcost.IntervalResult{}
+		leadInvalid := false
+		leadTaskKey := modelCostTaskKey{}
+		if task.Lead != nil {
+			leadTaskKey = modelCostTaskKey{root: task.leadRoot, id: task.Task}
+			leadSeat, leadKnown = index.leadInTask(leadTaskKey, *task.Lead)
+			selfLed = leadKnown && leadSeat == workerSeat
+			if leadKnown && !selfLed {
+				leadIntervals = intervalCache.forTask(index, leadSeat, task.Task)
+				leadInvalid = !leadIntervals.Valid
+			}
+		}
+		leadMapped := false
+		if leadKnown {
+			for _, ref := range refs {
+				leadMapped = leadMapped || mapping[ref] == leadSeat.seat && usage.HistoryReadsHarness(ref.Harness)
+			}
+		}
+		parts := make([]taskcost.TaskCostResult, 0, len(workerIntervals.Spans))
+		for i, span := range workerIntervals.Spans {
+			worker := modelCostForSeatSpan(workerSeat.seat, span, mapping, refs, costRows)
+			lead := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
+			leadExclusive := false
+			switch {
+			case selfLed:
+				lead = taskcost.TaskCostResult{Status: taskcost.StatusOK}
+				leadExclusive = true
+			case leadKnown && !leadMapped:
+				lead = taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: modelCostReasonLeadHistoryUnmeasured}
+			case leadKnown:
+				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, costRows)
+			}
+			if leadKnown && !selfLed {
+				for j, leadSpan := range leadIntervals.Spans {
+					if leadSpan == span && !index.isBad(leadTaskKey, leadSeat) && j < len(leadIntervals.Exclusive) {
+						leadExclusive = leadIntervals.Exclusive[j]
+					}
+				}
+			}
+			parts = append(parts, taskcost.ComposeTaskCost(worker, lead, workerIntervals.Exclusive[i], leadExclusive))
+		}
+		composed := combineModelCostIntervals(parts)
+		if s.modelCostHistoryPartial {
+			composed = modelTaskCostWithPartialHistory(composed)
+		}
+		task.Cost = ModelCost{
+			Status: composed.Status, USD: composed.USD, Reason: composed.Reason, CostKind: composed.CostKind,
+			PricedRows: composed.PricedRows, AcceptedRows: composed.AcceptedRows,
+		}
+		if (!workerIntervals.Valid || leadInvalid) && task.Cost.Status != taskcost.StatusUnavailable {
+			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, taskcost.ReasonNotExclusive
+		} else if task.Cost.Status != taskcost.StatusUnavailable {
+			switch {
+			case task.FinalVerdict != nil && *task.FinalVerdict == "takeover":
+				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonTakeoverUnmeasured
+			case workerIntervals.EndUnknown:
+				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+			}
+		} else if workerIntervals.EndUnknown && task.Cost.Reason == taskcost.ReasonNoRows {
+			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+		}
+	}
+}
+
+func combineModelCostIntervals(parts []taskcost.TaskCostResult) taskcost.TaskCostResult {
+	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable}
+	allOK := len(parts) > 0
+	var total float64
+	hasAmount := false
+	for _, part := range parts {
+		result.AcceptedRows += part.AcceptedRows
+		result.PricedRows += part.PricedRows
+		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
+		result.CostKind = mergeModelCostKind(result.CostKind, part.CostKind)
+		allOK = allOK && part.Status == taskcost.StatusOK
+		if part.USD != nil {
+			total += *part.USD
+			hasAmount = true
+		}
+	}
+	if hasAmount {
+		result.USD = &total
+		if allOK {
+			result.Status, result.Reason = taskcost.StatusOK, ""
+		} else {
+			result.Status = taskcost.StatusPartial
+		}
+	} else if result.Reason == "" {
+		result.Reason = taskcost.ReasonNoRows
+	}
+	return result
+}
+
+func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[usage.SessionRef]usage.RosterKey, refs []usage.SessionRef, rows map[usage.SessionRef][]edge.HistoryLine) taskcost.TaskCostResult {
+	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
+	if seat.Handle == "" || span.Start.IsZero() || !span.Start.Before(span.End) {
+		return result
+	}
+	for _, ref := range refs {
+		if mapping[ref] != seat {
+			continue
+		}
+		part := taskcost.SortedTaskCost(rows[ref], ref.ID, span.Start, span.End)
+		if part.AcceptedRows == 0 {
+			continue
+		}
+		result.AcceptedRows += part.AcceptedRows
+		result.PricedRows += part.PricedRows
+		if part.USD != nil {
+			if result.USD == nil {
+				zero := 0.0
+				result.USD = &zero
+			}
+			*result.USD += *part.USD
+		}
+		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
+		result.CostKind = mergeModelCostKind(result.CostKind, part.CostKind)
+	}
+	if result.AcceptedRows == 0 || result.PricedRows == 0 {
+		result.Status = taskcost.StatusUnavailable
+		return result
+	}
+	if result.PricedRows == result.AcceptedRows {
+		result.Status, result.Reason = taskcost.StatusOK, ""
+	} else {
+		result.Status, result.Reason = taskcost.StatusPartial, taskcost.ReasonUnpricedRows
+	}
+	return result
+}
+
+func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult) taskcost.TaskCostResult {
+	if result.Status == taskcost.StatusUnavailable {
+		result.Reason = modelCostReasonHistoryPartial
+		return result
+	}
+	result.Status = taskcost.StatusPartial
+	result.Reason = modelCostReasonHistoryPartial
+	return result
+}
+
+func mergeModelCostKind(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a == b {
+		return a
+	}
+	return taskcost.CostKindMixed
+}
+
+func mergeModelCostReason(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a == b {
+		return a
+	}
+	return modelCostReasonPartialCoverage
+}
+
+func (group *modelQualityAggregate) addModelTaskCost(task ModelTask) {
+	cost := &group.modelCost
+	cost.AcceptedTasks++
+	cost.AcceptedRows += task.Cost.AcceptedRows
+	cost.PricedRows += task.Cost.PricedRows
+	cost.Reason = mergeModelCostReason(cost.Reason, task.Cost.Reason)
+	cost.CostKind = mergeModelCostKind(cost.CostKind, task.Cost.CostKind)
+	cost.Incomplete = cost.Incomplete || task.Cost.Status != taskcost.StatusOK
+	if task.Cost.USD == nil {
+		return
+	}
+	cost.CoveredTasks++
+	cost.USD += *task.Cost.USD
+	cost.HasUSD = true
+}
+
+func (group *modelQualityAggregate) finishModelTaskCost() {
+	cost := group.modelCost
+	result := ModelCost{Status: taskcost.StatusUnavailable, Reason: cost.Reason, CostKind: cost.CostKind,
+		AcceptedTasks: cost.AcceptedTasks, AcceptedRows: cost.AcceptedRows,
+		PricedRows: cost.PricedRows, CoveredTasks: cost.CoveredTasks}
+	if cost.AcceptedTasks > 0 && cost.HasUSD {
+		// The settled-task denominator stays fixed. Partial figures are lower
+		// bounds, not invented zeros for tasks whose cost is unavailable.
+		mean := cost.USD / float64(cost.AcceptedTasks)
+		result.USD = &mean
+		if !cost.Incomplete && cost.CoveredTasks == cost.AcceptedTasks {
+			result.Status, result.Reason = taskcost.StatusOK, ""
+		} else {
+			result.Status = taskcost.StatusPartial
+		}
+	}
+	group.row.CostPerAccepted = result
+}
+
+func modelCostTextReason(reason string) string {
+	switch reason {
+	case taskcost.ReasonWorkerOnly:
+		return "worker only"
+	case taskcost.ReasonNotExclusive:
+		return "overlapping tasks"
+	case taskcost.ReasonNoRows:
+		return "no priced usage"
+	case modelCostReasonHistoryPartial:
+		return "usage history incomplete"
+	case modelCostReasonPartialCoverage:
+		return "partial cost coverage"
+	case modelCostReasonStartUnknown:
+		return "task start unknown"
+	case modelCostReasonEndUnknown:
+		return "task end unknown"
+	case modelCostReasonTakeoverUnmeasured:
+		return "takeover work unmeasured"
+	case modelCostReasonLeadHistoryUnmeasured:
+		return "lead history unavailable"
+	default:
+		return "some turns unpriced"
+	}
+}

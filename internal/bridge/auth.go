@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -149,6 +150,24 @@ func LoadIdentity(root string) (HostKey, error) {
 	if err != nil {
 		return HostKey{}, fmt.Errorf("bridge identity: %w", err)
 	}
+	return decodeIdentity(fields)
+}
+
+// CheckIdentity validates local credentials without copying them to a snapshot.
+func CheckIdentity(root *fsq.DeliveryRoot) error {
+	raw, err := readPrivateKeyRootFile(root, "bridge/identity")
+	if err != nil {
+		return err
+	}
+	fields, err := parseKeyFields("bridge/identity", raw, "seed")
+	if err != nil {
+		return err
+	}
+	_, err = decodeIdentity(fields)
+	return err
+}
+
+func decodeIdentity(fields map[string]string) (HostKey, error) {
 	seed, err := hex.DecodeString(fields["seed"])
 	if err != nil {
 		return HostKey{}, fmt.Errorf("bridge identity seed: %w", err)
@@ -166,6 +185,11 @@ func WriteIdentity(root string, key HostKey) error {
 	if len(key.Private) != ed25519.PrivateKeySize {
 		return fmt.Errorf("bridge identity private key must be %d bytes", ed25519.PrivateKeySize)
 	}
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
 		return fmt.Errorf("create bridge directory: %w", err)
 	}
@@ -241,6 +265,11 @@ func DeleteTrusted(root, host string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("trusted host %s must be a regular file", host)
 	}
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("trusted host %s: %w", host, err)
 	}
@@ -269,6 +298,11 @@ func writeTrusted(root, host string, pub ed25519.PublicKey, generation string, r
 		return fmt.Errorf("trusted host public key must be %d bytes", ed25519.PublicKeySize)
 	}
 	dir := filepath.Join(root, "bridge", TrustedDirName)
+	release, gateErr := zapfence.Guard(root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create trusted directory: %w", err)
 	}

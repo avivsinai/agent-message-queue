@@ -226,3 +226,13 @@ func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 		}
 	}
 }
+
+// Review found unused slot arguments could execute a command or report a gate refusal.
+func TestZapSlotArgumentErrors(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"status", "--root", root, "unexpected"}, {"pause", "--root", root, "--control", root}} {
+		if code := run(args); code != 2 {
+			t.Errorf("%v: exit %d, want usage", args, code)
+		}
+	}
+}

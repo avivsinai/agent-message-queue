@@ -53,9 +53,9 @@ type GrantState struct {
 	Reason     string       // why it is not available (GrantReason*)
 }
 
-// DecodeGrant decodes the signed bytes of a grant strictly (decodeJCS) and
+// decodeGrant decodes the signed bytes of a grant strictly (decodeJCS) and
 // checks its schema and grant id.
-func DecodeGrant(doc []byte) (*GrantDocument, error) {
+func decodeGrant(doc []byte) (*GrantDocument, error) {
 	var d GrantDocument
 	if err := decodeJCS(doc, &d); err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func VerifySignedGrant(view *ConsentView, m SignedGrant, st GrantState, now time
 	if err != nil {
 		return StoredGrant{}, err
 	}
-	d, err := DecodeGrant(doc)
+	d, err := decodeGrant(doc)
 	if err != nil {
 		return StoredGrant{}, refuse(CodeConsentInvalid, "%v", err)
 	}

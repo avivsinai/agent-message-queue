@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -43,7 +45,7 @@ type Receipt struct {
 func runApplyFile(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge apply-file", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	rootFlag := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	rootFlag := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	fileFlag := fs.String("file", "", "complete envelope file under <root>/bridge/drop")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -78,6 +80,13 @@ func runApplyFile(args []string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+
+	// apply-file writes to the local inbox: admit before any mutation.
+	admission, err := zapgate.Admit(rootPath)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 
 	raw, err := readApplyFile(root, fileRel)
 	if err != nil {

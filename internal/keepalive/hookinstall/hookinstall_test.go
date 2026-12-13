@@ -17,7 +17,7 @@ import (
 )
 
 // TestMain isolates HOME (and USERPROFILE) to a fresh temp dir for the whole
-// package before any test runs. DefaultScriptPath/DefaultClaudeConfig/
+// package before any test runs. defaultScriptPath/DefaultClaudeConfig/
 // DefaultCodexConfig resolve via os.UserHomeDir, which honors HOME, so this
 // guarantees no test in the package can write to the real ~/.codex/hooks.json
 // or ~/.claude/settings.json under ANY mutation — not only the two named

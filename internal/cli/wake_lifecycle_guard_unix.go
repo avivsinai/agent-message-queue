@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,13 +32,38 @@ type wakeAgentDir struct {
 	closed bool
 }
 
+// Raw wake writes hold registration protection through the last directory sync.
+func guardWakeWrite(root string) (func(), error) {
+	h, err := admitZapGate(root)
+	if err != nil {
+		return nil, err
+	}
+	release, err := zapfence.Guard(root)
+	if err != nil {
+		h.Release()
+		return nil, err
+	}
+	return func() { release(); h.Release() }, nil
+}
+
+func (d *wakeAgentDir) guardWrite() (func(), error) {
+	return guardWakeWrite(filepath.Dir(filepath.Dir(d.path)))
+}
+
 func openWakeAgentDir(root, me string) (*wakeAgentDir, error) {
 	if err := fsq.ValidateHandle(me); err != nil {
 		return nil, err
 	}
 	path := fsq.AgentBase(root, me)
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return nil, fmt.Errorf("create wake agent directory %s: %w", path, err)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		release, err := guardWakeWrite(root)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return nil, fmt.Errorf("create wake agent directory %s: %w", path, err)
+		}
 	}
 	return openWakeDirectory(path, "wake agent directory")
 }

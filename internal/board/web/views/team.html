@@ -7,6 +7,14 @@
   {{range $index, $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}"{{if $index}} hidden{{end}}>
     <p class="team-facts">{{teamFacts $team}}</p>
+    {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
+      <span class="session-launch-state">{{.LaunchState}}</span>{{if and (eq .CloseOutcome "action_required") (not .ResumeAction)}} <span class="session-launch-reason">waiting for the team to exit</span>{{end}}
+      {{if $.WriteToken}}
+        {{with .CloseAction}}{{if .Enabled}}<button type="button" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}">Ask the lead to close team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+        {{with .ResumeAction}}<button type="button" data-launch-start="resume.session" data-session="{{.Session}}" data-generation="{{.Generation}}" {{if not .Enabled}}disabled title="{{.Reason}}"{{end}}>Resume team</button>{{if .Reason}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+        <span class="session-launch-result" role="status" aria-live="polite"></span>
+      {{end}}
+    </div>{{end}}
     {{if $team.RecordReadError}}<p class="read-error" data-team-record-error>record unreadable.</p>{{end}}
     {{range $team.QuestionErrors}}<p class="read-error">Questions: {{.}}.</p>{{end}}
     {{range $team.ThreadErrors}}<p class="org-warn">Some messages were not read: {{.}}.</p>{{end}}

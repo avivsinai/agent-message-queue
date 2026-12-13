@@ -536,9 +536,9 @@ func TestProjectAllIgnoresPeerTodosInOwnerInbox(t *testing.T) {
 	if _, err := fsq.DeliverToInbox(fixture.root, thread.HumanHandle, peer.Header.ID+".md", data); err != nil {
 		t.Fatal(err)
 	}
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil || len(projections) != 2 {
-		t.Fatalf("peer todo poisoned ProjectAll: %#v, %v", projections, err)
+		t.Fatalf("peer todo poisoned projectAll: %#v, %v", projections, err)
 	}
 	for _, projection := range projections {
 		if projection.Record.MessageID == peer.Header.ID || projection.Err != nil {
@@ -557,12 +557,12 @@ func TestProjectAllKeepsConflictsOnTheirOwnRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLifecycleMessage(t, fixture.root, message)
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(projections) != 2 {
-		t.Fatalf("ProjectAll returned %d records", len(projections))
+		t.Fatalf("projectAll returned %d records", len(projections))
 	}
 	for _, projection := range projections {
 		switch projection.Record.MessageID {
@@ -589,7 +589,7 @@ func TestProjectAllLookupConflictKeepsOriginalID(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLifecycleMessage(t, fixture.root, message)
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 		Created: first.ObservedAt.Add(2 * time.Second).Format(time.RFC3339Nano), Kind: format.KindTodo}, Body: "legacy words\n"}
 	writeLifecycleMessage(t, fixture.root, legacy)
 
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 	if len(projections) != 3 || byID[first.EventID].Lifecycle.Type != TypeDecision ||
 		byID[first.EventID].Lifecycle.State != StateDone || byID[first.EventID].Lifecycle.Actor != "coder" ||
 		byID[second.EventID].Lifecycle.State != StateUnpromoted || byID[legacy.Header.ID].Lifecycle.State != StateOpen {
-		t.Fatalf("ProjectAll = %#v", projections)
+		t.Fatalf("projectAll = %#v", projections)
 	}
 }
 
@@ -659,7 +659,7 @@ func TestLifecycleCopyOnlyInOwnerInboxIsIgnored(t *testing.T) {
 	if err != nil || lifecycle.State != StateOpen {
 		t.Fatalf("inbox-only copy resolved instruction = %#v, %v", lifecycle, err)
 	}
-	projections, err := ProjectAll(root)
+	projections, err := projectAll(root)
 	if err != nil || len(projections) != 1 || projections[0].Err != nil || projections[0].Lifecycle.State != StateOpen {
 		t.Fatalf("inbox-only batch projection = %#v, %v", projections, err)
 	}
@@ -728,9 +728,9 @@ func TestLifecycleSenderPathFailuresStayScopedToOneRecord(t *testing.T) {
 			if (err != nil) != tc.wantError {
 				t.Fatalf("Project error = %v, wantError=%v", err, tc.wantError)
 			}
-			projections, err := ProjectAll(fixture.root)
+			projections, err := projectAll(fixture.root)
 			if err != nil || len(projections) != 2 {
-				t.Fatalf("ProjectAll = %#v, %v", projections, err)
+				t.Fatalf("projectAll = %#v, %v", projections, err)
 			}
 			for _, projection := range projections {
 				switch projection.Record.MessageID {

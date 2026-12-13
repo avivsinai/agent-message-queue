@@ -16,13 +16,14 @@ var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
 		internal/format internal/fsq internal/jsonkeys internal/lock internal/ownedfile internal/presence
-		internal/receipt internal/reviewaudit internal/roster internal/route internal/thread`,
+		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread
+		internal/zapfence internal/zapgate internal/zapstate internal/zaptx`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
-		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity
+		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity internal/commanddial
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
-		internal/gate internal/gateconfig internal/gatefacts
+		internal/gate internal/gateconfig internal/gatefacts internal/gatelog
 		internal/harness internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch
@@ -37,11 +38,12 @@ var layerMembers = map[string]string{
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/selfupgrade internal/semver internal/sessionguard
-		internal/ownerproof internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
-		internal/remote/adoption
+		internal/ownerproof internal/permlearn internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
+		internal/remote/adoption internal/zapprocess
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
+		internal/zapslot internal/zapwire
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
-		launchapi usage usage/collect usage/edge`,
+		launchapi usage usage/collect usage/edge usage/taskcost`,
 	"workspace": `
 		internal/workspace`,
 	"factory": `
@@ -96,6 +98,12 @@ func TestWorkspaceImportsOnlyBus(t *testing.T)       { checkLayer(t, "workspace"
 func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
 	if deps := loadImportGraph(t).deps[module+"/internal/jsonkeys"]; len(deps) != 0 {
 		t.Errorf("internal/jsonkeys must use only the standard library, imports %v", deps)
+	}
+}
+
+func TestZapfenceHasNoModuleDependencies(t *testing.T) {
+	if deps := loadImportGraph(t).deps[module+"/internal/zapfence"]; len(deps) != 0 {
+		t.Errorf("internal/zapfence must use only the standard library, imports %v", deps)
 	}
 }
 

@@ -143,6 +143,15 @@ func TestGateStartedFailureAllowsThreeExecutionsPerApproval(t *testing.T) {
 		previousAttempt = requests[0].Attempt
 	}
 	runGateCall(t, home, cwd, "toolu_4", gateHookType, "gh pr merge 42", "ask")
+	records := gateDecisionsForTest(t, home)
+	if len(records) != 4 {
+		t.Fatalf("pre-tool decisions = %+v, want four without completion entries", records)
+	}
+	for i, want := range []string{"ask", "allow", "allow", "ask"} {
+		if records[i]["decision"] != want {
+			t.Fatalf("decision %d = %q, want %q", i+1, records[i]["decision"], want)
+		}
+	}
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 2 {
 		t.Fatalf("fourth execution did not create a fresh approval: %+v", requests)

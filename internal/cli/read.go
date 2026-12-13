@@ -86,6 +86,13 @@ func runRead(args []string) error {
 		return UsageError("--id: %v", err)
 	}
 
+	// read claims new->cur and writes receipts: admit before any mutation.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+
 	path, box, err := findMessageDeliveryRoot(deliveryRoot, common.Me, filename, false)
 	if err != nil {
 		if errors.Is(err, errMessageNotFound) {
@@ -203,7 +210,7 @@ func moveReadFailureToDLQ(root *fsq.DeliveryRoot, me, filename, fallbackID, reas
 			return nil, nil
 		}
 		if errors.As(transitionErr, &committed) {
-			expectedCur := root.DisplayPath(filepath.Join("agents", me, "inbox", "cur", filename))
+			expectedCur := root.DisplayPath(filepath.Join(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxCur), filename))
 			if filepath.Clean(committed.FinalPath) != filepath.Clean(expectedCur) {
 				return nil, transitionErr
 			}

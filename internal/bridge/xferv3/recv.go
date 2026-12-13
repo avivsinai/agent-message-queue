@@ -220,7 +220,7 @@ func fileLocked(root string, snap Snapshot, sealed Sealed, dest Handle) error {
 	if err := fsq.ValidateHandle(agent); err != nil {
 		return fmt.Errorf("%w: %s", ErrNO, ReasonDest)
 	}
-	inboxNew := filepath.Join(root, "agents", agent, "inbox", "new")
+	inboxNew := fsq.AgentInboxNew(root, agent)
 	if _, err := os.Stat(inboxNew); err != nil {
 		return fmt.Errorf("%w: %s", ErrNO, ReasonDest)
 	}
@@ -260,7 +260,7 @@ func publishStaged(root string, snap Snapshot, id ID, dest Handle) error {
 	if err := fsq.ValidateHandle(agent); err != nil {
 		return fmt.Errorf("%w: %s", ErrNO, ReasonDest)
 	}
-	destPath := filepath.Join(root, "agents", agent, "inbox", "new", inboxName(id))
+	destPath := filepath.Join(fsq.AgentInboxNew(root, agent), inboxName(id))
 	if err := os.Rename(stage, destPath); err != nil {
 		return err
 	}
@@ -357,7 +357,7 @@ func measureUnconsumed(root string, snap Snapshot) (uint64, int, error) {
 	}
 	seen := make(map[string]struct{})
 	for _, handle := range snap.AllowIn {
-		dir := filepath.Join(root, "agents", handle.s, "inbox", "new")
+		dir := fsq.AgentInboxNew(root, handle.s)
 		inbox, readErr := os.ReadDir(dir)
 		if readErr != nil {
 			continue

@@ -67,7 +67,7 @@ func TestRestoreHookFollowsTheOptIn(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"model":"x"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := RestoreHook(home, path, HookApproval, bin); err != nil || !restored {
+	if restored, err := restoreHook(home, path, HookApproval, bin); err != nil || !restored {
 		t.Fatalf("restore = %v, %v; want restored", restored, err)
 	}
 	if form, _ := PermissionHookForm(home, path); form != HookFormCurrent {
@@ -76,12 +76,12 @@ func TestRestoreHookFollowsTheOptIn(t *testing.T) {
 	if err := OptOutHook(path, HookApproval); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := RestoreHook(home, path, HookApproval, bin); err != nil || restored {
+	if restored, err := restoreHook(home, path, HookApproval, bin); err != nil || restored {
 		t.Fatalf("restore after uninstall = %v, %v; want nothing", restored, err)
 	}
 }
 
-// Review of the hook installers: RestoreHook recreated a settings file the
+// Review of the hook installers: restoreHook recreated a settings file the
 // owner had deleted.
 func TestRestoreHookLeavesADeletedSettingsFileDeleted(t *testing.T) {
 	home := t.TempDir()
@@ -96,12 +96,12 @@ func TestRestoreHookLeavesADeletedSettingsFileDeleted(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := RestoreHook(home, path, HookApproval, bin); err != nil || restored {
+	if restored, err := restoreHook(home, path, HookApproval, bin); err != nil || restored {
 		t.Fatalf("restore = %v, %v; want nothing", restored, err)
 	}
 	// Review of the hook upgrade: an upgrade raced with the owner's delete
 	// and wrote the file back from a seed.
-	if upgraded, err := UpgradeHook(home, path, HookApproval, bin); err != nil || upgraded {
+	if upgraded, err := upgradeHook(home, path, HookApproval, bin); err != nil || upgraded {
 		t.Fatalf("upgrade = %v, %v; want nothing", upgraded, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
