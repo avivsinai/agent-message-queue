@@ -149,6 +149,9 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if info, err := os.Stat(filepath.Join(slot.Root, "agents/alice/outbox/sent")); err != nil || !info.IsDir() {
+		t.Fatalf("preparer did not create the destination parent: %v", err)
+	}
 	planFile, err := os.Open(filepath.Join(slot.Control, "plans", id.Tx+".json"))
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +206,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	if worktreePlan.PriorContentDigest != "absent" || worktreePlan.PriorIndexDigest != "absent" || worktreePlan.BranchOld != "absent" || worktreePlan.Head != linked.HeadOID || worktreePlan.FinalContentDigest != contentDigest || worktreePlan.FinalIndexDigest != linked.IndexTree {
 		t.Fatalf("worktree identity differs: %+v", *worktreePlan)
 	}
-	stagedContent, stagedIndex, err := workspace.ZapInspectWorktree(context.Background(), worktreePlan.Stage)
+	stagedContent, stagedIndex, err := workspace.ZapInspectWorktreeAgainst(context.Background(), worktreePlan.Stage, linked.IndexTree, linked.IndexTree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,4 +259,20 @@ func mustSnapshot(t *testing.T, root string) fsq.DeliveryRootIdentity {
 		t.Fatal(err)
 	}
 	return identity
+}
+
+func TestPrepareEmptySelectionStillValidatesScope(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	slot := destinationSlot(t)
+	slot.Workspace = dir
+	slot.Root = filepath.Join(dir, "queue")
+	put(t, filepath.Join(dir, ".amq", "zap.json"), []byte(`{"version":1,"env":"`+slot.Env+`","root":"queue","sessions":[],"repositories":[{"id":"app","anchor":".","worktrees":["delta"]}],"seats":[],"tracker":{"kind":"none","remote":""}}`))
+	for _, args := range [][]string{{"init", "-q"}, {"add", ".amq/zap.json"}, {"-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "scope"}} {
+		_, err := zapTestGit(append([]string{"-C", dir}, args...)...)
+		mustOK(t, err)
+	}
+	if _, err := newRealPreparer(slot).buildWorktreePlans(context.Background(), prepareIdentity{Tx: "00112233445566778899aabbccddeeff"}, t.TempDir(), nil, nil); err == nil {
+		t.Fatal("accepted an empty selection despite the declared worktree")
+	}
 }

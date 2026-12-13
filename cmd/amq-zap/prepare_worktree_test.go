@@ -179,7 +179,7 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	if out, err := zapTestGit("-C", parked, "worktree", "move", filepath.Join(base, "parked-delta"), target); err != nil {
 		t.Fatalf("move parked worktree: %v\n%s", err, out)
 	}
-	beforeContent, beforeIndex, err := workspace.ZapInspectWorktree(context.Background(), target)
+	beforeContent, beforeIndex, err := workspace.ZapInspectWorktreeAgainst(context.Background(), target, incoming.IndexTree, incoming.IndexTree)
 	if err != nil || beforeIndex == "" || beforeIndex == "absent" {
 		t.Fatalf("parked identity %q/%q: %v", beforeContent, beforeIndex, err)
 	}

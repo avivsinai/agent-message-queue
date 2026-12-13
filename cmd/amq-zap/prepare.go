@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,7 +106,7 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 			return err
 		}
 		if seal != nil {
-			if err := verifyReturnedWorktreeSet(seal.Artifacts, artifacts[1:]); err != nil {
+			if err := verifyReturnedWorktreeSet(p.slot.Workspace, seal.Artifacts, artifacts[1:]); err != nil {
 				return err
 			}
 		}
@@ -124,7 +125,7 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err := requireSameDevice(filepath.Join(b.Base(), "meta", "zap", id.Tx), b.Base()); err != nil {
 			return err
 		}
-		// A18: each non-waived sealed handoff must be present in that root and
+		// Each non-waived sealed handoff must be present in that root and
 		// seat's incoming mail.
 		if err := verifyHandoffs(incoming); err != nil {
 			return err
@@ -136,6 +137,9 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 			return err
 		}
 		plan.Worktrees = worktrees
+		if err := preparePlanParents(p.slot.Root, plan); err != nil {
+			return err
+		}
 		if err := requireFreeSpace(b.Base(), beforeFree); err != nil {
 			return err
 		}
@@ -323,31 +327,13 @@ func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *
 		// The transfer family lock is held, so write the staged bytes directly
 		// under the slot root. The delivery-root create path guards against
 		// uncoordinated writers; this write is coordinated by the transfer lock.
-		return writeStagedFile(filepath.Join(b.Base(), stage), blob)
+		return writeStagedFile(b.Base(), stage, blob)
 	})
 	return err
 }
 
 // writeStagedFile writes one staged file, creating parents and syncing the
 // file. The caller holds the transfer family lock.
-func writeStagedFile(path string, blob []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(blob); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
 
 // verifyHandoffs checks each non-waived sealed handoff is present in the
 // incoming mail of its root and seat.
@@ -370,7 +356,7 @@ func verifyHandoffs(incoming *zapstate.Manifest) error {
 // entries for its root and seat.
 func handoffPresent(incoming *zapstate.Manifest, h zapstate.Handoff) bool {
 	for _, e := range incoming.Entries {
-		if e.Root == h.Root && e.Origin != nil && e.Origin.Mailbox == h.Seat && e.Origin.ID == h.ID {
+		if e.Root == h.Root && e.Origin != nil && e.Origin.Mailbox == h.Seat && e.Origin.ID == h.ID && (e.Origin.Leaf == "inbox/new" || e.Origin.Leaf == "inbox/cur") {
 			return true
 		}
 	}
@@ -428,19 +414,30 @@ func (p *realPreparer) readPriorWorktrees(seal *zaptx.SourceSeal) (map[string]wo
 }
 
 func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact, priorSeal *zaptx.SourceSeal) ([]zaptx.PlanWorktree, error) {
-	if len(artifacts) == 0 {
-		return []zaptx.PlanWorktree{}, nil
-	}
 	if p.slot.Workspace == "" {
+		if len(artifacts) == 0 {
+			return []zaptx.PlanWorktree{}, nil
+		}
 		return nil, errors.New("UNSUPPORTED_LAYOUT: worktree transfer requires a workspace repository")
 	}
 	scope, err := loadPlanScopeMode(ctx, p.slot.Workspace, p.slot.Env, p.slot.Root, false)
+	if len(artifacts) == 0 && err != nil && errors.Is(err, fs.ErrNotExist) {
+		return []zaptx.PlanWorktree{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	bound, err := bindWorktreeDestinations(p.slot.Workspace, scope, artifacts)
 	if err != nil {
 		return nil, err
+	}
+	for _, repo := range scope.Repositories {
+		if _, _, err := resolveRepositoryAnchor(ctx, p.slot.Workspace, repo); err != nil {
+			return nil, err
+		}
+	}
+	if len(artifacts) == 0 {
+		return []zaptx.PlanWorktree{}, nil
 	}
 	prior, err := p.readPriorWorktrees(priorSeal)
 	if err != nil {
@@ -495,7 +492,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 	}
 	for i := range targets {
 		a := targets[i]
-		parkedContent, parkedIndex, err := workspace.ZapInspectWorktree(ctx, a.target)
+		parkedContent, parkedIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, a.target, prior[a.repoID+"\x00"+pathRelative(p.slot.Workspace, a.target)].IndexTree, a.entry.IndexTree)
 		if err != nil {
 			return nil, err
 		}
@@ -532,6 +529,15 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 			return nil, err
 		}
 		artifact.RepoRoot, artifact.CommonDir = checkout, commonDir
+		if priorSeal == nil {
+			entries, readErr := workspace.ZapReadWorktreeArtifact(filepath.Join(staging, "artifact-"+artifact.Artifact.Name))
+			if readErr != nil {
+				return nil, readErr
+			}
+			if err := workspace.ZapPrepareBranchTargets(ctx, checkout, entries); err != nil {
+				return nil, err
+			}
+		}
 		stageRoot := filepath.Join(commonDir, "amq-zap-stage-"+id.Tx)
 		if err := os.MkdirAll(stageRoot, 0o700); err != nil {
 			return nil, err
@@ -554,8 +560,22 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		if err := workspace.ZapRequireSameDevice(item.stage, item.target); err != nil {
 			return nil, err
 		}
-		w := zaptx.PlanWorktree{Stage: item.stage, Target: item.target, Head: entry.HeadOID, Branch: entry.Branch, BranchOld: "absent", FinalCommonDir: finalCommon, FinalAdminDir: workspace.ZapWorktreeAdminDir(item.stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", FinalContentDigest: contentDigest, FinalIndexDigest: entry.IndexTree}
-		priorContent, priorIndex, err := workspace.ZapInspectWorktree(ctx, item.target)
+		finalContent, finalIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, item.stage, entry.IndexTree, entry.IndexTree)
+		if err != nil {
+			return nil, err
+		}
+		if finalContent != contentDigest || finalIndex != entry.IndexTree {
+			return nil, errors.New("DIGEST_MISMATCH: staged worktree content or index differs from its descriptor")
+		}
+		head, err := workspace.ZapPrepareHead(ctx, item.stage)
+		if err != nil || head != entry.HeadOID {
+			return nil, errors.New("DIGEST_MISMATCH: staged worktree HEAD differs from its descriptor")
+		}
+		if err := workspace.ZapLinkedWorktreeIdentity(ctx, item.stage, finalCommon); err != nil {
+			return nil, err
+		}
+		w := zaptx.PlanWorktree{Stage: item.stage, Target: item.target, Head: entry.HeadOID, Branch: entry.Branch, BranchOld: "absent", FinalCommonDir: finalCommon, FinalAdminDir: workspace.ZapWorktreeAdminDir(item.stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", FinalContentDigest: finalContent, FinalIndexDigest: finalIndex}
+		priorContent, priorIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, item.target, prior[item.repoID+"\x00"+pathRelative(p.slot.Workspace, item.target)].IndexTree, item.entry.IndexTree)
 		if err != nil {
 			return nil, err
 		}

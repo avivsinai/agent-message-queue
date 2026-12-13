@@ -29,7 +29,6 @@ func resolveRepositoryAnchor(ctx context.Context, root string, repo planReposito
 		return "", "", fmt.Errorf("UNSUPPORTED_LAYOUT: repo %s has no local checkout; set repositories[%s].anchor in <scope file>", repo.ID, repo.ID)
 	}
 	common := ""
-	checkout = candidates[0]
 	for _, candidate := range candidates {
 		resolved, err := workspace.ZapGitCommonDir(ctx, candidate)
 		if err != nil {
@@ -40,6 +39,7 @@ func resolveRepositoryAnchor(ctx context.Context, root string, repo planReposito
 		}
 		if common == "" {
 			common = resolved
+			checkout = candidate
 		} else if common != resolved {
 			return "", "", errors.New("UNSUPPORTED_LAYOUT: repository anchor and selected worktrees resolve to different common dirs")
 		}

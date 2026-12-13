@@ -84,9 +84,9 @@ func ZapPrepareWorktrees(ctx context.Context, repoRoot, artifact, staging string
 	return prepared, nil
 }
 
-// ZapInspectWorktree returns the selected on-disk content and verifies the
-// actual index against the worktree HEAD tree. The tree identity is returned
-// only when the index matches; an empty or conflicted index is not an identity.
+// ZapInspectWorktree returns selected content and the HEAD tree when the
+// actual index matches it. Preparation with retained evidence uses
+// ZapInspectWorktreeAgainst to compare the exact prior and final trees.
 func ZapInspectWorktree(ctx context.Context, worktree string) (contentDigest, indexTree string, err error) {
 	if _, err := os.Lstat(worktree); os.IsNotExist(err) {
 		return "absent", "absent", nil
@@ -99,6 +99,77 @@ func ZapInspectWorktree(ctx context.Context, worktree string) (contentDigest, in
 	}
 	tree := strings.TrimSpace(head.String())
 	return worktreeIdentity(ctx, worktree, tree, tree)
+}
+
+// ZapInspectWorktreeAgainst compares the actual index with the retained trees.
+func ZapInspectWorktreeAgainst(ctx context.Context, worktree, priorIndex, finalIndex string) (contentDigest, indexTree string, err error) {
+	return worktreeIdentity(ctx, worktree, priorIndex, finalIndex)
+}
+
+// ZapLinkedWorktreeIdentity verifies the selected checkout and its complete
+// linked administrative binding to commonDir.
+func ZapLinkedWorktreeIdentity(ctx context.Context, path, commonDir string) error {
+	identity, err := worktreeGitIdentity(ctx, path)
+	if err != nil || !sameWorktreePath(identity.topLevel, path) || !sameWorktreePath(identity.commonDir, commonDir) {
+		return zapRefuse("UNSUPPORTED_LAYOUT", "%s is not a linked checkout of the selected repository", path)
+	}
+	if sameWorktreePath(identity.gitDir, identity.commonDir) {
+		return zapRefuse("UNSUPPORTED_LAYOUT", "%s is the main checkout, not a linked worktree", path)
+	}
+	if err := verifyLinkedWorktreeIdentity(path, identity); err != nil {
+		return zapRefuse("UNSUPPORTED_LAYOUT", "invalid linked worktree identity at %s: %v", path, err)
+	}
+	return nil
+}
+
+// ZapGitCheckoutIsMain reports whether Git's administrative directory is the
+// common directory, rather than inferring the main checkout from its path.
+func ZapGitCheckoutIsMain(ctx context.Context, path string) (bool, string, error) {
+	identity, err := worktreeGitIdentity(ctx, path)
+	if err != nil || !sameWorktreePath(identity.topLevel, path) {
+		return false, "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot identify Git checkout %s", path)
+	}
+	return sameWorktreePath(identity.gitDir, identity.commonDir), identity.commonDir, nil
+}
+
+// ZapPrepareBranchTargets checks destination refs before a fresh prepare.
+// Return preparation records the prior branch value separately for CAS.
+func ZapPrepareBranchTargets(ctx context.Context, checkout string, entries []ZapWorktreeEntry) error {
+	listed, err := runZapGit(ctx, checkout, "worktree", "list", "--porcelain")
+	if err != nil {
+		return zapRefuse("WORKTREE_LIST_FAILED", "cannot list worktrees: %v", err)
+	}
+	checkedOut := map[string]bool{}
+	for _, line := range strings.Split(listed.String(), "\n") {
+		if branch, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
+			checkedOut[branch] = true
+		}
+	}
+	for _, entry := range entries {
+		if entry.Branch == "" {
+			continue
+		}
+		if checkedOut[entry.Branch] {
+			return zapRefuse("BRANCH_CONFLICT", "branch %s is checked out in another worktree of the destination", entry.Branch)
+		}
+		resolved, err := runZapGit(ctx, checkout, "rev-parse", "--verify", "--quiet", zapBranchRef(entry.Branch))
+		if err != nil && !gitExitOne(err) {
+			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect destination branch: %v", err)
+		}
+		if err == nil && strings.TrimSpace(resolved.String()) != entry.HeadOID {
+			return zapRefuse("BRANCH_CONFLICT", "branch %s already exists in the destination at a different commit", entry.Branch)
+		}
+	}
+	return nil
+}
+
+// ZapPrepareHead returns a staged checkout's full HEAD commit.
+func ZapPrepareHead(ctx context.Context, worktree string) (string, error) {
+	head, err := runZapGit(ctx, worktree, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(head.String()), nil
 }
 
 // ZapWorktreeBranchOld returns the commit a worktree's current branch names.
@@ -123,8 +194,16 @@ func ZapCheckPrepareTarget(repoRoot, target, slotRoot, control string) error {
 	if err := zapRefuseParentSymlinks(repoRoot, target); err != nil {
 		return err
 	}
-	if zapSamePath(repoRoot, target) {
-		return zapRefuse("UNSUPPORTED_LAYOUT", "the main worktree cannot be a transfer target")
+	if _, err := os.Lstat(target); err == nil {
+		main, _, identityErr := ZapGitCheckoutIsMain(context.Background(), target)
+		if identityErr != nil {
+			return identityErr
+		}
+		if main {
+			return zapRefuse("UNSUPPORTED_LAYOUT", "the main worktree cannot be a transfer target")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	for _, reserved := range []string{slotRoot, control} {
 		if reserved == "" {
@@ -191,7 +270,10 @@ func ZapSyncTree(root string) error {
 			dirs = append(dirs, path)
 			return nil
 		}
-		file, err := os.Open(path)
+		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+			return nil
+		}
+		file, err := openRegularNoFollow(path)
 		if err != nil {
 			return err
 		}

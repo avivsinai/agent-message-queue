@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -10,12 +11,12 @@ import (
 
 // verifyReturnedWorktreeSet proves that a return carries exactly the layout
 // parked by the previous seal. Layout changes require a fresh slot.
-func verifyReturnedWorktreeSet(retained, incoming []zaptx.Artifact) error {
+func verifyReturnedWorktreeSet(workspace string, retained, incoming []zaptx.Artifact) error {
 	paths := func(artifacts []zaptx.Artifact) map[string]bool {
 		result := make(map[string]bool)
 		for _, artifact := range artifacts {
 			for _, binding := range artifact.Worktrees {
-				result[artifact.RepoID+"/"+binding.Path] = true
+				result[artifact.RepoID+"/"+filepath.Join(workspace, binding.Path)] = true
 			}
 		}
 		return result
