@@ -154,6 +154,9 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if got := strings.Count(html, "data-team-org-node "); got != 6 {
 		t.Fatalf("chart node count = %d, want coordinator + lead + two consultants + two coders", got)
 	}
+	if got := strings.Count(html, `<li class="team-org-root">`); got != 1 {
+		t.Fatalf("coordinator root count = %d, want one above all teams", got)
+	}
 	for _, want := range []string{
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",

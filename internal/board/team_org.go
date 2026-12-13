@@ -93,7 +93,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	// requester identity, so a shared handle cannot copy a wait across seats.
 	for _, ask := range m.Asks {
 		item, waiting := index.inboxItems[ask.Key]
-		if !waiting || item.Kind != "question" {
+		if !waiting || item.Kind != "question" || ask.From.Project != "" {
 			continue
 		}
 		key := teamOrgSeatKey{session: ask.From.Session, handle: ask.From.Handle}
