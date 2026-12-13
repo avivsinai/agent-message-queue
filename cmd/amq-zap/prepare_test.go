@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
@@ -90,7 +91,16 @@ func TestRealPreparerFreshPlace(t *testing.T) {
 		t.Fatalf("authorize: %v", err)
 	}
 
-	offer, stream := offerFor(t, tx, map[string][]byte{"root": archive})
+	// Root-only offer: no worktree artifacts, so the worktree builder is a no-op.
+	rootSum := sha256.Sum256(archive)
+	offer := zaptx.Offer{Tx: tx, Artifacts: []zaptx.Artifact{{Name: "root", Size: int64(len(archive)), SHA256: hex.EncodeToString(rootSum[:])}}}
+	manifest, err := json.Marshal(offer.Artifacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestSum := sha256.Sum256(manifest)
+	offer.ManifestDigest = hex.EncodeToString(manifestSum[:])
+	stream := archive
 	if err := d.PreflightOffer(offer); err != nil {
 		t.Fatalf("preflight: %v", err)
 	}

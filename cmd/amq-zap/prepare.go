@@ -89,7 +89,7 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		}
 
 		// Worktrees are staged and recorded by the worktree plan builder.
-		worktrees, err := buildWorktreePlans(ctx, b, id, staging, artifacts[1:])
+		worktrees, err := p.buildWorktreePlans(ctx, id, staging, artifacts[1:])
 		if err != nil {
 			return err
 		}
@@ -336,8 +336,62 @@ func checkTargetSafety(target string) error {
 // The worktree builder is the only part that touches Git; it creates no branch.
 // Worktree staging lands with the Z3 build increment; an offer with no worktree
 // exports yields an empty, non-nil slice.
-func buildWorktreePlans(ctx context.Context, b *fsq.DeliveryRoot, id prepareIdentity, staging string, artifacts []zaptx.Artifact) ([]zaptx.PlanWorktree, error) {
-	return []zaptx.PlanWorktree{}, nil
+// buildWorktreePlans stages each incoming worktree export as a registered
+// detached worktree in the destination repository and records its plan entry.
+// Stage, Target and Displaced are absolute worktree paths that activation feeds
+// to git worktree move; no branch is created here. Entries are sorted by id so
+// the plan digest is deterministic.
+func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact) ([]zaptx.PlanWorktree, error) {
+	if len(artifacts) == 0 {
+		return []zaptx.PlanWorktree{}, nil
+	}
+	repoRoot := p.slot.Workspace
+	if repoRoot == "" {
+		return nil, errors.New("UNSUPPORTED_LAYOUT: worktree transfer requires a workspace repository")
+	}
+	commonDir, err := workspace.ZapGitCommonDir(ctx, repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	stageRoot := filepath.Join(commonDir, "amq-zap-stage-"+id.Tx)
+	plans := []zaptx.PlanWorktree{}
+	for _, artifact := range artifacts {
+		artifactPath := filepath.Join(staging, "artifact-"+artifact.Name)
+		prepared, err := workspace.ZapPrepareWorktrees(ctx, repoRoot, artifactPath, stageRoot)
+		if err != nil {
+			return nil, err
+		}
+		for _, pw := range prepared {
+			entry := pw.Entry
+			contentDigest, err := workspace.DigestWorktreeFiles(entry)
+			if err != nil {
+				return nil, err
+			}
+			finalCommon, err := workspace.ZapGitCommonDir(ctx, pw.StagePath)
+			if err != nil {
+				return nil, err
+			}
+			target := entry.Path
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(repoRoot, target)
+			}
+			plans = append(plans, zaptx.PlanWorktree{
+				Stage:              pw.StagePath,
+				Target:             target,
+				Head:               entry.HeadOID,
+				Branch:             entry.Branch,
+				BranchOld:          "absent",
+				FinalCommonDir:     finalCommon,
+				FinalAdminDir:      workspace.ZapWorktreeAdminDir(pw.StagePath),
+				PriorContentDigest: "absent",
+				PriorIndexDigest:   "absent",
+				FinalContentDigest: contentDigest,
+				FinalIndexDigest:   entry.IndexTree,
+			})
+		}
+	}
+	sort.Slice(plans, func(i, j int) bool { return plans[i].Stage < plans[j].Stage })
+	return plans, nil
 }
 
 // writePlan validates, canonicalizes and writes the plan to
@@ -365,6 +419,3 @@ func writePlan(c *fsq.DeliveryRoot, tx string, plan *zaptx.Plan) (string, error)
 	}
 	return digest, nil
 }
-
-// Retain the workspace import for the worktree staging increment.
-var _ = workspace.DigestWorktreeFiles
