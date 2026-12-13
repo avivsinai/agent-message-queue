@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const threadSettleSchema = "amq/thread-settle/v1"
@@ -150,6 +151,9 @@ func runThreadSettle(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
 	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
@@ -192,6 +196,17 @@ func runThreadSettle(args []string) error {
 		if err := guardOwnerProofWrite(root, me); err != nil {
 			return err
 		}
+	}
+	// thread settle writes decision markers: admit once for the whole run.
+	// --dry-run mutates nothing and skips admission.
+	var admission *zapgate.Handle
+	if !*dryRunFlag {
+		var err error
+		admission, err = admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
 	}
 	scanRoots := []thread.ScanRoot{threadOpenScanRoot(root)}
 	// The caller as a participant of the scanned root. A request is the
@@ -366,6 +381,7 @@ func runThreadSettle(args []string) error {
 			notify:       format.NotifyPassive,
 			outID:        &msgID,
 			silent:       true,
+			admission:    admission,
 		})
 
 		result.Settled = append(result.Settled, threadSettleEntryJSON{

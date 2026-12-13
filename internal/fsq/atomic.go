@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // WriteStateFile atomically replaces root/rel with data. root is the trust
@@ -45,9 +47,28 @@ func WriteStateFileUnsynced(root, rel string, data []byte, perm os.FileMode) err
 	})
 }
 
+// Presence and its lock describe the local seat. Only the two exact
+// agent paths are local, even when a portable file has the same basename.
+func guardStateFile(root, base, dir, name string) (func(), error) {
+	if base == root && (name == "presence.json" || name == ".presence.lock") {
+		handle := filepath.Base(dir)
+		if dir == filepath.Join("agents", handle) && ValidateHandle(handle) == nil {
+			return func() {}, nil
+		}
+	}
+	return zapfence.Guard(root)
+}
+
 // withStateDir opens root, creates the directories of rel below it without
 // following a symlink, and calls write with the directory and file name.
 func withStateDir(root, rel string, write func(r *DeliveryRoot, dir, name string) error) error {
+	dir, name := filepath.Split(rel)
+	dir = filepath.Clean(dir)
+	release, guardErr := guardStateFile(root, root, dir, name)
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if !filepath.IsLocal(rel) {
 		return fmt.Errorf("state file %q is not a local path below %s", rel, root)
 	}
@@ -63,8 +84,6 @@ func withStateDir(root, rel string, write func(r *DeliveryRoot, dir, name string
 		return err
 	}
 	defer func() { _ = r.Close() }()
-	dir, name := filepath.Split(rel)
-	dir = filepath.Clean(dir)
 	// The no-follow walk is the guard: WriteFileAtomic's own MkdirAll
 	// follows links that stay inside the root.
 	if err := r.mkdirAllNoFollow(dir); err != nil {

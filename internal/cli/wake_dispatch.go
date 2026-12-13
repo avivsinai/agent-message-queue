@@ -93,7 +93,7 @@ func (cfg *wakeConfig) cancelPeerDoorbell() {
 
 func (cfg *wakeConfig) closeCancelledProviderAttempt() {
 	if attempt := cfg.notificationAttempt; attempt != nil {
-		writer := notificationattempt.NewWriter(cfg.root, cfg.me)
+		writer := cfg.notificationWriter()
 		if err := writer.Transition(attempt, notificationattempt.StateCancelled, errWakeDoorbellStale.Error()); err != nil {
 			_ = writeWakeDiagnostic(cfg, "amq wake: record cancelled notification: %v\n", err)
 		}

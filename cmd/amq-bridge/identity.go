@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const defaultKeyGeneration = "1"
@@ -47,6 +48,11 @@ func runIdentityInit(args []string) error {
 	if err != nil {
 		return err
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	if err := bridge.WriteIdentity(*root, key); err != nil {
 		return err
 	}

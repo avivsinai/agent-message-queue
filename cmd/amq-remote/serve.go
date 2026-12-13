@@ -27,6 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/remote/sender"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // spoolReapHorizon is the age at which settled sender envelopes are reaped.
@@ -140,6 +141,13 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	}
 	stdout = logSink(stateDir, stdout)
 	stderr = logSink(stateDir, stderr)
+	// Writer lease: hold LOCK_SH on zap-writers.lock for the process lifetime.
+	lease, lerr := zapgate.AcquireWriterLease(c.root)
+	if lerr != nil {
+		say(stderr, "%v", lerr)
+		return serveStop(protocol.ExitActionRequired, lerr)
+	}
+	defer lease.Release()
 	// Register the endpoint's mailbox handle in config.json so other
 	// agents in the root can route to it. This preserves every other agent's
 	// config; amqio.New stays free of configuration side effects.

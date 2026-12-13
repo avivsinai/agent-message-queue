@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -470,6 +472,11 @@ func InspectDLQEnvelope(root *DeliveryRoot, agent, filename string) (
 // RetryFromDLQ moves a message from DLQ back to inbox/new for reprocessing.
 // Returns error if retry_count >= MaxRetries and force is false.
 func RetryFromDLQ(root *DeliveryRoot, agent, dlqFilename string, force bool) error {
+	release, guardErr := zapfence.Guard(root.queueBase())
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if agent == "user" {
 		path, _, err := FindDLQMessage(root, agent, dlqFilename)
 		if err == nil {

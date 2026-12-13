@@ -140,6 +140,7 @@ printf '%%s\n' "$@" > %s
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("managed command failed: %v\n%s", err, output.Bytes())
 	}
+	waitForPiApprovalWakeExit(t, sessionRoot)
 	data, err := os.ReadFile(providerLog)
 	if err != nil {
 		t.Fatal(err)

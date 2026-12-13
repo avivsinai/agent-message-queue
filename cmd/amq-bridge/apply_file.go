@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -78,6 +79,13 @@ func runApplyFile(args []string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+
+	// apply-file writes to the local inbox: admit before any mutation.
+	admission, err := zapgate.Admit(rootPath)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 
 	raw, err := readApplyFile(root, fileRel)
 	if err != nil {

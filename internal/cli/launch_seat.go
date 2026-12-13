@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runLaunchSeat(args []string) error {
@@ -163,6 +164,14 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		return launch.SeatReplaceResult{}, err
 	}
 	defer func() { _ = pinned.Close() }()
+	var admission *zapgate.Handle
+	if !dry {
+		admission, err = admitZapGate(pinned.Base())
+		if err != nil {
+			return launch.SeatReplaceResult{}, err
+		}
+		defer func() { admission.Release() }()
+	}
 
 	// Independent caller check: refuse if caller is inside the target session.
 	if callerInTargetSession(session, pinned.Base()) {
@@ -284,7 +293,13 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 			if wErr := writeStdout("Launch plan (%s):\n%s\n", digest, data); wErr != nil {
 				return false, wErr
 			}
-			return setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
+			admission.Release()
+			ok, err := setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
+			if err != nil {
+				return false, err
+			}
+			admission, err = admitZapGate(pinned.Base())
+			return ok, err
 		}
 	}
 	return replace(req), nil
@@ -405,6 +420,14 @@ func executeLaunchSeatRemove(session, explicitRoot, handle, generation string, d
 		return launch.SeatReplaceResult{}, err
 	}
 	defer func() { _ = pinned.Close() }()
+	var admission *zapgate.Handle
+	if !dry {
+		admission, err = admitZapGate(pinned.Base())
+		if err != nil {
+			return launch.SeatReplaceResult{}, err
+		}
+		defer func() { admission.Release() }()
+	}
 
 	if callerInTargetSession(session, pinned.Base()) {
 		r := launch.SeatReplaceResult{

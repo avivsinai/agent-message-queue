@@ -67,6 +67,7 @@ const (
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
 	// without draining.
 	ProblemSeatSilentOnWork ProblemKind = "seat_silent_on_work"
+	ProblemFleetStalled     ProblemKind = "fleet_stalled"
 	// ProblemSeatWakeDead: a fleet seat that owns open work has no live wake
 	// and shows no evidence inside liveness_window, so its wake died instead
 	// of the seat going quiet. One fleet-wide drop is a single problem, not
@@ -101,7 +102,7 @@ func (p Problem) Incident() string {
 		// the same seat notices again. A marker with no opened_at shares
 		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork, ProblemFleetStalled:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemMergedPRReviewOpen:
 		parts = append(parts, p.Session, p.Handle, p.CardID, p.Request)
@@ -162,6 +163,9 @@ type Problem struct {
 	review           *radarPR
 	ambiguousSession bool
 	modelStop        ModelStop
+	// groupedRetryEvidence retains exact original model errors when one
+	// shared incident replaces their notices. It never enters JSON.
+	groupedRetryEvidence []Problem
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -241,7 +245,7 @@ func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {
 }
 
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
-	return check(m, cfg, cfg.ReadyGrace, now, false)
+	return check(m, cfg, cfg.ReadyGrace, now, false, nil)
 }
 
 // CheckDispatch is Check with the project's dispatch lead explicitly resolved
@@ -249,12 +253,20 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 // struct or the pure projection. Other check behavior and incident keys stay
 // the same; only the idle-seat remedy selects the supported pull operation.
 func CheckDispatch(m Model, cfg Config, now time.Time, dispatchNext bool) ([]Problem, error) {
-	return check(m, cfg, cfg.ReadyGrace, now, dispatchNext)
+	return CheckDispatchWithDisk(m, cfg, now, dispatchNext, nil)
+}
+
+// CheckDispatchWithDisk also evaluates the current disk reading at the
+// snapshot's root. The reading is live evidence, not a source result: it can
+// change between publications. A failed read leaves the shared-activity fact
+// available without claiming a disk cause.
+func CheckDispatchWithDisk(m Model, cfg Config, now time.Time, dispatchNext bool, diskFreeBytes *uint64) ([]Problem, error) {
+	return check(m, cfg, cfg.ReadyGrace, now, dispatchNext, diskFreeBytes)
 }
 
 // check evaluates readiness at a supplied grace without changing Check's
 // public threshold. Unexported routing fields never enter Problem's JSON.
-func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatchNext bool) ([]Problem, error) {
+func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatchNext bool, diskFreeBytes *uint64) ([]Problem, error) {
 	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err
 	}
@@ -521,7 +533,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
-	return problems, nil
+	return groupSharedStalls(m, cfg, now, problems, diskFreeBytes), nil
 }
 
 // problemSeverity ranks problem kinds from most severe to least severe so
@@ -535,7 +547,7 @@ func problemSeverity(k ProblemKind) int {
 		return 2
 	case ProblemSourceFailed:
 		return 3
-	case ProblemSeatWaitsOnDialog:
+	case ProblemFleetStalled, ProblemSeatWaitsOnDialog:
 		return 4
 	case ProblemSeatWakeDead:
 		return 4

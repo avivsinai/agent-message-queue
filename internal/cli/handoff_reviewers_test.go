@@ -209,7 +209,10 @@ func TestHandoffExcludesUnusableStationEvidence(t *testing.T) {
 		{name: "stalled", handle: "codex-lead", want: "stalled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := filepath.Join(t.TempDir(), "queue")
+			t.Setenv("AM_ME", "")
+			t.Setenv("AM_ROOT", filepath.Join(secureTempDirForTest(t), "environment-root"))
+			t.Setenv("AMQ_GLOBAL_ROOT", filepath.Join(secureTempDirForTest(t), "global-root"))
+			root := filepath.Join(secureTempDirForTest(t), "queue")
 			publishReviewerBoard(t, root, reviewerBoardFixture{root: root, unusable: tc.handle, unusableKind: tc.name})
 			stderr, err := captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"})
 			if err != nil {
@@ -363,6 +366,7 @@ func publishReviewerBoard(t *testing.T, root string, fixture reviewerBoardFixtur
 	if err != nil {
 		t.Fatal(err)
 	}
+	base = store.BaseRoot
 	if err := store.Init(t.Context()); err != nil {
 		t.Fatal(err)
 	}

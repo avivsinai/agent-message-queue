@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -22,7 +23,7 @@ func runReply(args []string) error {
 // runReplyStep runs amq reply. With deliver nil it reads the body and
 // delivers. With deliver set it is a step of another command: it runs every
 // check a reply runs, reads no body and no stdin, and ends in deliver with
-// the authorized message, whose capabilities stay open while deliver runs.
+// the planned message. The multi-leg caller owns admission for all routes.
 func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("reply", flag.ContinueOnError)
 	common := addCommonFlags(fs)
@@ -74,10 +75,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
-			return err
-		}
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
 	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
@@ -523,7 +522,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if deliver != nil {
 		return deliver(m)
 	}
-	if err := deliverOutgoingAuthorized(m, nil); err != nil {
+	if err := withOutgoingAdmission(m, nil); err != nil {
 		return err
 	}
 	warnProgressReplyDoesNotClose(&originalMsg, me, kind, labels)
