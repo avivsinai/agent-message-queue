@@ -84,8 +84,7 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 		if _, err := runZapGit(ctx, w.CommonDir, "worktree", "lock", "--reason", "amq-zap-displaced", w.Displaced); err != nil {
 			return zapRefuse("REPAIR_REQUIRED", "cannot lock displaced worktree: %v", err)
 		}
-		targetDigest, targetIndex = "absent", "absent"
-		displacedDigest, displacedIndex = w.PriorContentDigest, w.PriorIndexDigest
+		targetDigest = "absent"
 	}
 	if stageDigest != "absent" {
 		if targetDigest != "absent" {
@@ -94,8 +93,6 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 		if err := moveWorktree(ctx, w.FinalCommonDir, w.Stage, w.Target); err != nil {
 			return err
 		}
-		stageDigest, stageIndex = "absent", "absent"
-		targetDigest, targetIndex = w.FinalContentDigest, w.FinalIndexDigest
 	}
 	if w.Branch == "" {
 		return nil

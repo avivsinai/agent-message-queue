@@ -68,15 +68,15 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 		if err := installEntries(root, tx, plan.Entries, options.AfterOp); err != nil {
 			return err
 		}
-		if len(plan.Worktrees) > 0 {
+		for i, worktree := range plan.Worktrees {
 			if options.InstallWorktrees == nil {
 				return errors.New("REPAIR_REQUIRED: worktree installer is not configured")
 			}
-			if err := options.InstallWorktrees(ctx, plan.Worktrees); err != nil {
-				return fmt.Errorf("REPAIR_REQUIRED: worktrees: %w", err)
+			if err := options.InstallWorktrees(ctx, []PlanWorktree{worktree}); err != nil {
+				return fmt.Errorf("REPAIR_REQUIRED: worktree %d %s: %w", i, worktree.Target, err)
 			}
 			if options.AfterOp != nil {
-				if err := options.AfterOp("worktrees", len(plan.Worktrees)-1); err != nil {
+				if err := options.AfterOp("worktree", i); err != nil {
 					return err
 				}
 			}
