@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -39,10 +40,11 @@ const (
 // any other read or parse failure is kept in Err, never treated as "declares
 // nothing".
 type Roster struct {
-	Path    string
-	Present bool
-	Agents  []string
-	Err     error
+	Path      string
+	Present   bool
+	Agents    []string
+	SendPeers config.SendPeers
+	Err       error
 }
 
 // Read reads the roster of root.
@@ -71,13 +73,19 @@ func parse(path string, data []byte, readErr error) Roster {
 	}
 	roster.Present = true
 	var cfg struct {
-		Agents []string `json:"agents"`
+		Agents    []string         `json:"agents"`
+		SendPeers config.SendPeers `json:"send_peers"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		roster.Err = fmt.Errorf("invalid %s: %w", path, err)
 		return roster
 	}
+	if err := cfg.SendPeers.Validate(); err != nil {
+		roster.Err = fmt.Errorf("invalid %s: %w", path, err)
+		return roster
+	}
 	roster.Agents = cfg.Agents
+	roster.SendPeers = cfg.SendPeers
 	return roster
 }
 
@@ -112,6 +120,22 @@ func (d Declarations) Declares(handle string) bool {
 		}
 	}
 	return false
+}
+
+// CheckSend applies every declared rule to one sender/recipient pair.
+func (d Declarations) CheckSend(sender, recipient string) (bool, error) {
+	restricted := false
+	for _, roster := range d {
+		if roster.Err != nil {
+			return true, roster.Err
+		}
+		limited, err := roster.SendPeers.Check(sender, recipient)
+		restricted = restricted || limited
+		if err != nil {
+			return true, err
+		}
+	}
+	return restricted, nil
 }
 
 // Err joins the failures of rosters that exist but cannot be read, so a
