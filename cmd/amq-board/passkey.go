@@ -248,12 +248,7 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no live CLI-issued challenge", http.StatusForbidden)
 			return
 		}
-		var result struct {
-			ClientDataJSON    string `json:"client_data_json"`
-			AttestationObject string `json:"attestation_object"`
-			AuthenticatorData string `json:"authenticator_data"`
-			Signature         string `json:"signature"`
-		}
+		var result map[string]string
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&result); err != nil {
 			http.Error(w, "unreadable answer", http.StatusBadRequest)
 			return
@@ -262,7 +257,7 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var finishErr error
 		p.once.Do(func() {
 			ran = true
-			finishErr = p.finish(result.ClientDataJSON, result.AttestationObject, result.AuthenticatorData, result.Signature)
+			finishErr = p.finish(result["client_data_json"], result["attestation_object"], result["authenticator_data"], result["signature"])
 			p.done <- finishErr
 		})
 		if !ran {

@@ -5,9 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -88,15 +86,4 @@ func ReadStatus(ctx context.Context, store Store) Status {
 	default:
 		return Status{State: "unavailable", Detail: "Passkey metadata is unavailable; Allow and one-way answers are disabled."}
 	}
-}
-
-func decodeMetadata(raw []byte) (Metadata, error) {
-	var m Metadata
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return Metadata{}, fmt.Errorf("passkey metadata does not decode: %w", err)
-	}
-	if err := m.Validate(); err != nil {
-		return Metadata{}, err
-	}
-	return m, nil
 }

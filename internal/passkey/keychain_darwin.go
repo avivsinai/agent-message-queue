@@ -60,6 +60,17 @@ func (k keychainStore) Delete(ctx context.Context) error {
 	return err
 }
 
+func decodeMetadata(raw []byte) (Metadata, error) {
+	var m Metadata
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Metadata{}, fmt.Errorf("passkey metadata does not decode: %w", err)
+	}
+	if err := m.Validate(); err != nil {
+		return Metadata{}, err
+	}
+	return m, nil
+}
+
 func (k keychainStore) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, securityTool, args...)
 	out, err := cmd.CombinedOutput()
