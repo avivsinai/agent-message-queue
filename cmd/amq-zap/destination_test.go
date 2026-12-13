@@ -33,19 +33,22 @@ type fakePreparer struct {
 	plan    []byte
 }
 
-func (f *fakePreparer) Prepare(_ context.Context, tx string, staging string, artifacts []zaptx.Artifact) (string, error) {
+func (f *fakePreparer) Prepare(_ context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact) (string, error) {
 	if len(artifacts) == 0 {
 		return "", errors.New("no artifacts")
 	}
+	if id.Nonce == "" || id.Epoch == 0 || id.Digest == "" {
+		return "", errors.New("preparer must receive the once-generated nonce, digest and epoch before writing the plan")
+	}
 	f.staged = staging
 	if f.plan == nil {
-		f.plan = []byte(`{"tx":"` + tx + `"}`)
+		f.plan = []byte(`{"tx":"` + id.Tx + `","nonce":"` + id.Nonce + `"}`)
 	}
 	plans := filepath.Join(f.control, "plans")
 	if err := os.MkdirAll(plans, 0700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(plans, tx+".json"), f.plan, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(plans, id.Tx+".json"), f.plan, 0600); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(f.plan)
@@ -166,12 +169,12 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 		t.Fatalf("grant: %v", err)
 	}
 
-	// Activation is csdt.13: the prepare handler refuses, never fakes a success.
+	// Activation is a separate concern: the prepare handler refuses, never fakes a success.
 	if _, err := d.Activated(zaptx.Activated{Tx: tx, Epoch: 1}); !errors.Is(err, errNotActivated) {
-		t.Fatalf("activated must refuse until csdt.13: %v", err)
+		t.Fatalf("activated must refuse: %v", err)
 	}
 	if err := d.Ack(tx); !errors.Is(err, errNotActivated) {
-		t.Fatalf("ack must refuse until csdt.13: %v", err)
+		t.Fatalf("ack must refuse: %v", err)
 	}
 
 	if err := d.Close(); err != nil {
@@ -237,5 +240,123 @@ func TestDestinationRefusesWithoutPreparer(t *testing.T) {
 	// A nil preparer refuses AuthorizeHello before any mutation.
 	if err := d.AuthorizeHello(slot.PeerHostID, hello); err == nil {
 		t.Fatal("authorize must refuse before any mutation when no preparer is configured")
+	}
+}
+
+// prepareDestination drives a destination through authorize, offer and prepare,
+// returning the handler, the preparer, the hello and the prepared record.
+func prepareDestination(t *testing.T) (*destination, *fakePreparer, zaptx.Hello, zaptx.Prepared) {
+	t.Helper()
+	slot := destinationSlot(t)
+	if err := zapslot.Add(slot); err != nil {
+		t.Fatal(err)
+	}
+	preparer := &fakePreparer{control: slot.Control}
+	d := newDestination(context.Background(), slot)
+	d.withPreparer(preparer)
+	tx := "00112233445566778899aabbccddeeff"
+	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899",
+		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
+	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+	offer, stream := offerFor(t, tx, map[string][]byte{"root": []byte("root-archive-bytes"), "repo-0": []byte("worktree-export-bytes")})
+	if err := d.PreflightOffer(offer); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	if err := d.Offer(offer, bytes.NewReader(stream)); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	prepared, err := d.Prepared()
+	if err != nil {
+		t.Fatalf("prepared: %v", err)
+	}
+	return d, preparer, hello, prepared
+}
+
+// A duplicate Prepared on the same handler returns the durable prepared record
+// without rebuilding, minting a new nonce, or overwriting the plan.
+func TestDestinationDuplicatePreparedIsIdempotent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, preparer, _, prepared := prepareDestination(t)
+	defer func() { _ = d.Close() }()
+
+	firstPlan, err := os.ReadFile(filepath.Join(d.slot.Control, "plans", d.tx+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedAfterFirst := preparer.staged
+
+	again, err := d.Prepared()
+	if err != nil {
+		t.Fatalf("duplicate prepared: %v", err)
+	}
+	if again.Nonce != prepared.Nonce || again.Digest != prepared.Digest {
+		t.Fatalf("duplicate prepared minted new evidence: first %+v, second %+v", prepared, again)
+	}
+	if preparer.staged != stagedAfterFirst {
+		t.Fatal("duplicate Prepared must not rebuild")
+	}
+	secondPlan, err := os.ReadFile(filepath.Join(d.slot.Control, "plans", d.tx+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(firstPlan, secondPlan) {
+		t.Fatal("duplicate Prepared must not overwrite the plan")
+	}
+}
+
+// A fresh destination handler replaying the same hello after prepared must
+// restore the durable prepared evidence and accept the original valid Grant.
+func TestDestinationFreshHandlerAcceptsOriginalGrant(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, _, hello, prepared := prepareDestination(t)
+	slot := d.slot
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	grant := zaptx.Grant{Tx: hello.Tx, Epoch: hello.Epoch, GrantHash: zaptx.GrantDigest(hello.Tx, zaptx.Begin{
+		Env: hello.Env, SrcSlot: hello.SrcSlot, DstSlot: hello.DstSlot, Epoch: hello.Epoch, Predecessor: hello.Predecessor, Nonce: hello.Nonce,
+	}, prepared)}
+
+	fresh := newDestination(context.Background(), slot)
+	fresh.withPreparer(&fakePreparer{control: slot.Control})
+	defer func() { _ = fresh.Close() }()
+	if err := fresh.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("fresh authorize: %v", err)
+	}
+	if fresh.prepared.Nonce != prepared.Nonce {
+		t.Fatalf("fresh handler did not restore prepared nonce: got %q want %q", fresh.prepared.Nonce, prepared.Nonce)
+	}
+	if err := fresh.Grant(grant); err != nil {
+		t.Fatalf("fresh handler must accept the original valid grant: %v", err)
+	}
+}
+
+// PreflightOffer must refuse a missing or wrong manifest digest before offer_ok.
+func TestDestinationPreflightRequiresManifestDigest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	slot := destinationSlot(t)
+	if err := zapslot.Add(slot); err != nil {
+		t.Fatal(err)
+	}
+	d := newDestination(context.Background(), slot)
+	d.withPreparer(&fakePreparer{control: slot.Control})
+	defer func() { _ = d.Close() }()
+	tx := "00112233445566778899aabbccddeeff"
+	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899",
+		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
+	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+	offer, _ := offerFor(t, tx, map[string][]byte{"root": []byte("root-archive-bytes"), "repo-0": []byte("worktree-export-bytes")})
+	offer.ManifestDigest = ""
+	if err := d.PreflightOffer(offer); err == nil {
+		t.Fatal("preflight must refuse an empty manifest digest")
+	}
+	offer.ManifestDigest = string(bytes.Repeat([]byte("0"), 64))
+	if err := d.PreflightOffer(offer); err == nil {
+		t.Fatal("preflight must refuse a mismatched manifest digest")
 	}
 }

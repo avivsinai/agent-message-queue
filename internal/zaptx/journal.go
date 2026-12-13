@@ -462,3 +462,33 @@ func Read(root, tx string) (View, error) {
 	})
 	return v, err
 }
+
+// DestinationEvidence returns one snapshot of a destination transaction's
+// durable evidence under control.lock: its phase, begin, prepared record and
+// plan digest. It lets a reconnected or fresh destination handler restore the
+// prepared evidence (including the prepared nonce, which the public View omits)
+// so a duplicate Prepared is idempotent and the original Grant still verifies.
+// An unknown transaction or a non-destination transaction is rejected.
+func DestinationEvidence(root, tx string) (phase string, begin Begin, prepared Prepared, plan string, err error) {
+	if !ValidTx(tx) {
+		return "", Begin{}, Prepared{}, "", ErrConflict
+	}
+	err = withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		s, _, err := scan(c, g, tx)
+		if err != nil {
+			return err
+		}
+		if s.phase == "" {
+			return errors.New("TX_UNKNOWN: no local transaction record")
+		}
+		if s.begin.Role != Destination {
+			return ErrUnauthorized
+		}
+		phase, begin, prepared, plan = s.phase, s.begin, s.prepared, s.plan
+		return nil
+	})
+	if err != nil {
+		return "", Begin{}, Prepared{}, "", err
+	}
+	return phase, begin, prepared, plan, nil
+}

@@ -18,25 +18,37 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
-// errNotActivated is returned by the activation-direction methods. Activation
-// (INSTALLER.md section 6) is csdt.13; csdt.11 delivers prepare through the
-// durable prepared record and the canonical plan. These methods never fake a
-// success: they refuse until csdt.13 wires the one-way door.
-var errNotActivated = errors.New("NOT_SUPPORTED: destination activation is csdt.13, not prepare")
+// errNotActivated is returned by the activation-direction methods. Prepare
+// delivers the durable prepared record and the canonical plan; activation is a
+// separate concern. These methods never fake a success: they refuse until the
+// one-way door is wired.
+var errNotActivated = errors.New("NOT_SUPPORTED: destination activation is not part of prepare")
 
-// destinationPreparer is the prepare seam (INSTALLER.md sections 1-5). It runs
+// destinationPreparer is the prepare seam. It runs
 // only when the receiver reads the Prepared request, never during Offer. Given
 // the private staged bytes it builds every staged entry and worktree, proves
 // free space and path safety, fsyncs bottom-up, writes the canonical plan to
 // <control>/plans/<tx>.json, and returns the plan digest. It makes no content,
 // compatibility or placement decision that activation would re-make: activation
 // later only moves the verified bytes and refs into place.
+// prepareIdentity carries the once-generated prepared evidence the plan must
+// embed so the durable plan, the prepared journal record, and activation all
+// agree on the same nonce, digest, epoch and transaction. It is passed to the
+// preparer before the plan is written.
+type prepareIdentity struct {
+	Tx     string
+	Digest string // manifest digest
+	Nonce  string // prepared nonce, generated once before the plan is written
+	Epoch  uint64
+}
+
 type destinationPreparer interface {
-	// Prepare builds the staged generation and the canonical plan for tx from
-	// the private staging directory. It returns the sha256 of the canonical
-	// plan bytes written to <control>/plans/<tx>.json. A refusal means no
-	// prepared record is ever journaled and the staged evidence is preserved.
-	Prepare(ctx context.Context, tx string, staging string, artifacts []zaptx.Artifact) (planDigest string, err error)
+	// Prepare builds the staged generation and the canonical plan for the
+	// transaction from the private staging directory. The plan embeds id's
+	// nonce, digest and epoch. Prepare returns the sha256 of the canonical plan
+	// bytes written to <control>/plans/<tx>.json. A refusal means no prepared
+	// record is ever journaled and the staged evidence is preserved.
+	Prepare(ctx context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact) (planDigest string, err error)
 }
 
 // destination implements TransferHandler for the receiving host. One serve
@@ -58,6 +70,9 @@ type destination struct {
 	prepared  zaptx.Prepared
 	artifacts []zaptx.Artifact
 	staging   *fsq.DeliveryRoot
+	// phase and plan mirror the durable journal state restored on reconnect.
+	phase string
+	plan  string
 	// closed reports whether Close ran. Close never deletes staged evidence.
 	closed bool
 }
@@ -78,7 +93,7 @@ func (d *destination) withPreparer(prepare destinationPreparer) {
 
 // AuthorizeHello validates the peer's hello against durable local evidence and
 // journals the begin. Start captures the prior gate and fences the destination
-// under control.lock (csdt.14); the handler never fences separately. A reused
+// under control.lock; the handler never fences separately. A reused
 // transaction or a second in-flight transaction is refused by the journal.
 func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 	if d.prepare == nil {
@@ -107,10 +122,10 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 		return zaptx.ErrUnauthorized
 	}
 	local := zaptx.Slot{Env: d.slot.Env, Local: d.slot.Incarnation, Remote: request.SrcSlot, Peer: d.slot.PeerHostID, Role: zaptx.Destination}
-	// AuthorizedHistory takes control.lock, authorizes the hello, and returns
-	// the history (including the pending begin for an exact reconnect). It runs
-	// before Start; Start's authority callback already holds that lock and must
-	// not re-acquire it, and re-validates the slot and exact checks under lock.
+	// AuthorizedHistory authorizes the hello against read-only journal evidence
+	// (it does not take control.lock) and returns the history, including the
+	// pending begin for an exact reconnect. Start's authority callback runs
+	// under control.lock, re-validates the slot, and repeats authorization.
 	hist, err := zaptx.AuthorizedHistory(d.slot.Root, peer, request, local)
 	if err != nil {
 		return err
@@ -127,10 +142,25 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 	d.tx = request.Tx
 	// Start records the local begin with the opposite role to the peer's hello.
 	d.begin = zaptx.Begin{Env: request.Env, SrcSlot: request.SrcSlot, DstSlot: request.DstSlot, Peer: peer, Role: zaptx.Destination, Epoch: request.Epoch, Predecessor: request.Predecessor, Nonce: request.Nonce}
+	// On a reconnect after prepare, restore the durable prepared evidence so a
+	// duplicate Prepared is idempotent and the original Grant still verifies.
+	// A mismatch between the restored begin and this hello is rejected.
+	phase, begin, prepared, plan, err := zaptx.DestinationEvidence(d.slot.Root, request.Tx)
+	if err != nil {
+		return err
+	}
+	if begin != d.begin {
+		return zaptx.ErrConflict
+	}
+	d.phase = phase
+	d.plan = plan
+	if prepared.Tx != "" {
+		d.prepared = prepared
+	}
 	return nil
 }
 
-// PreflightOffer validates the offer before offer_ok (A16): the transaction
+// PreflightOffer validates the offer before offer_ok: the transaction
 // must match the begun transfer, a preparer must be configured, and the
 // artifact set must be exactly the root archive followed by the worktree
 // exports in committed scope order, each a full Z1 export.
@@ -160,14 +190,34 @@ func (d *destination) PreflightOffer(offer zaptx.Offer) error {
 			return fmt.Errorf("PROTO_MISMATCH: artifact %d must be %q, got %q", i, want, a.Name)
 		}
 	}
+	// Validate the exact manifest digest before offer_ok. The digest is the
+	// lowercase-hex sha256 of json.Marshal of the artifact descriptors; it must
+	// be present and match, so a missing or wrong digest is refused here rather
+	// than after the bytes are read.
+	manifest, err := json.Marshal(offer.Artifacts)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(manifest)
+	digest := hex.EncodeToString(sum[:])
+	if offer.ManifestDigest == "" || offer.ManifestDigest != digest {
+		return errors.New("PROTO_MISMATCH: manifest digest missing or does not match the artifact descriptors")
+	}
+	// Reject a duplicate offer for an already-prepared transaction rather than
+	// re-staging or clobbering the restored prepared evidence.
+	if d.prepared.Nonce != "" {
+		return zaptx.ErrConflict
+	}
+	d.artifacts = offer.Artifacts
+	d.prepared = zaptx.Prepared{Tx: d.tx, Digest: digest}
 	return nil
 }
 
-// Offer performs only the A16 offer checks and reads the declared chunks into
+// Offer performs only the offer checks and reads the declared chunks into
 // the private staging directory, verifying each artifact's digest. It does no
 // building: building starts only when the receiver reads the Prepared request.
 // On any failure it keeps draining the declared bytes so the wire can discard
-// them, then returns the refusal (A16).
+// them, then returns the refusal.
 func (d *destination) Offer(offer zaptx.Offer, reader io.Reader) error {
 	if err := d.PreflightOffer(offer); err != nil {
 		return drainOffer(reader, offer, err)
@@ -180,23 +230,12 @@ func (d *destination) Offer(offer zaptx.Offer, reader io.Reader) error {
 			return drainOffer(reader, offer, err)
 		}
 	}
-	// The manifest digest is the lowercase-hex sha256 of json.Marshal of the
-	// artifact descriptors; it binds the prepared record to the exact set.
-	manifest, err := json.Marshal(offer.Artifacts)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(manifest)
-	digest := hex.EncodeToString(sum[:])
-	if offer.ManifestDigest != "" && offer.ManifestDigest != digest {
-		return zaptx.ErrConflict
-	}
-	d.artifacts = offer.Artifacts
-	d.prepared = zaptx.Prepared{Tx: d.tx, Digest: digest}
+	// PreflightOffer already validated the manifest digest and recorded the
+	// artifacts and prepared digest. Offer only stages the verified bytes.
 	return nil
 }
 
-// Prepared runs prepare (INSTALLER.md sections 1-5) and journals the durable
+// Prepared runs prepare and journals the durable
 // prepared record. Building happens here, not during Offer. The plan digest is
 // the sha256 of the canonical plan bytes the preparer wrote to
 // <control>/plans/<tx>.json. The prepared record is fsync'd before it is
@@ -205,29 +244,43 @@ func (d *destination) Prepared() (zaptx.Prepared, error) {
 	if d.tx == "" || d.prepared.Tx == "" {
 		return zaptx.Prepared{}, zaptx.ErrConflict
 	}
+	// Idempotent replay: if the journal already records this transaction as
+	// prepared (or beyond), return the durable prepared evidence without
+	// rebuilding, minting a new nonce, or overwriting the plan.
+	if d.prepared.Nonce != "" && (d.phase == "prepared" || d.phase == "granted" || d.phase == "active" || d.phase == "acked") {
+		return d.prepared, nil
+	}
 	if d.prepare == nil {
 		return zaptx.Prepared{}, errors.New("NOT_SUPPORTED: destination preparer is not configured")
 	}
-	planDigest, err := d.prepare.Prepare(d.ctx, d.tx, d.stagingPath(), d.artifacts)
+	// Generate the prepared nonce once, before the plan is written, so the plan
+	// and the prepared journal record carry the same nonce. The nonce is fresh
+	// and differs from the begin nonce.
+	nonce, err := zapRandomID()
 	if err != nil {
 		return zaptx.Prepared{}, err
 	}
-	nonce, err := zapRandomID()
+	id := prepareIdentity{Tx: d.tx, Digest: d.prepared.Digest, Nonce: nonce, Epoch: d.begin.Epoch}
+	planDigest, err := d.prepare.Prepare(d.ctx, id, d.stagingPath(), d.artifacts)
 	if err != nil {
 		return zaptx.Prepared{}, err
 	}
 	d.prepared.Nonce = nonce
 	// Journal prepared{digest,nonce,plan}; the append precedes any external
-	// effect and the prepared nonce is fresh and differs from the begin nonce.
+	// effect.
 	if err := zaptx.Append(d.slot.Root, d.tx, zaptx.Record{Phase: "prepared", Digest: d.prepared.Digest, Nonce: nonce, Plan: planDigest}); err != nil {
 		return zaptx.Prepared{}, err
 	}
+	// Reflect the durable phase so a duplicate Prepared on this handler is
+	// idempotent rather than re-appending a conflicting prepared record.
+	d.phase = "prepared"
+	d.plan = planDigest
 	return d.prepared, nil
 }
 
 // Grant verifies the grant hash against the begin and prepared evidence and
 // journals the grant, then answers at once. It does no install work (section
-// 6 activation starts only when the receiver reads Activated, in csdt.13).
+// activation starts only when the receiver reads Activated).
 func (d *destination) Grant(grant zaptx.Grant) error {
 	if d.tx == "" || grant.Tx != d.tx || grant.Epoch != d.begin.Epoch {
 		return zaptx.ErrConflict
@@ -239,20 +292,20 @@ func (d *destination) Grant(grant zaptx.Grant) error {
 	return zaptx.Append(d.slot.Root, d.tx, zaptx.Record{Phase: "granted", GrantHash: grant.GrantHash})
 }
 
-// Activated is the one-way door (INSTALLER.md section 6). It is csdt.13, not
-// prepare: csdt.11 never installs. It refuses until csdt.13 wires activation.
+// Activated is the one-way door. Prepare never installs; it refuses until
+// activation is wired.
 func (d *destination) Activated(act zaptx.Activated) (zaptx.Activated, error) {
 	return zaptx.Activated{}, errNotActivated
 }
 
-// Ack is part of the return/ack direction handled with activation (csdt.13).
+// Ack is part of the return/ack direction handled with activation.
 func (d *destination) Ack(tx string) error {
 	return errNotActivated
 }
 
 // Abort before a grant is valid; after a grant (or when the grant outcome is
 // uncertain) the destination refuses and leaves resolution to recovery. The
-// gate effect is completed by codex's RecoverDestination, not by reinstalling.
+// gate effect is completed by RecoverDestination, not by reinstalling.
 func (d *destination) Abort(tx string) error {
 	if tx == "" || tx != d.tx {
 		return zaptx.ErrConflict
