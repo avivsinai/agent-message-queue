@@ -88,7 +88,7 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire))
-	held, err = store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{message}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
+	published, err := store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{message}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestReadHeldViewReusesGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if third.Generation == second.Generation || third.evidence == second.evidence {
+	if third.Generation != published.Generation || third.Generation == second.Generation || third.evidence == second.evidence {
 		t.Fatalf("new generation did not read again: old %d new %d", second.Generation, third.Generation)
 	}
 	ctx1, cancel1 := context.WithCancel(ctx)
