@@ -41,12 +41,15 @@ func TestTestHomeIsIsolatedFromRealHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"cliSecureTempRoot", "os.TempDir"} {
+	for _, name := range []string{"cliSecureTempRoot", "os.TempDir", "t.TempDir"} {
 		var dir string
-		if name == "cliSecureTempRoot" {
+		switch name {
+		case "cliSecureTempRoot":
 			dir = cliSecureTempRoot
-		} else {
+		case "os.TempDir":
 			dir = os.TempDir()
+		case "t.TempDir":
+			dir = t.TempDir()
 		}
 		dirResolved, err := filepath.EvalSymlinks(dir)
 		if err != nil {
@@ -79,8 +82,8 @@ func TestWalkCeilingStopsAncestorEscapes(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(boundary) })
 
 	oldHome := os.Getenv("HOME")
-	siblingHome := t.TempDir() // sibling of the probe cwd, like the fixtures
-	probeCWD := t.TempDir()
+	siblingHome := secureTempDirForTest(t) // sibling of the probe cwd, like the fixtures
+	probeCWD := secureTempDirForTest(t)
 	if err := os.Setenv("HOME", siblingHome); err != nil {
 		t.Fatal(err)
 	}

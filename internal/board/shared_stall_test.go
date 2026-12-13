@@ -129,7 +129,7 @@ func TestSharedStallTableKeepsIncidentKeyAsMajorityGrows(t *testing.T) {
 			}
 			model.Stations = append(model.Stations, Station{Session: "s1", Handle: handle, LastActivity: at, Counted: true, State: state})
 		}
-		problems, err := CheckDispatch(model, cfg, now, false)
+		problems, err := checkDispatch(model, cfg, now, false)
 		if err != nil || len(problems) != 1 || problems[0].Kind != ProblemFleetStalled {
 			t.Fatalf("problems = %+v, err = %v", problems, err)
 		}
@@ -148,7 +148,7 @@ func TestSharedStallTableUncountedSeatDoesNotMeetMinimum(t *testing.T) {
 			at := now.Add(-36 * time.Minute).Add(time.Duration(i) * time.Second)
 			stations = append(stations, Station{Session: "s1", Handle: handle, State: state, StateWhy: "no activity since mail arrived", LastActivity: at, Counted: i < 2, ModelStop: ModelStop{Detail: "Model service unreachable", At: at}})
 		}
-		got, err := CheckDispatch(Model{Stations: stations, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}, DefaultConfig(), now, false)
+		got, err := checkDispatch(Model{Stations: stations, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}, DefaultConfig(), now, false)
 		if err != nil {
 			t.Fatal(err)
 		}

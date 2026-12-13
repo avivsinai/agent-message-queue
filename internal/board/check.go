@@ -248,11 +248,11 @@ func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	return check(m, cfg, cfg.ReadyGrace, now, false, nil)
 }
 
-// CheckDispatch is Check with the project's dispatch lead explicitly resolved
+// checkDispatch is Check with the project's dispatch lead explicitly resolved
 // by the command layer. The command never enters a public serialization
 // struct or the pure projection. Other check behavior and incident keys stay
 // the same; only the idle-seat remedy selects the supported pull operation.
-func CheckDispatch(m Model, cfg Config, now time.Time, dispatchNext bool) ([]Problem, error) {
+func checkDispatch(m Model, cfg Config, now time.Time, dispatchNext bool) ([]Problem, error) {
 	return CheckDispatchWithDisk(m, cfg, now, dispatchNext, nil)
 }
 

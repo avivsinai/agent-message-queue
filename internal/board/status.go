@@ -54,9 +54,9 @@ const (
 	statusMissingApprovals  = "tool_approvals_unavailable"
 )
 
-// StatusFromModel is the one pure Status projection shared by all faces.
+// statusFromModel is the one pure Status projection shared by all faces.
 // problems must come from healthProblems for this same Model and time.
-func StatusFromModel(m Model, problems []Problem) StatusView {
+func statusFromModel(m Model, problems []Problem) StatusView {
 	openRequests := openRequestCount(m)
 	teamView := readTeam(m.Roster, m.Stations, m.Usage)
 	needsYouUnavailable := ""
@@ -174,7 +174,7 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 
 func statusForModel(m Model) StatusView {
 	var unavailable string
-	v := StatusFromModel(m, floorProblems(m, m.GeneratedAt, &unavailable))
+	v := statusFromModel(m, floorProblems(m, m.GeneratedAt, &unavailable))
 	v.Unavailable = unavailable
 	if unavailable != "" {
 		v.TeamsWorking, v.CodersWorking, v.OpenRequests = nil, nil, nil

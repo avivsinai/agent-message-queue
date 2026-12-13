@@ -143,7 +143,7 @@ func TestConcurrentAppendsDoNotLoseRecords(t *testing.T) {
 func TestConcurrentAppendsAcrossRotation(t *testing.T) {
 	root := t.TempDir()
 	const capBytes = 32 * 1024
-	writer := NewWriterWithMaxBytes(root, "codex", capBytes)
+	writer := newWriterWithMaxBytes(root, "codex", capBytes)
 	const appenders, recordsEach = 8, 40
 	firstAppend := time.Date(2026, 1, 1, 0, 0, 0, 100001000, time.UTC)
 	expected := make(map[string]time.Time)
