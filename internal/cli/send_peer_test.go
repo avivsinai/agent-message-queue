@@ -101,7 +101,7 @@ func TestSendPeersRosterErrorsFollowStrictMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer queueFS.Close()
+			defer func() { _ = queueFS.Close() }()
 			queue := endpointQueueFor(queueFS, queueFS)
 			_, stderr, err := captureEnvOutput(t, func() error {
 				return checkEndpointRegistration(queue, endpointSender, strict, true, "alpha")
