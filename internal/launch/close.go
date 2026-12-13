@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 const (
@@ -46,6 +47,11 @@ type LayoutCloseRequest struct {
 	DryRun              bool
 	Stop                bool
 	Wait                time.Duration
+	RemoveWorktrees     bool
+	ProjectRoot         string
+	AuditWorktrees      func(context.Context, string) (workspace.WorktreeAudit, error)
+	RemoveWorktree      func(context.Context, string, workspace.WorktreeAuditEntry) (string, error)
+	LaunchRoots         func() ([]LaunchRoot, error)
 	Backends            map[string]Backend
 	CheckRuntime        func(*fsq.DeliveryRoot, []LayoutCloseTarget) (handle, reason string, err error)
 	PlanStopSeats       func(StopSeatsRequest) (StopSeatPlan, string, string, error)
@@ -62,21 +68,24 @@ type LayoutCloseTarget struct {
 }
 
 type LayoutCloseResult struct {
-	Schema         string              `json:"schema"`
-	Session        *string             `json:"session"`
-	Backend        *string             `json:"backend"`
-	Generation     *string             `json:"generation"`
-	DryRun         bool                `json:"dry_run"`
-	Stop           bool                `json:"stop,omitempty"`
-	WaitSeconds    float64             `json:"wait_seconds,omitempty"`
-	Outcome        string              `json:"outcome"`
-	Reason         string              `json:"reason"`
-	ExitCode       int                 `json:"exit_code"`
-	ActionRequired bool                `json:"action_required"`
-	Binding        string              `json:"binding"`
-	ClosedAt       string              `json:"closed_at,omitempty"`
-	Targets        []LayoutCloseTarget `json:"targets"`
-	Remedy         *string             `json:"remedy"`
+	Schema          string                `json:"schema"`
+	Session         *string               `json:"session"`
+	Backend         *string               `json:"backend"`
+	Generation      *string               `json:"generation"`
+	DryRun          bool                  `json:"dry_run"`
+	Stop            bool                  `json:"stop,omitempty"`
+	WaitSeconds     float64               `json:"wait_seconds,omitempty"`
+	Outcome         string                `json:"outcome"`
+	Reason          string                `json:"reason"`
+	ExitCode        int                   `json:"exit_code"`
+	ActionRequired  bool                  `json:"action_required"`
+	Binding         string                `json:"binding"`
+	ClosedAt        string                `json:"closed_at,omitempty"`
+	Targets         []LayoutCloseTarget   `json:"targets"`
+	RemoveWorktrees bool                  `json:"remove_worktrees,omitempty"`
+	Worktrees       []LayoutCloseWorktree `json:"worktrees,omitempty"`
+	WorktreeError   string                `json:"worktree_error,omitempty"`
+	Remedy          *string               `json:"remedy"`
 }
 
 func NewLayoutCloseResult(session string, preview bool) LayoutCloseResult {
@@ -160,6 +169,10 @@ func checkCloseState(root, dir *fsq.DeliveryRoot, lease *Lease, expected binding
 
 func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	r = NewLayoutCloseResult(req.Session, req.DryRun)
+	r.RemoveWorktrees = req.RemoveWorktrees
+	var worktreeCandidates []closeWorktreeCandidate
+	var worktreeCandidateErr error
+	defer func() { finishCloseWorktrees(req, &r, worktreeCandidates, worktreeCandidateErr) }()
 	stopWait := req.Wait
 	if req.Stop {
 		if stopWait == 0 {
@@ -258,6 +271,9 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	if req.Generation != "" && req.Generation != binding.EffectiveGeneration() {
 		r.refuse("generation_mismatch", "Preview the current generation before closing.")
 		return
+	}
+	if req.RemoveWorktrees {
+		worktreeCandidates, worktreeCandidateErr = closeWorktreeCandidates(req, r.Targets)
 	}
 	backend := req.Backends[binding.Backend]
 	if backend == nil || binding.Backend == LauncherCommands || len(r.Targets) == 0 {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,8 +47,9 @@ type ApplyRequest struct {
 
 type ApplyDependencies struct {
 	PrepareDependencies
-	AMQPath   string
-	CrashHook func(string) error
+	AMQPath           string
+	GateWarningOutput io.Writer
+	CrashHook         func(string) error
 }
 
 type ApplyResult struct {
@@ -104,6 +106,17 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	}
 	defer state.close()
 
+	// Refuse an ungated launch before session or roster mutation. Reconcile
+	// repeats the admission check at the launch boundary and emits warnings.
+	if state.sessionRoot != nil {
+		if err := admitLaunchGates(state.sessionRoot, preparedGateSeats(request.Prepare.Participants), nil); err != nil {
+			var admissionErr *gateAdmissionError
+			if errors.As(err, &admissionErr) {
+				return applyUnreadableState(request, gateAdapterUnavailableReason, admissionErr), nil
+			}
+			return ApplyResult{}, err
+		}
+	}
 	if state.baseRoot == nil {
 		return applyMissingBaseRoot(ctx, request, dependencies, state)
 	}
@@ -675,6 +688,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		Adapters: adapters, TrustStore: dependencies.TrustStore, HeldLease: lease,
 		CrashHook:            dependencies.CrashHook,
 		ApprovePi:            prepared.ApprovePi,
+		GateWarningOutput:    dependencies.GateWarningOutput,
 		TrustAuthorityDigest: snapshot.BaseAuthorityDigest,
 		HostIdentity:         dependencies.HostIdentity, AllowExternalCwd: true,
 		ExecutionOptions:     executionOptions,

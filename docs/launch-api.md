@@ -907,6 +907,8 @@ even when reconciliation is uncertain and the current observations differ. A
 pre-prepare refusal such as `subject_changed`, `launch_binding_unreadable`,
 or `launch_journal_unreadable` returns `action_required` with `not_applied`, empty
 identity strings and empty roster arrays: no prepared identity exists to copy.
+`gate_adapter_unavailable` is also a pre-prepare refusal; its stderr failure
+detail names the ungated seat and the enabled policy.
 The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
 nonempty backend; partially empty identity is invalid.
