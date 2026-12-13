@@ -69,17 +69,38 @@ func TestPrivateHomeWithoutOriginalHome(t *testing.T) {
 	}
 }
 
-func TestPrivateRootRefusesAncestorAmqrc(t *testing.T) {
-	root := t.TempDir()
-	nested := filepath.Join(root, "nested")
-	if err := os.Mkdir(nested, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".amqrc"), []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := refuseAncestorAmqrc(nested); err == nil {
-		t.Fatal("private root accepted an ancestor .amqrc")
+func TestPrivateRootRefusesAncestorAMQState(t *testing.T) {
+	for _, name := range []string{".amqrc", ".agent-mail"} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			nested := filepath.Join(base, "nested")
+			if err := os.Mkdir(nested, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(base, name)
+			if name == ".agent-mail" {
+				if err := os.Mkdir(marker, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(marker, []byte("not-json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			root, err := makePrivateRoot(nested)
+			if err == nil {
+				t.Fatalf("private root %s accepted ancestor %s", root, name)
+			}
+			want := "remove or move " + marker + ": private test roots need no AMQ config or queue above them"
+			if err.Error() != want {
+				t.Fatalf("error = %q, want %q", err, want)
+			}
+			entries, err := os.ReadDir(nested)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatal("failed private-root setup left a folder behind")
+			}
+		})
 	}
 }
 

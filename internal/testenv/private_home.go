@@ -51,27 +51,9 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 	}
 	var root string
 	if err == nil {
-		root, err = os.MkdirTemp(base, ".amq-th-")
-	}
-	if err == nil {
-		root, err = filepath.EvalSymlinks(root)
-	}
-	if err == nil {
-		err = refuseAncestorAmqrc(root)
-	}
-	if err == nil {
-		err = os.MkdirAll(filepath.Join(root, "home"), 0o700)
-	}
-	if err == nil {
-		err = os.MkdirAll(filepath.Join(root, "tmp"), 0o700)
-	}
-	if err == nil {
-		err = os.MkdirAll(filepath.Join(root, "cache"), 0o700)
+		root, err = makePrivateRoot(base)
 	}
 	if err != nil {
-		if root != "" {
-			_ = os.RemoveAll(root)
-		}
 		_, _ = fmt.Fprintf(os.Stderr, "create private test home: %v\n", err)
 		os.Exit(1)
 	}
@@ -127,15 +109,41 @@ func removePrivateTree(root string) error {
 	return err
 }
 
-func refuseAncestorAmqrc(root string) error {
+// makePrivateRoot creates one private tree and removes it if setup fails. A
+// test binary killed with SIGKILL cannot run TestMain cleanup and leaves one
+// .amq-th-N folder for the operating system's temporary-directory cleaner.
+func makePrivateRoot(base string) (string, error) {
+	root, err := os.MkdirTemp(base, ".amq-th-")
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err == nil {
+		err = refuseAncestorAMQ(root)
+	}
+	for _, dir := range []string{"home", "tmp", "cache"} {
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(root, dir), 0o700)
+		}
+	}
+	if err != nil {
+		_ = os.RemoveAll(root)
+		return "", err
+	}
+	return root, nil
+}
+
+func refuseAncestorAMQ(root string) error {
 	for dir := root; ; {
-		path := filepath.Join(dir, ".amqrc")
-		_, err := os.Lstat(path)
-		switch {
-		case err == nil:
-			return fmt.Errorf("refuse private test root with ancestor config %s", path)
-		case !errors.Is(err, os.ErrNotExist):
-			return fmt.Errorf("check private test root ancestor config %s: %w", path, err)
+		for _, name := range []string{".amqrc", ".agent-mail"} {
+			path := filepath.Join(dir, name)
+			_, err := os.Lstat(path)
+			switch {
+			case err == nil:
+				return fmt.Errorf("remove or move %s: private test roots need no AMQ config or queue above them", path)
+			case !errors.Is(err, os.ErrNotExist):
+				return fmt.Errorf("check private test root ancestor %s: %w", path, err)
+			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
