@@ -17,7 +17,7 @@ var layerMembers = map[string]string{
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
 		internal/format internal/fsq internal/jsonkeys internal/lock internal/ownedfile internal/presence
 		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread
-		internal/zapfence internal/zapgate`,
+		internal/zapfence internal/zapgate internal/zapstate`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity

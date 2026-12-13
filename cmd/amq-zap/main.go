@@ -1,19 +1,23 @@
 // Command amq-zap moves dirty worktrees between directories or hosts, and
 // registers AMQ roots as zap slots that can pause and resume AMQ writes.
 //
-// Z1 ships the worktree codec:
+// Worktree commands:
 //
 //	amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
 //	amq-zap worktree import --repo DIR [--at PATH ...] FILE
 //
-// Z2 ships the slot lifecycle:
+// Slot and offline queue commands:
 //
-//	amq-zap slot add --root R --control C
-//	amq-zap pause --root R
-//	amq-zap resume --root R
-//	amq-zap status --root R
+//		amq-zap slot add --root R --control C
+//		amq-zap pause --root R
+//		amq-zap resume --root R
+//		amq-zap status --root R
 //
-// The artifact is one tar file: manifest.json, bundle.pack (a Git bundle
+//	   amq-zap root export --root B FILE
+//	   amq-zap root import --root B FILE
+//	   amq-zap root discard --root B --digest HASH
+//
+// The worktree artifact is one tar file: manifest.json, bundle.pack (a Git bundle
 // carrying the transaction-private refs), and the byte sidecar of every
 // exported worktree. Usage errors, including a malformed --at, exit 2;
 // typed action refusals are one line and exit 6.
@@ -24,7 +28,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -55,6 +58,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "root":
+		return runRoot(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
 	case "slot", "pause", "resume", "status":
@@ -139,6 +144,9 @@ func zapUsageText() string {
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R
+  amq-zap root export --root B FILE
+  amq-zap root import --root B FILE
+  amq-zap root discard --root B --digest HASH
   amq-zap --version
 
 All commands accept --json. A usage error exits 2. A typed refusal
@@ -292,6 +300,7 @@ func zapRandomID() (string, error) {
 }
 
 type slotResult struct {
+	Stage       *zapgate.Stage  `json:"stage,omitempty"`
 	Root        string          `json:"root"`
 	Control     string          `json:"control,omitempty"`
 	Env         string          `json:"env,omitempty"`
@@ -337,24 +346,6 @@ func remoteWriterActive(base string) bool {
 	return false
 }
 
-func zapSlotError(err error) int {
-	if err == nil {
-		return 0
-	}
-	var active *zapgate.WritersActiveError
-	if errors.As(err, &active) && remoteWriterActive(active.Root) {
-		if active.Name != "" {
-			active.Name += ", "
-		}
-		active.Name += "amq-remote up"
-	}
-	fmt.Fprintln(os.Stderr, err)
-	if errors.Is(err, zapgate.ErrNotFamilyBase) || errors.Is(err, zapgate.ErrMissingIdentity) {
-		return exitcode.ExitUsage
-	}
-	return exitcode.ExitActionRequired
-}
-
 func zapRunSlotAdd(args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet("slot add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -369,18 +360,18 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 	}
 	env, err := zapRandomID()
 	if err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	incarnation, err := zapRandomID()
 	if err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	if err := zapgate.SlotAdd(*root, *control, env, incarnation); err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	g, m, err := zapgate.Status(*root)
 	if err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	res := slotResult{Root: *root, Control: *control, Env: env, Incarnation: incarnation, Gate: g, Marker: &m}
 	if jsonOut {
@@ -402,11 +393,11 @@ func zapRunPause(args []string, jsonOut bool) int {
 		return 2
 	}
 	if err := zapgate.Pause(*root); err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	g, m, err := zapgate.Status(*root)
 	if err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
 	if jsonOut {
@@ -428,11 +419,11 @@ func zapRunResume(args []string, jsonOut bool) int {
 		return 2
 	}
 	if err := zapgate.Resume(*root); err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	g, m, err := zapgate.Status(*root)
 	if err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
 	if jsonOut {
@@ -455,9 +446,16 @@ func zapRunStatus(args []string, jsonOut bool) int {
 	}
 	g, m, err := zapgate.Status(*root)
 	if err != nil {
-		return zapSlotError(err)
+		return rootError(err, jsonOut)
 	}
 	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
+	res.Stage, err = zapgate.ReadStage(m, g)
+	if err != nil {
+		return rootError(err, jsonOut)
+	}
+	if !jsonOut && res.Stage != nil {
+		fmt.Printf("offline %s digest %s\n", res.Stage.State, res.Stage.Digest)
+	}
 	if jsonOut {
 		return zapPrintSlotJSON(res)
 	}
