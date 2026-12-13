@@ -96,7 +96,7 @@ func TestSharedCorpus(t *testing.T) {
 			if tc.Key == "" && !strings.HasSuffix(string(gotKey), " | "+string(tc.Class)) {
 				t.Fatalf("key %q does not include class %q", gotKey, tc.Class)
 			}
-			if tc.Prefix != "" && !strings.HasPrefix(string(gotKey), "project | Bash "+tc.Prefix+" | ") {
+			if tc.Prefix != "" && !strings.Contains(string(gotKey), " | Bash "+tc.Prefix+" | ") {
 				t.Fatalf("key = %q, want risky prefix %q", gotKey, tc.Prefix)
 			}
 			if got := Class(event); got != tc.Class {

@@ -68,7 +68,7 @@ func Key(e Event) PatternKey {
 	if base == "" {
 		base = "?"
 	}
-	project := e.Project
+	project := e.ProjectID
 	if project == "" {
 		project = "?"
 	}

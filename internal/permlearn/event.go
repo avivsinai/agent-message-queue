@@ -1,10 +1,13 @@
 package permlearn
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -13,15 +16,16 @@ import (
 // bounded and redacted. Risk and Part are computed during Parse, so no raw tool
 // input is retained and a stored Event keeps its original classification.
 type Event struct {
-	At      time.Time `json:"at"`
-	Harness string    `json:"harness"`
-	Project string    `json:"project"`
-	Tool    string    `json:"tool"`
-	Shape   string    `json:"shape"`
-	Reason  string    `json:"reason,omitempty"`
-	Denied  bool      `json:"denied"`
-	Risk    RiskClass `json:"risk"`
-	Part    string    `json:"part"`
+	At        time.Time `json:"at"`
+	Harness   string    `json:"harness"`
+	Project   string    `json:"project"`
+	ProjectID string    `json:"project_id"`
+	Tool      string    `json:"tool"`
+	Shape     string    `json:"shape"`
+	Reason    string    `json:"reason,omitempty"`
+	Denied    bool      `json:"denied"`
+	Risk      RiskClass `json:"risk"`
+	Part      string    `json:"part"`
 }
 
 // Parse converts one Claude hook payload into an Event. now is explicit so
@@ -46,6 +50,7 @@ func Parse(data []byte, now time.Time) (Event, error) {
 	}
 	if payload.Cwd != "" {
 		event.Project = sanitize(path.Base(strings.TrimRight(payload.Cwd, "/")), fieldLimit, false)
+		event.ProjectID = projectDigest(payload.Cwd)
 	}
 	if payload.ToolName == "Bash" {
 		command, ok := payload.ToolInput["command"].(string)
@@ -79,6 +84,41 @@ func Parse(data []byte, now time.Time) (Event, error) {
 	event.Shape = Redact(string(raw))
 	event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, ""))
 	return event, nil
+}
+
+// ParseAtRoot parses an event with the repository root discovered by the
+// caller. The root is canonicalized for identity and never stored.
+func ParseAtRoot(data []byte, now time.Time, root string) (Event, error) {
+	canonical, err := canonicalProjectRoot(root)
+	if err != nil {
+		return Event{}, err
+	}
+	event, err := Parse(data, now)
+	if err != nil {
+		return Event{}, err
+	}
+	event.ProjectID = projectDigest(canonical)
+	return event, nil
+}
+
+func canonicalProjectRoot(root string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", fmt.Errorf("permission event requires a project root")
+	}
+	absolute, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root: %w", err)
+	}
+	canonical, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", fmt.Errorf("resolve project root: %w", err)
+	}
+	return filepath.Clean(canonical), nil
+}
+
+func projectDigest(root string) string {
+	digest := sha256.Sum256([]byte("amq-permlearn-project-v1\x00" + filepath.Clean(root)))
+	return hex.EncodeToString(digest[:])
 }
 
 func (e *Event) setAnalysis(a analysis) {
