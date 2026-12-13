@@ -666,6 +666,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
 	case "models":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
+	case "passkey":
+		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board passkey", false
 	case "check":
 		common.exit, common.json, common.jsonOutput = []int{0, exitActionRequired}, true, "schema"
 	case "sync":
