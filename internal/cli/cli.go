@@ -33,10 +33,18 @@ func Run(args []string, version string) error {
 		return runCodexNotify(args[1:])
 	}
 
-	var zapArgs []string
-	if len(args) > 0 && args[0] == "zap" {
-		zapArgs = args[1:]
+	// Zap is a companion front door, not an amq subcommand tree. Dispatch at
+	// the command boundary so its tail is never parsed or stripped by amq.
+	// Leading amq globals remain amq's; everything after zap is opaque.
+	if len(args) > 0 && args[0] == "--no-update-check" {
+		if len(args) > 1 && args[1] == "zap" {
+			return runZap(args[2:])
+		}
 	}
+	if len(args) > 0 && args[0] == "zap" {
+		return runZap(args[1:])
+	}
+
 	args, noUpdate := stripNoUpdateCheckArgs(args)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		return printUsageRegistry()
@@ -47,9 +55,8 @@ func Run(args []string, version string) error {
 	if isVersionArg(args[0]) {
 		return printVersion(version)
 	}
-	if args[0] != "zap" {
-		startUpdateNotifier(args[0], version, noUpdate)
-	}
+
+	startUpdateNotifier(args[0], version, noUpdate)
 
 	// upgrade needs version, handle separately.
 	if args[0] == "upgrade" {
@@ -69,7 +76,7 @@ func Run(args []string, version string) error {
 	if cmd == nil {
 		return UsageError("unknown command: %s. Run 'amq --help' for available commands", args[0])
 	}
-	observe := args[0] != "zap" && !managesSessionBinding(args) && !isCodexHookReceiver(args)
+	observe := !managesSessionBinding(args) && !isCodexHookReceiver(args)
 	if observe {
 		if err := adoptCodexThreadIdentity(); err != nil {
 			return err
@@ -78,11 +85,7 @@ func Run(args []string, version string) error {
 			return err
 		}
 	}
-	handlerArgs := args[1:]
-	if args[0] == "zap" {
-		handlerArgs = zapArgs
-	}
-	err := cmd.Handler(handlerArgs)
+	err := cmd.Handler(args[1:])
 	if err == nil && observe {
 		observeAgyConversation(args)
 	}

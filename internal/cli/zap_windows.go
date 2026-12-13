@@ -17,8 +17,9 @@ func execZapCompanion(path string, args []string) error {
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			// The companion owns its diagnostic. Do not add an amq prefix.
-			return WithExitCode(exitErr.ExitCode(), nil)
+			// The companion owns its diagnostic. Preserve its status without
+			// manufacturing another stderr line for amq's top-level printer.
+			return &SilentExitError{Code: exitErr.ExitCode()}
 		}
 		return fmt.Errorf("run amq-zap: %w", err)
 	}

@@ -10,12 +10,7 @@ import (
 	"strings"
 )
 
-// Keep front-door discovery testable without adding a production override.
-var (
-	zapExecutable = os.Executable
-	zapLookPath   = exec.LookPath
-)
-
+// Front-door discovery uses the process executable and PATH directly.
 const zapHelp = `Usage:
   amq zap ARGS...
 
@@ -38,7 +33,7 @@ func runZap(args []string) error {
 }
 
 func findZapCompanion() (string, error) {
-	if executable, err := zapExecutable(); err == nil {
+	if executable, err := os.Executable(); err == nil {
 		name := "amq-zap"
 		if strings.EqualFold(filepath.Ext(executable), ".exe") {
 			name += ".exe"
@@ -50,7 +45,7 @@ func findZapCompanion() (string, error) {
 			return "", fmt.Errorf("inspect amq-zap next to amq: %w", statErr)
 		}
 	}
-	if path, err := zapLookPath("amq-zap"); err == nil {
+	if path, err := exec.LookPath("amq-zap"); err == nil {
 		return path, nil
 	}
 	return "", ActionRequiredError("COMPANION_MISSING: amq-zap not found next to amq or on PATH; install it with amq (see INSTALL.md)")
