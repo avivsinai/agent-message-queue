@@ -323,8 +323,8 @@ func TestBridgePendingByteBudgetDropsOnlyOldestOverflow(t *testing.T) {
 		})
 	}
 	store.save(map[string]string{}, map[string]bool{})
-	if store.dropped == 0 || store.dropped >= 100 {
-		t.Fatalf("byte budget dropped %d events, want between 1 and 99", store.dropped)
+	if store.dropped >= 100 {
+		t.Fatalf("byte budget dropped %d events, want fewer than 100", store.dropped)
 	}
 	if len(store.pending)+store.dropped != 1000 {
 		t.Fatalf("pending = %d, dropped = %d; want 1000 total", len(store.pending), store.dropped)
@@ -338,6 +338,54 @@ func TestBridgePendingByteBudgetDropsOnlyOldestOverflow(t *testing.T) {
 	}
 	if info.Size() >= 2<<20 {
 		t.Fatalf("state file = %d bytes, want under 2 MiB", info.Size())
+	}
+}
+
+func TestBridgePendingByteBudgetDropsOversizedNewestEvent(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 999 {
+		store.pending = append(store.pending, BridgeEvent{Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", i), Title: "small", Status: TaskStatusInProgress})
+	}
+	store.pending = append(store.pending, BridgeEvent{
+		Type: "task_updated", TaskID: "huge", Title: "oversized", Status: TaskStatusInProgress,
+		Evidence: map[string]any{"payload": strings.Repeat("x", 3<<20)},
+	})
+	store.save(map[string]string{}, map[string]bool{})
+	if len(store.pending) != 999 || store.dropped != 1 || store.pending[0].TaskID != "task-0000" || store.pending[998].TaskID != "task-0998" {
+		t.Fatalf("pending = %d, dropped = %d; want 999 small events and only the oversized event dropped", len(store.pending), store.dropped)
+	}
+}
+
+func TestBridgePendingByteBudgetLargeBaselineStaysLinear(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselines := make(map[string]string, 60000)
+	for i := range 60000 {
+		baselines[fmt.Sprintf("task-%05d", i)] = TaskStatusInProgress + ":codex01"
+	}
+	pending := make([]BridgeEvent, 1000)
+	for i := range pending {
+		pending[i] = BridgeEvent{Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", i), Title: "small", Status: TaskStatusInProgress}
+	}
+	allocations := testing.AllocsPerRun(1, func() {
+		store.pending = append([]BridgeEvent(nil), pending...)
+		store.dropped = 0
+		store.save(baselines, map[string]bool{})
+	})
+	if allocations > 250000 {
+		t.Fatalf("large baseline save used %.0f allocations, want at most 250000", allocations)
+	}
+	if len(store.pending) != 0 || store.dropped != 1000 {
+		t.Fatalf("pending = %d, dropped = %d; want all unaffordable pending events dropped", len(store.pending), store.dropped)
 	}
 }
 

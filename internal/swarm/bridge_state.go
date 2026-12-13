@@ -18,6 +18,7 @@ const (
 	bridgeStateVersion  = 1
 	maxPendingEvents    = 1000
 	maxBridgeStateBytes = 2 << 20
+	pendingEventsPrefix = `,"pending_events":[`
 )
 
 type bridgeIdentity struct {
@@ -121,6 +122,54 @@ func (s *bridgeStateStore) resetNotice(cfg BridgeConfig, details string) {
 	}
 }
 
+// fitPending uses compact-JSON sizes so one baseline encode and one encode per
+// pending event replace a full-state encode per dropped event. The base uses
+// the largest possible drop count, whose extra digits keep the estimate safe.
+func (s *bridgeStateStore) fitPending(lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
+	base, err := json.Marshal(bridgeStateFile{
+		Version: bridgeStateVersion, Identity: s.identity,
+		LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
+		DroppedEvents: s.dropped + len(s.pending),
+	})
+	if err != nil {
+		return err
+	}
+	available := maxBridgeStateBytes - 1 - len(base) // one byte for the final newline
+	encoded := make([][]byte, len(s.pending))
+	for i, event := range s.pending {
+		encoded[i], err = json.Marshal(event)
+		if err != nil {
+			return err
+		}
+	}
+	kept := make([]BridgeEvent, 0, len(s.pending))
+	keptEncoded := make([][]byte, 0, len(s.pending))
+	used := 0
+	for i, event := range s.pending {
+		if len(encoded[i]) > available {
+			s.dropped++
+			continue
+		}
+		kept = append(kept, event)
+		keptEncoded = append(keptEncoded, encoded[i])
+		used += len(encoded[i])
+	}
+	if len(kept) > 0 {
+		used += len(pendingEventsPrefix) + len(kept) // closing bracket and commas
+	}
+	for used > available && len(kept) > 0 {
+		if len(kept) == 1 {
+			used = 0
+		} else {
+			used -= len(keptEncoded[0]) + 1
+		}
+		kept, keptEncoded = kept[1:], keptEncoded[1:]
+		s.dropped++
+	}
+	s.pending = kept
+	return nil
+}
+
 func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied map[string]bool) {
 	if s == nil || !s.writable {
 		return
@@ -132,19 +181,14 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 		s.pending = append([]BridgeEvent(nil), s.pending[excess:]...)
 		s.dropped += excess
 	}
+	err := s.fitPending(lastStates, lastDepsSatisfied)
 	var data []byte
-	var err error
-	for {
-		data, err = json.MarshalIndent(bridgeStateFile{
+	if err == nil {
+		data, err = json.Marshal(bridgeStateFile{
 			Version: bridgeStateVersion, Identity: s.identity,
 			LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
-			PendingEvents: append([]BridgeEvent(nil), s.pending...), DroppedEvents: s.dropped,
-		}, "", "  ")
-		if err != nil || len(data)+1 <= maxBridgeStateBytes || len(s.pending) == 0 {
-			break
-		}
-		s.pending = s.pending[1:]
-		s.dropped++
+			PendingEvents: s.pending, DroppedEvents: s.dropped,
+		})
 	}
 	if s.dropped > droppedBefore {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
