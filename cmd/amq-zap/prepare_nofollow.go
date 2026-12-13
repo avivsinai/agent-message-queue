@@ -97,14 +97,6 @@ func writeStagedFile(staging, rel string, raw []byte) error {
 	return nil
 }
 
-func (p *realPreparer) prepareDestinationParent(path string) error {
-	rel, err := filepath.Rel(p.slot.Root, path)
-	if err != nil || !filepath.IsLocal(rel) {
-		return fmt.Errorf("UNSAFE_PATH: destination parent %s escapes the slot root", path)
-	}
-	return prepareDirNoFollow(p.slot.Root, rel)
-}
-
 func prepareAbsoluteDirNoFollow(path string) error {
 	path = filepath.Clean(path)
 	ancestor := path

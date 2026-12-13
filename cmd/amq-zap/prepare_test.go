@@ -210,12 +210,18 @@ func TestVerifyHandoffsUsesExactOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/outbox/sent/one.md": msg})), nil)
+	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/inbox/new/one.md": msg})), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyHandoffs(&zapstate.Manifest{Entries: manifest.Entries, Handoffs: []zapstate.Handoff{{Root: "base", Seat: "alice", ID: "one"}}}); err != nil {
 		t.Fatal(err)
+	}
+	for _, entry := range manifest.Entries {
+		entry.Origin.Leaf = "outbox/sent"
+		if handoffPresent(&zapstate.Manifest{Entries: []zapstate.Entry{entry}}, zapstate.Handoff{Root: "base", Seat: "alice", ID: "one"}) {
+			t.Fatal("accepted a handoff outside inbox/new or inbox/cur")
+		}
 	}
 	for _, h := range []zapstate.Handoff{{Root: "base", Seat: "ali", ID: "one"}, {Root: "base", Seat: "alice", ID: "on"}, {Root: "session/base", Seat: "alice", ID: "one"}} {
 		if err := verifyHandoffs(&zapstate.Manifest{Entries: manifest.Entries, Handoffs: []zapstate.Handoff{h}}); err == nil || !strings.Contains(err.Error(), "UNSETTLED_STATE") {
@@ -322,5 +328,23 @@ func TestBuildRootPlanKeepsUnchangedEntryWithoutStaging(t *testing.T) {
 	}
 	if len(plan.Entries) != 1 || plan.Entries[0].Op != "keep" || plan.Entries[0].Stage != "" || plan.Entries[0].Prior != plan.Entries[0].Final {
 		t.Fatalf("kept entry plan = %+v", plan.Entries)
+	}
+}
+
+func TestPrepareStagedFileDoesNotFollowSymlink(t *testing.T) {
+	staging := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(staging, "agents")); err != nil {
+		t.Fatal(err)
+	}
+	err := writeStagedFile(staging, "agents/alice/inbox/new/one.md", []byte("mail"))
+	if err == nil {
+		t.Fatal("followed a staged parent symlink")
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "alice")); !os.IsNotExist(err) {
+		t.Fatal("created content through a staged symlink")
 	}
 }
