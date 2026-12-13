@@ -89,6 +89,9 @@ func (o *operation) land() error {
 		if err != nil {
 			return err
 		}
+		if err := o.preflightFinish(current); err != nil {
+			return err
+		}
 		steps.Evidence = true
 		reviewed = pr
 		return nil
