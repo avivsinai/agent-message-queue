@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 )
 
 // Event is one permission prompt or automatic denial. Shape and Reason are
@@ -105,11 +107,7 @@ func canonicalProjectRoot(root string) (string, error) {
 	if strings.TrimSpace(root) == "" {
 		return "", fmt.Errorf("permission event requires a project root")
 	}
-	absolute, err := filepath.Abs(root)
-	if err != nil {
-		return "", fmt.Errorf("resolve project root: %w", err)
-	}
-	canonical, err := filepath.EvalSymlinks(absolute)
+	canonical, err := registry.CanonicalRoot(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve project root: %w", err)
 	}

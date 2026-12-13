@@ -81,6 +81,17 @@ func TestParseAtRootSharesSubfolderAndSymlink(t *testing.T) {
 	}
 }
 
+func TestProjectIdentityRefusesUncertainSymlink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink("loop", root); err != nil {
+		t.Fatal(err)
+	}
+	payload := recordedPayload(t, root)
+	if _, err := ParseAtRoot(payload, time.Now(), root); err == nil {
+		t.Fatal("uncertain project root produced a learning identity")
+	}
+}
+
 func TestProjectIdentitySeparatesSameBasenameRoots(t *testing.T) {
 	base := t.TempDir()
 	firstRoot := filepath.Join(base, "alice", "shared")
