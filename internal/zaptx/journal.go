@@ -2,8 +2,11 @@ package zaptx
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -191,6 +194,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 // authenticates the descriptor manifest, which in turn binds each artifact.
 type SourceSeal struct {
 	Tx, Digest string
+	Artifacts  []Artifact
 }
 
 // PrepareLineageLocked runs inside zapgate.WithTransferFamily before staging.
@@ -218,7 +222,34 @@ func PrepareLineageLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (Begin
 		b.Peer != idx.lastPeer || b.SrcSlot != idx.lastRemote {
 		return Begin{}, nil, ErrConflict
 	}
-	return b, &idx.seal, nil
+	seal := idx.seal
+	if err := seal.readManifest(c); err != nil {
+		return Begin{}, nil, fmt.Errorf("PARKED_DIVERGED: repair prior source seal %s: %w", seal.Tx, err)
+	}
+	return b, &seal, nil
+}
+
+// readManifest verifies the exact descriptor bytes recorded at surrender.
+// The caller still has to verify each artifact against its descriptor.
+func (s *SourceSeal) readManifest(c *fsq.DeliveryRoot) error {
+	f, info, err := c.OpenRegularNoFollow(filepath.Join("seal-"+s.Tx, "manifest.json"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	const limit = 64 << 10 // An offer must fit in a single wire header.
+	if !fsq.SingleLink(info) || info.Mode().Perm() != 0600 || info.Size() > limit {
+		return ErrJournal
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	if len(data) > limit || hex.EncodeToString(sum[:]) != s.Digest || json.Unmarshal(data, &s.Artifacts) != nil {
+		return ErrJournal
+	}
+	return ValidateArtifacts(s.Artifacts)
 }
 
 type index struct {
