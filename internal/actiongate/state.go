@@ -348,7 +348,7 @@ func (s State) Validate() error {
 	for _, a := range s.Attempts {
 		if !validGeneratedID(a.ID, "a-") || !digest(a.Fingerprint) || !gate.ValidPermissionMode(a.PermissionMode) || a.ExpiresAt.IsZero() || a.Started.IsZero() ||
 			!validID(a.ToolCall) || !validID(a.Actor) || !validSummary(a.Target) ||
-			!validID(a.HarnessSession) || !validID(a.Harness) || len(a.Reason) > 128 ||
+			!validID(a.HarnessSession) || !validID(a.Harness) || len(a.Reason) > maxAuditReason ||
 			!validOwnerTuple(a.Actor, RootScope{BaseRoot: a.BaseRoot, QueueSession: a.QueueSession}) ||
 			(a.Decision != "ask" && a.Decision != "allow" && a.Decision != "deny") ||
 			(a.Outcome != "" && a.Outcome != "failed" && a.Outcome != "spent" && a.Outcome != outcomeNoResult && a.Outcome != outcomeCanceled) ||
@@ -356,7 +356,7 @@ func (s State) Validate() error {
 			return fmt.Errorf("invalid approval audit entry")
 		}
 		if len(a.ID) > 40 || utf8.RuneCountInString(a.Action) > maxSummary ||
-			utf8.RuneCountInString(a.Reason) > 128 || a.Channel != "" && !validEvidenceChannel(a.Channel) {
+			utf8.RuneCountInString(a.Reason) > maxAuditReason || a.Channel != "" && !validEvidenceChannel(a.Channel) {
 			return fmt.Errorf("invalid bounded approval audit entry")
 		}
 		if _, exists := ids[a.ID]; exists {
