@@ -154,3 +154,64 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	}
 
 }
+
+func TestReclaimSupersedesAckedTransfer(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "queue")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, os.Mkdir(filepath.Join(home, "work"), 0700))
+	if code := run([]string{"slot", "add", "demo", "--root", root, "--workspace", filepath.Join(home, "work"), "--control", filepath.Join(home, "control"), "--peer", "hostb", "--json"}); code != 0 {
+		t.Fatalf("slot add %d", code)
+	}
+	beforeStart, err := zapslot.Load("demo")
+	mustOK(t, err)
+	b := zaptx.Begin{Env: "demo", Role: zaptx.Source, SrcSlot: beforeStart.Incarnation, DstSlot: strings.Repeat("b", 32), Peer: "hostb", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("d", 32)}
+	tx := strings.Repeat("e", 32)
+	mustOK(t, zaptx.Start(root, "hostb", zaptx.Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: zaptx.Destination, Epoch: b.Epoch, Predecessor: b.Predecessor, Nonce: b.Nonce}, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+		return zaptx.Slot{Env: b.Env, Local: b.SrcSlot, Remote: b.DstSlot, Role: zaptx.Source, Peer: "hostb"}, zaptx.History{GrantHash: b.Predecessor}, nil
+	}))
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}); err != nil {
+		t.Fatalf("fenced: %v", err)
+	}
+	mustOK(t, func() error {
+		g, m, err := zapgate.Status(root)
+		if err != nil {
+			return err
+		}
+		return zaptx.FenceSource(m, tx, g)
+	}())
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "sealed", Digest: strings.Repeat("f", 64)}); err != nil {
+		t.Fatalf("sealed: %v", err)
+	}
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "prepared", Digest: strings.Repeat("f", 64), Nonce: strings.Repeat("2", 32)}); err != nil {
+		t.Fatalf("prepared: %v", err)
+	}
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "granted", GrantHash: zaptx.GrantDigest(tx, b, zaptx.Prepared{Tx: tx, Digest: strings.Repeat("f", 64), Nonce: strings.Repeat("2", 32)})}); err != nil {
+		t.Fatalf("granted: %v", err)
+	}
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "acked"}); err != nil {
+		t.Fatalf("acked: %v", err)
+	}
+	mustOK(t, zaptx.FinishSource(root, tx))
+	g, _, err := zapgate.Status(root)
+	mustOK(t, err)
+	if g.Reason != zapgate.ReasonSurrendered {
+		t.Fatalf("gate %+v", g)
+	}
+	evidence, err := zapslot.InspectReclaim("demo")
+	mustOK(t, err)
+	if evidence.Tx != tx || evidence.Reclaimed {
+		t.Fatalf("evidence %+v", evidence)
+	}
+	before, err := zapslot.Load("demo")
+	mustOK(t, err)
+	after, err := zapslot.Reclaim("demo", evidence, strings.Repeat("1", 32), time.Now().UTC(), time.Now().UTC())
+	mustOK(t, err)
+	if after.Incarnation == before.Incarnation {
+		t.Fatal("incarnation did not change")
+	}
+	if err := zaptx.FinishSource(root, tx); !errors.Is(err, zaptx.ErrSuperseded) {
+		t.Fatalf("late finish: %v", err)
+	}
+}
