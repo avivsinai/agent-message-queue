@@ -306,7 +306,7 @@ func runThreadSettle(args []string) error {
 	for _, key := range sortingKeys {
 		owners = append(owners, groups[key].OwnerHandle)
 	}
-	if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, owners...); err != nil {
+	if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, false, owners...); err != nil {
 		return err
 	}
 	var firstErr error

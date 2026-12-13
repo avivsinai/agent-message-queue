@@ -54,17 +54,27 @@ func (e *SendPeerError) Error() string {
 
 // Check reports whether this pair has a rule and whether it is allowed.
 func (peers SendPeers) Check(sender, recipient string) (restricted bool, err *SendPeerError) {
-	if sender == recipient || sender == thread.HumanHandle || isOwnerEndpoint(recipient) {
+	return peers.check(sender, recipient, false)
+}
+
+// CheckAcrossProjects refuses every restricted pair. Bare handles and self
+// exemptions are local to one project; owner endpoints remain exempt.
+func (peers SendPeers) CheckAcrossProjects(sender, recipient string) (restricted bool, err *SendPeerError) {
+	return peers.check(sender, recipient, true)
+}
+
+func (peers SendPeers) check(sender, recipient string, crossProject bool) (restricted bool, err *SendPeerError) {
+	if (sender == recipient && !crossProject) || sender == thread.HumanHandle || isOwnerEndpoint(recipient) {
 		return false, nil
 	}
 	if allowed, ok := peers[recipient]; ok {
-		if !slices.Contains(allowed, sender) {
+		if crossProject || !slices.Contains(allowed, sender) {
 			return true, &SendPeerError{Sender: sender, Recipient: recipient, Allowed: allowed}
 		}
 		restricted = true
 	}
 	if allowed, ok := peers[sender]; ok {
-		if !slices.Contains(allowed, recipient) {
+		if crossProject || !slices.Contains(allowed, recipient) {
 			return true, &SendPeerError{Sender: sender, Recipient: recipient, Allowed: allowed}
 		}
 		restricted = true

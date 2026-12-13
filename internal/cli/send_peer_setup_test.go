@@ -2,9 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,22 +126,85 @@ func TestSetupSendPeersDoesNotRediscoverParentAmqrc(t *testing.T) {
 	}
 }
 
-func TestSetupCompatibleRosterKeepsOldPeerRules(t *testing.T) {
-	original := []byte(`{"version":1,"agents":["team-lead","team-consultant-1"],"send_peers":{"team-consultant-1":["team-lead"]}}`)
-	cfg := config.Config{Version: 1, Agents: []string{"team-lead"}}
-	data, err := marshalSetupCompatibleConfig(cfg, original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields struct {
-		SendPeers config.SendPeers `json:"send_peers"`
-	}
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
-	want := config.SendPeers{"team-consultant-1": {"team-lead"}}
-	if !reflect.DeepEqual(fields.SendPeers, want) {
-		t.Fatalf("compatible roster dropped old restrictions: %s", data)
+func TestSetupInterruptedRosterKeepsConsultantsRestricted(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		initial, final []int
+	}{
+		{name: "add", initial: []int{1}, final: []int{1, 2}},
+		{name: "remove", initial: []int{1, 2}, final: []int{1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude", "codex")
+			if _, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--agents", "claude,codex", "--default-session", "collab", "--launcher-preference", "commands"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(project, setupConfigPath)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := launch.ParseProjectConfig(path, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setConsultantFixtureLead(t, project, &cfg)
+			declare := func(numbers []int) {
+				t.Helper()
+				cfg.Consultants = nil
+				for _, n := range numbers {
+					cfg.Consultants = append(cfg.Consultants, launch.ProjectConsultantConfig{N: n, Program: "codex", Model: "gpt-5"})
+				}
+				data, err := launch.MarshalProjectConfig(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declare(test.initial)
+			if _, err := captureEnvStdout(t, func() error { return runSetup([]string{"-y", "--json"}) }); err != nil {
+				t.Fatal(err)
+			}
+			declare(test.final)
+			setupCommitStepHook = func(name string) error {
+				if name == "roster_compatible" {
+					return errors.New("stop after compatible roster")
+				}
+				return nil
+			}
+			t.Cleanup(func() { setupCommitStepHook = nil })
+			if _, err := captureEnvStdout(t, func() error { return runSetup([]string{"-y", "--json"}) }); err == nil {
+				t.Fatal("interrupted setup succeeded")
+			}
+			setupCommitStepHook = nil
+			rcData, err := os.ReadFile(filepath.Join(project, ".amqrc"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rc amqrc
+			if err := json.Unmarshal(rcData, &rc); err != nil {
+				t.Fatal(err)
+			}
+			root := rc.Root
+			if !filepath.IsAbs(root) {
+				root = filepath.Join(project, root)
+			}
+			rosterConfig, err := config.LoadConfig(filepath.Join(root, "meta", "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(rosterConfig.Agents, "collab-consultant-2") {
+				t.Fatalf("compatible roster lacks new handle: %+v", rosterConfig.Agents)
+			}
+			restricted, err := rosterConfig.SendPeers.Check("collab-consultant-2", "collab-codex")
+			if !restricted || err == nil {
+				t.Fatalf("interrupted %s left consultant unrestricted: peers=%+v err=%v", test.name, rosterConfig.SendPeers, err)
+			}
+		})
 	}
 }
 

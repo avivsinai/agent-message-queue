@@ -223,7 +223,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		}
 		svc.Preflight = func(recipients ...string) error {
 			queue := endpointQueue{root: auth.deliveryFS, decls: roster.For(auth.deliveryRoot, classifyRoot(auth.deliveryRoot))}
-			return checkEndpointSendPeers(queue, r.Actor, defaultMe(), queue, recipients...)
+			return checkEndpointSendPeers(queue, r.Actor, defaultMe(), queue, false, recipients...)
 		}
 		res, err := dispatch.Run(r, auth.deliveryFS, svc)
 		if common.JSON {

@@ -28,6 +28,12 @@ func TestParseChecksPeersWhenAgentsAreInvalid(t *testing.T) {
 			t.Fatalf("invalid agents bypassed peers: restricted=%v err=%v", restricted, err)
 		}
 	})
+	t.Run("partial agents", func(t *testing.T) {
+		roster := parse("config.json", []byte(`{"agents":["alpha",1,"beta"]}`), nil)
+		if roster.Err == nil || len(roster.Agents) != 0 {
+			t.Fatalf("partial agents escaped the legacy error: agents=%+v err=%v", roster.Agents, roster.Err)
+		}
+	})
 	t.Run("invalid restriction", func(t *testing.T) {
 		roster := parse("config.json", []byte(`{"agents":"alpha","send_peers":{"consultant":[]}}`), nil)
 		if roster.Err == nil || roster.SendPeersErr == nil {

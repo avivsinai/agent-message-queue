@@ -1237,11 +1237,46 @@ func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.S
 	return peers, nil
 }
 
-// marshalSetupCompatibleConfig changes the compatible agent union without
-// publishing new peer rules or dropping old ones before the final roster write.
+// marshalSetupCompatibleConfig keeps every old peer rule and adds rules for
+// new restricted handles before their mailboxes join the compatible roster.
 func marshalSetupCompatibleConfig(cfg config.Config, original []byte) ([]byte, error) {
+	finalPeers := cfg.SendPeers
 	cfg.SendPeers = nil
 	data, err := config.MarshalPreservingUnknowns(original, cfg)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	var peers map[string]json.RawMessage
+	if raw, present := fields["send_peers"]; present {
+		if err := json.Unmarshal(raw, &peers); err != nil {
+			peers = nil
+		}
+	}
+	if peers == nil {
+		peers = make(map[string]json.RawMessage)
+	}
+	for handle, allowed := range finalPeers {
+		if _, exists := peers[handle]; exists {
+			continue
+		}
+		raw, err := json.Marshal(allowed)
+		if err != nil {
+			return nil, err
+		}
+		peers[handle] = raw
+	}
+	if len(peers) > 0 || finalPeers != nil {
+		raw, err := json.Marshal(peers)
+		if err != nil {
+			return nil, err
+		}
+		fields["send_peers"] = raw
+	}
+	data, err = json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -1358,6 +1393,9 @@ func fileDiffers(path string, desired []byte) bool {
 	return err != nil || !exists || !bytes.Equal(current, desired)
 }
 
+// SHORTCUT: setup does not take dispatch locks; a concurrent land can merge
+// before a new rule refuses finish. Add per-item dispatch locking if setup and
+// landing must be atomic.
 func commitSetup(state setupState) ([]string, error) {
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {

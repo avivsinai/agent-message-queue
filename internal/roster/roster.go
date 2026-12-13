@@ -82,8 +82,11 @@ func parse(path string, data []byte, readErr error) Roster {
 		return roster
 	}
 	if len(cfg.Agents) > 0 && string(cfg.Agents) != "null" {
-		if err := json.Unmarshal(cfg.Agents, &roster.Agents); err != nil {
+		var agents []string
+		if err := json.Unmarshal(cfg.Agents, &agents); err != nil {
 			roster.Err = fmt.Errorf("invalid agents in %s: %w", path, err)
+		} else {
+			roster.Agents = agents
 		}
 	}
 	if len(cfg.SendPeers) > 0 && string(cfg.SendPeers) != "null" {
@@ -136,12 +139,27 @@ func (d Declarations) Declares(handle string) bool {
 
 // CheckSend applies every declared rule to one sender/recipient pair.
 func (d Declarations) CheckSend(sender, recipient string) (bool, error) {
+	return d.checkSend(sender, recipient, false)
+}
+
+// CheckSendAcrossProjects refuses restricted pairs across project roots.
+func (d Declarations) CheckSendAcrossProjects(sender, recipient string) (bool, error) {
+	return d.checkSend(sender, recipient, true)
+}
+
+func (d Declarations) checkSend(sender, recipient string, crossProject bool) (bool, error) {
 	restricted := false
 	for _, roster := range d {
 		if roster.SendPeersErr != nil {
 			return true, roster.SendPeersErr
 		}
-		limited, err := roster.SendPeers.Check(sender, recipient)
+		var limited bool
+		var err *config.SendPeerError
+		if crossProject {
+			limited, err = roster.SendPeers.CheckAcrossProjects(sender, recipient)
+		} else {
+			limited, err = roster.SendPeers.Check(sender, recipient)
+		}
 		restricted = restricted || limited
 		if err != nil {
 			return true, err

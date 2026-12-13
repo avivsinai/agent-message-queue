@@ -148,51 +148,60 @@ func TestSendPeersInvalidRuleFailsInBothModes(t *testing.T) {
 }
 
 func TestSendPeersChecksRecipientProjectRules(t *testing.T) {
-	workspace := t.TempDir()
-	sourceDir := filepath.Join(workspace, "source")
-	targetDir := filepath.Join(workspace, "target")
-	sourceRoot := filepath.Join(sourceDir, ".agent-mail")
-	targetRoot := filepath.Join(targetDir, ".agent-mail")
-	for _, root := range []string{sourceRoot, targetRoot} {
-		if err := fsq.EnsureRootDirs(root); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := fsq.EnsureAgentDirs(sourceRoot, "alice"); err != nil {
-		t.Fatal(err)
-	}
-	for _, agent := range []string{"bob", "target-lead"} {
-		if err := fsq.EnsureAgentDirs(targetRoot, agent); err != nil {
-			t.Fatal(err)
-		}
-	}
-	configureSendTestRoot(t, sourceRoot, "alice")
-	configureSendTestRoot(t, targetRoot, "bob", "target-lead")
-	writePeerTestRules(t, targetRoot, config.SendPeers{"bob": {"target-lead"}})
-	for dir, value := range map[string]map[string]any{
-		sourceDir: {"root": ".agent-mail", "project": "source", "peers": map[string]string{"target": targetRoot}},
-		targetDir: {"root": ".agent-mail", "project": "target", "peers": map[string]string{"source": sourceRoot}},
+	for _, test := range []struct {
+		name, sender, recipient, peer string
+	}{
+		{name: "recipient-only rule", sender: "alice", recipient: "bob", peer: "target-lead"},
+		{name: "same-named lead in another project", sender: "collab-lead", recipient: "collab-consultant-1", peer: "collab-lead"},
 	} {
-		data, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setPeerSender(t, sourceRoot, "alice")
-	_, _, err := captureEnvOutput(t, func() error {
-		return runSend([]string{"--root", sourceRoot, "--me", "alice", "--to", "bob", "--project", "target", "--body", "recipient rule"})
-	})
-	if err == nil || !strings.Contains(err.Error(), "send refused") {
-		t.Fatalf("recipient-only rule error = %v", err)
-	}
-	for _, path := range []string{fsq.AgentInboxNew(targetRoot, "bob"), fsq.AgentOutboxSent(sourceRoot, "alice")} {
-		entries, readErr := os.ReadDir(path)
-		if readErr != nil || len(entries) != 0 {
-			t.Fatalf("refusal wrote to %s: entries=%d err=%v", path, len(entries), readErr)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			sourceDir := filepath.Join(workspace, "source")
+			targetDir := filepath.Join(workspace, "target")
+			sourceRoot := filepath.Join(sourceDir, ".agent-mail")
+			targetRoot := filepath.Join(targetDir, ".agent-mail")
+			for _, root := range []string{sourceRoot, targetRoot} {
+				if err := fsq.EnsureRootDirs(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := fsq.EnsureAgentDirs(sourceRoot, test.sender); err != nil {
+				t.Fatal(err)
+			}
+			for _, agent := range []string{test.recipient, test.peer} {
+				if err := fsq.EnsureAgentDirs(targetRoot, agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			configureSendTestRoot(t, sourceRoot, test.sender)
+			configureSendTestRoot(t, targetRoot, test.recipient, test.peer)
+			writePeerTestRules(t, targetRoot, config.SendPeers{test.recipient: {test.peer}})
+			for dir, value := range map[string]map[string]any{
+				sourceDir: {"root": ".agent-mail", "project": "source", "peers": map[string]string{"target": targetRoot}},
+				targetDir: {"root": ".agent-mail", "project": "target", "peers": map[string]string{"source": sourceRoot}},
+			} {
+				data, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".amqrc"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setPeerSender(t, sourceRoot, test.sender)
+			_, _, err := captureEnvOutput(t, func() error {
+				return runSend([]string{"--root", sourceRoot, "--me", test.sender, "--to", test.recipient, "--project", "target", "--body", "recipient rule"})
+			})
+			if err == nil || !strings.Contains(err.Error(), "send refused") {
+				t.Fatalf("cross-project rule error = %v", err)
+			}
+			for _, path := range []string{fsq.AgentInboxNew(targetRoot, test.recipient), fsq.AgentOutboxSent(sourceRoot, test.sender)} {
+				entries, readErr := os.ReadDir(path)
+				if readErr != nil || len(entries) != 0 {
+					t.Fatalf("refusal wrote to %s: entries=%d err=%v", path, len(entries), readErr)
+				}
+			}
+		})
 	}
 }
 
@@ -343,13 +352,13 @@ func TestSendPeersRulesChangeNoticeKeepsPendingDelivery(t *testing.T) {
 		t.Fatalf("restricted SessionStart delivered %d messages", got)
 	}
 	setPeerSender(t, root, "team-consultant-1")
-	if err := notifyRulesChangeSeat(root, "team-consultant-1", "v1.4.0", true, false); err != nil {
-		t.Fatalf("self SessionStart notice: %v", err)
+	if err := notifyRulesChangeSeat(root, "team-consultant-1", "v1.5.0", true, false); err != nil {
+		t.Fatalf("self SessionStart notice at a newer version: %v", err)
 	}
 	if got := len(rulesChangeInboxMessages(t, root, "team-consultant-1")); got != 1 {
 		t.Fatalf("self SessionStart delivered %d messages", got)
 	}
-	pending, err = readRulesChangePending(root, "team-consultant-1", "v1.4.0")
+	pending, err = readRulesChangePending(root, "team-consultant-1", "v1.5.0")
 	if err != nil || pending {
 		t.Fatalf("delivered notice stayed pending: pending=%t err=%v", pending, err)
 	}

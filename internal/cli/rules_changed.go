@@ -217,7 +217,14 @@ func readRulesChangeState(root, seat string) (rulesChangeState, bool, error) {
 
 func readRulesChangePending(root, seat, version string) (bool, error) {
 	state, recorded, err := readRulesChangeVersion(root, seat, rulesChangePendingFile)
-	return recorded && state.Version == version, err
+	if !recorded || err != nil {
+		return false, err
+	}
+	cmp, ok := update.CompareVersions(state.Version, version)
+	if !ok {
+		return false, fmt.Errorf("invalid pending rules-change version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangePendingFile))
+	}
+	return cmp <= 0, nil
 }
 
 func readRulesChangeVersion(root, seat, name string) (rulesChangeState, bool, error) {

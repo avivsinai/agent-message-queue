@@ -98,8 +98,14 @@ func checkEndpointRegistration(q endpointQueue, role endpointRole, strict, warn 
 	return nil
 }
 
-func checkEndpointSendPeers(senderQueue endpointQueue, sender, pinnedSender string, recipientQueue endpointQueue, recipients ...string) error {
+func checkEndpointSendPeers(senderQueue endpointQueue, sender, pinnedSender string, recipientQueue endpointQueue, crossProject bool, recipients ...string) error {
 	pinned, pinErr := normalizeHandle(pinnedSender)
+	checkPair := func(queue endpointQueue, actor, recipient string) (bool, error) {
+		if crossProject {
+			return queue.decls.CheckSendAcrossProjects(actor, recipient)
+		}
+		return queue.decls.CheckSend(actor, recipient)
+	}
 	if pinnedSender == "" {
 		pinErr = nil
 	}
@@ -109,11 +115,11 @@ func checkEndpointSendPeers(senderQueue endpointQueue, sender, pinnedSender stri
 			actors = append(actors, pinned)
 		}
 		for _, actor := range actors {
-			restricted, err := senderQueue.decls.CheckSend(actor, recipient)
+			restricted, err := checkPair(senderQueue, actor, recipient)
 			if err != nil {
 				return err
 			}
-			limited, err := recipientQueue.decls.CheckSend(actor, recipient)
+			limited, err := checkPair(recipientQueue, actor, recipient)
 			restricted = restricted || limited
 			if err != nil {
 				return err

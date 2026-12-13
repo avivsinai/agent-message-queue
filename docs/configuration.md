@@ -85,8 +85,9 @@ Unlisted handles and legacy configs without `send_peers` are unchanged.
 Unreadable rosters keep the existing contract: strict sends refuse, while
 non-strict sends warn and continue. A present but invalid `send_peers` rule
 fails closed in both modes. Setup repairs invalid old rules and removes the
-key when no consultants remain. Peers are bare handles, so the same handle
-matches across projects. Remote `--host` sends are not checked.
+key when no consultants remain. Restricted pairs and the self exemption are
+project-local: a same-named seat in another project cannot use them. Remote
+`--host` sends are not checked.
 
 With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
 the top row and all consultants share the remaining 30% equally. Coders share
