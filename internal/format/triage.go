@@ -14,6 +14,7 @@ const TriageKey = "triage"
 const (
 	triageLookForMax   = 120
 	triageLinkLabelMax = 40
+	triageLinkURLMax   = 2048
 	triageLinksMax     = 3
 	triageContextPath  = "context." + TriageKey
 )
@@ -133,6 +134,9 @@ func validateTriageLink(raw string) error {
 	if raw == "" {
 		return fmt.Errorf("want a non-empty URL")
 	}
+	if len(raw) > triageLinkURLMax {
+		return fmt.Errorf("longer than %d bytes", triageLinkURLMax)
+	}
 	if strings.ContainsFunc(raw, IsControl) {
 		return fmt.Errorf("contains a control character")
 	}
@@ -141,7 +145,7 @@ func validateTriageLink(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid URL: %v", err)
+		return fmt.Errorf("invalid URL")
 	}
 	if u.User != nil {
 		return fmt.Errorf("an address must not carry a user name or password")
@@ -154,10 +158,10 @@ func validateTriageLink(raw string) error {
 		return nil
 	case strings.EqualFold(u.Scheme, "http"):
 		host := u.Hostname()
-		if strings.EqualFold(host, "localhost") || host == "127.0.0.1" {
+		if strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
 			return nil
 		}
-		return fmt.Errorf("plain http is allowed only for localhost or 127.0.0.1")
+		return fmt.Errorf("plain http is allowed only for loopback (localhost, 127.0.0.1 or [::1])")
 	default:
 		return fmt.Errorf("want https or loopback http, got scheme %q", u.Scheme)
 	}
