@@ -39,28 +39,30 @@ type PushTarget struct {
 	Branch string `json:"branch,omitempty"`
 }
 
-// Repository contains only verified Git facts discovered by the adapter.
+// Repository contains verified repository and working-directory facts discovered by the adapter.
 type Repository struct {
-	Worktree        string              `json:"worktree,omitempty"`
-	Remotes         map[string]string   `json:"remotes,omitempty"`
-	PushRemotes     map[string][]string `json:"push_remotes,omitempty"`
-	DefaultBranches map[string]string   `json:"default_branches,omitempty"`
-	RemotePushRefs  map[string]bool     `json:"remote_push_refs,omitempty"`
-	PushTarget      PushTarget          `json:"push_target,omitempty"`
-	CurrentBranch   string              `json:"current_branch,omitempty"`
-	Tags            map[string]bool     `json:"tags,omitempty"`
-	TagsComplete    bool                `json:"tags_complete,omitempty"`
+	Worktree         string              `json:"worktree,omitempty"`
+	ResolvedWorktree string              `json:"resolved_worktree,omitempty"`
+	Remotes          map[string]string   `json:"remotes,omitempty"`
+	PushRemotes      map[string][]string `json:"push_remotes,omitempty"`
+	DefaultBranches  map[string]string   `json:"default_branches,omitempty"`
+	RemotePushRefs   map[string]bool     `json:"remote_push_refs,omitempty"`
+	PushTarget       PushTarget          `json:"push_target,omitempty"`
+	CurrentBranch    string              `json:"current_branch,omitempty"`
+	Tags             map[string]bool     `json:"tags,omitempty"`
+	TagsComplete     bool                `json:"tags_complete,omitempty"`
 }
 
 // Facts is one call from a harness, independent of callbacks or persistence.
 type Facts struct {
-	Session      string
-	Harness      string
-	Cwd          string
-	OwnerChannel string
-	ToolName     string
-	ToolInput    json.RawMessage
-	Repository   Repository
+	Session             string
+	Harness             string
+	Cwd                 string
+	OwnerChannel        string
+	ToolName            string
+	ToolInput           json.RawMessage
+	Repository          Repository
+	ResolvedDirectories map[string]string
 }
 
 // Result explains why a call is allowed, asked, or denied.

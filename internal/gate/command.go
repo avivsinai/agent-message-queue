@@ -148,7 +148,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				}
 			}
 		case "cd", "pushd":
-			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsidePath(part[1], facts)) {
+			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsideDirectory(part[1], facts)) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 		case "eval":
@@ -993,6 +993,62 @@ func containsGatedProgram(words []string) bool {
 	return false
 }
 
+// DirectoryOperands returns cd and pushd operands using the same shell
+// parsing and interpreter unwrapping as classification. The facts layer
+// resolves them before Decide; this function performs no filesystem I/O.
+func DirectoryOperands(facts Facts) []string {
+	command, ok, err := bashCommand(facts)
+	if err != nil || !ok {
+		return nil
+	}
+	return directoryOperands(command, 0)
+}
+
+func directoryOperands(command string, depth int) []string {
+	if depth >= maxInlineNesting {
+		return nil
+	}
+	var operands []string
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			continue
+		}
+		part = append([]string{program(part[0])}, part[1:]...)
+		switch part[0] {
+		case "cd", "pushd":
+			if len(part) > 1 {
+				operands = append(operands, part[1])
+			}
+		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
+			payloads, _ := inlineScripts(part)
+			for _, script := range payloads {
+				operands = append(operands, directoryOperands(script, depth+1)...)
+			}
+		}
+	}
+	return operands
+}
+
+func outsideDirectory(path string, facts Facts) bool {
+	root := facts.Repository.ResolvedWorktree
+	cwd := facts.Cwd
+	if cwd == "" {
+		cwd = facts.Repository.Worktree
+	}
+	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
+		return true
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	resolved, ok := facts.ResolvedDirectories[filepath.Clean(path)]
+	if !ok || !filepath.IsAbs(resolved) {
+		return true
+	}
+	return resolvedPathOutside(root, resolved)
+}
+
 func outsidePath(path string, facts Facts) bool {
 	root := facts.Repository.Worktree
 	if root == "" {
@@ -1008,6 +1064,10 @@ func outsidePath(path string, facts Facts) bool {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(cwd, path)
 	}
+	return resolvedPathOutside(root, path)
+}
+
+func resolvedPathOutside(root, path string) bool {
 	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return true

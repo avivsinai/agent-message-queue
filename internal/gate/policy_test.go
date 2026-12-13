@@ -12,7 +12,7 @@ func actionFacts(command string) Facts {
 		Session: "session-a", Harness: "claude", Cwd: "/workspace/seat", OwnerChannel: "terminal",
 		ToolName: "Bash", ToolInput: input,
 		Repository: Repository{
-			Worktree: "/workspace/seat", CurrentBranch: "feature",
+			Worktree: "/workspace/seat", ResolvedWorktree: "/workspace/seat", CurrentBranch: "feature",
 			Remotes:         map[string]string{"origin": "git@example.test:seat/project.git"},
 			PushRemotes:     map[string][]string{"origin": {"git@example.test:seat/project.git"}},
 			DefaultBranches: map[string]string{"origin": "main"},

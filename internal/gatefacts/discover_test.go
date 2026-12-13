@@ -2,11 +2,15 @@ package gatefacts
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
 func TestDiscoverReadsRepositoryFactsWithoutNetwork(t *testing.T) {
@@ -33,6 +37,46 @@ func TestDiscoverReadsRepositoryFactsWithoutNetwork(t *testing.T) {
 	again, err := Discover(ctx, dir)
 	if err != nil || !reflect.DeepEqual(facts, again) {
 		t.Fatalf("environment changed repository facts: before=%+v after=%+v err=%v", facts, again, err)
+	}
+}
+
+func TestDirectoryChangeThroughSymlinkAsks(t *testing.T) {
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := filepath.Join(base, "primary")
+	linked := filepath.Join(base, "linked")
+	if err := os.Mkdir(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, ctx, primary, "init", "-b", "main")
+	runGit(t, ctx, primary, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial")
+	runGit(t, ctx, primary, "worktree", "add", "-b", "feature", linked)
+	if err := os.Symlink(primary, filepath.Join(linked, "primary-link")); err != nil {
+		t.Skipf("directory symlink is unavailable: %v", err)
+	}
+	repository, err := Discover(ctx, linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]string{"command": "cd primary-link && git status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := ResolveDirectories(gate.Facts{Cwd: linked, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: repository})
+	operand := filepath.Join(linked, "primary-link")
+	resolved, err := filepath.EvalSymlinks(primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.ResolvedDirectories[operand] != resolved {
+		t.Fatalf("resolved directory = %q, want %q", facts.ResolvedDirectories[operand], resolved)
+	}
+	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Ask || result.Action != "unverified_shell" {
+		t.Fatalf("symlinked directory change = %+v, %v; want unverified-shell ask", result, err)
 	}
 }
 

@@ -196,12 +196,13 @@ func gateHookFacts(in permissionInput) (gate.Facts, error) {
 	if err != nil {
 		return gate.Facts{}, err
 	}
-	return gate.Facts{
+	facts := gate.Facts{
 		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
 		Repository: repository,
-	}, nil
+	}
+	return gatefacts.ResolveDirectories(facts), nil
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {

@@ -152,7 +152,8 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		return writeGateDecision(output, *jsonOutput, result)
 	}
 	channel := *ownerChannel
-	decision, _ := gate.Decide(policy, gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: channel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository})
+	facts := gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: channel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository}
+	decision, _ := gate.Decide(policy, gatefacts.ResolveDirectories(facts))
 	logDecision(decision)
 	return writeGateDecision(output, *jsonOutput, decision)
 }
