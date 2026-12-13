@@ -54,7 +54,7 @@ func (e *SendPeerError) Error() string {
 
 // Check reports whether this pair has a rule and whether it is allowed.
 func (peers SendPeers) Check(sender, recipient string) (restricted bool, err *SendPeerError) {
-	if sender == recipient || isOwnerEndpoint(sender) || isOwnerEndpoint(recipient) {
+	if sender == recipient || sender == thread.HumanHandle || isOwnerEndpoint(recipient) {
 		return false, nil
 	}
 	if allowed, ok := peers[recipient]; ok {

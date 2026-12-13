@@ -72,8 +72,9 @@ writes `send_peers` to the root `meta/config.json`:
 ```
 
 A listed handle may exchange messages only with its listed peers. The human
-owner, the `buzz` and `amq-remote` owner carriers, and self-addressed notices
-are exempt. Send, reply, handoff, and direct settlement check both the claimed
+owner and self-addressed notices are exempt. The `buzz` and `amq-remote`
+owner carriers are exempt only as recipients, so consultants can answer the
+owner without letting another seat claim a carrier identity. Send, reply, handoff, and direct settlement check both the claimed
 sender and the process-pinned sender, so a consultant cannot claim another
 handle to bypass its rule. A restricted sender with `AM_ME` unset is refused
 even when `--me` names an allowed peer. This is a routing guard for cooperative

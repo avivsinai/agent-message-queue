@@ -73,7 +73,7 @@ func TestSetupSendPeersUsesDispatchLead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail","dispatch":{"lead":"declared-lead"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	project := launch.ProjectConfig{DefaultSession: "team", Agents: []launch.ProjectAgentConfig{{Handle: "team-coder"}}, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
+	project := launch.ProjectConfig{DefaultSession: "team", Agents: []launch.ProjectAgentConfig{{Handle: "declared-lead"}, {Handle: "team-coder"}}, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
 	peers, err := setupSendPeers(project)
 	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"declared-lead"}) {
 		t.Fatalf("dispatch lead peers = %+v, err=%v", peers, err)
@@ -90,6 +90,29 @@ func TestSetupSendPeersRequiresOneExplicitLead(t *testing.T) {
 		if _, err := setupSendPeers(project); err == nil || !strings.Contains(err.Error(), "lead") {
 			t.Fatalf("agents without exactly one lead: err=%v agents=%+v", err, agents)
 		}
+	}
+}
+
+func TestSetupSendPeersRejectsInvalidDispatchLead(t *testing.T) {
+	for _, test := range []struct {
+		name, lead, want string
+		agents           []launch.ProjectAgentConfig
+	}{
+		{name: "missing", lead: "ghost", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
+		{name: "consultant", lead: "team-consultant-1", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
+		{name: "role mismatch", lead: "other-lead", want: "differs from role lead", agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := isolateSetupAmqrc(t)
+			rc := []byte(`{"root":".agent-mail","dispatch":{"lead":"` + test.lead + `"}}`)
+			if err := os.WriteFile(filepath.Join(dir, ".amqrc"), rc, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			project := launch.ProjectConfig{DefaultSession: "team", Agents: test.agents, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
+			if _, err := setupSendPeers(project); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("dispatch lead %q error = %v", test.lead, err)
+			}
+		})
 	}
 }
 

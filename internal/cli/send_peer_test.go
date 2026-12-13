@@ -69,6 +69,8 @@ func TestSendPeersMatrix(t *testing.T) {
 		{name: "consultant to consultant", pinned: "team-consultant-1", sender: "team-consultant-1", recipient: "team-consultant-2"},
 		{name: "spoofed lead", pinned: "team-coder", sender: "team-lead", recipient: "team-consultant-1"},
 		{name: "pinned consultant claims unrestricted sender", pinned: "team-consultant-1", sender: "team-lead", recipient: "team-coder"},
+		{name: "unpinned carrier claim", sender: thread.BuzzCarrierHandle, recipient: "team-consultant-1"},
+		{name: "pinned coder claims carrier", pinned: "team-coder", sender: thread.BuzzCarrierHandle, recipient: "team-consultant-1"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := initializedSendMailboxRoot(t, peerTestAgents...)
@@ -218,6 +220,27 @@ func TestThreadSettleSendPeersRefusesBeforeDelivery(t *testing.T) {
 	}
 }
 
+func TestThreadSettleSendPeersDryRunRefuses(t *testing.T) {
+	root, _ := buildSettleFixture(t)
+	configureSendTestRoot(t, root, "alpha", "beta")
+	writePeerTestRules(t, root, config.SendPeers{"beta": {"team-lead"}})
+	setPeerSender(t, root, "alpha")
+	before, err := os.ReadDir(fsq.AgentInboxNew(root, "beta"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = captureEnvOutput(t, func() error {
+		return runThread([]string{"settle", "--root", root, "--me", "alpha", "--older-than", "24h", "--dry-run"})
+	})
+	if err == nil || !strings.Contains(err.Error(), "send refused") {
+		t.Fatalf("dry-run settlement refusal = %v", err)
+	}
+	after, readErr := os.ReadDir(fsq.AgentInboxNew(root, "beta"))
+	if readErr != nil || len(after) != len(before) {
+		t.Fatalf("dry-run changed inbox: before=%d after=%d err=%v", len(before), len(after), readErr)
+	}
+}
+
 func TestThreadSettleSendPeersPreflightsEveryOwner(t *testing.T) {
 	root, _ := buildOwnerWithdrawalFixture(t)
 	configureSendTestRoot(t, root, "alpha", "beta", "gamma", reservedHumanHandle)
@@ -261,9 +284,9 @@ func TestReplySendPeers(t *testing.T) {
 	})
 	t.Run("consultant replies to owner carrier", func(t *testing.T) {
 		root := initializedSendMailboxRoot(t, peerTestAgents...)
-		writePeerTestRules(t, root, peerTestRules())
 		setPeerSender(t, root, thread.BuzzCarrierHandle)
 		id := runSendJSONForTest(t, "--root", root, "--me", thread.BuzzCarrierHandle, "--to", "team-consultant-1", "--body", "owner question", "--json")["id"].(string)
+		writePeerTestRules(t, root, peerTestRules())
 		setPeerSender(t, root, "team-consultant-1")
 		if _, _, err := captureEnvOutput(t, func() error {
 			return runReply([]string{"--root", root, "--me", "team-consultant-1", "--id", id, "--body", "owner answer"})

@@ -301,15 +301,13 @@ func runThreadSettle(args []string) error {
 		sortingKeys = append(sortingKeys, key)
 	}
 	sort.Strings(sortingKeys)
-	if !result.DryRun {
-		queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
-		owners := make([]string, 0, len(sortingKeys))
-		for _, key := range sortingKeys {
-			owners = append(owners, groups[key].OwnerHandle)
-		}
-		if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, owners...); err != nil {
-			return err
-		}
+	queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
+	owners := make([]string, 0, len(sortingKeys))
+	for _, key := range sortingKeys {
+		owners = append(owners, groups[key].OwnerHandle)
+	}
+	if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, owners...); err != nil {
+		return err
 	}
 	var firstErr error
 	for _, key := range sortingKeys {

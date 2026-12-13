@@ -1192,24 +1192,30 @@ func setupSendPeers(project launch.ProjectConfig) (config.SendPeers, error) {
 	if len(project.Consultants) == 0 {
 		return nil, nil
 	}
-	lead := ""
+	dispatchLead := ""
 	rc, err := findAndLoadAmqrc()
 	if err != nil && !errors.Is(err, errAmqrcNotFound) {
 		return nil, err
 	}
 	if err == nil && rc.Config.Dispatch != nil {
-		lead = rc.Config.Dispatch.Lead
+		dispatchLead = rc.Config.Dispatch.Lead
 	}
-	if lead == "" {
-		for _, agent := range project.Agents {
-			if agent.Role != "lead" {
-				continue
-			}
-			if lead != "" {
-				return nil, fmt.Errorf("consultants require exactly one agent with role %q when .amqrc dispatch.lead is unset", "lead")
-			}
-			lead = agent.Handle
+	roleLead := ""
+	for _, agent := range project.Agents {
+		if agent.Role != "lead" {
+			continue
 		}
+		if roleLead != "" {
+			return nil, fmt.Errorf("consultants require no more than one agent with role %q", "lead")
+		}
+		roleLead = agent.Handle
+	}
+	if dispatchLead != "" && roleLead != "" && dispatchLead != roleLead {
+		return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from role lead %q", dispatchLead, roleLead)
+	}
+	lead := dispatchLead
+	if lead == "" {
+		lead = roleLead
 	}
 	if lead == "" {
 		return nil, fmt.Errorf("consultants require .amqrc dispatch.lead or exactly one agent with role %q", "lead")
@@ -1218,6 +1224,13 @@ func setupSendPeers(project launch.ProjectConfig) (config.SendPeers, error) {
 	for _, consultant := range project.Consultants {
 		handle := fmt.Sprintf("%s-consultant-%d", project.DefaultSession, consultant.N)
 		peers[handle] = []string{lead}
+	}
+	declared := false
+	for _, agent := range project.Agents {
+		declared = declared || agent.Handle == lead
+	}
+	if !declared || peers[lead] != nil {
+		return nil, fmt.Errorf("consultant lead %q must be a declared non-consultant agent", lead)
 	}
 	return peers, nil
 }

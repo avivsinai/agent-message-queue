@@ -14,7 +14,8 @@ func TestSendPeersCheck(t *testing.T) {
 		allowed                 bool
 	}{
 		{name: "owner", sender: thread.HumanHandle, recipient: "consultant", allowed: true},
-		{name: "Buzz carrier", sender: "consultant", recipient: thread.BuzzCarrierHandle, allowed: true},
+		{name: "Buzz carrier recipient", sender: "consultant", recipient: thread.BuzzCarrierHandle, allowed: true},
+		{name: "Buzz carrier sender", sender: thread.BuzzCarrierHandle, recipient: "consultant", restricted: true},
 		{name: "remote carrier", sender: "consultant", recipient: thread.RemoteCarrierHandle, allowed: true},
 		{name: "self", sender: "consultant", recipient: "consultant", allowed: true},
 		{name: "legacy", sender: "coder", recipient: "other", allowed: true},
