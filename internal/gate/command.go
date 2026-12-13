@@ -580,9 +580,22 @@ func ValidPullRequestHead(head string) bool {
 // known: skipping an unknown flag could hide the head flag in its value.
 func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 	merge := &PullRequestMerge{}
+	for index := 2; index < verbIndex; index++ {
+		word := words[index]
+		switch {
+		case word == "-R" || word == "--repo":
+			index++
+			merge.Repo = words[index]
+		case strings.HasPrefix(word, "-R"):
+			merge.Repo = strings.TrimPrefix(strings.TrimPrefix(word, "-R"), "=")
+		case strings.HasPrefix(word, "--repo="):
+			merge.Repo = strings.TrimPrefix(word, "--repo=")
+		}
+	}
 	for _, word := range words[verbIndex+1:] {
-		if strings.Contains(word, opaqueArgument) || splittingExpansion(word) || strings.Contains(word, opaqueBacktick) || strings.ContainsAny(word, "{}*?[") {
-			return merge
+		if strings.HasPrefix(word, "#") || strings.Contains(word, opaqueArgument) || splittingExpansion(word) ||
+			strings.Contains(word, opaqueBacktick) || strings.ContainsAny(word, "{}*?[()") {
+			return &PullRequestMerge{}
 		}
 	}
 	seenHead := false
@@ -605,14 +618,13 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 			switch name {
 			case "--match-head-commit":
 				if seenHead {
-					merge.Head = ""
-					return merge
+					return &PullRequestMerge{}
 				}
 				seenHead = true
 				if !hasValue {
 					index++
 					if index == len(words) {
-						return merge
+						return &PullRequestMerge{}
 					}
 					value = words[index]
 				}
@@ -621,7 +633,7 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 				if !hasValue {
 					index++
 					if index == len(words) {
-						return merge
+						return &PullRequestMerge{}
 					}
 					value = words[index]
 				}
@@ -630,21 +642,20 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 				if !hasValue {
 					index++
 					if index == len(words) {
-						return merge
+						return &PullRequestMerge{}
 					}
 				}
 			case "--admin", "--auto", "--delete-branch", "--merge", "--rebase", "--squash":
 				if hasValue {
-					return merge
+					return &PullRequestMerge{}
 				}
 			case "--disable-auto":
 				if hasValue {
-					return merge
+					return &PullRequestMerge{}
 				}
 				disableAuto = true
 			default:
-				merge.Head = ""
-				return merge
+				return &PullRequestMerge{}
 			}
 			continue
 		}
@@ -660,7 +671,7 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 					if value == "" {
 						index++
 						if index == len(words) {
-							return merge
+							return &PullRequestMerge{}
 						}
 						value = words[index]
 					}
@@ -669,26 +680,13 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 					}
 					group = ""
 				default:
-					merge.Head = ""
-					return merge
+					return &PullRequestMerge{}
 				}
 			}
 			continue
 		}
 		if merge.Target == "" {
 			merge.Target = word
-		}
-	}
-	for index := 2; index < verbIndex; index++ {
-		word := words[index]
-		switch {
-		case word == "-R" || word == "--repo":
-			index++
-			merge.Repo = words[index]
-		case strings.HasPrefix(word, "-R"):
-			merge.Repo = strings.TrimPrefix(strings.TrimPrefix(word, "-R"), "=")
-		case strings.HasPrefix(word, "--repo="):
-			merge.Repo = strings.TrimPrefix(word, "--repo=")
 		}
 	}
 	merge.DisableAuto = disableAuto
@@ -1755,16 +1753,24 @@ func splitCommands(input string) [][]string {
 			flushWord()
 			continue
 		}
-		if strings.ContainsRune("{}", char) {
+		if strings.ContainsRune("{}()", char) {
 			part, known := commandArgs(words)
 			if known && len(part) > 0 {
 				literal := false
 				switch program(part[0]) {
 				case "git":
-					literal = parseGit(part).name == "push" && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1]))
+					literal = strings.ContainsRune("{}", char) && parseGit(part).name == "push" && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1]))
 				case "gh":
-					literal = char == '{' && len(words) > 0 && index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1]) ||
-						char == '}' && strings.Contains(word.String(), "{")
+					switch char {
+					case '{':
+						literal = len(words) > 0 && index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1])
+					case '}':
+						literal = strings.Contains(word.String(), "{")
+					case '(':
+						literal = len(words) > 0 && index > 0 && !strings.ContainsRune("$<>", inputRunes[index-1])
+					case ')':
+						literal = strings.Contains(word.String(), "(")
+					}
 				}
 				if literal {
 					word.WriteRune(char)

@@ -69,14 +69,17 @@ approved does not count as a decision or a channel.
 
 A GitHub pull-request merge must use literal arguments and include
 `--match-head-commit` with exactly one 40-character lowercase commit SHA.
-Unquoted shell expansions, brace expansion, and glob patterns after `merge` are
-denied because they can replace the target or add another head flag. Only known
+Unquoted shell expansions, shell comments, brace expansion, and glob patterns
+(including parenthesized groups) after `merge` are denied because they can
+remove or replace the target or head flag. Only known
 merge flags are accepted, including grouped short flags with values. A merge in
 a compound command is denied when another part is unverified. A missing,
 malformed, unknown, or duplicated flag is denied before AMQ creates an approval
 request. `--disable-auto` needs no head because it does not merge. The approval
-names the PR target, head SHA, and repository when one is explicit. A different
-SHA is a different approval and asks again. GitHub checks that SHA when the
+names the PR target, head SHA, and repository when one is explicit. The head is
+a typed approval fingerprint field; the target and repository are bound through
+the exact command text. A different SHA is a different approval and asks again.
+GitHub checks that SHA when the
 merge runs, including with `--auto` or `--admin`, so a later push cannot make
 an approved command merge a different head.
 

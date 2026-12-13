@@ -87,6 +87,7 @@ func TestPullRequestMergeBindsHeadFlag(t *testing.T) {
 		{name: "repo equals", command: "gh pr merge --repo=example/project 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
 		{name: "glued short repo", command: "gh pr merge -Rexample/project 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
 		{name: "repo before verb", command: "gh pr -R example/project merge 42 --match-head-commit " + testPullRequestHead, repo: "example/project"},
+		{name: "last repo wins", command: "gh pr -R a/x merge 42 -R b/y --match-head-commit " + testPullRequestHead, repo: "b/y"},
 		{name: "grouped body before target", command: "gh pr merge -db 7 42 --match-head-commit " + testPullRequestHead},
 		{name: "glued short body", command: "gh pr merge 42 -bX --match-head-commit " + testPullRequestHead},
 		{name: "separate short body", command: "gh pr merge 42 -b X --match-head-commit " + testPullRequestHead},
@@ -136,6 +137,11 @@ func TestPullRequestMergeRejectsMissingOrInvalidHead(t *testing.T) {
 		{name: "expanded inline target", command: "bash -c \"gh pr merge $N --match-head-commit " + testPullRequestHead + "\""},
 		{name: "unchecked second merge", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " ; xargs gh pr merge 43"},
 		{name: "command substitution", command: "echo $(gh pr merge 42 --match-head-commit " + testPullRequestHead + ")"},
+		{name: "shell comment", command: "gh pr merge 42 # --match-head-commit " + testPullRequestHead},
+		{name: "shell comment word", command: "gh pr merge 42 #x --match-head-commit " + testPullRequestHead},
+		{name: "zsh glob group", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " (zz|--match-head-commit=1111111111111111111111111111111111111111)"},
+		{name: "boolean value after head", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " --admin=true --match-head-commit=1111111111111111111111111111111111111111"},
+		{name: "disable auto boolean value", command: "gh pr merge 42 --disable-auto=false"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
