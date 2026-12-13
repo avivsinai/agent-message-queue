@@ -147,9 +147,10 @@ func clearPublishedGhosttyIntent(r ReconcileRequest, j LaunchJournal) (returned 
 
 func (b *GhosttyBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (DetectResult, error) {
 	d := b.Detect()
-	current := hostIdentityValue{identity: d.HostIdentity, hostname: d.hostname}
-	requestForeign := r.HostIdentity != "" && current.foreign(r.HostIdentity) && current.foreign(binding.HostIdentity)
-	if !d.Available || current.foreign(binding.HostIdentity) || d.InstanceIdentity != binding.InstanceIdentity ||
+	current := d.hostIdentity()
+	bindingForeign := compareHostIdentity(binding.HostIdentity, current) != identityMatch
+	requestForeign := r.HostIdentity != "" && compareHostIdentity(r.HostIdentity, current) != identityMatch
+	if !d.Available || bindingForeign || d.InstanceIdentity != binding.InstanceIdentity ||
 		d.Profile.Identity() != binding.Profile || requestForeign ||
 		binding.Backend != LauncherGhostty || r.Launcher != "" && r.Launcher != LauncherAuto && r.Launcher != LauncherGhostty ||
 		!reflect.DeepEqual(binding.CallerContext, r.CallerContext) {

@@ -151,11 +151,10 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		backendFailure(err)
 		return
 	}
-	currentHost := hostIdentityValue{identity: boundDetect.HostIdentity, hostname: boundDetect.hostname}
-	if currentHost.identity == "" {
-		currentHost = currentHostIdentity(request.HostIdentity)
-	}
-	if currentHost.identity != "" && currentHost.foreign(binding.HostIdentity) {
+	currentHost := boundDetect.hostIdentity()
+	bindingForeign := compareHostIdentity(binding.HostIdentity, currentHost) != identityMatch
+	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
+	if bindingForeign || requestForeign {
 		refuse("foreign_binding")
 		return
 	}

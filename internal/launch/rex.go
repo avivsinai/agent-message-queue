@@ -163,8 +163,9 @@ func (b *RexBackend) detectProbe(p rexProbe) DetectResult {
 	// Instance identity is the server process generation: Rex restores pane IDs
 	// after restart with new programs, so older bindings belong to another context.
 	host, err := b.hostname()
-	result.HostIdentity = currentHostIdentity(host).String()
-	result.hostname = host
+	hostID := currentHostIdentity(host)
+	result.HostIdentity = hostID.identity()
+	result.machine, result.hostname = hostID.machine, hostID.hostname
 	switch {
 	case err != nil || strings.TrimSpace(host) == "":
 		rexUnsupported(&result, "rex host identity is unavailable")
@@ -628,7 +629,7 @@ func (b *RexBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	}
 	resources := slices.Clone(recorded.Resources.Resources)
 	host, hostErr := b.hostname()
-	if hostErr != nil || strings.TrimSpace(host) == "" || currentHostIdentity(host).foreign(recorded.HostIdentity) || recorded.Backend != LauncherRex ||
+	if hostErr != nil || strings.TrimSpace(host) == "" || compareHostIdentity(recorded.HostIdentity, currentHostIdentity(host)) != identityMatch || recorded.Backend != LauncherRex ||
 		recorded.Profile != RexProfile().Identity() || recorded.InstanceIdentity != rexInstancePrefix+inv.Instance || inv.APIRevision < rexMinAPIRevision {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "rex runtime identity changed", Resources: resources}, nil
 	}

@@ -137,10 +137,26 @@ type DetectResult struct {
 	InstanceIdentity string        `json:"instance_identity,omitempty"`
 	Effective        []Capability  `json:"effective"`
 	Degradations     []Degradation `json:"degradations,omitempty"`
-	// hostname is the raw network-derived host name behind HostIdentity. It
-	// is kept only so a legacy binding recorded before machine identities can
-	// still reconcile; it is never serialized.
+	// machine and hostname are the current host identity evidence behind
+	// HostIdentity, kept as distinct sources for compareHostIdentity. They are
+	// never serialized.
+	machine  string
 	hostname string
+}
+
+// hostIdentity returns the current host identity evidence for comparison. The
+// structured machine and host-name sources are preferred; a DetectResult that
+// only carries the recorded HostIdentity (test fakes, deserialized results)
+// falls back to classifying that value by its form.
+func (d DetectResult) hostIdentity() hostIdentityValue {
+	h := hostIdentityValue{machine: d.machine, hostname: d.hostname}
+	if h.machine == "" && strings.HasPrefix(d.HostIdentity, machineIdentityPrefix) {
+		h.machine = d.HostIdentity
+	}
+	if h.hostname == "" && d.HostIdentity != "" && !strings.HasPrefix(d.HostIdentity, machineIdentityPrefix) {
+		h.hostname = d.HostIdentity
+	}
+	return h
 }
 
 func (d DetectResult) Validate() error {

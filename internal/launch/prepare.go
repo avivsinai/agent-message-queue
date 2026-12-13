@@ -1472,10 +1472,15 @@ func prepareRebindActions(binding *BindingRecord, observation prepareBindingObse
 }
 
 func prepareBindingForeign(binding BindingRecord, detect DetectResult, hostIdentity string) bool {
-	if hostIdentity == "" || detect.InstanceIdentity == "" {
+	if detect.InstanceIdentity == "" {
 		return true
 	}
-	if (hostIdentityValue{identity: detect.HostIdentity, hostname: detect.hostname}).foreign(binding.HostIdentity) {
+	current := detect.hostIdentity()
+	// The binding and an explicit request identity are checked independently.
+	if compareHostIdentity(binding.HostIdentity, current) != identityMatch {
+		return true
+	}
+	if hostIdentity != "" && compareHostIdentity(hostIdentity, current) != identityMatch {
 		return true
 	}
 	return binding.InstanceIdentity != detect.InstanceIdentity

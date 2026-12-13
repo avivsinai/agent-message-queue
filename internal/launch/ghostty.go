@@ -73,8 +73,9 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	if err != nil || strings.TrimSpace(host) == "" {
 		return result
 	}
-	result.HostIdentity = currentHostIdentity(host).String()
-	result.hostname = host
+	hostID := currentHostIdentity(host)
+	result.HostIdentity = hostID.identity()
+	result.machine, result.hostname = hostID.machine, hostID.hostname
 	result.InstanceIdentity = ghosttyInstancePrefix + ghosttyBundleID
 	if !supportedGhosttyVersion(raw) {
 		reason := fmt.Sprintf("ghostty version %q is outside %s", strings.TrimSpace(raw), ghosttyProfileVersionRange)
@@ -538,7 +539,7 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		Resources:   ResourceIdentitySet{Version: ResourceSetVersion, Resources: resources},
 		Placement:   req.Journal.Placement,
 	}
-	if !detect.Available || (hostIdentityValue{identity: detect.HostIdentity, hostname: detect.hostname}).foreign(binding.HostIdentity) ||
+	if !detect.Available || compareHostIdentity(binding.HostIdentity, detect.hostIdentity()) != identityMatch ||
 		detect.InstanceIdentity != binding.InstanceIdentity || ghosttyProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "ghostty runtime identity changed", Resources: resources}, nil
 	}

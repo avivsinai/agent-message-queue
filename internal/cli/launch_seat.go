@@ -267,7 +267,7 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		Adapters:          adapters,
 		Backends:          launchBackends(),
 		TrustStore:        trust,
-		HostIdentity:      host,
+		HostIdentity:      launch.RequestHostIdentity(host),
 		Generation:        generation,
 		DryRun:            dry,
 		Stop:              stop,
@@ -481,7 +481,7 @@ func executeLaunchSeatRemove(session, explicitRoot, handle, generation string, d
 			return launch.ParseProjectConfig(declPath, data)
 		},
 		Backends:          launchBackends(),
-		HostIdentity:      host,
+		HostIdentity:      launch.RequestHostIdentity(host),
 		Generation:        generation,
 		DryRun:            dry,
 		Stop:              stop,

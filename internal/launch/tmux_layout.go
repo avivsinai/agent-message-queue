@@ -180,7 +180,7 @@ func (b *TmuxBackend) adoptOwnedLayout(req ReclaimRequest, resources []ResourceI
 	}
 	host, hostErr := b.hostname()
 	instance := "tmux-socket:" + b.socketPath()
-	if hostErr != nil || currentHostIdentity(host).foreign(binding.HostIdentity) || instance != binding.InstanceIdentity || TmuxProfile().Identity() != binding.Profile {
+	if hostErr != nil || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch || instance != binding.InstanceIdentity || TmuxProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "tmux runtime identity changed", Resources: resources}, nil
 	}
 	return ReclaimResult{Status: ReclaimAdoptable, Evidence: evidence, Resources: resources, Binding: binding}, nil

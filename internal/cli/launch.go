@@ -458,7 +458,7 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		TrustStore:        trust,
 		TrustDeclaration:  true,
 		GateWarningOutput: os.Stderr,
-		HostIdentity:      host,
+		HostIdentity:      launch.RequestHostIdentity(host),
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
 			launch.PiProvider:     remoteadoption.NewPi(),

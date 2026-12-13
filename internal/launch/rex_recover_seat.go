@@ -329,12 +329,12 @@ func clearPublishedRexIntent(r ReconcileRequest, j LaunchJournal) (returned erro
 
 func (b *RexBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (DetectResult, error) {
 	d := b.Detect()
-	current := hostIdentityValue{identity: d.HostIdentity, hostname: d.hostname}
-	// The request host must refer to the same machine as the binding. A
-	// machine-keyed binding is decisive; a legacy host-name request compares
-	// against the detect host name.
-	requestForeign := r.HostIdentity != "" && current.foreign(r.HostIdentity) && current.foreign(binding.HostIdentity)
-	if !d.Available || current.foreign(binding.HostIdentity) || d.InstanceIdentity != binding.InstanceIdentity ||
+	current := d.hostIdentity()
+	// The binding and an explicit request identity are checked independently;
+	// a mismatched explicit request is refused even when the binding is local.
+	bindingForeign := compareHostIdentity(binding.HostIdentity, current) != identityMatch
+	requestForeign := r.HostIdentity != "" && compareHostIdentity(r.HostIdentity, current) != identityMatch
+	if !d.Available || bindingForeign || d.InstanceIdentity != binding.InstanceIdentity ||
 		d.Profile.Identity() != binding.Profile || requestForeign ||
 		binding.Backend != LauncherRex || r.Launcher != "" && r.Launcher != LauncherAuto && r.Launcher != LauncherRex ||
 		!reflect.DeepEqual(binding.CallerContext, r.CallerContext) {

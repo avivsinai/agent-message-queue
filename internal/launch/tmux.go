@@ -98,8 +98,9 @@ func (b *TmuxBackend) Detect() DetectResult {
 		return result
 	}
 	result.Available = true
-	result.HostIdentity = currentHostIdentity(host).String()
-	result.hostname = host
+	hostID := currentHostIdentity(host)
+	result.HostIdentity = hostID.identity()
+	result.machine, result.hostname = hostID.machine, hostID.hostname
 	result.InstanceIdentity = "tmux-socket:" + b.socketPath()
 	result.Effective = append([]Capability(nil), profile.Capabilities...)
 	return result
@@ -441,7 +442,7 @@ func (b *TmuxBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 	}
 	host, hostErr := b.hostname()
 	instance := "tmux-socket:" + b.socketPath()
-	if hostErr != nil || currentHostIdentity(host).foreign(binding.HostIdentity) || instance != binding.InstanceIdentity || TmuxProfile().Identity() != binding.Profile {
+	if hostErr != nil || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch || instance != binding.InstanceIdentity || TmuxProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "tmux runtime identity changed", Resources: resources}, nil
 	}
 	return ReclaimResult{Status: ReclaimAdoptable, Evidence: "tmux session and nonce match the complete journal plan", Resources: resources, Binding: binding}, nil

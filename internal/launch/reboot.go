@@ -36,7 +36,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 	if host == "" {
 		return refuse("host_unverified")
 	}
-	if currentHostIdentity(host).foreign(b.HostIdentity) {
+	if compareHostIdentity(b.HostIdentity, currentHostIdentity(host)) != identityMatch {
 		return RebootState{Status: "skipped", Reason: "foreign_host"}
 	}
 	if b.BootID == "" {
