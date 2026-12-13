@@ -71,7 +71,7 @@ type CoderModelRequest struct {
 // Unknown roles, the coordinator, and team leads never become action targets.
 // An empty choices slice can still show the explanatory no-model note.
 func (row CoderRow) CanChangeModel() bool {
-	return row.Role != "" && row.Role != "coordinator" && row.Role != "lead" && row.TeamLead != "" && row.ModelChoices != nil
+	return teamCoder(row.Role) && row.TeamLead != "" && row.ModelChoices != nil
 }
 
 // ChangeID is distinct for every exact session and coder. Hex fields keep

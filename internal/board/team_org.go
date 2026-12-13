@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -8,18 +9,21 @@ import (
 // TeamOrgPage is the read-only chart projection of the already joined Team
 // page. It is nil when no open or unreadable team records remain.
 type TeamOrgPage struct {
-	Teams []TeamOrgTeam `json:"teams"`
+	Root            *TeamOrgNode  `json:"root,omitempty"`
+	CoordinatorNote string        `json:"coordinator_note,omitempty"`
+	Teams           []TeamOrgTeam `json:"teams"`
 }
 
 type TeamOrgTeam struct {
 	Session         string        `json:"session"`
 	Name            string        `json:"name"`
 	RecordReadError bool          `json:"record_read_error,omitempty"`
-	Root            *TeamOrgNode  `json:"root,omitempty"`
-	CoordinatorNote string        `json:"coordinator_note,omitempty"`
+	LeadNote        string        `json:"lead_note,omitempty"`
+	SeatNote        string        `json:"seat_note,omitempty"`
 	Leads           []TeamOrgNode `json:"leads,omitempty"`
 	Consultants     []TeamOrgNode `json:"consultants,omitempty"`
 	Coders          []TeamOrgNode `json:"coders,omitempty"`
+	Others          []TeamOrgNode `json:"others,omitempty"`
 }
 
 type TeamOrgNode struct {
@@ -40,7 +44,9 @@ type teamOrgSeatKey struct {
 type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
 	coordinators map[string][]RosterAgent
-	inbox        map[string]bool
+	inboxItems   map[string]OwnerItem
+	inboxLinks   map[string]string
+	questions    map[teamOrgSeatKey][]TeamOwnerQuestion
 	floor        bool
 	inboxView    bool
 }
@@ -60,7 +66,9 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
 		coordinators: map[string][]RosterAgent{},
-		inbox:        make(map[string]bool, len(m.Inbox.Items)),
+		inboxItems:   make(map[string]OwnerItem, len(m.Inbox.Items)),
+		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
+		questions:    map[teamOrgSeatKey][]TeamOwnerQuestion{},
 		floor:        teamOrgViewEnabled(m.Config, "floor"),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
 	}
@@ -70,16 +78,31 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	for _, group := range m.Roster {
 		for _, agents := range [][]RosterAgent{group.Agents, group.Quiet} {
 			for _, agent := range agents {
-				if agent.Role == "coordinator" {
+				if !agent.Human && agent.Role == "coordinator" {
 					index.coordinators[agent.Handle] = append(index.coordinators[agent.Handle], agent)
 				}
 			}
 		}
 	}
+	inbox := buildInboxPage(m.Inbox, m.GeneratedAt)
 	for _, item := range m.Inbox.Items {
-		index.inbox[item.ID] = true
+		index.inboxItems[item.ID] = item
+		index.inboxLinks[item.ID] = inbox.link(item.ID)
+	}
+	// Inbox membership owns the waiting decision. Asks supply only the exact
+	// requester identity, so a shared handle cannot copy a wait across seats.
+	for _, ask := range m.Asks {
+		item, waiting := index.inboxItems[ask.Key]
+		if !waiting || item.Kind != "question" {
+			continue
+		}
+		key := teamOrgSeatKey{session: ask.From.Session, handle: ask.From.Handle}
+		index.questions[key] = append(index.questions[key], TeamOwnerQuestion{
+			ID: ask.Key, Title: item.Title, By: ask.From.Handle, FromSession: ask.From.Session, Waiting: true,
+		})
 	}
 	out := &TeamOrgPage{Teams: make([]TeamOrgTeam, 0, len(sessions))}
+	out.Root, out.CoordinatorNote = teamOrgCoordinator(index, sessions)
 	for _, session := range sessions {
 		team := TeamOrgTeam{
 			Session:         session.Session,
@@ -98,23 +121,62 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 			case "lead":
 				team.Leads = append(team.Leads, node)
 			default:
-				team.Coders = append(team.Coders, node)
+				if teamCoder(agent.Role) {
+					team.Coders = append(team.Coders, node)
+				} else {
+					team.Others = append(team.Others, node)
+				}
 			}
 		}
-		team.Root = teamOrgRoot(index, session)
-		if team.Root == nil {
-			team.CoordinatorNote = "no coordinator recorded"
+		switch {
+		case session.Conversation.LeadStatus == "ambiguous" || session.Conversation.LeadCount > 1 || len(team.Leads) > 1:
+			count := max(session.Conversation.LeadCount, len(team.Leads))
+			team.LeadNote = fmt.Sprintf("%d leads: ambiguous", count)
+		case len(team.Leads) == 0:
+			team.LeadNote = "no lead recorded"
+		}
+		if len(session.Agents) == 0 {
+			team.SeatNote = "no seats"
 		}
 		out.Teams = append(out.Teams, team)
 	}
 	return out
 }
 
-func teamOrgRoot(index teamOrgIndex, session TeamSessionPage) *TeamOrgNode {
-	conversation := session.Conversation
-	if conversation.CoordinatorStatus != "recorded" || conversation.Coordinator == "" {
-		return nil
+func teamOrgCoordinator(index teamOrgIndex, sessions []TeamSessionPage) (*TeamOrgNode, string) {
+	var root *TeamOrgNode
+	for _, session := range sessions {
+		conversation := session.Conversation
+		if session.RecordReadError {
+			continue
+		}
+		if conversation.CoordinatorStatus == "ambiguous" || conversation.CoordinatorCount > 1 {
+			if conversation.CoordinatorCount > 0 {
+				return nil, fmt.Sprintf("%d coordinators recorded", conversation.CoordinatorCount)
+			}
+			return nil, "coordinators: ambiguous"
+		}
+		if conversation.CoordinatorStatus != "recorded" || conversation.Coordinator == "" {
+			continue
+		}
+		candidate := teamOrgRoot(index, conversation)
+		if candidate == nil {
+			return nil, "coordinator identity is ambiguous"
+		}
+		if root != nil && (root.Session != candidate.Session || root.Handle != candidate.Handle) {
+			return nil, "2 coordinators recorded"
+		}
+		if root == nil {
+			root = candidate
+		}
 	}
+	if root == nil {
+		return nil, "no coordinator recorded"
+	}
+	return root, ""
+}
+
+func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode {
 	candidates := index.coordinators[conversation.Coordinator]
 	if len(candidates) != 1 {
 		return nil
@@ -122,11 +184,14 @@ func teamOrgRoot(index teamOrgIndex, session TeamSessionPage) *TeamOrgNode {
 	agent := candidates[0]
 	key := teamOrgSeatKey{session: agent.Session, handle: agent.Handle}
 	station, ok := index.stations[key]
-	state := StationOff
-	why := "no recent seat evidence"
+	state := StationUnknown
+	why := "no seat evidence recorded"
 	if ok {
 		state = station.State
 		why = station.StateWhy
+		if state == "" {
+			state = StationUnknown
+		}
 	}
 	seat := TeamSeat{
 		Session: agent.Session, Handle: agent.Handle, Role: agent.Role,
@@ -140,11 +205,7 @@ func teamOrgRoot(index teamOrgIndex, session TeamSessionPage) *TeamOrgNode {
 		return nil
 	}
 	face := faces[0]
-	for _, question := range conversation.Questions {
-		if question.Waiting && question.By == agent.Handle && question.FromSession == agent.Session {
-			face.Waiting = append(face.Waiting, question)
-		}
-	}
+	face.Waiting = append(face.Waiting, index.questions[key]...)
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node
 }
@@ -160,8 +221,8 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	}
 	if index.inboxView {
 		for _, question := range face.Waiting {
-			if index.inbox[question.ID] {
-				node.Target = inboxAnchor(question.ID)
+			if target, ok := index.inboxLinks[question.ID]; ok {
+				node.Target = target
 				break
 			}
 		}
@@ -179,6 +240,13 @@ func writeTeamOrg(b *strings.Builder, org *TeamOrgPage) {
 		return
 	}
 	b.WriteString("  Team chart\n")
+	if org.Root != nil {
+		writeTeamOrgNode(b, "coordinator", *org.Root)
+	} else {
+		b.WriteString("      coordinator: ")
+		b.WriteString(org.CoordinatorNote)
+		b.WriteString("\n")
+	}
 	for _, team := range org.Teams {
 		b.WriteString("    ")
 		b.WriteString(clean(team.Name))
@@ -192,10 +260,15 @@ func writeTeamOrg(b *strings.Builder, org *TeamOrgPage) {
 			b.WriteString("      record could not be read; hierarchy unavailable\n")
 			continue
 		}
-		if team.Root != nil {
-			writeTeamOrgNode(b, "coordinator", *team.Root)
-		} else {
-			b.WriteString("      coordinator: no coordinator recorded\n")
+		if team.LeadNote != "" {
+			b.WriteString("      ")
+			b.WriteString(team.LeadNote)
+			b.WriteString("\n")
+		}
+		if team.SeatNote != "" {
+			b.WriteString("      ")
+			b.WriteString(team.SeatNote)
+			b.WriteString("\n")
 		}
 		for _, lead := range team.Leads {
 			writeTeamOrgNode(b, "lead", lead)
@@ -205,6 +278,9 @@ func writeTeamOrg(b *strings.Builder, org *TeamOrgPage) {
 		}
 		for _, coder := range team.Coders {
 			writeTeamOrgNode(b, "coder", coder)
+		}
+		for _, other := range team.Others {
+			writeTeamOrgNode(b, "role not declared", other)
 		}
 	}
 }

@@ -113,12 +113,13 @@ page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
 The Team page also shows a read-only chart from the same team records and
-seat projection. Each open team has its coordinator root, declared lead,
-consultants, and coders. A missing or ambiguous coordinator is named without
-hiding seats. Nodes use the existing Floor state and owner-question wait count;
-links go only to an existing Floor seat or waiting Inbox item. The same nested
-list works at desktop and phone widths, without execution controls or another
-data read.
+seat projection. One recorded coordinator sits above every open team. Each
+team puts consultants beside its declared lead, with coders below. Missing or
+ambiguous coordinators and leads, undeclared roles, and empty teams are named
+without hiding seats. Nodes use the existing Floor state and Inbox wait count.
+Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
+the Inbox view. The same nested list works at desktop and phone widths,
+without execution controls or another data read.
 
 ## New team
 

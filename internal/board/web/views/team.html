@@ -6,16 +6,19 @@
   <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}This is not a team name. Pick a team in the sidebar.{{end}}</p>
   {{with .Org}}<section class="team-org" aria-labelledby="team-org-heading">
     <h2 id="team-org-heading">Team chart</h2>
-    <ul class="team-org-tree" aria-label="Team chart" data-team-org-tree>{{range .Teams}}
-      <li class="team-org-team" data-team-org-session="{{.Session}}">
+    <ul class="team-org-tree" aria-label="Team chart" data-team-org-tree>
+      {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator</span>{{template "team-org-node" .}}</li>{{end}}
+      {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
+      {{range .Teams}}<li class="team-org-team" data-team-org-session="{{.Session}}">
         <span class="team-org-name">{{.Name}}</span>
         {{if .RecordReadError}}<p class="read-error" data-team-org-error>record unreadable; hierarchy unavailable.</p>{{else}}
         <ul>
-          {{with .Root}}<li class="team-org-root"><span class="team-org-role">Coordinator</span>{{template "team-org-node" .}}</li>{{end}}
-          {{if .CoordinatorNote}}<li class="team-org-missing">{{.CoordinatorNote}}</li>{{end}}
+          {{if .LeadNote}}<li class="team-org-missing">{{.LeadNote}}</li>{{end}}
+          {{if .SeatNote}}<li class="team-org-missing">{{.SeatNote}}</li>{{end}}
           {{if .Leads}}<li class="team-org-leads"><span class="team-org-role">Team lead</span><ul>{{range .Leads}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
           {{if .Consultants}}<li class="team-org-consultants"><span class="team-org-role">Consultants</span><ul>{{range .Consultants}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
           {{if .Coders}}<li class="team-org-coders"><span class="team-org-role">Coders</span><ul>{{range .Coders}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
+          {{if .Others}}<li class="team-org-others"><span class="team-org-role">Role not declared</span><ul>{{range .Others}}<li>{{template "team-org-node" .}}</li>{{end}}</ul></li>{{end}}
         </ul>
         {{end}}
       </li>{{end}}

@@ -51,27 +51,37 @@
       return item;
     }
     var branches = element("ul");
-    if (face.root) {
-      var root = element("li", "team-org-root");
-      root.append(element("span", "team-org-role", "Coordinator"), seat(face.root));
-      branches.append(root);
-    } else {
-      branches.append(element("li", "team-org-missing", face.coordinator_note || "no coordinator recorded"));
-    }
+    if (face.lead_note) { branches.append(element("li", "team-org-missing", face.lead_note)); }
+    if (face.seat_note) { branches.append(element("li", "team-org-missing", face.seat_note)); }
     [group("Team lead", face.leads, "team-org-leads"),
       group("Consultants", face.consultants, "team-org-consultants"),
-      group("Coders", face.coders, "team-org-coders")].forEach(function (entry) {
+      group("Coders", face.coders, "team-org-coders"),
+      group("Role not declared", face.others, "team-org-others")].forEach(function (entry) {
       if (entry) { branches.append(entry); }
     });
     item.append(branches);
     return item;
   }
+  function readModel() {
+    var encoded = document.getElementById("model");
+    if (!encoded) { return null; }
+    try { return JSON.parse(encoded.textContent); }
+    catch (e) { return null; }
+  }
   function render(view) {
     if (!view) { return; }
     var tree = view.querySelector("[data-team-org-tree]");
-    if (!tree || !snapshot.team_org || !snapshot.team_org.teams) { return; }
+    var model = readModel();
+    if (!tree || !model || !model.team_org || !model.team_org.teams) { return; }
     tree.textContent = "";
-    snapshot.team_org.teams.forEach(function (face) { tree.append(team(face)); });
+    if (model.team_org.root) {
+      var root = element("li", "team-org-root");
+      root.append(element("span", "team-org-role", "Coordinator"), seat(model.team_org.root));
+      tree.append(root);
+    } else {
+      tree.append(element("li", "team-org-missing", model.team_org.coordinator_note || "no coordinator recorded"));
+    }
+    model.team_org.teams.forEach(function (face) { tree.append(team(face)); });
   }
   window.amqRenderTeamOrg = render;
 }());

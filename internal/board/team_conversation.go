@@ -57,7 +57,7 @@ type TeamQuote struct {
 // teamCoder applies the declared member rule. Role labels are never inferred
 // from handles; an empty role is presented explicitly as unknown.
 func teamCoder(role string) bool {
-	return role != "" && role != "lead" && role != "coordinator"
+	return role != "" && role != "lead" && role != "coordinator" && role != "consultant"
 }
 
 // TeamOwnerQuestion reuses one existing owner ask without another read.
@@ -220,7 +220,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	for _, ask := range asks {
 		member := out.members[ask.From.Handle]
 		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session ||
-			(member.Role != "lead" && member.Role != "coordinator" && !teamCoder(member.Role)) {
+			(member.Role != "lead" && member.Role != "consultant" && !teamCoder(member.Role)) {
 			continue
 		}
 		envelope := s.messageEnvelope(ask.Key)

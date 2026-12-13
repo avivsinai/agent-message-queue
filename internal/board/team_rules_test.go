@@ -9,16 +9,25 @@ func TestTeamFactsExcludeNonCodersAndDoNotInferLeadFromHandles(t *testing.T) {
 	faces := teamAgentFaces([]TeamSeat{
 		{Handle: "declared", Role: "lead"},
 		{Handle: "coordinator", Role: "coordinator"},
+		{Handle: "advisor", Role: "consultant"},
 		{Handle: "unpaired", Role: ""},
 		{Handle: "helper-lead", Role: "builder"},
 	})
 	if teamCoderCount(faces) != 1 {
 		t.Fatalf("lead, coordinator and missing-role seats changed coder count: %+v", faces)
 	}
-	for _, agent := range faces[:3] {
+	for _, agent := range faces[:4] {
 		if teamCoder(agent.Role) || agent.RoleLabel == "Coder" {
 			t.Fatalf("non-coder was labelled coder: %+v", agent)
 		}
+	}
+	if faces[2].RoleLabel != "Consultant" {
+		t.Fatalf("consultant label = %q", faces[2].RoleLabel)
+	}
+	consultant := CoderRow{Role: "consultant", TeamLead: "declared", ModelChoices: []string{}}
+	coder := CoderRow{Role: "coder", TeamLead: "declared", ModelChoices: []string{}}
+	if consultant.CanChangeModel() || !coder.CanChangeModel() {
+		t.Fatalf("model action roles: consultant = %v, coder = %v", consultant.CanChangeModel(), coder.CanChangeModel())
 	}
 	model := Model{Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
 		{RosterEntry: RosterEntry{Session: "alpha", Handle: "declared", Role: "lead"}},

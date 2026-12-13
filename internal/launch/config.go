@@ -55,7 +55,10 @@ type ProjectAgentConfig struct {
 	// those fields from the role, RoleFile with the path it was found at, and
 	// RoleFileResolved with the file read through a symbolic link when that
 	// file is elsewhere. The seat entry itself sets none of them.
-	Role              string               `json:"role,omitempty"`
+	Role string `json:"role,omitempty"`
+	// LaunchRole is a derived seat identity, not a role file name. It is
+	// launch evidence only and never changes the declaration digest.
+	LaunchRole        string               `json:"-"`
 	RoleFile          string               `json:"-"`
 	RoleFileResolved  string               `json:"-"`
 	Adapter           string               `json:"adapter,omitempty"`
@@ -349,7 +352,7 @@ func (cfg ProjectConfig) consultantAgents() ([]ProjectAgentConfig, error) {
 		}
 		command = append(command, effortArgs...)
 		agents = append(agents, ProjectAgentConfig{
-			Handle: handle, Role: "consultant", Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
+			Handle: handle, LaunchRole: "consultant", Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
 		})
 	}
 	return agents, nil

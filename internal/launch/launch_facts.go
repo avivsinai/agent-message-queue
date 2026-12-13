@@ -7,7 +7,11 @@ import (
 )
 
 func launchFactsForDeclaration(decl ProjectAgentConfig) *agentidentity.LaunchFacts {
-	facts := &agentidentity.LaunchFacts{Role: decl.Role}
+	role := decl.LaunchRole
+	if role == "" {
+		role = decl.Role
+	}
+	facts := &agentidentity.LaunchFacts{Role: role}
 	if decl.Wrapper == nil && decl.Adapter != ACPProvider {
 		facts.Model = declaredModelValue(decl.Command)
 	}

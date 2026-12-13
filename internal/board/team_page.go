@@ -91,6 +91,8 @@ func teamRoleLabel(role string) string {
 	switch role {
 	case "lead":
 		return "Team lead"
+	case "consultant":
+		return "Consultant"
 	case "":
 		return "Unknown"
 	default:
