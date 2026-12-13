@@ -79,8 +79,6 @@ func TestSharedStallTable(t *testing.T) {
 				for i, offset := range []time.Duration{-time.Second, 0, time.Minute} {
 					handle := []string{"builder", "lead", "reviewer"}[i]
 					last := tc.last.Add(offset)
-					if tc.state == StationStalled {
-					}
 					stop := tc.stop
 					if tc.state == StationModelError {
 						stop.At = last
