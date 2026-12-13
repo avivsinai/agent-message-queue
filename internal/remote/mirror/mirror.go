@@ -739,9 +739,10 @@ func ModeOf(dir string) Mode {
 	}
 	legacyOn := false
 	if !on {
-		// Before the on marker existed, only an explicit on decision wrote
-		// switched. Read it directly: presence checked before a read is not
-		// positive evidence if a cleanup removes the file between the calls.
+		// Before the on marker existed, every explicit mode decision wrote
+		// switched, including off and people. Read it directly: presence checked
+		// before a read is not positive evidence if a cleanup removes the file
+		// between the calls.
 		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
 		switch {
 		case err == nil:
@@ -846,10 +847,14 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 		if err != nil {
 			return err
 		}
-		// Fence older decisions before on can be exposed. This also makes a
-		// markerless binding explicitly off before its timestamp exists.
-		if err := writeMode(dir, ModeOff); err != nil {
-			return err
+		// Fence older decisions before a markerless binding can expose on.
+		// Once on is already visible, keep it visible: only the decision
+		// timestamp needs rewriting. A protective off here would let a
+		// concurrent mirror tick end the running turn and drop queued events.
+		if mode != ModeOn || ModeOf(dir) != ModeOn {
+			if err := writeMode(dir, ModeOff); err != nil {
+				return err
+			}
 		}
 		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), stamp, 0o600); err != nil {
 			return err
@@ -859,8 +864,10 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 			applied = true
 			return nil
 		}
-		if err := writeMode(dir, mode); err != nil {
-			return err
+		if ModeOf(dir) != ModeOn {
+			if err := writeMode(dir, mode); err != nil {
+				return err
+			}
 		}
 		applied = true
 		return nil

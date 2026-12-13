@@ -529,10 +529,10 @@ func TestMirrorTurnThatRepliedToBuzz(t *testing.T) {
 // A session's mirror mode outlives its binding: the session restarts and
 // attaches again under the same name in the mode it chose. Regression: the
 // end of a binding removed the whole mirror directory, mode markers too, so
-// a restarted session was back to on and posted agent turns again.
+// a restarted session forgot the stored on and posted nothing.
 func TestMirrorModeSurvivesTheEndOfItsBinding(t *testing.T) {
 	f := newMirrorFixture(t)
-	if err := mirror.SetMode("alpha", mirror.ModeOff); err != nil {
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := mirror.DirFor("alpha")
@@ -545,8 +545,8 @@ func TestMirrorModeSurvivesTheEndOfItsBinding(t *testing.T) {
 	if !f.s.dropGoneMirrors(map[string]bool{}, f.now.Add(time.Second)) {
 		t.Fatal("the ended binding's mirror was not dropped")
 	}
-	if got := mirror.ModeOf(dir); got != mirror.ModeOff {
-		t.Fatalf("mode after the end = %s; want off", got)
+	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
+		t.Fatalf("mode after the end = %s; want on", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "state.json")); !os.IsNotExist(err) {
 		t.Fatalf("the ended binding's mirror state was kept: %v", err)
@@ -559,12 +559,12 @@ func TestMirrorModeSurvivesTheEndOfItsBinding(t *testing.T) {
 		t.Fatalf("attaching again posted %q", got)
 	}
 	f.add(f.userLine("doorbell", "p-doorbell", 10, harness.Doorbell, nil), f.assistantLine("m-doorbell", 11, "end_turn", textBlock("Agent answer.")))
-	if got := f.tick(11); len(got) != 0 {
-		t.Fatalf("agent turn after the restart posted %q; want nothing", got)
+	if got := f.tick(11); len(got) == 0 {
+		t.Fatal("agent turn after the restart was not posted with stored on")
 	}
 	f.add(f.userLine("person", "p-person", 20, "ship", nil), f.assistantLine("m-person", 21, "end_turn", textBlock("Shipped.")))
-	if got := f.tick(21); len(got) != 0 {
-		t.Fatalf("turn after the restart posted %q; want nothing while off", got)
+	if got := f.tick(21); len(got) == 0 {
+		t.Fatal("person turn after the restart was not posted with stored on")
 	}
 }
 

@@ -413,6 +413,32 @@ func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
 	}
 }
 
+// agent-message-queue-6yqj Ben F1: a repeated on switch must not expose a
+// protective off to a mirror tick. An unwritable decision timestamp makes the
+// old sequence stop after its protective off, without scheduling or sleeps.
+func TestRepeatedMirrorOnNeverReadsOff(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMode("alpha", ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, switchedFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, switchedFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMode("alpha", ModeOn); err == nil {
+		t.Fatal("repeated on with an unwritable decision time succeeded")
+	}
+	if got := ModeOf(dir); got != ModeOn {
+		t.Fatalf("failed repeated on switch exposed %s; want on", got)
+	}
+}
+
 func TestMirrorModeDefaultsOffAndKeepsAStoredChoice(t *testing.T) {
 	dir := t.TempDir()
 	if got := ModeOf(dir); got != ModeOff {

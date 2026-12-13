@@ -295,9 +295,26 @@ func TestPendingPromptEventDoesNotMoveToTheNextDialog(t *testing.T) {
 	}
 }
 
+// agent-message-queue-6yqj Ben F5: removed people mode gets a reply instead
+// of reaching the mirrored agent as an ordinary prompt.
+func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
+	f, _ := ownerDialogServer(t)
+	old := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
+	f.startMachine(t)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
+	msgs := f.agentMessages(machineChanA)
+	if len(msgs) != 1 || msgs[0].Content != mirrorPeopleReply {
+		t.Fatalf("legacy mirror people replies = %+v; want %q", msgs, mirrorPeopleReply)
+	}
+}
+
 // A recordless off marker still wins over an hour-old "mirror on".
 func TestOldMirrorOnDoesNotUndoARecordlessOff(t *testing.T) {
-	f, dir := ownerDialogServer(t)
+	f, _ := ownerDialogServer(t)
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

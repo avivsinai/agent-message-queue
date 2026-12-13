@@ -458,8 +458,8 @@ It has its own key, a grant the owner signs, and connects
 directly to the relay. The owner reads and writes in the Buzz app. No Buzz
 desktop app is needed. For each session that attaches it makes a private
 channel, adds the owner as an admin and mentions them, and posts that
-session's approval dialogs and its mirror. An owner's message in that
-channel reaches the session. Until the session answers, the channel shows
+session's approval dialogs. After `mirror on`, it also posts the session's
+mirror. An owner's message in that channel reaches the session. Until the session answers, the channel shows
 the agent as working (a Buzz typing pulse every 3 seconds, for at most
 30 minutes).
 
@@ -1419,9 +1419,10 @@ sessions or native bindings stay on the AMQ board.
 
 ### Turns in the session's channel
 
-The machine agent's channel of a Claude, Codex or pi session also shows each
-turn of the session, wherever it started: the terminal, the desktop app, a
-Buzz message, a peer session or a background task. One message shows one
+The machine agent's channel of a Claude, Codex or pi session shows approval
+dialogs by default. After `mirror on` it also shows each turn of the session,
+wherever it started: the terminal, the desktop app, a Buzz message, a peer
+session or a background task. One message shows one
 turn. It appears when the model first answers and shows `… running` with the
 tools used so far. While the turn runs it is updated at most every 30 s
 while what it shows changes (new tools or an interrupt; elapsed time alone is

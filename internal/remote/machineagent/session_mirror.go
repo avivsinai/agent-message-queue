@@ -1091,6 +1091,9 @@ func writeMirrorFile(dir string, st *mirrorFile, discard bool) error {
 const (
 	mirrorOffReply = "Mirror off for this session. Type `mirror on` to start it again."
 	mirrorOnReply  = "Mirror on."
+	// The legacy people command was removed. It must get an answer, not
+	// become an ordinary prompt for the mirrored agent.
+	mirrorPeopleReply = "People mode was removed; the mirror is off. Type `mirror on` to start it."
 	// mirrorStaleReply answers a switch signed before the decision that set
 	// the mirror as it is.
 	mirrorStaleReply = "The mirror was not switched: a later decision set it."
@@ -1131,6 +1134,20 @@ func (s *Agent) mirrorSwitchOf(m ownerMsg) (name string, mode mirror.Mode, at ti
 		return "", "", time.Time{}, false
 	}
 	return r.Name, mode, evt.CreatedAt.Time(), true
+}
+
+// legacyMirrorPeopleOf recognizes the removed mode only in the channel of a
+// live mirrored session, so it gets the same scope checks as mirror on/off.
+func (s *Agent) legacyMirrorPeopleOf(m ownerMsg) bool {
+	if m.channel == "" || s.id.Owner == "" || strings.ToLower(dropMentions(m.event.Content)) != "mirror people" || !signedWithin(m.event, time.Time{}, time.Now()) {
+		return false
+	}
+	r, found := s.channelRoute(m.channel)
+	if !found {
+		return false
+	}
+	b, err := binding.ReadNamed(r.Name)
+	return err == nil && mirror.SourceFor(b.Harness) != nil && b.SessionIdentity() == r.Identity && s.live(b)
 }
 
 // setMirror applies the owner's mode decision signed at at, unless a later
