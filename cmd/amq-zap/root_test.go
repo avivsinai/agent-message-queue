@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -95,7 +96,12 @@ func TestOfflineExport(t *testing.T) {
 		"child/agents/bob/receipts/other__bob__drained.json": encoded(t, receipt.New("other", "work/test", "alice", "bob", "drained", "")),
 		"child/agents/bob/dlq/new/dead.md":                   []byte("---\n" + `{"schema":"amq/dlq/v1","id":"dead","original_file":"bad.md","failure_reason":"invalid","failure_time":"2026-01-01T00:00:00Z","source_dir":"new"}` + "\n---\nbad"),
 	}
+	host, err := xferv3.ParseHost("local-peer")
+	mustOK(t, err)
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{0xab})
+	mustOK(t, err)
 	base, control := slot(t, func(b string) {
+		mustOK(t, xferv3.StorePeer(b, peer))
 		mustOK(t, fsq.EnsureRootDirs(b+"/child"))
 		mustOK(t, fsq.EnsureAgentDirs(b+"/child", "empty"))
 		for name, data := range want {
@@ -144,7 +150,7 @@ func TestOfflineExport(t *testing.T) {
 	}))
 	raw, err := os.ReadFile(file)
 	mustOK(t, err)
-	if bytes.Contains(raw, []byte("SENTINEL")) || !reflect.DeepEqual(tree(t, base), before) {
+	if bytes.Contains(raw, []byte("SENTINEL")) || bytes.Contains(raw, []byte("local-peer")) || !reflect.DeepEqual(tree(t, base), before) {
 		t.Fatal("local state leaked or source changed")
 	}
 	r := tar.NewReader(bytes.NewReader(raw))
@@ -167,6 +173,9 @@ func TestOfflineExport(t *testing.T) {
 		blobs[h.Name] = data
 	}
 	for _, e := range manifest.Entries {
+		if strings.HasPrefix(e.Path, "bridge/peers") {
+			t.Fatalf("local peer pin exported: %+v", e)
+		}
 		name := e.Path
 		if e.Root == "session/child" {
 			name = "child/" + name
