@@ -73,7 +73,7 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 }
 
 func TestPrivateRootBaseHonorsTempDirWithinSocketBudget(t *testing.T) {
-	short := filepath.Join(string(os.PathSeparator), "tmp")
+	short := filepath.Join(string(os.PathSeparator), "short")
 	if got := privateRootBase(short); got != short {
 		t.Fatalf("short TMPDIR base = %q, want caller value %q", got, short)
 	}
@@ -96,8 +96,16 @@ func TestPrivateRootBaseHonorsTempDirWithinSocketBudget(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		limit = 104
 	}
-	if length := len(canonical) + 1 + len(privateRootPattern) + 10 + 73; length >= limit {
+	if length := len(canonical) + 1 + len(privateRootPattern) + 10 + remoteSocketSuffixMax; length >= limit {
 		t.Fatalf("fallback worst socket path = %d bytes, limit %d", length, limit)
+	}
+	overhead := 1 + len(privateRootPattern) + 10 + remoteSocketSuffixMax
+	longest := strings.Repeat("x", limit-overhead-1)
+	if got := privateRootBase(longest); got != longest {
+		t.Fatalf("longest caller base was rejected: %q", got)
+	}
+	if got := privateRootBase(longest + "x"); got != "/tmp" {
+		t.Fatalf("one byte over the boundary selected %q", got)
 	}
 }
 

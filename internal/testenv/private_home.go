@@ -114,10 +114,14 @@ func removePrivateTree(root string) error {
 
 const privateRootPattern = ".amq-t-"
 
+// SHORTCUT: measured from cmd/amq-remote startServe endpoint paths. A deeper
+// remote-test socket can exceed bind's limit on a long TMPDIR; measure the new
+// maximum or give that test its own short socket directory.
+const remoteSocketSuffixMax = 73
+
 // privateRootBase respects the caller's temp directory while the longest
-// socket path used by the remote tests fits. That path adds 73 bytes below
-// the private root. Reserve it plus MkdirTemp's worst ten-digit suffix and
-// fall back to /tmp only when the platform limit would otherwise be reached.
+// socket path used by the remote tests fits. Reserve that suffix plus
+// MkdirTemp's worst ten-digit suffix and fall back to /tmp only at the limit.
 func privateRootBase(tempDir string) string {
 	if runtime.GOOS == "windows" {
 		return tempDir
@@ -126,7 +130,7 @@ func privateRootBase(tempDir string) string {
 	if runtime.GOOS == "darwin" {
 		limit = 104
 	}
-	if len(tempDir)+1+len(privateRootPattern)+10+73 >= limit {
+	if len(tempDir)+1+len(privateRootPattern)+10+remoteSocketSuffixMax >= limit {
 		return "/tmp"
 	}
 	return tempDir
