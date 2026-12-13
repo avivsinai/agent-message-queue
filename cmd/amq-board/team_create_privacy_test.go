@@ -127,9 +127,9 @@ func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error
 	return boardExe, output, nil
 }
 
-func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
+func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) map[string][]byte {
 	t.Helper()
-	boardExe, output, err := buildTeamBoardCLI(t.Context(), t)
+	boardExe, output, err := buildTeamBoardCLI(ctx, t)
 	if err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
@@ -145,7 +145,7 @@ func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
 	}
 	run := func(args ...string) []byte {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, boardExe, args...)
 		cmd.Dir = f.base
@@ -201,13 +201,13 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 	return faces
 }
 
-func collectTeamCreatePublicFaces(t *testing.T, f teamRealCLIFixture, client *http.Client, serverURL, readToken string, live *board.Live, responses map[string][]byte) map[string][]byte {
+func collectTeamCreatePublicFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture, client *http.Client, serverURL, readToken string, live *board.Live, responses map[string][]byte) map[string][]byte {
 	t.Helper()
 	faces := map[string][]byte{}
 	for name, data := range responses {
 		faces[name] = data
 	}
-	for name, data := range teamBoardCLIFaces(t, f) {
+	for name, data := range teamBoardCLIFaces(ctx, t, f) {
 		faces[name] = data
 	}
 	for name, data := range teamServedFaces(t, client, serverURL, readToken, live) {
