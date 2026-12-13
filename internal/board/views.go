@@ -88,7 +88,7 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.prepareCoders(m); return nil },
 	},
 	{
-		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		ID: "floor", Title: "Floor", nav: secondaryNav, page: floorViewPage,
 		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
 			s.AttachRemovableWorktrees(ctx, m)
 			return nil
