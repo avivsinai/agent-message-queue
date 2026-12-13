@@ -28,8 +28,36 @@ func TestRealCompanionProbe(t *testing.T) {
 	if os.Getenv("CI") == "" {
 		t.Skip("real child with isolated HOME runs in CI")
 	}
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
+	// Go's CI HOME can be the test TempDir. Keep read-only module caches out
+	// of that directory so TempDir cleanup never removes module content.
+	cacheRoot, err := os.MkdirTemp("", "amq-zap-test-cache-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(cacheRoot) })
+	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
+		value := os.Getenv(key)
+		if value == "" {
+			t.Fatalf("%s must be configured in CI", key)
+		}
+		relative, err := filepath.Rel(home, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if relative == "." || relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			t.Setenv(key, filepath.Join(cacheRoot, key))
+		}
+	}
+	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
+		if err := os.MkdirAll(os.Getenv(key), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	serverRoot := filepath.Join(home, "server")
 	clientRoot := filepath.Join(home, "client")
 	for _, root := range []string{serverRoot, clientRoot} {

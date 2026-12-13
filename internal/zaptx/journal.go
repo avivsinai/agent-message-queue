@@ -139,10 +139,10 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 		return err
 	}
 	history := History{Epoch: idx.epoch, GrantHash: idx.grant}
-	if idx.epoch == 0 && idx.pending == "" {
+	if idx.epoch == 0 {
 		history.GrantHash = "0000000000000000000000000000000000000000000000000000000000000000"
 	}
-	if idx.pending != "" {
+	if idx.pending != "" && idx.terminal == nil {
 		if idx.pending != h.Tx {
 			return ErrBusy
 		}
@@ -152,6 +152,14 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 		}
 		history.PendingTx = h.Tx
 		history.Pending = &pending.begin
+		history.GrantHash = pending.begin.Predecessor
+	}
+	if idx.terminal != nil {
+		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
+		if (idx.pending != "" && idx.pending != h.Tx) || idx.terminal.begin != b || h.Predecessor != idx.terminal.begin.Predecessor {
+			return ErrConflict
+		}
+		history = History{Epoch: idx.terminal.begin.Epoch - 1, GrantHash: idx.terminal.begin.Predecessor}
 	}
 	return Authorize(authenticatedPeer, h, slot, history)
 }
@@ -160,6 +168,7 @@ type index struct {
 	fenced    bool
 	activated bool
 	pending   string
+	terminal  *state
 	epoch     uint64
 	grant     string
 }
@@ -213,6 +222,10 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		}
 		if id == tx {
 			s = item
+			if item.terminal() && item.view(g).Next == "inspect" {
+				terminal := item
+				idx.terminal = &terminal
+			}
 		}
 	}
 	return s, idx, nil

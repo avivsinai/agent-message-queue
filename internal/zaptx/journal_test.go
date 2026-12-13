@@ -88,6 +88,8 @@ func TestTransferJournal(t *testing.T) {
 			}
 			h := Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: opposite(local.Role), Epoch: b.Epoch, Predecessor: b.Predecessor, Nonce: b.Nonce}
 			must(Start(root, local.Peer, h, authority))
+			wireSlot := Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}
+			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			other := h
 			other.Tx = strings.Repeat("4", 32)
 			if err := Start(root, local.Peer, other, authority); !errors.Is(err, ErrBusy) {
@@ -113,6 +115,7 @@ func TestTransferJournal(t *testing.T) {
 				t.Fatalf("unreconciled fence: %v", err)
 			}
 			must(Start(root, local.Peer, h, authority))
+			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			after, err := os.ReadFile(path)
 			must(err)
 			if string(before) != string(after) {
