@@ -346,7 +346,7 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		}
 		parent := filepath.Dir(path)
 		if e.IsDir() {
-			if e.Name() == "tombstones" && parent == root {
+			if e.Name() == orphanTombstoneDir && parent == root {
 				return filepath.SkipDir
 			}
 			if parent == root || e.Name() == "done" && filepath.Dir(parent) == root {
@@ -369,7 +369,8 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
 		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
-		if readErr != nil || decodeErr != nil || record.Created.IsZero() {
+		unreadable := readErr != nil || decodeErr != nil || record.Created.IsZero()
+		if unreadable {
 			info, infoErr := e.Info()
 			if infoErr != nil {
 				next = earliest(next, now.Add(sessionViewReconcile))
@@ -382,17 +383,22 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		} else {
 			s.asks.mu.Lock()
 			defer s.asks.mu.Unlock()
-			if err := s.writeOrphanTombstone(filepath.Join(root, "tombstones"), "ask", record.Event, now); err != nil {
+			if err := s.writeOrphanTombstone(filepath.Join(root, orphanTombstoneDir), "ask", record.Event, now); err != nil {
+				fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for ask record %q: %q\n", path, err.Error())
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else {
 				delete(s.asks.edits, path)
+				if unreadable && record.Event == "" {
+					fmt.Fprintf(os.Stderr, "machine agent: pruned unreadable ask record %q; replies in its thread will not be refused\n", path)
+				}
 			}
 		}
 		return nil
 	})
-	pruneOrphanTombstones(filepath.Join(root, "tombstones"), now)
+	pruneOrphanTombstones(filepath.Join(root, orphanTombstoneDir), now)
+	pruneOrphanTombstones(filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir), now)
 	if err != nil {
 		return now.Add(sessionViewReconcile)
 	}

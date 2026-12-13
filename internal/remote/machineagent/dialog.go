@@ -391,7 +391,7 @@ func (s *Agent) dropGoneDialogs(served map[string]bool, now time.Time) (waiting 
 	var names []string
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() && e.Name() != orphanTombstoneDir {
 			names = append(names, e.Name())
 		}
 	}
@@ -543,7 +543,8 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 				break
 			}
 		}
-		if err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "dialogs", "tombstones"), "dialog", event, now); err != nil {
+		if err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir), "dialog", event, now); err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for dialog %q: %q\n", id, err.Error())
 			due = now
 			continue
 		}
@@ -559,7 +560,6 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 		delete(s.dialogs.polled, id)
 		delete(s.dialogs.edits, id)
 	}
-	pruneOrphanTombstones(filepath.Join(s.stateDir, "dialogs", "tombstones"), now)
 	return due
 }
 

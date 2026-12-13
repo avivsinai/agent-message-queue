@@ -49,7 +49,7 @@ func orphanAsk(t *testing.T) (*standaloneFixture, string, string, nostr.Event, d
 	return f, root, h.ID, posts[0], req, dir
 }
 
-func pruneAskForOrphan(t *testing.T, f *standaloneFixture, askID string) {
+func expireAskRecord(t *testing.T, f *standaloneFixture, askID string) {
 	t.Helper()
 	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
 	raw, err := os.ReadFile(path)
@@ -68,7 +68,13 @@ func pruneAskForOrphan(t *testing.T, f *standaloneFixture, askID string) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func pruneAskForOrphan(t *testing.T, f *standaloneFixture, askID string) {
+	t.Helper()
+	expireAskRecord(t, f, askID)
 	f.s.pruneAsks(time.Now())
+	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("ask was not pruned: %v", err)
 	}
@@ -193,7 +199,7 @@ func TestPreUpgradePrunedAskKeepsMainPath(t *testing.T) {
 func TestExpiredOrphanTombstoneKeepsMainPath(t *testing.T) {
 	f, root, askID, post, _, _ := orphanAsk(t)
 	pruneAskForOrphan(t, f, askID)
-	path := filepath.Join(f.s.stateDir, "asks", "tombstones", post.ID.Hex()+".json")
+	path := filepath.Join(f.s.stateDir, "asks", orphanTombstoneDir, post.ID.Hex()+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +224,10 @@ func TestExpiredOrphanTombstoneKeepsMainPath(t *testing.T) {
 	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
 		t.Fatalf("expired-tombstone command queue = %+v", queued)
 	}
+	f.s.pruneAsks(time.Now())
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expired tombstone was not deleted: %v", err)
+	}
 }
 
 func TestPrunedDialogTombstoneRefusesReply(t *testing.T) {
@@ -233,6 +243,114 @@ func TestPrunedDialogTombstoneRefusesReply(t *testing.T) {
 	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
 	if !ok || d.kind != decidedOrphan {
 		t.Fatalf("pruned-dialog decision = %+v, %t", d, ok)
+	}
+}
+
+func TestOrphanReplyChecksSecondReference(t *testing.T) {
+	f, _, askID, post, _, _ := orphanAsk(t)
+	pruneAskForOrphan(t, f, askID)
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(),
+		nostr.Tag{"e", strings.Repeat("1", 64), "", "root"},
+		nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+	if !ok || d.kind != decidedOrphan {
+		t.Fatalf("second-reference decision = %+v, %t", d, ok)
+	}
+}
+
+func TestCorruptOrphanTombstoneRefuses(t *testing.T) {
+	f, _, askID, post, _, _ := orphanAsk(t)
+	pruneAskForOrphan(t, f, askID)
+	path := filepath.Join(f.s.stateDir, "asks", orphanTombstoneDir, post.ID.Hex()+".json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+	if !ok || d.kind != decidedOrphan || d.orphanErr == nil {
+		t.Fatalf("corrupt-tombstone decision = %+v, %t", d, ok)
+	}
+}
+
+func TestTombstoneNamespaceSurvivesSessionCleanup(t *testing.T) {
+	f, _, askID, post, _, _ := orphanAsk(t)
+	pruneAskForOrphan(t, f, askID)
+	dialogTomb := filepath.Join(f.s.stateDir, "dialogs", orphanTombstoneDir, post.ID.Hex()+".json")
+	if err := f.s.writeOrphanTombstone(filepath.Dir(dialogTomb), "dialog", post.ID.Hex(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	oldNameDir := f.s.dialogPostDir("tombstones")
+	if err := os.MkdirAll(oldNameDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dropGoneDialogs(map[string]bool{}, time.Now())
+	for _, path := range []string{
+		filepath.Join(f.s.stateDir, "asks", orphanTombstoneDir, post.ID.Hex()+".json"),
+		dialogTomb,
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("session cleanup removed tombstone %q: %v", path, err)
+		}
+	}
+}
+
+func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
+	f, _, askID, _, _, _ := orphanAsk(t)
+	expireAskRecord(t, f, askID)
+	blocker := filepath.Join(f.s.stateDir, "asks", orphanTombstoneDir)
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
+	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("ask record was deleted before its tombstone: %v", err)
+	}
+	if !strings.Contains(logs, "could not write orphan tombstone") {
+		t.Fatalf("failed tombstone write log = %q", logs)
+	}
+}
+
+func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	req := openPostedDialog(t, f.s, dir, "1")
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeAllowed, By: dialog.ByBuzz, At: time.Now().Add(-2 * dialogKeep)}); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(f.s.stateDir, "dialogs", orphanTombstoneDir)
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureStderr(t, func() { f.s.pruneDialogs("alpha", dir, time.Now()) })
+	for _, path := range []string{
+		filepath.Join(dir, "requests", req.ID+".json"),
+		filepath.Join(f.s.dialogPostDir("alpha"), req.ID+".json"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("dialog record was deleted before its tombstone: %v", err)
+		}
+	}
+	if !strings.Contains(logs, "could not write orphan tombstone") {
+		t.Fatalf("failed dialog tombstone write log = %q", logs)
+	}
+}
+
+func TestPrunedUnreadableAskLogsRoutingLimit(t *testing.T) {
+	f, _, askID, _, _, _ := orphanAsk(t)
+	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-45 * 24 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
+	if !strings.Contains(logs, "pruned unreadable ask record") || !strings.Contains(logs, "will not be refused") {
+		t.Fatalf("unreadable prune log = %q", logs)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unreadable ask was not pruned: %v", err)
 	}
 }
 

@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	orphanReplyReason = "the question this answers expired or its record is unreadable"
+	orphanReplyReason  = "the question this answers expired or its record is unreadable"
+	orphanTombstoneDir = "_tombstones" // binding.ValidName refuses the leading underscore
 	// SHORTCUT: tombstones cover only prunes after this change and expire
 	// after 30 days; older replies return to main routing. A durable post
 	// index is the upgrade if complete history is required.
@@ -100,8 +101,8 @@ func (s *Agent) orphanReplyOf(m ownerMsg) (decision, bool) {
 	}
 	now := time.Now()
 	for _, store := range []struct{ kind, dir string }{
-		{kind: "ask", dir: filepath.Join(s.stateDir, "asks", "tombstones")},
-		{kind: "dialog", dir: filepath.Join(s.stateDir, "dialogs", "tombstones")},
+		{kind: "ask", dir: filepath.Join(s.stateDir, "asks", orphanTombstoneDir)},
+		{kind: "dialog", dir: filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir)},
 	} {
 		for _, ref := range refs {
 			found, err := readOrphanTombstone(store.dir, store.kind, ref, now)
