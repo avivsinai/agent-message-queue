@@ -99,12 +99,7 @@ func SetClosedReason(c *fsq.DeliveryRoot, g Gate, reason string) error {
 	}
 	g.Generation++
 	g.Reason = reason
-	data, err := json.Marshal(g)
-	if err != nil {
-		return err
-	}
-	_, err = c.WriteFileAtomic(".", GateName, data, 0600)
-	return err
+	return replaceGate(c, g)
 }
 
 // ReopenFromTransferFence requires a durable terminal record under control.lock.
@@ -114,12 +109,7 @@ func ReopenFromTransferFence(c *fsq.DeliveryRoot, g Gate) error {
 	}
 	g.State, g.Reason = StateOpen, ""
 	g.Generation++
-	data, err := json.Marshal(g)
-	if err != nil {
-		return err
-	}
-	_, err = c.WriteFileAtomic(".", GateName, data, 0600)
-	return err
+	return replaceGate(c, g)
 }
 
 func ClearStage(c *fsq.DeliveryRoot) error {
