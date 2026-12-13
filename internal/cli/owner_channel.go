@@ -48,14 +48,39 @@ func ownerChannelBoardStatus(baseRoot string) string {
 	if err != nil {
 		return "not served"
 	}
-	record, ok := board.ReadServeRecord(filepath.Join(home, "board", "serve.json"))
-	if !ok || record.PID <= 0 || !inspectWakeProcess(record.PID).Running || record.StoreDigest == "" {
-		return "not served"
+	dir := filepath.Join(home, "board")
+	record, ok := board.ReadServeRecord(filepath.Join(dir, "serve.json"))
+	if ok && ownerChannelServeMatches(record, digest) {
+		return "served"
 	}
-	if record.StoreDigest != digest {
+	otherStore := ok && record.PID > 0 && inspectWakeProcess(record.PID).Running && record.StoreDigest != "" && record.StoreDigest != digest
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || name == "serve.json" || !strings.HasPrefix(name, "serve.") || !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			candidate, ok := board.ReadServeRecord(filepath.Join(dir, name))
+			if !ok {
+				continue
+			}
+			if ownerChannelServeMatches(candidate, digest) {
+				return "served"
+			}
+			if candidate.PID > 0 && inspectWakeProcess(candidate.PID).Running && candidate.StoreDigest != "" && candidate.StoreDigest != digest {
+				otherStore = true
+			}
+		}
+	}
+	if otherStore {
 		return "not served (other store)"
 	}
-	return "served"
+	return "not served"
+}
+
+func ownerChannelServeMatches(record board.ServeRecord, digest string) bool {
+	return record.StoreDigest != "" && record.StoreDigest == digest && record.PID > 0 && inspectWakeProcess(record.PID).Running
 }
 
 func ownerChannelDoctorChecks(root, ambientRoot string) []doctorCheck {

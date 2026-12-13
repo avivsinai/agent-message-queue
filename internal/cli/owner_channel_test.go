@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,13 +26,15 @@ func TestOwnerChannelBoardStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		record *board.ServeRecord
+		own    *board.ServeRecord
 		want   string
 	}{
-		{"served", live, "served"},
-		{"stale PID", stale, "not served"},
-		{"other store", other, "not served (other store)"},
-		{"missing store digest", legacy, "not served"},
-		{"missing record", nil, "not served"},
+		{"served", live, nil, "served"},
+		{"stale PID", stale, nil, "not served"},
+		{"other store", other, nil, "not served (other store)"},
+		{"matching per-process record", other, live, "served"},
+		{"missing store digest", legacy, nil, "not served"},
+		{"missing record", nil, nil, "not served"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -47,6 +50,16 @@ func TestOwnerChannelBoardStatus(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(home, ".amq", "board", "serve.json"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.own != nil {
+				data, err := json.Marshal(tc.own)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := "serve." + strconv.Itoa(tc.own.PID) + ".json"
+				if err := os.WriteFile(filepath.Join(home, ".amq", "board", name), data, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -71,10 +84,11 @@ func TestOwnerChannelPhoneLive(t *testing.T) {
 		{name: "live", binding: &binding.Binding{Name: "seat", Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Holder: holder}, want: true},
 		{name: "stale", binding: &binding.Binding{Name: "seat", Carrier: binding.CarrierMailbox, Root: root, Handle: "claude", Holder: launch.HolderIdentity{PID: 99999999}}, want: false},
 		{name: "other session", binding: &binding.Binding{Name: "seat", Carrier: binding.CarrierMailbox, Root: t.TempDir(), Handle: "claude", Holder: holder}, want: false},
+		{name: "other handle", binding: &binding.Binding{Name: "seat", Carrier: binding.CarrierMailbox, Root: root, Handle: "codex", Holder: holder}, want: false},
 		{name: "none", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "remote", "binding.json"))
+			t.Setenv(binding.EnvPath, filepath.Join(secureTempDirForTest(t), "remote", "binding.json"))
 			t.Setenv(envGlobalRoot, filepath.Join(t.TempDir(), "global"))
 			t.Setenv(envRoot, root)
 			if tc.binding != nil {
@@ -115,7 +129,7 @@ func TestSendToUserReportsOwnerChannelAndDoctorReadiness(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv(binding.EnvPath, filepath.Join(home, "remote", "binding.json"))
+	t.Setenv(binding.EnvPath, filepath.Join(secureTempDirForTest(t), "remote", "binding.json"))
 	t.Setenv(envGlobalRoot, filepath.Join(home, "global"))
 	root := filepath.Join(home, "mail")
 	if err := runInit([]string{"--root", root, "--agents", "lead,coder,user"}); err != nil {
