@@ -108,6 +108,7 @@ type Snapshot struct {
 	HostID            string                       `json:"host_id"`
 	Generation        uint64                       `json:"generation"`
 	PublishedAt       time.Time                    `json:"published_at"`
+	AwayPeriods       []AwayPeriod                 `json:"away_periods,omitempty"`
 	Input             Input                        `json:"input"`
 	Usage             *UsageView                   `json:"usage,omitempty"`
 	// ModelObservations are internal native evidence. The public Model copies
@@ -879,6 +880,9 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 			verified = maps.Clone(state.Messages)
 		}
 		if err = change(&state); err != nil {
+			return err
+		}
+		if err = state.retainAwayPeriods(time.Now().UTC()); err != nil {
 			return err
 		}
 		if err = state.validateIdentityRecords(); err != nil {

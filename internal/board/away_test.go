@@ -1,0 +1,89 @@
+package board
+
+import (
+	"testing"
+	"time"
+)
+
+func TestPausedDeadline(t *testing.T) {
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	period := func(from, to time.Time) AwayPeriod { return AwayPeriod{StartedAt: from, Until: to} }
+	for _, test := range []struct {
+		name              string
+		created, deadline time.Time
+		periods           []AwayPeriod
+		want              time.Time
+	}{
+		{name: "no periods", created: start, deadline: start.Add(5 * time.Hour), want: start.Add(5 * time.Hour)},
+		{name: "overlap", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(2*time.Hour))}, want: start.Add(6 * time.Hour)},
+		{name: "already overdue", created: start, deadline: start.Add(time.Hour), periods: []AwayPeriod{period(start.Add(2*time.Hour), start.Add(3*time.Hour))}, want: start.Add(time.Hour)},
+		{name: "before creation", created: start.Add(2 * time.Hour), deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start, start.Add(3*time.Hour))}, want: start.Add(6 * time.Hour)},
+		{name: "repeated", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(2*time.Hour)), period(start.Add(3*time.Hour), start.Add(4*time.Hour))}, want: start.Add(7 * time.Hour)},
+		{name: "back to back", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(2*time.Hour)), period(start.Add(2*time.Hour), start.Add(4*time.Hour))}, want: start.Add(8 * time.Hour)},
+		{name: "overlap merged", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(3*time.Hour)), period(start.Add(2*time.Hour), start.Add(4*time.Hour))}, want: start.Add(8 * time.Hour)},
+		{name: "open capped", created: start, deadline: start.Add(20 * 24 * time.Hour), periods: []AwayPeriod{{StartedAt: start}}, want: start.Add(34 * 24 * time.Hour)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := pausedDeadline(test.created, test.deadline, test.periods); !got.Equal(test.want) {
+				t.Fatalf("paused deadline = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+func TestAwayStartReloadAndReturn(t *testing.T) {
+	store := newLockTestStore(t)
+	now := time.Now().UTC()
+	start, until := now.Add(-time.Hour), now.Add(2*time.Hour)
+	if err := store.startAway(t.Context(), start, until, now); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].StartedAt.Equal(start) || !state.AwayPeriods[0].Until.Equal(until) {
+		t.Fatalf("reloaded periods = %+v", state.AwayPeriods)
+	}
+	returned := now.Add(30 * time.Minute)
+	if err := store.returnAway(t.Context(), returned); err != nil {
+		t.Fatal(err)
+	}
+	state, err = store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].Until.Equal(returned) {
+		t.Fatalf("return did not persist: %+v", state.AwayPeriods)
+	}
+}
+
+func TestAwayRejectsInvalidWrites(t *testing.T) {
+	store := newLockTestStore(t)
+	now := time.Now().UTC()
+	if err := store.startAway(t.Context(), now.Add(-time.Hour), now.Add(4*time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name         string
+		start, until time.Time
+	}{
+		{name: "future", start: now.Add(time.Hour), until: now.Add(2 * time.Hour)},
+		{name: "end before start", start: now.Add(-2 * time.Hour), until: now.Add(-time.Hour)},
+		{name: "over fourteen days", start: now.Add(-time.Hour), until: now.Add(15 * 24 * time.Hour)},
+		{name: "overlap", start: now.Add(-30 * time.Minute), until: now.Add(time.Hour)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := store.startAway(t.Context(), test.start, test.until, now); err == nil {
+				t.Fatal("invalid away write passed")
+			}
+			state, err := store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].Until.Equal(now.Add(4*time.Hour)) {
+				t.Fatalf("invalid write changed periods: %+v", state.AwayPeriods)
+			}
+		})
+	}
+}
