@@ -90,6 +90,22 @@ func TestReplaceSeatGateSkipsAbandonAndSettlement(t *testing.T) {
 	})
 }
 
+func TestRexReplaceSeatRefusesUngatedTarget(t *testing.T) {
+	fixture := newRexSeatFixture(t, []string{"lead", "codex"}, "codex", false)
+	fixture.replace.Config.Agents[1].Adapter = CodexProvider
+	fixture.replace.Config.Agents[1].Command = []string{CodexProvider}
+	fixture.replace.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	fixture.replace.DryRun = true
+	config := []byte(`{"version":1,"agents":["lead","codex"],"one_way_actions":{"enabled":true}}`)
+	if err := os.WriteFile(filepath.Join(fixture.replace.Root.Base(), "meta", "config.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := ReplaceSeat(fixture.replace)
+	if result.ExitCode != 6 || result.Reason != "gate_adapter_unavailable" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
 func TestReplaceSeatRefusesUngatedTargetBeforeTicketWrite(t *testing.T) {
 	fixture := newSeatReplaceFixture(t, []string{"codex"}, "codex")
 	fixture.req.Config.Agents[0].Adapter = CodexProvider

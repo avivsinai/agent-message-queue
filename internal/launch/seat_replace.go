@@ -364,6 +364,12 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		}
 	}
 
+	// Abandonment settles a dead attempt and never starts a seat. Every other
+	// journal-free replacement admits before backend-specific dispatch.
+	if !req.AbandonFailed && !admitSeatGate() {
+		return r
+	}
+
 	// Load binding and validate generation CAS before acquiring mutation locks.
 	binding, err := LoadBinding(req.Root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -444,11 +450,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	} else if other != "" {
 		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", other, req.Session, other))
-		return r
-	}
-
-	// Abandonment settles a dead attempt and never starts a seat.
-	if !req.AbandonFailed && !admitSeatGate() {
 		return r
 	}
 
