@@ -157,10 +157,11 @@ type HistoryPublishAttempt struct {
 	// SourceTime is retained for journal compatibility. It is informational;
 	// the hash-bound document remains the authority for bucket-publication time.
 	SourceTime *time.Time `json:"source_time,omitempty"`
-	// ViewErrorCodes applies only when ViewSHA256 matches the current document.
-	// The pointer preserves an explicitly empty (recovered) code list on disk.
-	ViewErrorCodes *[]string `json:"view_error_codes,omitempty"`
-	ViewSHA256     string    `json:"view_sha256,omitempty"`
+	// ViewPass and ViewErrorCodes apply together only when ViewSHA256 matches
+	// the current document. The codes pointer preserves explicit recovery.
+	ViewPass       *HistoryPass `json:"view_pass,omitempty"`
+	ViewErrorCodes *[]string    `json:"view_error_codes,omitempty"`
+	ViewSHA256     string       `json:"view_sha256,omitempty"`
 }
 
 func (p HistoryPublishAttempt) Validate() error {
@@ -174,13 +175,18 @@ func (p HistoryPublishAttempt) Validate() error {
 		return errors.New("history publish attempt: missing source time")
 	}
 	if p.ViewErrorCodes == nil {
-		if p.ViewSHA256 != "" {
+		if p.ViewSHA256 != "" || p.ViewPass != nil {
 			return errors.New("history publish attempt: view digest without codes")
 		}
 		return nil
 	}
 	if len(p.ViewSHA256) != 64 {
 		return errors.New("history publish attempt: invalid view digest")
+	}
+	if p.ViewPass != nil {
+		if err := p.ViewPass.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, char := range p.ViewSHA256 {
 		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {

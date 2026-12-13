@@ -143,7 +143,7 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	emptyCodes := []string{}
 	journal.History = &pass
 	journal.HistoryPublish = &edge.HistoryPublishAttempt{
-		At: *testHTTP.clock, SourceTime: &view.SourceTime,
+		At: *testHTTP.clock, SourceTime: &view.SourceTime, ViewPass: &pass,
 		ViewErrorCodes: &emptyCodes, ViewSHA256: hex.EncodeToString(viewHash[:]),
 	}
 	if err := testHTTP.store.SaveJournal(journal); err != nil {
@@ -185,7 +185,7 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	freshPass.State, freshPass.ErrorCodes = "complete", nil
 	freshPass.More = false
 	if err := freshReader.store.SaveJournal(edge.Journal{History: &freshPass, HistoryPublish: &edge.HistoryPublishAttempt{
-		At: *freshReader.clock, SourceTime: &freshReader.view.SourceTime,
+		At: *freshReader.clock, SourceTime: &freshReader.view.SourceTime, ViewPass: &freshPass,
 		ViewErrorCodes: &emptyCodes, ViewSHA256: hex.EncodeToString(freshHash[:]),
 	}}); err != nil {
 		t.Fatal(err)

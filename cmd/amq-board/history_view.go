@@ -348,6 +348,7 @@ func historyPublishAttempt(pass *edge.HistoryPass, codes []string, at, sourceTim
 		if writeCode != "" {
 			viewCodes = append([]string(nil), codes...)
 		}
+		attempt.ViewPass = cloneHistoryPass(pass)
 		attempt.ViewErrorCodes = &viewCodes
 		attempt.ViewSHA256 = hex.EncodeToString(viewHash[:])
 	}

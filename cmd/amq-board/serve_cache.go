@@ -280,7 +280,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			overlaid := *snapshot
 			bound := publication.HistoryPublish.ViewErrorCodes != nil && viewHash != "" && viewHash == publication.HistoryPublish.ViewSHA256
 			if bound {
-				overlaid.Pass = cloneHistoryPass(publication.History)
+				overlaid.Pass = cloneHistoryPass(publication.HistoryPublish.ViewPass)
 			}
 			if bound {
 				overlaid.ErrorCodes = append([]string(nil), (*publication.HistoryPublish.ViewErrorCodes)...)

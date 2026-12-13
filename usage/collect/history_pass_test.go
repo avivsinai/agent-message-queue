@@ -11,6 +11,24 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+func TestHistoryCollectorOnlyAdvanceInvalidatesPublishedOverlay(t *testing.T) {
+	_, store := historyReviewFixture(t)
+	start := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
+	attempt := usage.Attempt{ID: "transcript-history:one", Operation: historyOperation, ReservedAt: start}
+	codes := []string{}
+	digest := "0000000000000000000000000000000000000000000000000000000000000000"
+	oldPass := &edge.HistoryPass{State: "complete", ErrorCodes: []string{}, StartedAt: start, FinishedAt: start}
+	journal := edge.Journal{History: oldPass, Attempts: []usage.Attempt{attempt}, HistoryPublish: &edge.HistoryPublishAttempt{
+		At: start, SourceTime: &start, ViewPass: oldPass, ViewErrorCodes: &codes, ViewSHA256: digest,
+	}}
+	finishHistory(usage.Result{}, attempt, start.Add(time.Second), journal, store,
+		&edge.HistoryPass{State: "partial", More: true, ErrorCodes: []string{"cache_read"}, StartedAt: start, FinishedAt: start.Add(time.Second)})
+	got, err := store.LoadJournal()
+	if err != nil || got.HistoryPublish != nil {
+		t.Fatalf("collector retained an overlay for a different pass: %+v, %v", got.HistoryPublish, err)
+	}
+}
+
 func TestHistoryPassPersistsCountersWithoutRawErrors(t *testing.T) {
 	_, store := historyReviewFixture(t)
 	start := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
