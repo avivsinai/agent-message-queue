@@ -61,18 +61,19 @@
     var empty = view.querySelector("[data-team-empty]");
     if (empty && view.hasAttribute("data-team-record-error")) {
       empty.hidden = false;
-      return;
+      return selected;
     }
     if (empty) {
       empty.hidden = !!selected;
       empty.textContent = !valid ? "This is not a team name. Pick a team in the sidebar." : "No open team has this name. A closed team leaves the sidebar and the Org view.";
     }
     bind(view);
+    return selected;
   }
   function restore(view) {
     if (!view) { return; }
-    selectTeam(view);
-    if (window.amqRenderTeamOrg) { window.amqRenderTeamOrg(view); }
+    var selected = selectTeam(view);
+    if (window.amqRenderTeamOrg) { window.amqRenderTeamOrg(view, selected ? selected.id : null); }
     syncDisclosures(view);
     panes(view).forEach(function (pane) {
       if (pane.closest(".team-session").hidden) { return; }

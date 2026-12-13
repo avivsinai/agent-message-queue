@@ -562,7 +562,8 @@ function text(node) { return node.nodeType === 3 ? node.value : node.textContent
 function walk(node, visit) { visit(node); (node.children || []).forEach(child => { if (child.tag) walk(child, visit); }); }
 function shape(node) { return {tag:node.tag, attrs:node.attrs, children:node.children.filter(child => child.tag).map(shape)}; }
 const tree = element("ul");
-const view = {querySelector(selector) { return selector === "[data-team-org-tree]" ? tree : null; }};
+const container = {hidden:false};
+const view = {querySelector(selector) { return selector === "[data-team-org-tree]" ? tree : selector === ".team-org" ? container : null; }};
 const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"working",waiting_count:0,target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
   leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"quiet",waiting_count:0}],
   consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:1,target:"inbox-q"}],
@@ -571,9 +572,9 @@ const encoded = {textContent:JSON.stringify({team_org:model})};
 const context = {window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { return id === "model" ? encoded : null; }}};
 vm.createContext(context);
 vm.runInContext(SCRIPT, context);
-context.window.amqRenderTeamOrg(view);
+context.window.amqRenderTeamOrg(view, "team/alpha");
 const first = JSON.stringify(shape(tree));
-context.window.amqRenderTeamOrg(view);
+context.window.amqRenderTeamOrg(view, "team/alpha");
 if (JSON.stringify(shape(tree)) !== first) throw new Error("refresh duplicated or changed the tree");
 let teams = 0, lists = 0, nodes = [], links = [];
 walk(tree, node => {
@@ -588,6 +589,16 @@ if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("nati
 if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
 if (text(tree).indexOf("consultant · gpt — waits for you — 1 question") < 0) throw new Error("seat line is incomplete");
 if (tree.children.length !== 2 || lists < 4) throw new Error("chart is not one coordinator and team tree");
+model.teams.push({session:"beta", name:"beta", coders:[{session:"beta",handle:"beta-1",model:"pi",state:"working",state_word:"working",waiting_count:0}]});
+encoded.textContent = JSON.stringify({team_org:model});
+context.window.amqRenderTeamOrg(view, "team/alpha");
+let selectedTeams = [];
+walk(tree, node => { if (node.attrs["data-team-org-session"] !== undefined) selectedTeams.push(node.attrs["data-team-org-session"]); });
+if (selectedTeams.join(",") !== "alpha") throw new Error("valid team did not filter the chart: " + selectedTeams);
+context.window.amqRenderTeamOrg(view, null);
+if (!container.hidden || tree.children.length !== 0 || text(tree) !== "") throw new Error("missing team retained chart content");
+context.window.amqRenderTeamOrg(view, "team/alpha");
+if (container.hidden || JSON.stringify(shape(tree)) !== first) throw new Error("valid team did not restore its chart");
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
 	cmd := exec.Command(node, "-e", harness)

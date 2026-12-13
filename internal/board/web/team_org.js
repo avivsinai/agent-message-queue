@@ -68,12 +68,26 @@
     try { return JSON.parse(encoded.textContent); }
     catch (e) { return null; }
   }
-  function render(view) {
+  function render(view, selectedID) {
     if (!view) { return; }
+    var container = view.querySelector(".team-org");
     var tree = view.querySelector("[data-team-org-tree]");
+    if (tree) { tree.textContent = ""; }
+    if (!container || !tree) { return; }
+    var session = null;
+    if (selectedID === "team/base") { session = ""; }
+    else if (selectedID && selectedID.indexOf("team/") === 0) { session = selectedID.slice(5); }
     var model = readModel();
-    if (!tree || !model || !model.team_org || !model.team_org.teams) { return; }
-    tree.textContent = "";
+    if (session === null || !model || !model.team_org || !model.team_org.teams) {
+      container.hidden = true;
+      return;
+    }
+    var teams = model.team_org.teams.filter(function (face) { return face.session === session; });
+    if (!teams.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
     if (model.team_org.root) {
       var root = element("li", "team-org-root");
       root.append(element("span", "team-org-role", "Coordinator"), seat(model.team_org.root));
@@ -81,7 +95,7 @@
     } else {
       tree.append(element("li", "team-org-missing", model.team_org.coordinator_note || "no coordinator recorded"));
     }
-    model.team_org.teams.forEach(function (face) { tree.append(team(face)); });
+    teams.forEach(function (face) { tree.append(team(face)); });
   }
   window.amqRenderTeamOrg = render;
 }());
