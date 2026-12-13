@@ -67,6 +67,11 @@ func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
 		}
 		item, err := load(c, g, id)
 		if err != nil && !errors.Is(err, ErrSuperseded) {
+			// Reclaim replay may run while the slot and gate still name the
+			// retired incarnation. Parse the journal with its own gate lineage.
+			item, err = load(c, zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonRecovery, Generation: g.Generation + 1, Env: g.Env, Incarnation: g.Incarnation}, id)
+		}
+		if err != nil && !errors.Is(err, ErrSuperseded) {
 			return state{}, err
 		}
 		if item.tx == "" {
@@ -85,15 +90,10 @@ func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
 }
 
 func reclaimRecordTime(s state) time.Time {
-	if !s.recordedAt.IsZero() {
-		return s.recordedAt
+	if len(s.records) == 0 {
+		return time.Time{}
 	}
-	for i := len(s.records) - 1; i >= 0; i-- {
-		if !s.records[i].At.IsZero() {
-			return s.records[i].At
-		}
-	}
-	return time.Time{}
+	return s.records[len(s.records)-1].At
 }
 
 func (s state) reclamation() (Record, bool) {
@@ -110,6 +110,9 @@ func reclaimSuccessor(s state, r Record) zapgate.Gate {
 
 // InspectReclaimLocked must run inside WithReclaimControl.
 func InspectReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate) (ReclaimEvidence, error) {
+	if g.State == zapgate.StateOpen && g.Reason == "" {
+		return ReclaimEvidence{}, fmt.Errorf("this host already owns %s", g.Env)
+	}
 	last, err := reclaimLast(c, g)
 	if err != nil && !errors.Is(err, ErrSuperseded) {
 		return ReclaimEvidence{}, err
@@ -148,7 +151,8 @@ func ReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence
 		if !expected.Reclaimed {
 			return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
 		}
-		return g, reclaimSuccessor(last, r), nil
+		retired := zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonTransferFence, Generation: last.generation, Env: last.begin.Env, Incarnation: last.begin.local()}
+		return retired, reclaimSuccessor(last, r), nil
 	}
 	if expected.Reclaimed || g.State != zapgate.StateClosed || (g.Reason != zapgate.ReasonTransferFence && g.Reason != zapgate.ReasonSurrendered) {
 		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
@@ -160,7 +164,7 @@ func ReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence
 	if err := last.advance(record); err != nil {
 		return zapgate.Gate{}, zapgate.Gate{}, err
 	}
-	line, err := json.Marshal(entry{Tx: last.tx, Generation: g.Generation, RecordedAt: second, Record: record})
+	line, err := json.Marshal(entry{Tx: last.tx, Generation: g.Generation, Record: record})
 	if err != nil {
 		return zapgate.Gate{}, zapgate.Gate{}, err
 	}

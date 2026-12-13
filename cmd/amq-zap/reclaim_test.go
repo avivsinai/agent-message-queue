@@ -98,6 +98,7 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	}
 	after, err := zapslot.Load("demo")
 	mustOK(t, err)
+	successor := after.Incarnation
 	if after.Incarnation == before.Incarnation || after.Root != before.Root || after.Workspace != before.Workspace || !after.Created.Equal(before.Created) {
 		t.Fatalf("reclaimed slot: before %+v after %+v", before, after)
 	}
@@ -112,6 +113,10 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	if err := zaptx.FinishSource(root, tx); !errors.Is(err, zaptx.ErrSuperseded) {
 		t.Fatalf("late recovery: %v", err)
 	}
+	lateHello := zaptx.Hello{Proto: 1, Tx: tx, Env: "demo", SrcSlot: before.Incarnation, DstSlot: strings.Repeat("2", 32), Role: zaptx.Destination, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("3", 32)}
+	if err := zaptx.AuthorizeHello(root, "hostb", lateHello, zaptx.Slot{Env: "demo", Local: before.Incarnation, Remote: strings.Repeat("2", 32), Peer: "hostb", Role: zaptx.Source}); !errors.Is(err, zaptx.ErrSuperseded) {
+		t.Fatalf("late hello: %v", err)
+	}
 	if _, err := zaptx.NextHistory(root); err != nil {
 		t.Fatalf("new incarnation history: %v", err)
 	}
@@ -119,7 +124,7 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	mustOK(t, err)
 	replayed, err := zapslot.Reclaim("demo", replayEvidence, strings.Repeat("f", 32), time.Now().UTC(), time.Now().UTC())
 	mustOK(t, err)
-	if replayed.Incarnation != after.Incarnation {
+	if replayed.Incarnation != successor {
 		t.Fatalf("replay minted %s, want %s", replayed.Incarnation, after.Incarnation)
 	}
 	// Rewind only the files whose writes have separate durable commit points.
@@ -138,11 +143,21 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 			if step == "marker-only" {
 				mustOK(t, os.WriteFile(zapgate.BindingPath(root), reclaimJSON(t, m), 0600))
 			}
-			replayEvidence, inspectErr := zapslot.InspectReclaim("demo")
-			mustOK(t, inspectErr)
-			got, err := zapslot.Reclaim("demo", replayEvidence, strings.Repeat("e", 32), time.Now().UTC(), time.Now().UTC())
+			masterReplay, slaveReplay, ptyErr := pty.Open()
+			mustOK(t, ptyErr)
+			stdinReplay, stdoutReplay := os.Stdin, os.Stdout
+			os.Stdin, os.Stdout = slaveReplay, slaveReplay
+
+			code := run([]string{"reclaim", "demo"})
+			os.Stdin, os.Stdout = stdinReplay, stdoutReplay
+			mustOK(t, slaveReplay.Close())
+			mustOK(t, masterReplay.Close())
+			if code != 0 {
+				t.Fatalf("CLI replay exit %d", code)
+			}
+			got, err := zapslot.Load("demo")
 			mustOK(t, err)
-			if got.Incarnation != after.Incarnation {
+			if got.Incarnation != successor {
 				t.Fatalf("replay incarnation = %s, want %s", got.Incarnation, after.Incarnation)
 			}
 		})

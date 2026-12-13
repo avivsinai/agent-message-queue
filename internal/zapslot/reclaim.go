@@ -54,13 +54,16 @@ func Reclaim(env string, expected zaptx.ReclaimEvidence, candidate string, first
 			return err
 		}
 		return zaptx.WithReclaimControl(s.Root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+			m, current, err := zapgate.ReadReclaimGate(s.Root)
+			if err != nil || current != g || m.Control != s.Control || m.Env != s.Env || m.RootPath != s.Root || m.RootToken != s.RootIdentity || s.PeerHostID != expected.Peer {
+				return errors.New("SLOT_INVALID: slot and gate binding disagree")
+			}
+			if g.State == zapgate.StateOpen && g.Reason == "" {
+				return fmt.Errorf("this host already owns %s", g.Env)
+			}
 			old, next, err := zaptx.ReclaimLocked(c, g, expected, candidate, first, second)
 			if err != nil {
 				return err
-			}
-			m, current, err := zapgate.ReadReclaimGate(s.Root)
-			if err != nil || current != g || m.Control != s.Control || m.Env != s.Env || m.RootPath != s.Root || m.RootToken != s.RootIdentity {
-				return errors.New("SLOT_INVALID: slot and gate binding disagree")
 			}
 			switch {
 			case s.Incarnation == old.Incarnation && m.Incarnation == old.Incarnation:

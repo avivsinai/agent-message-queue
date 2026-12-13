@@ -20,9 +20,8 @@ import (
 const maxJournalBytes = 32 << 10 // At most six records, including escaped labels.
 
 type entry struct {
-	Tx         string    `json:"tx"`
-	Generation uint64    `json:"generation"`
-	RecordedAt time.Time `json:"recorded_at,omitzero"`
+	Tx         string `json:"tx"`
+	Generation uint64 `json:"generation"`
 	Record
 }
 
@@ -103,17 +102,13 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	}
 	for line := range bytes.Lines(raw) {
 		var e entry
-		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.Generation > g.Generation || s.advance(e.Record) != nil {
+		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || (e.Generation > g.Generation && e.Phase != "superseded") || s.advance(e.Record) != nil {
 			return state{}, ErrJournal
 		}
 		if e.Phase == "begin" && e.Prior != nil && e.Prior.Generation != e.Generation {
 			return state{}, ErrJournal
 		}
-		if !e.RecordedAt.IsZero() && e.RecordedAt.Location() != time.UTC {
-			return state{}, ErrJournal
-		}
 		s.generation = e.Generation
-		s.recordedAt = e.RecordedAt
 		// Accept only the encoding we wrote. This also rejects duplicate fields,
 		// unknown keys and incomplete lines that might disguise a grant.
 		encoded, err := json.Marshal(e)
@@ -128,7 +123,7 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 		if g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonRecovery && g.Incarnation == s.records[len(s.records)-1].ReclaimIncarnation && g.Generation == s.generation+1 {
 			return s, nil
 		}
-		return state{}, ErrJournal
+		return s, ErrSuperseded
 	}
 	if s.begin.Env != g.Env || s.begin.local() != g.Incarnation {
 		return state{}, ErrConflict
@@ -159,7 +154,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	if err != nil {
 		return History{}, err
 	}
-	if slot.Env != marker.Env || slot.Local != marker.Incarnation {
+	if slot.Env != marker.Env {
 		return History{}, ErrUnauthorized
 	}
 	control, err := openControl(marker)
@@ -167,6 +162,14 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 		return History{}, err
 	}
 	defer func() { _ = control.Close() }()
+	if targeted, loadErr := load(control, gate, h.Tx); targeted.phase == "superseded" {
+		return History{}, ErrSuperseded
+	} else if loadErr != nil && !errors.Is(loadErr, ErrConflict) && !errors.Is(loadErr, os.ErrNotExist) {
+		return History{}, loadErr
+	}
+	if slot.Local != marker.Incarnation {
+		return History{}, ErrUnauthorized
+	}
 	current, idx, err := scan(control, gate, h.Tx)
 	if err != nil {
 		return History{}, err
@@ -355,6 +358,19 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 			}
 		}
 		name := tx + ".jsonl"
+		if r.At.IsZero() {
+			for _, prior := range s.records {
+				if prior.Phase == r.Phase {
+					r.At = prior.At
+				}
+			}
+		}
+		if r.At.IsZero() {
+			r.At = time.Now().UTC()
+		}
+		if r.At.Location() != time.UTC {
+			return ErrConflict
+		}
 		for _, prior := range s.records {
 			if prior.Phase == r.Phase {
 				if !reflect.DeepEqual(prior, r) {
@@ -399,7 +415,7 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		} else if !fenced && !closingAbort && !allowedOpen {
 			return ErrConflict
 		}
-		raw, err := json.Marshal(entry{Tx: tx, Generation: g.Generation, RecordedAt: time.Now().UTC(), Record: r})
+		raw, err := json.Marshal(entry{Tx: tx, Generation: g.Generation, Record: r})
 		if err != nil {
 			return err
 		}

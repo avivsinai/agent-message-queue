@@ -102,7 +102,6 @@ type state struct {
 	digest     string
 	prepared   Prepared
 	records    []Record
-	recordedAt time.Time
 }
 
 func (s *state) terminal() bool {
@@ -112,7 +111,10 @@ func (s *state) terminal() bool {
 // advance validates the exact shape of each step. On the destination,
 // granted records receipt of the verified grant before installation starts.
 func (s *state) advance(r Record) error {
-	expected := Record{Phase: r.Phase}
+	if !r.At.IsZero() && r.At.Location() != time.UTC {
+		return ErrConflict
+	}
+	expected := Record{Phase: r.Phase, At: r.At}
 	src := s.begin.Role == Source
 	switch r.Phase {
 	case "begin":

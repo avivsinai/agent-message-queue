@@ -29,7 +29,11 @@ func zapRunReclaim(args []string) int {
 		return rootError(err, false)
 	}
 	if evidence.Reclaimed {
-		fmt.Printf("reclaimed: env %s incarnation retired; gate closed/recovery\n", env)
+		s, err := zapslot.Reclaim(env, evidence, "", time.Time{}, time.Time{})
+		if err != nil {
+			return rootError(err, false)
+		}
+		fmt.Printf("reclaimed: env %s incarnation %s; gate closed/recovery\n", s.Env, s.Incarnation)
 		return 0
 	}
 	fmt.Printf("Last transaction: %s\nPeer host: %s\nLast locally held record: %s\n", evidence.Tx, evidence.Peer, evidence.LastRecordAt.UTC().Format(time.RFC3339Nano))
