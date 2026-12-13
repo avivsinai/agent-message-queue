@@ -77,8 +77,28 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 			return errors.New("DESTINATION_LINEAGE_MISMATCH: incoming manifest is not the parked generation")
 		}
 
+		// Refuse unsettled parked state before staging anything: a non-empty
+		// parked inbox/tmp or receipts-pending means the seal did not capture a
+		// clean portable tree.
+		if err := refuseUnsettledParked(b); err != nil {
+			return err
+		}
+
 		plan, err := buildRootPlan(b, c, id, parked, incoming, rootArtifact)
 		if err != nil {
+			return err
+		}
+
+		// Durability and fit: fsync the staged tree bottom-up, then prove the
+		// staged bytes fit with 10% headroom and that each stage dir shares its
+		// target's filesystem.
+		if err := syncStagedTree(b, stageRel(id.Tx, "stage", "")); err != nil {
+			return err
+		}
+		if err := requireSameDevice(filepath.Join(b.Base(), "meta", "zap", id.Tx), b.Base()); err != nil {
+			return err
+		}
+		if err := requireFreeSpace(b.Base(), stagedBytes(parked, incoming)); err != nil {
 			return err
 		}
 
