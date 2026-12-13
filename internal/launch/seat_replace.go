@@ -297,7 +297,11 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("invalid_handle", err.Error())
 		return r
 	}
-	if seat, found := configuredGateSeat(req.Config, req.Adapters, req.Handle); found {
+	admitSeatGate := func() bool {
+		seat, found := configuredGateSeat(req.Config, req.Adapters, req.Handle)
+		if !found {
+			return true
+		}
 		if err := admitLaunchGates(req.Root, []gateSeat{seat}, req.GateWarningOutput); err != nil {
 			var admissionErr *gateAdmissionError
 			if errors.As(err, &admissionErr) {
@@ -305,8 +309,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			} else {
 				r.refuse("gate_policy_unreadable", err.Error())
 			}
-			return r
+			return false
 		}
+		return true
 	}
 	stopWait := req.Wait
 	if req.Stop && stopWait == 0 {
@@ -341,6 +346,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			}
 			return resumeSettlingAbsentSeatOp(req, journal, r)
 		case SeatOpPhaseIntent, SeatOpPhaseMutated:
+			if !admitSeatGate() {
+				return r
+			}
 			switch journal.SeatOp.Baseline.Backend {
 			case LauncherRex:
 				return resumeRexSeatReplace(req, journal, r)
@@ -436,6 +444,11 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	} else if other != "" {
 		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", other, req.Session, other))
+		return r
+	}
+
+	// Abandonment settles a dead attempt and never starts a seat.
+	if !req.AbandonFailed && !admitSeatGate() {
 		return r
 	}
 

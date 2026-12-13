@@ -367,7 +367,9 @@ for every seat they start. They warn on stderr and continue when a seat's
 harness has no adapter and `one_way_actions.enabled` is false. When the policy
 is enabled, they refuse with reason `gate_adapter_unavailable` before creating
 the session roster or terminal layout. Use a harness with an adapter or disable
-the policy to proceed.
+the policy to proceed. Settling an interrupted replacement and
+`seat replace --abandon-failed` do not start a seat, so they neither warn nor
+require admission.
 
 Admission checks adapter support, not hook installation. A harness with an
 adapter is admitted even when its hook is not installed. Run the harness's gate
