@@ -365,6 +365,10 @@ type MailboxInventory struct {
 	AgentsState        MailboxPathState
 	AgentsIssue        string
 	RepairAuthorized   bool
+	// AuditNote records that part of the audit did not run on this platform
+	// (for example the per-directory mode audit). It is informational only and
+	// never changes a mailbox or check status.
+	AuditNote string
 }
 
 type MailboxRepairFailure struct {
@@ -659,6 +663,7 @@ func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxAct
 		ActiveConfigIssue:  configIssue,
 		ConfiguredAgents:   append([]string(nil), cfg.Agents...),
 		RepairAuthorized:   configStatus == "ok",
+		AuditNote:          mailboxModeAuditNote,
 	}
 
 	configured := make(map[string]bool, len(cfg.Agents))

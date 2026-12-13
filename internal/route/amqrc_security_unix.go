@@ -17,6 +17,14 @@ func ValidateAmqrcFile(path string) error {
 	if err != nil {
 		return err
 	}
+	return ValidateAmqrcFileInfo(path, info)
+}
+
+// ValidateAmqrcFileInfo applies ValidateAmqrcFile's ownership and mode rules to
+// an already-opened file's metadata, so a caller holding a no-follow handle does
+// not re-stat the path. Read bits are not enforced: older configs commonly use
+// 0644 and the file contains no secrets.
+func ValidateAmqrcFileInfo(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf(".amqrc at %s is a symlink", path)
 	}
