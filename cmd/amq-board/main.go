@@ -470,7 +470,7 @@ func (r execRunner) runWithoutEnv(ctx context.Context, dir string, argv []string
 	return r.Run(ctx, dir, argv)
 }
 
-// pipeCloseDelay bounds how long a finished or cancelled command may keep
+// pipeCloseDelay bounds how long a failed or cancelled command may keep
 // its output pipes open through a descendant that outlived the kill.
 const pipeCloseDelay = 200 * time.Millisecond
 
@@ -513,10 +513,51 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	}
 	stdout := &limitBuffer{max: maxOut, overflow: cancel}
 	var stderr tailBuffer
-	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer stdoutReader.Close()
+	defer stdoutWriter.Close()
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer stderrReader.Close()
+	defer stderrWriter.Close()
+	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
 	killProcessGroupOnCancel(cmd)
-	cmd.WaitDelay = pipeCloseDelay
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	// Only the children retain the write sides. A successful exit reads until
+	// EOF, however long the scheduler delays the copies or a descendant holds
+	// output open. Cancellation and failed exits retain the bounded close.
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
+	closeReaders := func() {
+		_ = stdoutReader.Close()
+		_ = stderrReader.Close()
+	}
+	stopPipeClose := context.AfterFunc(ctx, func() {
+		time.AfterFunc(pipeCloseDelay, closeReaders)
+	})
+	defer stopPipeClose()
+	copied := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(stdout, stdoutReader)
+		copied <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(&stderr, stderrReader)
+		copied <- struct{}{}
+	}()
+	err = cmd.Wait()
+	if err != nil {
+		time.AfterFunc(pipeCloseDelay, closeReaders)
+	}
+	<-copied
+	<-copied
 	if stdout.over {
 		err := fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
 		logPrivateCommandError(argv, err)

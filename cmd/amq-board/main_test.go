@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -202,6 +203,65 @@ func TestProviderOutputStopsAtLimit(t *testing.T) {
 	out, err := execRunner{}.RunLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20)
 	if err == nil || !strings.Contains(err.Error(), "output over 1048576 bytes") || out != nil {
 		t.Fatalf("RunLimited = %d bytes, %v; want an output-limit error and no output", len(out), err)
+	}
+}
+
+// Regression: owner route checks lost a completed amq command's output when
+// full-package load delayed the pipe copy beyond exec.WaitDelay.
+func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	stdinR, stdinW := io.Pipe()
+	defer stdinR.Close()
+	defer stdinW.Close()
+	ready := filepath.Join(t.TempDir(), "ready")
+	type result struct {
+		out []byte
+		err error
+	}
+	results := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{stdin: stdinR}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `( IFS= read -r _ || :; printf 'late output' ) &
+: > "$1"
+exit 0`, "sh", ready}, 1<<20)
+		results <- result{out: out, err: err}
+	}()
+	readyDeadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(readyDeadline) {
+			t.Fatal("the command did not reach its exit gate")
+		}
+		runtime.Gosched()
+	}
+
+	// The parent has exited but its child cannot write until stdin closes.
+	// Wait past the old bound to prove the runner itself is still reading.
+	delay := time.NewTimer(2 * pipeCloseDelay)
+	defer delay.Stop()
+	var got result
+	early := false
+	select {
+	case got = <-results:
+		early = true
+	case <-delay.C:
+	}
+	_ = stdinW.Close()
+	if !early {
+		select {
+		case got = <-results:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the released output was not read")
+		}
+	}
+	if early {
+		t.Fatalf("RunLimited returned before the gated output: out=%q err=%v", got.out, got.err)
+	}
+	if got.err != nil || string(got.out) != "late output" {
+		t.Fatalf("RunLimited = %q, %v; want late output", got.out, got.err)
 	}
 }
 
