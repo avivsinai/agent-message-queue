@@ -9,6 +9,34 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
+func runGateDeniedHook(home string, data []byte, in permissionInput) int {
+	if in.ToolName == "" || in.Cwd == "" {
+		learningDiagnostic(fmt.Errorf("denied permission event requires tool_name and cwd"))
+		return 0
+	}
+	scope, err := openGateScope(home, in.SessionID)
+	if err != nil {
+		learningDiagnostic(err)
+		return 0
+	}
+	defer scope.Close()
+	facts, err := gateHookFacts(in)
+	if err != nil {
+		learningDiagnostic(err)
+		return 0
+	}
+	recordGateLearning(scope, data, gate.Result{Decision: gate.Deny}, learningProjectRoot(facts.Repository, in.Cwd))
+	return 0
+}
+
+func learningDiagnostic(err error) {
+	message := []rune(gate.Redact(err.Error()))
+	if len(message) > 256 {
+		message = append(message[:253], '.', '.', '.')
+	}
+	fmt.Fprintf(os.Stderr, "permission learning: %s\n", string(message))
+}
+
 func learningProjectRoot(repository gate.Repository, cwd string) string {
 	if repository.GitIdentityResolved {
 		return repository.CommonDir
@@ -43,11 +71,12 @@ func recordGateLearning(scope *gateScope, data []byte, result gate.Result, proje
 	}
 	if err == nil {
 		permlearn.LogEvictions(evicted)
+		if scope.queue {
+			err = permlearn.Publish(scope.root, scope.actor, event, time.Now())
+		}
+	}
+	if err == nil {
 		return
 	}
-	message := []rune(gate.Redact(err.Error()))
-	if len(message) > 256 {
-		message = append(message[:253], '.', '.', '.')
-	}
-	fmt.Fprintf(os.Stderr, "permission learning: %s\n", string(message))
+	learningDiagnostic(err)
 }

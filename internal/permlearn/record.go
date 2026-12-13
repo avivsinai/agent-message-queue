@@ -24,10 +24,11 @@ const (
 	recordLockWait      = 200 * time.Millisecond
 	repeatWriteInterval = 24 * time.Hour
 	recordStateDir      = "extensions/permlearn"
+	maxOpenQuestions    = 3
 )
 
 var (
-	errRecordLockBusy = errors.New("permission learning state lock is busy")
+	ErrRecordLockBusy = errors.New("permission learning state lock is busy")
 	errStoreFull      = errors.New("no evictable permission learning records")
 )
 
@@ -56,7 +57,9 @@ type recordedPattern struct {
 type Question struct {
 	ID          string    `json:"id"`
 	Thread      string    `json:"thread"`
+	From        string    `json:"from"`
 	Digest      string    `json:"digest"`
+	Created     time.Time `json:"created"`
 	PublishedAt time.Time `json:"published_at,omitempty"`
 }
 
@@ -100,7 +103,7 @@ func withRecordedLock(root *fsq.DeliveryRoot, apply func() error) error {
 			break
 		}
 		if !time.Now().Before(deadline) {
-			return errRecordLockBusy
+			return ErrRecordLockBusy
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -214,6 +217,7 @@ func validateRecordedState(state recordedState) error {
 	if state.Version != 1 || state.Records == nil || len(state.Records) > maxRecordedPatterns {
 		return fmt.Errorf("invalid permission learning state")
 	}
+	openQuestions := 0
 	for key, record := range state.Records {
 		if record.Status == "" {
 			record.Status = Pending
@@ -225,8 +229,15 @@ func validateRecordedState(state recordedState) error {
 		if record.Status == Pending && record.Decision != nil {
 			return fmt.Errorf("pending permission pattern has a decision")
 		}
+		if record.Status == Pending && record.Published {
+			openQuestions++
+			if openQuestions > maxOpenQuestions {
+				return fmt.Errorf("too many open permission learning questions")
+			}
+		}
 		if record.Question != nil {
-			if !validMessageID(record.Question.ID) || record.Question.Thread == "" || !validDigest(record.Question.Digest) ||
+			if !validMessageID(record.Question.ID) || record.Question.Thread == "" || fsq.ValidateHandle(record.Question.From) != nil ||
+				!validDigest(record.Question.Digest) || record.Question.Created.IsZero() ||
 				record.Published && record.Question.PublishedAt.IsZero() || !record.Published && !record.Question.PublishedAt.IsZero() {
 				return fmt.Errorf("invalid permission learning question")
 			}

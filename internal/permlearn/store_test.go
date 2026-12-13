@@ -36,8 +36,8 @@ func decisionFor(record PatternState) Decision {
 
 func testQuestion(i int) *Question {
 	return &Question{ID: fmt.Sprintf("2026-12-13T12-00-00.000Z_pid%d_%08x", i+1, i+1),
-		Thread: "permlearn/test", Digest: fmt.Sprintf("%064x", i+1000),
-		PublishedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+		Thread: "permlearn/test", From: "native", Digest: fmt.Sprintf("%064x", i+1000),
+		Created: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), PublishedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
 }
 
 func publishTestQuestion(t *testing.T, store *Store, key PatternKey, question *Question) {
@@ -230,8 +230,8 @@ func TestStorePhoneChoicesRememberedUnapplied(t *testing.T) {
 		key := Key(event)
 		question := &Question{
 			ID:     fmt.Sprintf("2026-12-13T12-00-00.000Z_pid%d_%08x", i+1, i+1),
-			Thread: "permlearn/test", Digest: fmt.Sprintf("%064x", i+100),
-			PublishedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
+			Thread: "permlearn/test", From: "native", Digest: fmt.Sprintf("%064x", i+100),
+			Created: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), PublishedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
 		}
 		if _, err := updateRecordedState(store.root, key, func(state *recordedState) (bool, error) {
 			record := state.Records[string(key)]

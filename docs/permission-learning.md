@@ -1,15 +1,58 @@
 # Permission learning
 
-Permission learning groups repeated permission prompts and automatic denials
-into sanitized patterns. A pattern key contains an opaque digest of the
-canonical repository root, the riskiest command part, and the risk class. The
-redacted project label is display metadata, not identity. Prompt and denial
-are sources on the same record, not separate keys. The same command in another
-project has a different key because its settings can differ.
+Permission learning groups permission prompts and automatic denials into
+sanitized patterns. A pattern key contains an opaque digest of the canonical
+repository root, the riskiest command part, and the risk class. The redacted
+project label is display metadata, not identity. Prompt and denial are sources
+on the same record, not separate keys. The same command in another project has
+a different key because its settings can differ.
 
-The owner-terminal flow records decisions to **keep blocked**. It does not add
-an automatic allow rule, change Claude settings, generate a tool, or bypass the
-current permission check. Hard classes never offer allow or tool generation.
+S2 asks once about each new pattern and remembers the first verified answer.
+It does **not** apply that answer. It does not add an allow rule, change Claude
+settings, generate a tool, or bypass the current permission check. Every stored
+decision has `applied=false`.
+
+## Questions and decisions
+
+Queue-backed sessions publish a normal AMQ question. W19 renders its phone
+buttons and verifies the signed answer. Every phone question mentions the
+owner. Options come from `Offered(Class(event))`:
+
+- `Allow (remember only)`
+- `Tool (remember only)`
+- `Teach (remember only)`
+- `Keep blocked`
+
+Hard and unknown classes do not publish allow, tool, or teach choices. They
+remain block-only. The question body says that no settings change occurs now.
+
+Publication commits the question ID, thread, creation time, actor, and content
+digest before delivery. A restart after that commit republishes the same bytes
+and identity. It does not create a second phone ask. After delivery, the
+publisher checks that the record still exists and withdraws the ask if the
+record was evicted.
+
+At most three questions are open. A fourth pattern stays pending and
+unpublished until a decision or expiry releases a slot. Closing an unanswered
+question releases its slot and suppresses a new ask for seven days. A later
+ask uses a new question identity. Replies to a closed or superseded W19 claim
+do not decide the newer question.
+
+Only the enrolled owner can answer a W19 decision. A different signer changes
+no learning state. Reconciliation consumes only a delivered W19 claim and
+stores its canonical option, question ID and digest, answer message ID, signed
+event ID, and decision time. Signed bodies and owner keys are not stored.
+
+Store and lock failures are retried three times with a two-second backoff.
+After the final failure AMQ sends exactly one `Not recorded. Answer in the
+terminal.` reply. A failed notice send retries only that notice, never the
+owner's answer. The first verified terminal or phone decision wins.
+
+`amq permissions decide <key> block` records terminal proof and withdraws the
+published phone ask through the ordinary `settled-through` decision marker. For
+a queue record, an owner terminal sets `AM_ROOT` to that queue and leaves
+`AM_ME` unset. An agent seat cannot use this fallback. A failed withdrawal
+remains retryable by repeating the block command.
 
 ## Commands
 
@@ -22,23 +65,28 @@ amq permissions reset
 ```
 
 `decide` and `reset` require an unpinned owner terminal. Agent sessions are
-refused through `ownerproof.GuardWrite`. The first verified decision wins;
-identical replays are idempotent and conflicting decisions are refused.
+refused through `ownerproof.GuardWrite`. Identical replays are idempotent and
+conflicting decisions are refused.
 
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
-AMQ owns the learning questions and the local workflow only records. An error,
-an unavailable command, or `false` leaves the local question flow active.
+AMQ owns the learning questions and the local workflow only records. This
+requires a healthy queue-backed store and both `AM_ROOT` and `AM_ME`. Native
+sessions, an unavailable command, corrupt state, or an error leave the local
+question flow active.
 
-The current store-and-terminal flow is **record-only**. It reports
-`"owns_questions": false` because learning-question publication is not
-installed yet. A later change can claim ownership only after publication and
-signed answer handling are ready.
+`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, and `PermissionDenied` are
+installed together in one atomic settings write. Denied-hook recording and
+publication are observational: failures produce a bounded local diagnostic and
+exit zero without changing the permission result.
 
 ## Storage and limits
 
-State lives under `~/.amq/extensions/permlearn/state.json` beneath the AMQ-home
-capability. Writes use zap admission, a bounded lock, and atomic replacement.
+Queue state lives under `AM_ROOT/extensions/permlearn/state.json`. Native state
+lives under `~/.amq/extensions/permlearn/state.json`. Commands with `AM_ROOT`
+open that authenticated queue root and verify its session pin. Writes use zap
+admission, a bounded lock, and atomic replacement.
+
 Records contain pattern metadata and verified owner proof. They do not contain
 Shape, Reason, raw arguments, signed event bodies, owner keys, or credential
 secrets.
@@ -46,7 +94,8 @@ secrets.
 The store holds at most 1,000 records and 4 MiB. At capacity, the oldest
 unpublished, undecided pattern is evicted first. A published open question is
 never evicted. If no such pattern exists, the oldest decided pattern is
-evicted with one digest-only local diagnostic. Corrupt or unavailable state
-suppresses publication.
+evicted. Every actual eviction is logged by key digest only after a successful
+write. Corrupt or unavailable state suppresses publication.
+
 `amq permissions reset` preserves the current file as
 `state.json.bad-<time>` before starting fresh; reset is never automatic.

@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func permissionTestHome(t *testing.T) string {
@@ -165,8 +168,8 @@ func TestPermissionsDecideNamesDifferentStoredChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	question := &permlearn.Question{ID: "2026-12-13T12-00-00.000Z_pid1_abcd1234", Thread: "permlearn/test",
-		Digest: strings.Repeat("a", 64), PublishedAt: permissionTestTime()}
+	question := &permlearn.Question{ID: "2026-12-13T12-00-00.000Z_pid1_abcd1234", Thread: "permlearn/test", From: "native",
+		Digest: strings.Repeat("a", 64), Created: permissionTestTime(), PublishedAt: permissionTestTime()}
 	record.Question, record.Published, record.Status = question, true, permlearn.Decided
 	record.Decision = &permlearn.Decision{Key: record.Key, Kind: permlearn.KindAllow, At: permissionTestTime().Add(time.Second), Proof: permlearn.OwnerProof{
 		Channel: "buzz", QuestionID: question.ID, QuestionDigest: question.Digest, OptionLabel: permlearn.LabelAllow,
@@ -187,6 +190,121 @@ func TestPermissionsDecideNamesDifferentStoredChoice(t *testing.T) {
 	_, err = captureStdout(t, func() error { return runPermissions([]string{"decide", string(record.Key), "block"}) })
 	if err == nil || !strings.Contains(err.Error(), "allow already recorded") {
 		t.Fatalf("conflicting decision = %v", err)
+	}
+}
+
+func TestPermissionsTerminalBlockClosesPublishedQuestion(t *testing.T) {
+	home := permissionTestHome(t)
+	event := permissionTestEvent(t)
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	question := &permlearn.Question{ID: "2026-12-13T12-00-00.000Z_pid1_abcd1234", Thread: "permlearn/test", From: "native",
+		Digest: strings.Repeat("a", 64), Created: permissionTestTime(), PublishedAt: permissionTestTime()}
+	record := permlearn.PatternState{Key: permlearn.Key(event), Event: event, Sources: []permlearn.Source{permlearn.SourceDenied},
+		FirstSeen: permissionTestTime(), LastSeen: permissionTestTime(), Status: permlearn.Pending, Published: true, Question: question}
+	data, err := json.Marshal(map[string]any{"version": 1, "records": map[string]permlearn.PatternState{string(record.Key): record}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := permissionOpenStore(t, home)
+	if _, err := captureStdout(t, func() error { return runPermissions([]string{"decide", string(record.Key), "block"}) }); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(amqhome.Under(home), "agents", "user", "inbox", "new", "*.md"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("withdrawal markers = %v, %v", matches, err)
+	}
+	closed := false
+	for _, path := range matches {
+		message, err := format.ReadMessageFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ref := range message.Header.Refs {
+			if message.Header.Kind == format.KindDecision && ref == record.Question.ID {
+				for _, label := range message.Header.Labels {
+					closed = closed || label == thread.SettledThrough
+				}
+			}
+		}
+	}
+	if !closed {
+		t.Fatal("terminal block did not settle the phone question")
+	}
+	record, err = store.Show(permlearn.Key(event))
+	if err != nil || record.Decision == nil || record.Decision.Kind != permlearn.KindBlock {
+		t.Fatalf("terminal decision = %+v, %v", record.Decision, err)
+	}
+}
+
+func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
+	permissionTestHome(t)
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "agent")
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+		Records       int  `json:"records"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || !status.OwnsQuestions || status.Records != 0 {
+		t.Fatalf("queue status = %s, %v", output, err)
+	}
+	for _, name := range []string{"state.json", "state.lock"} {
+		if _, err := os.Stat(filepath.Join(root, "extensions", "permlearn", name)); !os.IsNotExist(err) {
+			t.Fatalf("empty status created %s: %v", name, err)
+		}
+	}
+}
+
+func TestPermissionsQueueOwnerTerminalCanBlock(t *testing.T) {
+	permissionTestHome(t)
+	rootPath := t.TempDir()
+	if err := fsq.EnsureAgentDirs(rootPath, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := permissionTestEvent(t)
+	if _, err := permlearn.RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.Publish(root, "agent", event, permissionTestTime()); err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	t.Setenv("AM_ROOT", rootPath)
+	if _, err := captureStdout(t, func() error {
+		return runPermissions([]string{"decide", string(permlearn.Key(event)), "block"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openPermissionsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	record, err := store.Show(permlearn.Key(event))
+	if err != nil || record.Decision == nil || record.Decision.Kind != permlearn.KindBlock {
+		t.Fatalf("queue terminal decision = %+v, %v", record.Decision, err)
 	}
 }
 

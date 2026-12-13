@@ -182,7 +182,7 @@ func TestRecordEventConcurrentCallsAccountForEveryWriter(t *testing.T) {
 			switch _, err := RecordEvent(root, events[worker]); {
 			case err == nil:
 				recorded.Add(1)
-			case errors.Is(err, errRecordLockBusy):
+			case errors.Is(err, ErrRecordLockBusy):
 				busy.Add(1)
 			default:
 				errs <- err
@@ -270,7 +270,7 @@ func TestRecordEventBusyLockSkipsWithinDeadline(t *testing.T) {
 	}()
 	select {
 	case err := <-result:
-		if !errors.Is(err, errRecordLockBusy) {
+		if !errors.Is(err, ErrRecordLockBusy) {
 			t.Fatalf("busy record error = %v", err)
 		}
 	case <-time.After(time.Second):

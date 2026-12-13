@@ -52,10 +52,11 @@ var (
 	gateHook        = hookfile.Spec{Event: gateHookType, Marker: gateHookMarker}
 	gatePostHook    = hookfile.Spec{Event: gatePostHookType, Marker: gateHookMarker}
 	gateFailureHook = hookfile.Spec{Event: gateFailureHookType, Marker: gateHookMarker}
+	gateDeniedHook  = hookfile.Spec{Event: gateDeniedHookType, Marker: gateHookMarker}
 )
 
 func gateSpecs() []hookfile.Spec {
-	return []hookfile.Spec{gateHook, gatePostHook, gateFailureHook}
+	return []hookfile.Spec{gateHook, gatePostHook, gateFailureHook, gateDeniedHook}
 }
 
 // InstallPermissionHookAt adds the PermissionRequest hook to the settings
@@ -162,7 +163,7 @@ var (
 	stopHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude stop-hook$`)
 	permissionHookBinRe = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude permission-hook(?: --wait [0-9]+)?$`)
 	promptHookBinRe     = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude prompt-hook$`)
-	gateHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude gate-hook; fi$`)
+	gateHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude gate-hook(?:; fi| \|\| :; fi)$`)
 )
 
 // StopHookForm reports the form of the one installed Stop hook in the
@@ -401,6 +402,10 @@ func permissionHookEntry(home, bin, _ string) []byte {
 // The receiver allows three seconds for policy and local Git discovery; the
 // configured ten-second timeout leaves room for that receiver to answer.
 func gateHookEntry(home, bin, event string) []byte {
+	if event == gateDeniedHookType {
+		command := gateHookMarker + `:; if [ -e ` + shellQuote(bin) + ` ]; then ` + gateHookMarker + shellQuote(bin) + ` claude gate-hook || :; fi`
+		return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: 5})
+	}
 	policy := shellQuote(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
 	missing := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"AMQ gate executable is unavailable; owner approval is required for this call."}}`
 	failure := `printf '%s\n' ` + shellQuote(missing) + ` || exit 2;`

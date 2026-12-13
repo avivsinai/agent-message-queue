@@ -11,6 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
 func gateLearningStatePath(home string) string {
@@ -92,6 +96,57 @@ func TestGateLearningDenyRecordsDeniedSource(t *testing.T) {
 		if !record.Event.Denied || len(record.Sources) != 1 || record.Sources[0] != "denied" {
 			t.Fatalf("denied record = %+v", record)
 		}
+	}
+}
+
+func TestGateLearningPermissionDeniedRecordsAndFailsOpen(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	payload := strings.Replace(gatePayload(cwd, "rg --count file"), `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PermissionDenied"`, 1)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 || output.Len() != 0 {
+		t.Fatalf("denied hook: exit = %d, output = %q", code, output.String())
+	}
+	_, state := readGateLearningState(t, home)
+	if len(state.Records) != 1 {
+		t.Fatalf("denied records = %+v", state.Records)
+	}
+	for _, record := range state.Records {
+		if !record.Event.Denied {
+			t.Fatalf("denied event = %+v", record.Event)
+		}
+	}
+}
+
+func TestGateLearningQueuePublishesOneW19Question(t *testing.T) {
+	cwd, queue := t.TempDir(), t.TempDir()
+	if err := fsq.EnsureAgentDirs(queue, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(queue, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	scope := &gateScope{root: root, actor: "agent", queue: true}
+	recordGateLearning(scope, []byte(gatePayload(cwd, "make test")), gate.Result{Decision: gate.Deny}, cwd)
+	matches, err := filepath.Glob(filepath.Join(queue, "agents", "user", "inbox", "new", "*.md"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("questions = %v, %v", matches, err)
+	}
+	message, err := format.ReadMessageFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := format.ParseDecision(message.Header.Context); err != nil || !ok {
+		t.Fatalf("W19 decision = %t, %v", ok, err)
+	}
+	if message.Header.Context[format.TaskRefKey] == "" {
+		t.Fatal("learning task ref is missing")
 	}
 }
 

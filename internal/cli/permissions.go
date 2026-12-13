@@ -6,8 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -46,6 +48,21 @@ func runPermissions(args []string) error {
 }
 
 func openPermissionsStore() (*permlearn.Store, error) {
+	if path := strings.TrimSpace(os.Getenv(envRoot)); path != "" {
+		identity, err := fsq.SnapshotDeliveryRoot(path)
+		if err != nil {
+			return nil, err
+		}
+		root, err := fsq.OpenDeliveryRoot(path, identity)
+		if err != nil {
+			return nil, err
+		}
+		if err := sessionguard.VerifyEnvPinOn(root); err != nil {
+			_ = root.Close()
+			return nil, err
+		}
+		return permlearn.StoreFromRoot(root), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -82,9 +99,8 @@ func runPermissionsStatus(args []string) error {
 		// active while surfacing the local warning.
 		return permissionsStatus(false, 0, err, jsonOutput)
 	}
-	// SHORTCUT: this fallback slice has no denied-hook recorder. Report
-	// record-only until that seam ships, so the kit keeps asking questions.
-	return permissionsStatus(false, len(records), nil, jsonOutput)
+	ownsQuestions := strings.TrimSpace(os.Getenv(envRoot)) != "" && strings.TrimSpace(os.Getenv(envMe)) != ""
+	return permissionsStatus(ownsQuestions, len(records), nil, jsonOutput)
 }
 
 func permissionsStatus(owns bool, records int, warning error, jsonOutput bool) error {
@@ -186,21 +202,33 @@ func runPermissionsDecide(args []string) error {
 	if err != nil {
 		return err
 	}
+	alreadyBlocked := false
 	if record.Status == permlearn.Decided {
 		if record.Decision != nil && record.Decision.Kind == permlearn.KindBlock {
-			fmt.Printf("Block already recorded for %s\n", record.Key)
-			return nil
+			alreadyBlocked = true
+		} else {
+			kind := "unknown"
+			if record.Decision != nil {
+				kind = string(record.Decision.Kind)
+			}
+			return fmt.Errorf("%s already recorded for %s", kind, record.Key)
 		}
-		kind := "unknown"
-		if record.Decision != nil {
-			kind = string(record.Decision.Kind)
-		}
-		return fmt.Errorf("%s already recorded for %s", kind, record.Key)
 	}
-	decision := permlearn.Decision{Key: record.Key, Kind: permlearn.KindBlock,
-		At: time.Now().UTC(), Proof: permlearn.OwnerProof{Channel: "terminal"}}
-	if err := store.Record(decision); err != nil {
-		return err
+	if !alreadyBlocked {
+		decision := permlearn.Decision{Key: record.Key, Kind: permlearn.KindBlock,
+			At: time.Now().UTC(), Proof: permlearn.OwnerProof{Channel: "terminal"}}
+		if err := store.Record(decision); err != nil {
+			return err
+		}
+	}
+	if record.Published && record.Question != nil {
+		if err := store.CloseQuestion(*record.Question, "The owner answered in the terminal."); err != nil {
+			return fmt.Errorf("block recorded, but the phone question was not closed: %w", err)
+		}
+	}
+	if alreadyBlocked {
+		fmt.Printf("Block already recorded for %s\n", record.Key)
+		return nil
 	}
 	fmt.Printf("Recorded block for %s\n", record.Key)
 	return nil

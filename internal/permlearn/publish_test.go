@@ -1,0 +1,219 @@
+package permlearn
+
+import (
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func questionFiles(t *testing.T, root *fsq.DeliveryRoot) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
+}
+
+func readPublishedQuestion(t *testing.T, root *fsq.DeliveryRoot, id string) format.Message {
+	t.Helper()
+	message, err := format.ReadMessageFile(filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new", id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message
+}
+
+func TestPublishCrashAfterCommitReusesOneQuestion(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "restart")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, _, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if len(questionFiles(t, root)) != 0 {
+		t.Fatal("identity preparation published a question")
+	}
+	if err := Publish(root, "native", event, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil || !record.Published || record.Question.ID != question.ID {
+		t.Fatalf("record = %+v, %v", record, err)
+	}
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("questions = %d", len(files))
+	}
+}
+
+func TestPublishButtonsAndHardClasses(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "buttons")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := Publish(root, "native", event, now); err != nil {
+		t.Fatal(err)
+	}
+	record, _ := (&Store{root: root}).Show(Key(event))
+	message := readPublishedQuestion(t, root, record.Question.ID)
+	decision, ok, err := format.ParseDecision(message.Header.Context)
+	if err != nil || !ok {
+		t.Fatalf("decision = %+v, %t, %v", decision, ok, err)
+	}
+	labels := []string{}
+	for _, option := range decision.Options {
+		labels = append(labels, option.Label)
+	}
+	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
+	if !reflect.DeepEqual(labels, want) {
+		t.Fatalf("labels = %v", labels)
+	}
+	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
+		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])
+	}
+	hard := recordedEvent(t, "hard")
+	hard.Risk = RiskCredential
+	if _, err := RecordEvent(root, hard); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", hard, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("hard class published a question: %d", len(files))
+	}
+}
+
+func TestPublishThreeOpenCapReleasesAfterDecision(t *testing.T) {
+	root := openRecordRoot(t)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	events := make([]Event, 4)
+	for i := range events {
+		events[i] = recordedEvent(t, string(rune('a'+i)))
+		events[i].At = now.Add(time.Duration(i) * time.Second)
+		if _, err := RecordEvent(root, events[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := Publish(root, "native", events[i], events[i].At); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files := questionFiles(t, root); len(files) != 3 {
+		t.Fatalf("open questions = %d", len(files))
+	}
+	fourth, _ := (&Store{root: root}).Show(Key(events[3]))
+	if fourth.Published || fourth.Question != nil {
+		t.Fatalf("fourth question was published: %+v", fourth)
+	}
+	first, _ := (&Store{root: root}).Show(Key(events[0]))
+	if err := (&Store{root: root}).Record(decisionFor(first)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", events[3], now.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 4 {
+		t.Fatalf("released slot did not publish fourth: %d", len(files))
+	}
+}
+
+func TestPublishRechecksEvictedRecordAndClosesAsk(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "evicted")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if _, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		delete(state.Records, string(Key(event)))
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPrepared(root, question, data, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Store{root: root}).Show(Key(event)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("evicted record = %v", err)
+	}
+	if files := questionFiles(t, root); len(files) != 2 {
+		t.Fatalf("question and close = %d files", len(files))
+	}
+}
+
+func TestPublishExpiredQuestionWaitsSevenDays(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "expiry")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := Publish(root, "native", event, now); err != nil {
+		t.Fatal(err)
+	}
+	record, _ := (&Store{root: root}).Show(Key(event))
+	firstID := record.Question.ID
+	if err := SuppressQuestion(root, firstID, now); err != nil {
+		t.Fatal(err)
+	}
+	record, _ = (&Store{root: root}).Show(Key(event))
+	if record.Published || !record.SuppressUntil.Equal(now.Add(ReaskDelay)) {
+		t.Fatalf("suppression = %+v", record)
+	}
+	if err := Publish(root, "native", event, now.Add(ReaskDelay-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("early re-ask = %d", len(files))
+	}
+	if err := Publish(root, "native", event, now.Add(ReaskDelay)); err != nil {
+		t.Fatal(err)
+	}
+	record, _ = (&Store{root: root}).Show(Key(event))
+	if record.Question.ID == firstID {
+		t.Fatal("expired question identity was reused after suppression")
+	}
+	if files := questionFiles(t, root); len(files) != 2 {
+		t.Fatalf("seven-day re-ask = %d", len(files))
+	}
+}
+
+func TestRecordPhoneDecisionBindsDeliveredProof(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "phone")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := Publish(root, "native", event, now); err != nil {
+		t.Fatal(err)
+	}
+	record, _ := (&Store{root: root}).Show(Key(event))
+	digest := strings.Repeat("f", 64)
+	if err := RecordPhoneDecision(root, record.Question.ID, "2026-12-13T12-01-00.000Z_pid2_abcd1235",
+		strings.Repeat("e", 64), LabelAllow, digest, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	record, _ = (&Store{root: root}).Show(Key(event))
+	if record.Decision == nil || record.Decision.Applied || record.Decision.Kind != KindAllow || record.Decision.Proof.QuestionDigest != digest {
+		t.Fatalf("phone decision = %+v", record.Decision)
+	}
+}

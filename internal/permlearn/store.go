@@ -37,11 +37,25 @@ func OpenStore(home string) (*Store, error) {
 	return &Store{root: root}, nil
 }
 
+// StoreFromRoot adopts one authenticated queue-root capability. Closing the
+// store closes that capability.
+func StoreFromRoot(root *fsq.DeliveryRoot) *Store {
+	return &Store{root: root}
+}
+
 func (s *Store) Close() error {
 	if s == nil || s.root == nil {
 		return nil
 	}
 	return s.root.Close()
+}
+
+// CloseQuestion withdraws a published phone ask through this store's root.
+func (s *Store) CloseQuestion(question Question, reason string) error {
+	if s == nil || s.root == nil {
+		return fmt.Errorf("permission learning store is unavailable")
+	}
+	return CloseQuestion(s.root, question, reason)
 }
 
 // List returns all records in stable key order without creating state or lock files.
@@ -131,7 +145,9 @@ func (s *Store) Record(decision Decision) error {
 		state.Records[string(decision.Key)] = record
 		return true, nil
 	})
-	LogEvictions(evicted)
+	if err == nil {
+		LogEvictions(evicted)
+	}
 	return err
 }
 

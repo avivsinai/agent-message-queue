@@ -1,0 +1,223 @@
+package permlearn
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+const ReaskDelay = 7 * 24 * time.Hour
+
+// Publish commits one stable W19 question identity before delivering it.
+// Repeating the same event reconciles that identity and never opens a second ask.
+func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) error {
+	question, data, ok, err := prepareQuestion(root, actor, event, now)
+	if err != nil || !ok {
+		return err
+	}
+	return publishPrepared(root, question, data, now)
+}
+
+func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) (Question, []byte, bool, error) {
+	if root == nil || fsq.ValidateHandle(actor) != nil || now.IsZero() {
+		return Question{}, nil, false, fmt.Errorf("permission learning publisher is unavailable")
+	}
+	key := Key(event)
+	var question Question
+	var data []byte
+	_, err := updateRecordedState(root, key, func(state *recordedState) (bool, error) {
+		record, exists := state.Records[string(key)]
+		if !exists || record.Status != Pending || record.Published || record.SuppressUntil.After(now) || len(Offered(Class(record.Event))) == 1 {
+			return false, nil
+		}
+		open := 0
+		for _, other := range state.Records {
+			if other.Status == Pending && other.Published {
+				open++
+			}
+		}
+		if open >= maxOpenQuestions {
+			return false, nil
+		}
+		if record.Question == nil || !record.SuppressUntil.IsZero() {
+			id, err := format.NewMessageID(now)
+			if err != nil {
+				return false, err
+			}
+			digest := sha256.Sum256([]byte(key))
+			record.Question = &Question{ID: id, Thread: "permlearn/" + hex.EncodeToString(digest[:]), From: actor, Created: now.UTC()}
+		}
+		record.Question.From = actor
+		record.SuppressUntil = time.Time{}
+		candidate, err := questionMessage(record, Class(event))
+		if err != nil {
+			return false, err
+		}
+		digest := sha256.Sum256(candidate)
+		record.Question.Digest = hex.EncodeToString(digest[:])
+		state.Records[string(key)] = record
+		question, data = *record.Question, candidate
+		return true, nil
+	})
+	return question, data, data != nil, err
+}
+
+func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
+	question := record.Question
+	if question == nil {
+		return nil, fmt.Errorf("permission learning question is missing")
+	}
+	options := make([]format.DecisionOption, 0, 4)
+	for _, kind := range Offered(class) {
+		label, _ := DecisionLabel(kind)
+		summary := "Remembered only. No settings change now."
+		if kind == KindBlock {
+			summary = "Keep this pattern blocked."
+		}
+		options = append(options, format.DecisionOption{Label: label, Summary: summary})
+	}
+	part := record.Event.Part
+	if part == "" {
+		part = record.Event.Tool
+	}
+	body := "A repeated permission pattern needs a learning decision.\n\nPattern: " + part +
+		"\nRisk: " + string(class) + "\n\nNo settings change now. A later AMQ update can apply remembered choices. The current permission result does not change.\n"
+	message := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: question.ID, From: question.From, To: []string{thread.HumanHandle},
+		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
+		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
+		Context: map[string]any{
+			format.TaskRefKey: question.Thread,
+			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
+				Why: "S2 remembers the choice without changing settings."},
+		},
+	}, Body: body}
+	return message.Marshal()
+}
+
+func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now time.Time) error {
+	if err := deliverQuestion(root, question, data); err != nil {
+		return err
+	}
+	missing := false
+	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		for key, record := range state.Records {
+			if record.Question == nil || record.Question.ID != question.ID {
+				continue
+			}
+			if record.Status == Pending {
+				record.Published = true
+				record.Question.PublishedAt = now.UTC()
+				state.Records[key] = record
+				return true, nil
+			}
+			return false, nil
+		}
+		missing = true
+		return false, nil
+	})
+	if missing {
+		return CloseQuestion(root, question, "The learning record was evicted before publication completed.")
+	}
+	return err
+}
+
+func deliverQuestion(root *fsq.DeliveryRoot, question Question, data []byte) error {
+	name := question.ID + ".md"
+	_, err := fsq.DeliverToInboxes(root, []string{thread.HumanHandle}, name, data)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	for _, folder := range []string{"new", "cur"} {
+		existing, readErr := root.ReadFile("agents/" + thread.HumanHandle + "/inbox/" + folder + "/" + name)
+		if readErr == nil && bytes.Equal(existing, data) {
+			return nil
+		}
+	}
+	return fmt.Errorf("permission learning question identity changed")
+}
+
+// CloseQuestion withdraws one published learning ask through the ordinary
+// settled-through decision marker. It grants no permission by itself.
+func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) error {
+	id, err := format.NewMessageID(time.Now())
+	if err != nil {
+		return err
+	}
+	message := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: question.From, To: []string{thread.HumanHandle},
+		Thread: question.Thread, Subject: "Permission learning question closed", Created: time.Now().UTC().Format(time.RFC3339Nano),
+		Kind: format.KindDecision, Priority: format.PriorityLow, Notify: format.NotifyPassive,
+		Labels: []string{thread.SettledThrough}, Refs: []string{question.ID}, Context: map[string]any{"settlement_reason": reason},
+	}, Body: reason + "\n"}
+	data, err := message.Marshal()
+	if err != nil {
+		return err
+	}
+	_, err = fsq.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data)
+	return err
+}
+
+// SuppressQuestion releases a closed W19 ask but suppresses a new ask for seven days.
+func SuppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time) error {
+	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		for key, record := range state.Records {
+			if record.Question == nil || record.Question.ID != questionID || record.Status != Pending {
+				continue
+			}
+			record.Published = false
+			record.Question.PublishedAt = time.Time{}
+			record.SuppressUntil = now.UTC().Add(ReaskDelay)
+			state.Records[key] = record
+			return true, nil
+		}
+		return false, nil
+	})
+	return err
+}
+
+// RecordPhoneDecision consumes one delivered W19 claim. W19 remains the only
+// signed-reply verifier; this function binds its proof to the stored question.
+func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, label, digest string, at time.Time) error {
+	digest = strings.TrimPrefix(digest, "sha256:")
+	var key PatternKey
+	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		for candidate, record := range state.Records {
+			if record.Question == nil || record.Question.ID != questionID {
+				continue
+			}
+			key = PatternKey(candidate)
+			if record.Question.Digest == digest {
+				return false, nil
+			}
+			record.Question.Digest = digest
+			state.Records[candidate] = record
+			return true, nil
+		}
+		return false, fs.ErrNotExist
+	})
+	if err != nil {
+		return err
+	}
+	var kind Kind
+	for _, candidate := range []Kind{KindAllow, KindTool, KindTeach, KindBlock} {
+		if option, _ := DecisionLabel(candidate); option == label {
+			kind = candidate
+		}
+	}
+	decision := Decision{Key: key, Kind: kind, At: at, Proof: OwnerProof{
+		Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
+		AnswerMessageID: answerID, EventID: eventID,
+	}}
+	return (&Store{root: root}).Record(decision)
+}
