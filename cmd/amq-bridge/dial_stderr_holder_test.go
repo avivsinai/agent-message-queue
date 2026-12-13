@@ -24,9 +24,12 @@ func TestDialTimeoutBoundsStderrHolderOutsideTheGroup(t *testing.T) {
 	script := filepath.Join(dir, "transport")
 	pidPath := filepath.Join(dir, "pid")
 	// The holder calls setsid, so the group kill cannot reach it: only the
-	// stderr close bounds the wait. perl ships on darwin and linux CI.
+	// stderr close bounds the wait. Publish its pid atomically after setsid;
+	// the transport then waits until the holder is ready. Regression for run
+	// 49035913340, where the exchange timed out before the helper wrote its
+	// pid. Perl ships on darwin and linux CI.
 	body := `#!/bin/sh
-perl -e 'use POSIX qw(setsid); open my $f, ">", $ENV{FAKE_PID}; print $f $$; close $f; setsid(); exec "sleep", "30"' &
+perl -e 'use POSIX qw(setsid); setsid(); my $tmp = "$ENV{FAKE_PID}.$$"; open my $f, ">", $tmp or die $!; print $f $$; close $f or die $!; rename $tmp, $ENV{FAKE_PID} or die $!; exec "sleep", "30"' &
 while [ ! -s "$FAKE_PID" ]; do sleep 0.01; done
 exec sleep 30
 `
@@ -43,7 +46,7 @@ exec sleep 30
 		t.Fatal(err)
 	}
 	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/bin/false",
-		Argv: []string{script}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Second}
+		Argv: []string{script}, Path: os.Getenv("PATH"), Timeout: 2 * time.Second, Interval: time.Second}
 	started := time.Now()
 	err := runDialExchange(root, "linux", cfg)
 	if err == nil {
