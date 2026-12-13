@@ -24,7 +24,7 @@ const followUpHelp = "Notify me if the recipient has not closed this request, or
 const newsWithinHelp = "One notice if the recipient sends you nothing about this message within this time (e.g. 20m)"
 
 // outgoingMessage is a send or reply whose route, capabilities, and rosters
-// are authorized. deliverOutgoing owns every step from there to the report.
+// are authorized. sendOutgoingAuthorized owns every step from there to the report.
 type outgoingMessage struct {
 	command string // names --wait-for errors: "send" or "reply"
 	verb    string // leads the text report: "Sent" or "Replied"
@@ -91,7 +91,7 @@ type outgoingMessage struct {
 	displaySession       string
 	sourceSessionDisplay string
 	jsonExtra            map[string]any
-	// outID, when non-nil, receives the message id deliverOutgoing minted.
+	// outID, when non-nil, receives the message id sendOutgoing minted.
 	outID *string
 	// silent suppresses every printer from send/reply. The embedding command
 	// owns its stdout. Outbox errors still reach the caller through return.

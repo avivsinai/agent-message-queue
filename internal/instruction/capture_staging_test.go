@@ -141,6 +141,37 @@ func TestStagedCaptureReadbackMatchesSubmittedProofAndWords(t *testing.T) {
 	}
 }
 
+func TestStagedReadbackSameWordsDifferentProof(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	input.EventID = "staged-same-words-different-proof"
+	input.Words = "same owner words"
+	input.SourceBodySHA256 = Digest(input.Words)
+	proof, stagedData, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare = %q, %v", reason, err)
+	}
+	if err := stageCaptureMessage(root, input.EventID, stagedData); err != nil {
+		t.Fatal(err)
+	}
+	replacement := input
+	replacement.ObservedAt = input.ObservedAt.Add(-time.Minute)
+	_, replacementData, reason, err := prepareCaptureMessage(root, cfg, replacement)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare replacement = %q, %v", reason, err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	if _, err := root.WriteFileAtomic(dir, input.EventID+".md", replacementData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := finishStagedCapture(root, input, proof, CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Reason != "capture_staged" {
+		t.Fatalf("same words with a different proof was reported saved: %#v", out)
+	}
+}
+
 func TestStagedCaptureConflictIsParked(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	input.EventID = "staged-conflict-parked"

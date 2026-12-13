@@ -346,6 +346,42 @@ func TestHandoffUserNoticeAdvancesEvidenceGeneration(t *testing.T) {
 	}
 }
 
+func TestSettleUserDecisionAdvancesEvidenceGeneration(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "lead,user,bob"}); err != nil {
+		t.Fatal(err)
+	}
+	enableInstructionCaptureForCLI(t, root)
+	evidence := writeInstructionCLICapture(t, root, "settle-reference-target", "preserve the settlement evidence\n", time.Now().UTC())
+	runSendJSONForTest(t, "--root", root, "--me", "bob", "--to", "user", "--kind", "todo", "--refs", evidence.EventID, "--body", "settle against the owner evidence", "--json")
+	generationPath := filepath.Join(root, "agents", "user", ".instruction-capture-generation")
+	readPlan := func() int {
+		t.Helper()
+		data, err := os.ReadFile(generationPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) != 2 {
+			t.Fatalf("generation = %q", data)
+		}
+		plan, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	before := readPlan()
+	if err := runThreadSettle([]string{"--root", root, "--me", "bob", "--thread", "p2p/bob__user", "--older-than", "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := readPlan(); after != before+1 {
+		t.Fatalf("user settlement decision plan = %d, want %d", after, before+1)
+	}
+}
+
 func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
 	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
 		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-root-pin",
