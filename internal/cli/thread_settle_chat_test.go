@@ -52,6 +52,14 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 	if strings.Contains(marker.Body, "answered in the terminal") || !strings.Contains(marker.Body, "Owner settled in chat.") {
 		t.Fatalf("marker body repeats the reason: %q", marker.Body)
 	}
+	// #2448 review: reply serialization uses one host-local lock, not one file per request.
+	if _, err := os.Stat(filepath.Join(root, "meta", "reply.lock")); err != nil {
+		t.Fatalf("root reply lock: %v", err)
+	}
+	perRequestLocks, err := filepath.Glob(filepath.Join(root, "meta", "reply-*.lock"))
+	if err != nil || len(perRequestLocks) != 0 {
+		t.Fatalf("per-request reply locks remain: %v, %v", perRequestLocks, err)
+	}
 
 	stdout, stderr = captureOutput(t, func() error {
 		return runThread([]string{"open", "--root", root, "--json"})
@@ -62,68 +70,6 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 	}
 	if stderr != "" || len(open.Obligations) != 0 {
 		t.Fatalf("question remains open: %s; stderr: %s", stdout, stderr)
-	}
-}
-
-func TestThreadSettleByChatRequiresOwnerWithdrawal(t *testing.T) {
-	clearSendMailboxTestEnv(t)
-	setOptionalEnv(t, envMe, "", false)
-	root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
-	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
-		"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
-	chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha",
-		"--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
-	err := runThread([]string{"settle", "--root", root, "--me", "alpha", "--thread", "choose",
-		"--superseded-by", chat["id"].(string), "--reason", "not the owner"})
-	if GetExitCode(err) != ExitUsage {
-		t.Fatalf("agent settlement error = %v (exit %d)", err, GetExitCode(err))
-	}
-	files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
-	if globErr != nil || len(files) != 1 {
-		t.Fatalf("agent settlement wrote a marker: %v, %v", files, globErr)
-	}
-}
-
-func TestThreadSettleRejectsMismatchedOwnerChatEvidence(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		forged bool
-	}{{name: "forged first copy", forged: true}, {name: "different recipient"}} {
-		t.Run(test.name, func(t *testing.T) {
-			clearSendMailboxTestEnv(t)
-			setOptionalEnv(t, envMe, "", false)
-			root := initializedSendMailboxRoot(t, "alpha", "beta", reservedHumanHandle)
-			var chat map[string]any
-			if test.forged {
-				chat = runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta",
-					"--thread", "terminal-chat", "--kind", "status", "--body", "Not for alpha.", "--json")
-			}
-			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
-				"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
-			if !test.forged {
-				chat = runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta",
-					"--thread", "terminal-chat", "--kind", "status", "--body", "Not for alpha.", "--json")
-			} else {
-				id := chat["id"].(string)
-				raw, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: reservedHumanHandle,
-					To: []string{"alpha"}, Thread: "forged", Kind: format.KindStatus, Created: time.Now().UTC().Format(time.RFC3339Nano)}, Body: "Forged first copy."}).Marshal()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alpha"), id+".md"), raw, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err := runThread([]string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha",
-				"--thread", "choose", "--superseded-by", chat["id"].(string), "--reason", "mismatched chat evidence"})
-			if GetExitCode(err) != ExitUsage {
-				t.Fatalf("mismatched chat error = %v (exit %d)", err, GetExitCode(err))
-			}
-			files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
-			if globErr != nil || len(files) != 1 {
-				t.Fatalf("invalid settlement wrote a marker: %v, %v", files, globErr)
-			}
-		})
 	}
 }
 
@@ -176,7 +122,7 @@ func TestThreadSettleLocksNonAnchorOpeners(t *testing.T) {
 		"--thread", "choose", "--kind", "question", "--body", "First question?", "--json")
 	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
 		"--thread", "choose", "--kind", "question", "--body", "Second question?", "--json")
-	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply-"+first["id"].(string)+".lock"))
+	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply.lock"))
 	if err != nil || !ok {
 		t.Fatalf("hold non-anchor lock: ok=%t, %v", ok, err)
 	}

@@ -26,13 +26,13 @@ func (e *ObligationReplyLockTimeoutError) Error() string {
 }
 func (e *ObligationReplyLockTimeoutError) Unwrap() error { return lock.ErrStopped }
 
-// WithObligationReplyLock serializes one request's settlement and answer
-// publication with the default bounded wait.
+// WithObligationReplyLock serializes reply settlements and answer publication
+// under the root lock with the default bounded wait.
 func WithObligationReplyLock(root *fsq.DeliveryRoot, openerID string, fn func() error) error {
 	return WithObligationReplyLockWait(root, openerID, obligationReplyLockWait, fn)
 }
 
-// WithObligationReplyLockWait holds one request lock across the caller's
+// WithObligationReplyLockWait holds the root reply lock across the caller's
 // live-state check and publish, so their order decides the obligation's
 // history. A stuck holder stops the caller after wait.
 func WithObligationReplyLockWait(root *fsq.DeliveryRoot, openerID string, wait time.Duration, fn func() error) error {
@@ -42,7 +42,7 @@ func WithObligationReplyLockWait(root *fsq.DeliveryRoot, openerID string, wait t
 	if err := fsq.ValidateMessageFilename(openerID + ".md"); err != nil {
 		return fmt.Errorf("invalid obligation id %q: %w", openerID, err)
 	}
-	file, err := root.OpenLockFile("meta", "reply-"+openerID+".lock", 0o600)
+	file, err := root.OpenLockFile("meta", "reply.lock", 0o600)
 	if err != nil {
 		return &ObligationReplyLockError{Err: fmt.Errorf("open obligation reply lock: %w", err)}
 	}

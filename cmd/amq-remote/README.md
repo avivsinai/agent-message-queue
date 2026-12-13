@@ -1418,7 +1418,7 @@ when an owner settlement cites a newer owner message, `→ Closed by <handle>`
 when the requester closes it, or `→ Expired` after 14 days. A reply to a
 closed post is delivered once as ordinary owner mail, with no answer link
 or reply command. Buzz says it was delivered as an ordinary message.
-Settlement and answer publication are serialized per request: whichever
+Settlement and answer publication share one bounded root lock: whichever
 publishes first determines the request history. Lock waits are bounded at
 five seconds. If the live request state cannot be read, the reply still
 arrives once as ordinary owner mail, and Buzz says the state could not be

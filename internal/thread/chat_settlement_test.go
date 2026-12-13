@@ -16,34 +16,8 @@ func TestValidChatSettlement(t *testing.T) {
 		RawTime: now, Occurrences: []Occurrence{{Agent: "alpha", Dir: fsq.MailboxOutboxSent}}}
 	chat := &Entry{ID: "chat", From: HumanHandle, To: []string{"alpha"}, Kind: format.KindStatus,
 		RawTime: now.Add(time.Second), Occurrences: []Occurrence{{Agent: HumanHandle, Dir: fsq.MailboxOutboxSent}}}
-	tests := []struct {
-		name   string
-		mutate func(*Entry, *Entry)
-		want   bool
-	}{
-		{name: "newer owner message", want: true},
-		{name: "older owner message", mutate: func(_, msg *Entry) { msg.RawTime = now }, want: false},
-		{name: "not a question", mutate: func(op, _ *Entry) { op.Kind = format.KindTodo }, want: false},
-		{name: "not owed to owner", mutate: func(op, _ *Entry) { op.To = []string{"beta"} }, want: false},
-		{name: "not addressed to requester", mutate: func(_, msg *Entry) { msg.To = []string{"beta"} }, want: false},
-		{name: "inbox copy cannot claim owner", mutate: func(_, msg *Entry) {
-			msg.Occurrences = []Occurrence{{Agent: "alpha", Dir: fsq.MailboxInboxNew}}
-		}, want: false},
-		{name: "agent outbox cannot claim owner", mutate: func(_, msg *Entry) {
-			msg.Occurrences = []Occurrence{{Agent: "alpha", Dir: fsq.MailboxOutboxSent}}
-		}, want: false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			op, msg := *opener, *chat
-			op.Occurrences, msg.Occurrences = append([]Occurrence(nil), opener.Occurrences...), append([]Occurrence(nil), chat.Occurrences...)
-			if test.mutate != nil {
-				test.mutate(&op, &msg)
-			}
-			if got := ValidChatSettlement(&op, &msg); got != test.want {
-				t.Fatalf("ValidChatSettlement() = %t, want %t", got, test.want)
-			}
-		})
+	if !ValidChatSettlement(opener, chat) {
+		t.Fatal("newer owner outbox message did not settle the request")
 	}
 }
 

@@ -260,7 +260,7 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.OpenLockFile("meta", "reply-"+h.ID+".lock", 0o600)
+	file, err := root.OpenLockFile("meta", "reply.lock", 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestAskReplyLockTimeoutStillDeliversOrdinaryMail(t *testing.T) {
 	if len(posts) != 1 {
 		t.Fatalf("got %d posts, want one question", len(posts))
 	}
-	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply-"+h.ID+".lock"))
+	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply.lock"))
 	if err != nil || !ok {
 		t.Fatalf("hold reply lock: ok=%t, %v", ok, err)
 	}

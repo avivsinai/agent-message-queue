@@ -109,6 +109,8 @@ func TestOfflineExport(t *testing.T) {
 		}
 		put(t, b+"/agents/local/presence.json", []byte(`{"schema":1,"handle":"local","note":"SENTINEL"}`))
 		put(t, b+"/agents/local/.presence.lock", nil)
+		// #2448 review: the root reply lock is host-local and must not block export.
+		put(t, b+"/meta/reply.lock", nil)
 	})
 	// macOS CI exposes the physical /private/var temp directory through /var.
 	physicalBase, err := filepath.EvalSymlinks(base)
