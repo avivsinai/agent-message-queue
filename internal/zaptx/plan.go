@@ -54,7 +54,9 @@ type PlanWorktree struct {
 	FinalContentDigest string `json:"final_content_digest"`
 	FinalIndexDigest   string `json:"final_index_digest"`
 	Head               string `json:"head"`
+	PriorBranch        string `json:"prior_branch"`
 	PriorContentDigest string `json:"prior_content_digest"`
+	PriorHead          string `json:"prior_head"`
 	PriorIndexDigest   string `json:"prior_index_digest"`
 	Stage              string `json:"stage"`
 	Target             string `json:"target"`
@@ -133,15 +135,15 @@ func (p Plan) Validate() error {
 		if !hexID(worktree.FinalContentDigest, 64) || !planOID(worktree.FinalIndexDigest) || !planOID(worktree.Head) {
 			return errors.New("PLAN_MISMATCH: invalid incoming worktree identity")
 		}
-		if worktree.PriorContentDigest != planAbsent && !hexID(worktree.PriorContentDigest, 64) || worktree.PriorIndexDigest != planAbsent && !planOID(worktree.PriorIndexDigest) || worktree.BranchOld != planAbsent && !planOID(worktree.BranchOld) {
+		if worktree.PriorContentDigest != planAbsent && !hexID(worktree.PriorContentDigest, 64) || worktree.PriorIndexDigest != planAbsent && !planOID(worktree.PriorIndexDigest) || worktree.PriorHead != planAbsent && !planOID(worktree.PriorHead) || worktree.BranchOld != planAbsent && !planOID(worktree.BranchOld) {
 			return errors.New("PLAN_MISMATCH: invalid parked worktree identity")
 		}
 		if worktree.PriorContentDigest == planAbsent {
-			if worktree.PriorIndexDigest != planAbsent || worktree.Displaced != "" || worktree.CommonDir != "" || worktree.AdminDir != "" {
+			if worktree.PriorIndexDigest != planAbsent || worktree.PriorHead != planAbsent || worktree.PriorBranch != "" || worktree.Displaced != "" || worktree.CommonDir != "" || worktree.AdminDir != "" {
 				return errors.New("PLAN_MISMATCH: new worktree has parked evidence")
 			}
-		} else if !absolutePlanPath(worktree.Displaced) || !absolutePlanPath(worktree.CommonDir) || !absolutePlanPath(worktree.AdminDir) {
-			return errors.New("PLAN_MISMATCH: replacement worktree needs parked administration")
+		} else if !absolutePlanPath(worktree.Displaced) || !absolutePlanPath(worktree.CommonDir) || !absolutePlanPath(worktree.AdminDir) || !planOID(worktree.PriorHead) {
+			return errors.New("PLAN_MISMATCH: replacement worktree needs complete parked identity")
 		}
 		if worktree.Branch == "" && worktree.BranchOld != planAbsent {
 			return errors.New("PLAN_MISMATCH: detached worktree cannot have a branch identity")

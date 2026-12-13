@@ -106,7 +106,7 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		AdminDir: zapWorktreeGitDir(target), CommonDir: strings.TrimSpace(string(common)),
 		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(string(common)),
 		Branch: "integrated", BranchOld: strings.TrimSpace(string(oldRaw)), Head: prepared.entry.HeadOID,
-		PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
+		PriorHead: strings.TrimSpace(string(oldRaw)), PriorBranch: "integrated", PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
 		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
 	planB := zaptx.Plan{Version: zaptx.PlanVersion, Tx: tx, Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("b", 32), Epoch: 1,
 		Entries: []zaptx.PlanEntry{entry}, Worktrees: []zaptx.PlanWorktree{worktree}}

@@ -39,6 +39,7 @@ func TestZapInstallWorktreesMovesPreparedWorktree(t *testing.T) {
 		Target: target, Stage: stage, Displaced: displaced,
 		CommonDir: filepath.Join(repo, ".git"), FinalCommonDir: filepath.Join(repo, ".git"), AdminDir: admin, FinalAdminDir: zapWorktreeGitDir(stage),
 		Branch: "wt-target", BranchOld: oldHead, Head: prepared.entry.HeadOID,
+		PriorHead: oldHead, PriorBranch: priorBranch(t, target),
 		PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
 		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree,
 	}
@@ -123,7 +124,7 @@ func TestZapInstallWorktreesFreshImportAndLostStage(t *testing.T) {
 	stage := filepath.Join(filepath.Dir(repo), "amq-zap-stage-"+tx, "incoming")
 	prepared := zapPrepareInstallStage(t, repo, stage, tx, []byte("fresh\n"))
 	target := filepath.Join(t.TempDir(), "fresh-target")
-	plan := zaptx.PlanWorktree{Target: target, Stage: stage, Head: prepared.entry.HeadOID, BranchOld: "absent",
+	plan := zaptx.PlanWorktree{Target: target, Stage: stage, Head: prepared.entry.HeadOID, PriorHead: "absent", BranchOld: "absent",
 		FinalCommonDir: filepath.Join(repo, ".git"), FinalAdminDir: zapWorktreeGitDir(stage),
 		PriorContentDigest: "absent", PriorIndexDigest: "absent", FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
 	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
@@ -185,6 +186,7 @@ func TestZapInstallWorktreesUnchangedContentUsesAdminTuple(t *testing.T) {
 	plan := zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
 		CommonDir: filepath.Join(repo, ".git"), AdminDir: zapWorktreeGitDir(target), FinalCommonDir: filepath.Join(repo, ".git"), FinalAdminDir: zapWorktreeGitDir(stage),
 		Branch: entry.Branch, BranchOld: entry.HeadOID, Head: entry.HeadOID,
+		PriorHead: entry.HeadOID, PriorBranch: entry.Branch,
 		PriorContentDigest: content, PriorIndexDigest: entry.IndexTree, FinalContentDigest: content, FinalIndexDigest: entry.IndexTree}
 	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatal(err)
@@ -220,6 +222,7 @@ func TestZapInstallWorktreesResumesMoveBeforeLock(t *testing.T) {
 	plan := zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
 		CommonDir: filepath.Join(repo, ".git"), AdminDir: zapWorktreeGitDir(target), FinalCommonDir: filepath.Join(repo, ".git"), FinalAdminDir: zapWorktreeGitDir(stage),
 		Branch: "wt-interrupted", BranchOld: prior.HeadOID, Head: prepared.entry.HeadOID,
+		PriorHead: prior.HeadOID, PriorBranch: "wt-interrupted",
 		PriorContentDigest: priorContent, PriorIndexDigest: prior.IndexTree, FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
 	if out, err := exec.Command("git", "-C", repo, "worktree", "move", target, displaced).CombinedOutput(); err != nil {
 		t.Fatalf("interrupted displacement: %v: %s", err, out)
@@ -239,6 +242,26 @@ func TestZapInstallWorktreesResumesMoveBeforeLock(t *testing.T) {
 	if got := zapRead(t, filepath.Join(zapWorktreeGitDir(displaced), "locked")); got != "amq-zap-displaced:"+tx+"\n" {
 		t.Fatalf("displaced lock = %q", got)
 	}
+	// A crash after detachment but before locking resumes the lock only.
+	zapGit(t, repo, "worktree", "unlock", displaced)
+	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+		t.Fatalf("resume detached before lock: %v", err)
+	}
+	if got := zapRead(t, filepath.Join(zapWorktreeGitDir(displaced), "locked")); got != "amq-zap-displaced:"+tx+"\n" {
+		t.Fatalf("resumed lock = %q", got)
+	}
+}
+
+func priorBranch(t *testing.T, path string) string {
+	t.Helper()
+	out, err := runZapGit(context.Background(), path, "symbolic-ref", "--quiet", "HEAD")
+	if gitExitOne(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimPrefix(strings.TrimSpace(out.String()), "refs/heads/")
 }
 
 func TestZapInstallWorktreesRejectsMainTarget(t *testing.T) {
@@ -253,5 +276,121 @@ func TestZapInstallWorktreesRejectsMainTarget(t *testing.T) {
 	}
 	if _, err := os.Stat(stage); err != nil {
 		t.Fatalf("main-target refusal changed stage: %v", err)
+	}
+}
+
+func zapPreparedReturnPlan(t *testing.T, branch string) (zaptx.PlanWorktree, string) {
+	t.Helper()
+	repo := zapInitRepo(t)
+	target := zapAddWorktree(t, repo, "target")
+	tx := strings.Repeat("1", 32)
+	stage := filepath.Join(filepath.Dir(repo), "amq-zap-stage-"+tx, "incoming")
+	prepared := zapPrepareInstallStage(t, repo, stage, tx, []byte("prepared\n"))
+	displaced := filepath.Join(filepath.Dir(repo), "amq-zap-displaced-"+tx, "parked")
+	if err := os.MkdirAll(filepath.Dir(displaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetEntry, err := zapSnapshotWorktree(context.Background(), repo, target, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetContent, err := DigestWorktreeFiles(*targetEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRaw, err := exec.Command("git", "-C", target, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHead := strings.TrimSpace(string(oldRaw))
+	return zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
+		CommonDir: filepath.Join(repo, ".git"), FinalCommonDir: filepath.Join(repo, ".git"), AdminDir: zapWorktreeGitDir(target), FinalAdminDir: zapWorktreeGitDir(stage),
+		Branch: branch, BranchOld: oldHead, Head: prepared.entry.HeadOID, PriorHead: oldHead, PriorBranch: priorBranch(t, target),
+		PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree, FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}, repo
+}
+
+func TestZapInstallWorktreesRejectsHeadAndLockDrift(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		drift func(*testing.T, zaptx.PlanWorktree, string)
+		check func(*testing.T, zaptx.PlanWorktree)
+	}{
+		{name: "same tree staged HEAD", drift: func(t *testing.T, w zaptx.PlanWorktree, _ string) {
+			zapGit(t, w.Stage, "commit", "--allow-empty", "-m", "same tree drift")
+		}, check: func(t *testing.T, w zaptx.PlanWorktree) {
+			if _, err := os.Stat(w.Target); err != nil {
+				t.Fatalf("target changed: %v", err)
+			}
+			if _, err := os.Stat(w.Displaced); !os.IsNotExist(err) {
+				t.Fatalf("displaced after refusal: %v", err)
+			}
+		}},
+		{name: "same commit prior branch", drift: func(t *testing.T, w zaptx.PlanWorktree, _ string) {
+			zapGit(t, w.Target, "checkout", "-b", "foreign-branch")
+		}, check: func(t *testing.T, w zaptx.PlanWorktree) {
+			if _, err := os.Stat(w.Displaced); !os.IsNotExist(err) {
+				t.Fatalf("displaced after refusal: %v", err)
+			}
+		}},
+		{name: "same commit detached prior", drift: func(t *testing.T, w zaptx.PlanWorktree, _ string) {
+			// Focused review: detached HEAD must not satisfy a recorded branch.
+			zapGit(t, w.Target, "checkout", "--detach", w.PriorHead)
+		}, check: func(t *testing.T, w zaptx.PlanWorktree) {
+			if _, err := os.Stat(w.Stage); err != nil {
+				t.Fatalf("stage changed: %v", err)
+			}
+			if _, err := os.Stat(w.Displaced); !os.IsNotExist(err) {
+				t.Fatalf("displaced after refusal: %v", err)
+			}
+		}},
+		{name: "foreign displaced lock", drift: func(t *testing.T, w zaptx.PlanWorktree, repo string) {
+			zapGit(t, repo, "worktree", "move", w.Target, w.Displaced)
+			zapGit(t, repo, "worktree", "lock", "--reason", "foreign-owner", w.Displaced)
+		}, check: func(t *testing.T, w zaptx.PlanWorktree) {
+			locked, err := os.ReadFile(filepath.Join(zapWorktreeGitDir(w.Displaced), "locked"))
+			if err != nil || strings.TrimSpace(string(locked)) != "foreign-owner" {
+				t.Fatalf("foreign lock changed: %q %v", locked, err)
+			}
+			head, err := runZapGit(context.Background(), w.Displaced, "symbolic-ref", "--quiet", "HEAD")
+			if err != nil || strings.TrimSpace(head.String()) != "refs/heads/"+w.PriorBranch {
+				t.Fatalf("HEAD changed before refusal: %q %v", head.String(), err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan, repo := zapPreparedReturnPlan(t, "wt-target")
+			test.drift(t, plan, repo)
+			if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err == nil {
+				t.Fatal("drift accepted")
+			}
+			test.check(t, plan)
+		})
+	}
+}
+
+func TestZapInstallWorktreesDetachedReturnRoundTrip(t *testing.T) {
+	plan, _ := zapPreparedReturnPlan(t, "")
+	zapGit(t, plan.Target, "checkout", "--detach", plan.PriorHead)
+	plan.PriorBranch, plan.BranchOld = "", "absent"
+	wrapped := zaptx.Plan{Version: zaptx.PlanVersion, Tx: planWorktreeTx(plan.Stage), Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32), Epoch: 1, Entries: []zaptx.PlanEntry{}, Worktrees: []zaptx.PlanWorktree{plan}}
+	encoded, err := zaptx.MarshalPlan(wrapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := zaptx.DecodePlan(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallWorktrees(context.Background(), decoded.Worktrees); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallWorktrees(context.Background(), decoded.Worktrees); err != nil {
+		t.Fatalf("detached replay: %v", err)
+	}
+	for _, path := range []string{plan.Target, plan.Displaced} {
+		out, err := runZapGit(context.Background(), path, "symbolic-ref", "--quiet", "HEAD")
+		if !gitExitOne(err) {
+			t.Fatalf("%s is not detached: %q %v", path, out.String(), err)
+		}
 	}
 }
