@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -955,6 +956,35 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 		}
 	}
 	return unverified
+}
+
+// CheckStandingOrderActive verifies the live owner thread under the action lock.
+func CheckStandingOrderActive(ctx context.Context, env board.Env, base, id string) error {
+	unverified := errors.New("the standing order's current state could not be verified")
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", base, "--id", board.OrdersThread, "--agents", reservedHuman, "--json"})
+	if err != nil {
+		return unverified
+	}
+	var entries []thread.Entry
+	if json.Unmarshal(data, &entries) != nil {
+		return unverified
+	}
+	found := false
+	for _, entry := range entries {
+		if entry.From != reservedHuman || entry.FromProject != "" || entry.Kind != format.KindDecision {
+			continue
+		}
+		if slices.Contains(entry.Labels, board.WithdrawOrderLabel) && slices.Contains(entry.Refs, id) {
+			return errors.New("standing order is no longer active")
+		}
+		if entry.ID == id && slices.Contains(entry.Labels, board.StandingOrderLabel) {
+			found = true
+		}
+	}
+	if !found {
+		return unverified
+	}
+	return nil
 }
 
 // CheckDecisionNotAnswered looks for the owner's reply in the decider's
