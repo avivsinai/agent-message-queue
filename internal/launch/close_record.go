@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,7 +24,6 @@ type closeRecord struct {
 	Generation          string    `json:"generation"`
 	ClosedAt            time.Time `json:"closed_at"`
 	ConsultantHighWater int       `json:"consultant_high_water,omitempty"`
-	ConsultantLegacy    bool      `json:"consultant_legacy,omitempty"`
 	ConsultantNs        []int     `json:"consultant_ns,omitempty"`
 }
 
@@ -32,7 +32,7 @@ func (r closeRecord) validate() error {
 		return fmt.Errorf("unsupported close record version %d", r.Version)
 	}
 	if r.Generation == "" {
-		if !r.ClosedAt.IsZero() || r.ConsultantLegacy || len(r.ConsultantNs) > 0 {
+		if !r.ClosedAt.IsZero() {
 			return fmt.Errorf("mark-only close record cannot contain close evidence")
 		}
 	} else {
@@ -82,16 +82,29 @@ func writeLastClose(dir *fsq.DeliveryRoot, generation string, bindings ...Bindin
 	record := closeRecord{Version: lastCloseVersion, Generation: generation, ClosedAt: time.Now().UTC()}
 	if len(bindings) > 0 {
 		binding := bindings[0]
-		record.ConsultantHighWater = readConsultantHistory(&binding, nil, nil).highWater
-		placement := binding.Placement.Effective
-		record.ConsultantLegacy = placement.ConsultantCount() > len(placement.ConsultantNs)
-		record.ConsultantNs = append([]int(nil), placement.ConsultantNs...)
+		history := readConsultantHistory(&binding, nil, nil)
+		record.ConsultantHighWater = history.highWater
+		for n := range history.current {
+			record.ConsultantNs = append(record.ConsultantNs, n)
+		}
+		slices.Sort(record.ConsultantNs)
 	}
 	return writeCloseRecord(dir, record)
 }
 
-func writeMarkOnlyClose(dir *fsq.DeliveryRoot, highWater int) (closeRecord, error) {
-	return writeCloseRecord(dir, closeRecord{Version: lastCloseVersion, ConsultantHighWater: highWater})
+func writeMarkOnlyClose(dir *fsq.DeliveryRoot, history consultantHistory) (closeRecord, error) {
+	if history.highWater == 0 {
+		if err := dir.Remove(lastCloseFilename); err != nil && !os.IsNotExist(err) {
+			return closeRecord{}, err
+		}
+		return closeRecord{}, nil
+	}
+	record := closeRecord{Version: lastCloseVersion, ConsultantHighWater: history.highWater}
+	for n := range history.current {
+		record.ConsultantNs = append(record.ConsultantNs, n)
+	}
+	slices.Sort(record.ConsultantNs)
+	return writeCloseRecord(dir, record)
 }
 
 func writeCloseRecord(dir *fsq.DeliveryRoot, record closeRecord) (closeRecord, error) {

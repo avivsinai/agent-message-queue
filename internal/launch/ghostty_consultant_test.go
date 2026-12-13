@@ -51,7 +51,7 @@ func TestGhosttyConsultantsUseRowFirstSplitTree(t *testing.T) {
 	created, err := backend.Create(CreateRequest{
 		ProjectRoot: project, Session: "collab", Root: tmuxTestRoot(t, handles...), Plan: plan,
 		AMQPath:   writeGhosttySleepAMQ(t),
-		Placement: &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: consultantNs},
+		Placement: &Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, ConsultantNs: consultantNs},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +196,7 @@ func TestGhosttyConsultantRatiosUseMeasuredDividerMovement(t *testing.T) {
 						}
 						totalColumns += float64(cols)
 					}
-					if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: consultantNs}, ids); err != nil {
+					if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: consultantNs}, ids); err != nil {
 						t.Fatal(err)
 					}
 					if fake.equalizedTotal > 0 {
@@ -330,7 +330,7 @@ func TestGhosttyConsultantGeometryFailureKeepsTree(t *testing.T) {
 			}
 			var logLines strings.Builder
 			backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
-			err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids)
+			err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids)
 			if err != nil {
 				t.Fatalf("geometry failure failed launch layout: %v", err)
 			}
@@ -364,7 +364,7 @@ func TestGhosttyValidSmallWindowUsesLargerProbe(t *testing.T) {
 	backend.run, backend.ttyColumns = fake.run, fake.columns
 	backend.sleep = func(context.Context, time.Duration) error { return nil }
 	backend.logf = func(string, ...any) {}
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
 		t.Fatal(err)
 	}
 	lead, err := fake.columns("lead.tty")
@@ -406,7 +406,7 @@ func TestGhosttyRoundedClampGeometrySweep(t *testing.T) {
 				backend.sleep = func(context.Context, time.Duration) error { return nil }
 				backend.logf = func(string, ...any) {}
 				checked++
-				if err := backend.layoutGhosttyConsultants(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: ns}, ids); err != nil {
+				if err := backend.layoutGhosttyConsultants(Placement{Layout: PlacementLayoutMain, ConsultantNs: ns}, ids); err != nil {
 					failures++
 					if failures <= 30 {
 						t.Logf("valid practical geometry failed: n=%d cell=%v total=%d: %v; widths=%v calls=%v", consultants, cell, total, err, fake.widths, fake.calls)
@@ -441,7 +441,7 @@ func TestGhosttyPostResizeFailureRestoresEvenSplit(t *testing.T) {
 	backend.sleep = func(context.Context, time.Duration) error { return nil }
 	var logLines strings.Builder
 	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
 		t.Fatalf("cosmetic ratio failure failed launch: %v", err)
 	}
 	lead, err := fake.columns("lead.tty")
@@ -486,7 +486,7 @@ func TestGhosttyEqualizeRefusalIsLogged(t *testing.T) {
 	backend.sleep = func(context.Context, time.Duration) error { return nil }
 	var logLines strings.Builder
 	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
 		t.Fatalf("initial equalize refusal failed launch: %v", err)
 	}
 	if !strings.Contains(logLines.String(), "ghostty equalize refused") {
@@ -520,7 +520,7 @@ func TestGhosttyRecoveryEqualizeFailureLogsBothCauses(t *testing.T) {
 	backend.sleep = func(context.Context, time.Duration) error { return nil }
 	var logLines strings.Builder
 	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
 		t.Fatalf("recovery refusal failed launch: %v", err)
 	}
 	if !strings.Contains(logLines.String(), "injected correction failure") || !strings.Contains(logLines.String(), "ghostty equalize refused") {
@@ -535,7 +535,7 @@ func TestGhosttyCorrectionStallDoesNotRetryLargeProbe(t *testing.T) {
 	backend.run, backend.ttyColumns = fake.run, fake.columns
 	backend.sleep = func(context.Context, time.Duration) error { return nil }
 	backend.logf = func(string, ...any) {}
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
 		t.Fatal(err)
 	}
 	lead, err := fake.columns("lead.tty")
@@ -575,7 +575,7 @@ func TestGhosttyReadErrorAfterAcceptedResizeRestoresEvenSplit(t *testing.T) {
 	}
 	backend.sleep = func(context.Context, time.Duration) error { return nil }
 	backend.logf = func(string, ...any) {}
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
 		t.Fatalf("post-resize read failure failed launch: %v", err)
 	}
 	lead, err := fake.columns("lead.tty")

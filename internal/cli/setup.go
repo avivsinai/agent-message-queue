@@ -407,12 +407,10 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if options.fleetExplicit {
 		projectConfig.Named = fleet.Named
 		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
-		projectConfig.Consultant = fleet.Consultant
 		projectConfig.Consultants = fleet.Consultants
 	} else if projectExists {
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
-		projectConfig.Consultant = existingProject.Consultant
 		projectConfig.Consultants = existingProject.Consultants
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)

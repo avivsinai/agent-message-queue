@@ -433,7 +433,7 @@ func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
 // still matches; a ref naming two tasks, a second distinct GO response, or a
 // conflicting verdict on the same head all stay null.
 func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
-	for _, scenario := range []string{"alias", "beadsAlias", "sameTask", "attachmentOnly", "tasks", "beadsCollision", "duplicate", "conflict"} {
+	for _, scenario := range []string{"alias", "beadsAlias", "beadsRetired", "beadsRetiredOnly", "sameTask", "attachmentOnly", "tasks", "beadsCollision", "duplicate", "conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			mergeSHA := strings.Repeat("b", 40)
@@ -490,6 +490,26 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 					"task-a": {ID: "task-a", Aliases: []string{"beads:/work/one/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
 					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
 				}
+			case "beadsRetired":
+				// Live shape: two beads namespaces both held item id t-go, but the
+				// second store was retired (its alias fact is Missing). A retired
+				// alias is historical, not a current binding target, so the bare ref
+				// must resolve to only the active task and approve rather than stay
+				// ambiguous. Retirement is per-alias, so mark the fact Missing.
+				state.Tasks = map[string]Task{
+					"task-a": {ID: "task-a", Aliases: []string{"beads:/work/one/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+				}
+				state.Facts = map[string]AliasFact{"beads:/work/two/.beads:t-go": {Alias: "beads:/work/two/.beads:t-go", Missing: true}}
+			case "beadsRetiredOnly":
+				// Historical-only edge: a single retired task holds the bare id and
+				// no active task does. The bare ref still resolves to that one
+				// historical task (unambiguous), so it must approve rather than drop
+				// the binding.
+				state.Tasks = map[string]Task{
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
+				}
+				state.Facts = map[string]AliasFact{"beads:/work/two/.beads:t-go": {Alias: "beads:/work/two/.beads:t-go", Missing: true}}
 			case "duplicate", "conflict":
 				q, r := state.Messages["models#req-go"], state.Messages["models#resp-go"]
 				q.Key, q.ID = "models#q2", "q2"
@@ -503,7 +523,7 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 			}
 			until := created.Add(90 * time.Minute)
 			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
-			if scenario == "alias" || scenario == "beadsAlias" || scenario == "sameTask" {
+			if scenario == "alias" || scenario == "beadsAlias" || scenario == "beadsRetired" || scenario == "beadsRetiredOnly" || scenario == "sameTask" {
 				if row.Review == nil || row.Review.ApprovedAt == nil {
 					t.Fatalf("%s: unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", scenario, row.Review)
 				}

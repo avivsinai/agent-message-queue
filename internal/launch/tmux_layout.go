@@ -2,8 +2,6 @@ package launch
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"log"
 	"strconv"
@@ -217,14 +215,6 @@ func tmuxMainSplitArgs(split MainSplit) []string {
 
 const consultantMinimumWidth = 10
 
-func newConsultantAttemptSuffix() (string, error) {
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return "", fmt.Errorf("create consultant attempt identity: %w", err)
-	}
-	return hex.EncodeToString(suffix[:]), nil
-}
-
 func validateConsultantWidth(width, consultants int) error {
 	available := width*3/10 - (consultants - 1)
 	if consultants > 0 && available < consultants*consultantMinimumWidth {
@@ -274,14 +264,17 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	first := req.Plan.Agents[0]
 	args := []string{"new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
 		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
-	if width, height, ok := b.detachedSessionSize(); ok {
-		args = append(args, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
+	if req.Placement.ConsultantCount() > 0 {
+		if width, height, ok := b.detachedSessionSize(); ok {
+			args = append(args, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
+		}
 	}
 	args = append(args, agentCommand(req, first))
 	out, err := b.runNewSessionWithTransientRetry(ctx, b.args(args...)...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux session: %w", err)
 	}
+	var sessionID, windowID, paneID string
 	keepConsultantContainer := false
 	if req.Placement.ConsultantCount() > 0 {
 		defer func() {
@@ -290,16 +283,19 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 			}
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 			defer cancel()
-			if _, err := b.run(cleanupCtx, b.args("kill-session", "-t", "="+name)...); err != nil {
-				log.Printf("tmux consultant cleanup %q failed: %q", name, err.Error())
+			if !tmuxObjectID(sessionID, '$') {
+				return
+			}
+			if _, err := b.run(cleanupCtx, b.args("kill-session", "-t", sessionID)...); err != nil {
+				log.Printf("tmux consultant cleanup %q failed: %q", sessionID, err.Error())
 			}
 		}()
 	}
 	fields := strings.Split(strings.TrimSpace(out), tmuxFieldSeparator)
-	if len(fields) != 3 || fields[0] == "" || fields[1] == "" || fields[2] == "" {
+	if len(fields) != 3 || !tmuxObjectID(fields[0], '$') || !tmuxObjectID(fields[1], '@') || !tmuxPaneID(fields[2]) {
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid resource identities %q", strings.TrimSpace(out))
 	}
-	sessionID, windowID, paneID := fields[0], fields[1], fields[2]
+	sessionID, windowID, paneID = fields[0], fields[1], fields[2]
 	if err := b.markPane(ctx, paneID, first, first.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
 		return CreateResult{}, err
 	}
@@ -358,18 +354,8 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		}
 	}
 	first := req.Plan.Agents[0]
-	windowName := first.Handle
-	if consultants > 0 {
-		// A fresh attempt suffix prevents a crashed earlier attempt from
-		// colliding with this window when the journal reuses LaunchNonce.
-		attempt, err := b.attemptSuffix()
-		if err != nil {
-			return CreateResult{}, &DefinitePreCreateError{Err: err}
-		}
-		windowName += "-" + first.LaunchNonce + "-" + attempt
-	}
 	out, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-		"-t", sessionID, "-n", windowName, agentCommand(req, first))...)
+		"-t", sessionID, "-n", first.Handle, agentCommand(req, first))...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux window: %w", err)
 	}
@@ -382,12 +368,11 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 			}
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 			defer cancel()
-			target := sessionID + ":=" + windowName
-			if tmuxObjectID(windowID, '@') {
-				target = windowID
+			if !tmuxObjectID(windowID, '@') {
+				return
 			}
-			if _, err := b.run(cleanupCtx, b.args("kill-window", "-t", target)...); err != nil {
-				log.Printf("tmux consultant cleanup %q failed: %q", target, err.Error())
+			if _, err := b.run(cleanupCtx, b.args("kill-window", "-t", windowID)...); err != nil {
+				log.Printf("tmux consultant cleanup %q failed: %q", windowID, err.Error())
 			}
 		}()
 	}
@@ -395,7 +380,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	if len(fields) > 0 {
 		windowID = fields[0]
 	}
-	if len(fields) != 2 || fields[0] == "" || !tmuxPaneID(fields[1]) {
+	if len(fields) != 2 || !tmuxObjectID(fields[0], '@') || !tmuxPaneID(fields[1]) {
 		return CreateResult{}, fmt.Errorf("tmux create returned invalid window identities %q", strings.TrimSpace(out))
 	}
 	paneID := fields[1]
@@ -410,9 +395,6 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)
 		if err != nil {
 			return created, err
-		}
-		if _, err := b.run(ctx, b.args("rename-window", "-t", windowID, first.Handle)...); err != nil {
-			return CreateResult{}, fmt.Errorf("name tmux consultant window: %w", err)
 		}
 		keepConsultantContainer = true
 		return created, nil

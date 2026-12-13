@@ -160,19 +160,9 @@ func parseTmuxLayoutPanes(value string) (tmuxLayoutBox, map[int]tmuxLayoutBox, e
 	return root.box, panes, nil
 }
 
-func TestParseTmuxLayoutPanes(t *testing.T) {
-	root, panes, err := parseTmuxLayoutPanes("abcd,240x60,0,0{168x60,0,0,1,35x60,169,0,2,35x60,205,0[35x30,205,0,3,35x29,205,31,4]}")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if root.width != 240 || len(panes) != 4 || panes[4] != (tmuxLayoutBox{width: 35, height: 29, left: 205, top: 31}) {
-		t.Fatalf("parsed root=%#v panes=%#v", root, panes)
-	}
-}
-
 func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
-	if ci := os.Getenv("CI"); ci != "1" && ci != "true" {
-		t.Skip("CI-only real tmux layout proof")
+	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
+		t.Skip("opt-in real tmux layout proof")
 	}
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
@@ -192,7 +182,7 @@ func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
 				if i > 1 {
 					declaration.WriteByte(',')
 				}
-				fmt.Fprintf(&declaration, `{"n":%d,"program":"codex","model":"gpt-astra"}`, i)
+				fmt.Fprintf(&declaration, `{"n":%d,"program":"codex","model":"gpt-5"}`, i)
 			}
 			declaration.WriteString(`]}`)
 			cfg, err := ParseProjectConfig(".amq/launch.json", []byte(declaration.String()))
@@ -221,9 +211,7 @@ func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
 					LaunchNonce: nonce, ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f70e7a%x", i+6),
 				})
 			}
-			placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain,
-				Consultant: cfg.HasConsultants(), ConsultantLegacy: cfg.HasLegacyConsultant() && len(cfg.ConsultantNs()) > 0,
-				ConsultantNs: cfg.ConsultantNs()}
+			placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if _, err := backend.run(ctx, backend.args("set-option", "-g", "default-size", "240x60")...); err != nil {

@@ -1,0 +1,244 @@
+package board
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+const (
+	newTeamMaxCoders         = 6
+	newTeamMissionCharacters = 4000
+	newTeamNameMaxBytes      = 40
+	newTeamClaudeModelID     = "claude-opus-5-5"
+)
+
+var (
+	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+)
+
+// TeamRepository is trusted user-file configuration. ProjectRoot is resolved
+// by the server and is deliberately absent from the three New team faces.
+type TeamRepository struct {
+	Name               string            `json:"name"`
+	ProjectRoot        string            `json:"project_root"`
+	Base               string            `json:"base,omitempty"`
+	Harness            string            `json:"harness"`
+	Models             map[string]string `json:"models"`
+	DefaultCoders      []string          `json:"default_coders,omitempty"`
+	LauncherPreference []string          `json:"launcher_preference,omitempty"`
+}
+
+// LeadModel returns the same model to the page and to the server-built launch.
+// The sorted aliases preserve deterministic defaults for non-Claude providers.
+func (r TeamRepository) LeadModel() string {
+	if r.Harness == launch.ClaudeProvider {
+		return newTeamClaudeModelID
+	}
+	aliases := make([]string, 0, len(r.Models))
+	for alias := range r.Models {
+		aliases = append(aliases, alias)
+	}
+	slices.Sort(aliases)
+	if len(aliases) == 0 {
+		return ""
+	}
+	return r.Models[aliases[0]]
+}
+
+type TeamCoordinator struct {
+	Session string `json:"session"`
+	Handle  string `json:"handle"`
+}
+
+// NewTeamView is the shared projection. A repository is a configured choice,
+// not evidence that its provider or launcher is available.
+type NewTeamView struct {
+	Coordinator       *TeamCoordinator    `json:"coordinator,omitempty"`
+	CoordinatorCount  int                 `json:"coordinator_count"`
+	Available         bool                `json:"available"`
+	Reason            string              `json:"reason,omitempty"`
+	MaxCoders         int                 `json:"max_coders"`
+	MissionCharacters int                 `json:"mission_max_characters"`
+	NameBytes         int                 `json:"name_max_bytes"`
+	Repositories      []newTeamRepository `json:"repositories"`
+}
+
+// newTeamRepository is a public choice. Repository paths and launch
+// preferences are intentionally not embedded in HTML, text, or view JSON.
+type newTeamRepository struct {
+	Name             string                `json:"name"`
+	Harness          string                `json:"harness"`
+	Base             string                `json:"base,omitempty"`
+	LeadModel        string                `json:"lead_model"`
+	Models           []newTeamModel        `json:"models"`
+	DefaultCoders    []string              `json:"default_coders"`
+	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
+}
+
+type newTeamDefaultCoder struct {
+	Alias  string
+	Number int
+}
+
+type newTeamModel struct {
+	Alias string `json:"alias"`
+	ID    string `json:"id"`
+}
+
+func validatedTeamRepository(raw TeamRepository) (TeamRepository, error) {
+	root := raw
+	root.ProjectRoot = filepath.Clean(raw.ProjectRoot)
+	if !newTeamAliasPattern.MatchString(raw.Name) {
+		return root, fmt.Errorf("repository name is invalid")
+	}
+	if !filepath.IsAbs(root.ProjectRoot) || !newTeamModelPath(raw.ProjectRoot) {
+		return root, fmt.Errorf("project_root must be absolute")
+	}
+	if !slices.Contains([]string{launch.ClaudeProvider, launch.CodexProvider, launch.PiProvider}, raw.Harness) {
+		return root, fmt.Errorf("harness %q is not supported", raw.Harness)
+	}
+	if len(raw.Models) == 0 {
+		return root, fmt.Errorf("models are empty")
+	}
+	root.Models = make(map[string]string, len(raw.Models))
+	for alias, model := range raw.Models {
+		if !newTeamAliasPattern.MatchString(alias) || !newTeamModelPattern.MatchString(model) {
+			return root, fmt.Errorf("model alias or full model id is invalid")
+		}
+		root.Models[alias] = model
+	}
+	if len(raw.DefaultCoders) > newTeamMaxCoders {
+		return root, fmt.Errorf("default_coders exceeds %d coders", newTeamMaxCoders)
+	}
+	root.DefaultCoders = slices.Clone(raw.DefaultCoders)
+	for _, alias := range raw.DefaultCoders {
+		if _, ok := root.Models[alias]; !ok {
+			return root, fmt.Errorf("default coder model %q is not configured", alias)
+		}
+	}
+	root.LauncherPreference = slices.Clone(raw.LauncherPreference)
+	if len(root.LauncherPreference) > 0 {
+		cfg := launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: slices.Clone(root.LauncherPreference)}
+		if err := cfg.Validate(); err != nil {
+			return root, fmt.Errorf("launcher_preference: %w", err)
+		}
+	}
+	if raw.Base != "" && (strings.TrimSpace(raw.Base) != raw.Base || !newTeamModelPattern.MatchString(raw.Base)) {
+		return root, fmt.Errorf("base is not a safe ref expression")
+	}
+	return root, nil
+}
+
+func newTeamModelPath(path string) bool {
+	return path != "" && !strings.ContainsRune(path, '\x00')
+}
+
+// TeamCoordinatorFromRoster selects coordinator seats exactly as the Team seat
+// projection does, without inventing a route from a handle.
+func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
+	var coordinator TeamCoordinator
+	count := 0
+	for _, group := range roster {
+		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
+			if seat.Human || seat.Role != "coordinator" {
+				continue
+			}
+			coordinator = TeamCoordinator{Session: seat.Session, Handle: seat.Handle}
+			count++
+		}
+	}
+	return coordinator, count
+}
+
+func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView {
+	view := NewTeamView{
+		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
+		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
+		Repositories: []newTeamRepository{},
+	}
+	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
+		view.Coordinator, view.CoordinatorCount = &coordinator, 1
+	} else if count == 1 {
+		view.Available = false
+		view.Reason = "The published coordinator has no named session. Use a coordinator in a named hub session for the relay."
+		view.CoordinatorCount = count
+	} else if count > 1 {
+		view.Available = false
+		view.Reason = "More than one coordinator is published. Resolve the coordinator role before starting a team."
+		view.CoordinatorCount = count
+	}
+	if len(repositories) == 0 {
+		view.Reason = "No configured repositories or models. Set team.roots in the user board configuration."
+		return view
+	}
+	for _, repo := range repositories {
+		row := newTeamRepository{Name: repo.Name, Harness: repo.Harness, Base: repo.Base, DefaultCoders: append([]string{}, repo.DefaultCoders...)}
+		for index, alias := range repo.DefaultCoders {
+			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
+		}
+		aliases := make([]string, 0, len(repo.Models))
+		for alias := range repo.Models {
+			aliases = append(aliases, alias)
+		}
+		slices.Sort(aliases)
+		for _, alias := range aliases {
+			row.Models = append(row.Models, newTeamModel{Alias: alias, ID: repo.Models[alias]})
+		}
+		row.LeadModel = repo.LeadModel()
+		view.Repositories = append(view.Repositories, row)
+	}
+	return view
+}
+
+func newTeamRepositoryByName(repositories []TeamRepository, name string) (TeamRepository, bool) {
+	for _, repo := range repositories {
+		if repo.Name == name {
+			return repo, true
+		}
+	}
+	return TeamRepository{}, false
+}
+
+func newTeamViewPage(_ *pageData, m Model) any { return newTeam(m.Config.TeamRoots, m.Roster) }
+
+func newTeamFields(m Model) map[string]any {
+	return map[string]any{"newteam": newTeam(m.Config.TeamRoots, m.Roster)}
+}
+
+func writeNewTeam(b *strings.Builder, m Model) {
+	b.WriteString("\n== New team ==\n")
+	view := newTeam(m.Config.TeamRoots, m.Roster)
+	if !view.Available {
+		b.WriteString(view.Reason + "\n")
+		return
+	}
+	fmt.Fprintf(b, "Team name: 1-%d lowercase letters, digits, or internal hyphens.\n", view.NameBytes)
+	fmt.Fprintf(b, "Mission: required, up to %d characters. Coders: at most %d.\n", view.MissionCharacters, view.MaxCoders)
+	for _, repo := range view.Repositories {
+		fmt.Fprintf(b, "Repository %s · harness %s · lead model %s", repo.Name, repo.Harness, repo.LeadModel)
+		if repo.Base != "" {
+			fmt.Fprintf(b, " · base %s", repo.Base)
+		}
+		b.WriteByte('\n')
+		for _, model := range repo.Models {
+			fmt.Fprintf(b, "  %s: %s\n", model.Alias, model.ID)
+		}
+		if len(repo.DefaultCoders) == 0 {
+			b.WriteString("  Default coders: not recorded.\n")
+		} else {
+			fmt.Fprintf(b, "  Default coders: %s.\n", strings.Join(repo.DefaultCoders, ", "))
+		}
+	}
+	if view.Coordinator != nil {
+		fmt.Fprintf(b, "Coordinator: %s in session %s; qualifying direct owner messages are relayed upward.\n", view.Coordinator.Handle, view.Coordinator.Session)
+	} else if view.CoordinatorCount == 0 {
+		b.WriteString("No coordinator is published; the lead brief has no upward relay command.\n")
+	}
+	b.WriteString("Start applies setup and launch after validating the selected choices. Worktrees are per coder.\n")
+}

@@ -100,6 +100,21 @@ likewise returns `action_required` and preserves the binding. A Ghostty crash
 between window creation and binding persistence leaves that window for manual close; AMQ never treats the gap as
 proven absence and never creates a duplicate.
 
+Consultant tmux creation has a narrower cleanup rule. After `new-session` or
+`new-window` returns a valid resource ID, a later create-stage failure makes a
+best-effort kill of that exact session or window ID. This intentionally stops
+the lead and consultant processes that already started. Any native
+conversations they created remain on disk and are not adopted or deleted
+automatically. If the create command returns an error or its output has no valid resource
+ID, AMQ does not attempt cleanup by name. The launch journal remains the
+recovery record in both cases.
+
+A sole-seat unlink with no consultant history removes `last-close.json`, as
+before consultant support. With consultant history it retains only the
+high-water mark and current consultant numbers, without a close timestamp or
+resumable identities. The same declaration can therefore launch again after
+all consultant seats were removed.
+
 Cmux Create uses `--focus false` and restores the previously selected workspace
 after Create, including on failure cleanup. Focus then Close can leave a
 neighbor workspace selected.

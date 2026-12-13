@@ -8,8 +8,8 @@ import (
 func TestValidSeatModelUsesProviderLaunchRules(t *testing.T) {
 	for program, model := range map[string]string{
 		ClaudeProvider: "opus",
-		CodexProvider:  "gpt-astra",
-		AgyProvider:    "neon-xhigh",
+		CodexProvider:  "gpt-5",
+		AgyProvider:    "gemini",
 		PiProvider:     "provider/model:high",
 		CursorProvider: "composer",
 		GrokProvider:   "grok",

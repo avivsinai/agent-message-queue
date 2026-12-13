@@ -61,13 +61,11 @@ The decoder accepts only the underscore placement target enum and the
 `columns|rows|tiled|main` layout enum. `main` is available in the project
 declaration as `layout.type` and from the public placement enum. The first
 declared seat gets a pane across the full window width on top; the other seats
-sit below in declaration order, left to right. Without consultants on Ghostty,
-the followers form a grid of at most two lower rows; after an `equalize_splits`
-action the lead's height equals the height of one split-tree branch, so a single
-lower row leaves the lead at half the window and a two-row lower grid leaves
-the lead at one third. With consultants, Ghostty uses one coder row at half
-the window height; the lead and consultants share the other half in a 70/30
-ratio. On tmux the followers form a single flat lower row with the lead set to
+sit below in declaration order, left to right. On Ghostty the followers form
+a grid of at most two lower rows; after an `equalize_splits` action the lead's
+height equals the height of one split-tree branch, so a single lower row leaves
+the lead at half the window and a two-row lower grid leaves the lead at one
+third. On tmux the followers form a single flat lower row with the lead set to
 exactly half the window through `main-pane-height 50%` and `main-horizontal`.
 On Rex the lead takes the top half and the followers form a single flat lower
 row.
@@ -78,15 +76,16 @@ vocabulary before they prepare a request, for example `current-window` to
 `current_window`, `vertical` to `columns`, and `horizontal` to `rows`. These
 are client mappings, not decoder aliases.
 
-## Optional consultant seat
+## Optional consultant seats
 
-A project declaration can add one consultant beside the lead. It is off by
-default. `program` selects a built-in launch provider and `model` is checked
-by that provider's committed launch rule; an unknown program or invalid model
-is refused before launch side effects. Optional `effort` is stored exactly as
-declared and checked by the same adapter rules. Claude, agy, and grok receive
-`--effort`; Codex receives `-c model_reasoning_effort=<effort>`. Providers
-without an effort argument refuse the field clearly.
+A project declaration can add numbered consultants beside the lead. They are
+off by default. `program` selects a built-in launch provider and `model` is
+checked by that provider's committed launch rule; an unknown program or
+invalid model is refused before launch side effects. Optional `effort` is
+stored exactly as declared and checked by the same adapter rules. Claude, agy,
+and grok receive `--effort`; Codex receives
+`-c model_reasoning_effort=<effort>`. Providers without an effort argument
+refuse the field clearly.
 
 ```json
 {
@@ -94,23 +93,25 @@ without an effort argument refuse the field clearly.
   "default_session": "collab",
   "agents": [{"handle": "collab-lead", "command": ["claude"]}],
   "layout": {"type": "main"},
-  "consultant": {"program": "codex", "model": "gpt-astra", "effort": "xhigh"}
+  "consultants": [
+    {"n": 2, "program": "codex", "model": "gpt-5", "effort": "xhigh"}
+  ]
 }
 ```
 
-The derived launch handle is `<default_session>-consultant`. Supported
-programs are `claude`, `codex`, `agy`, `pi`, `cursor-agent`, and `grok`. The
-consultant joins the ordinary launch roster and trust plan, but the
-serialized declaration retains only the `consultant` object, not a duplicate
-agent entry.
+Each entry requires a positive `n`, and its derived launch handle is
+`<default_session>-consultant-<n>`. Supported programs are `claude`, `codex`,
+`agy`, `pi`, `cursor-agent`, and `grok`. Consultants join the ordinary launch
+roster and trust plan, but the serialized declaration retains only the
+`consultants` list, not duplicate agent entries. The numbered handle namespace
+is reserved against ordinary agent declarations.
 
-On tmux, the consultant takes 30% of the lead's row beside the lead, which
-retains 70%. The first coder split spans the full width below that row. The
-coder row stays flat and evenly sized, as in the existing tmux main layout.
-Configuring a consultant selects this
-lead-row layout. Backends without this ratio plan refuse it clearly instead
-of silently using another layout. Omitting `consultant` preserves the
-existing declaration, placement, and split plan.
+On tmux, consultants share 30% of the lead's row and the lead retains 70%. The
+first coder split spans the full width below that row. The coder row stays
+flat and evenly sized, as in the existing tmux main layout. Ghostty uses the
+same lead-row ratio. Cmux, Rex, and commands use their ordinary columns layout
+and report `layout_fallback`. Omitting `consultants` or declaring an empty
+list preserves the existing declaration, placement, and split plan.
 
 ## Providers
 
