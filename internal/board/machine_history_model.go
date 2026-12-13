@@ -40,7 +40,12 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 	if m.Usage != nil {
 		view.PricesAsOf = m.Usage.PricesAsOf
 	}
-	view.Pass.ErrorCodes = slices.Compact(append(view.Pass.ErrorCodes, m.MachineHistoryData.ErrorCodes...))
+	view.Pass.ErrorCodes = append([]string(nil), view.Pass.ErrorCodes...)
+	for _, code := range m.MachineHistoryData.ErrorCodes {
+		if !slices.Contains(view.Pass.ErrorCodes, code) {
+			view.Pass.ErrorCodes = append(view.Pass.ErrorCodes, code)
+		}
+	}
 	view.ErrorCodes = machineHistoryErrorCodes(view.Pass.ErrorCodes)
 	for _, code := range m.MachineHistoryData.ErrorCodes {
 		if code == "cache_read" || code == "collection_error" || code == "merge_error" {

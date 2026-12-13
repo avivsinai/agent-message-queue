@@ -88,9 +88,11 @@ func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	viewCodes := []string{"cache_read"}
 	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{
 		At: at, ErrorCode: "history_write", SourceTime: &at,
-		ViewErrorCodes: []string{"cache_read"},
+		ViewErrorCodes: &viewCodes,
+		ViewSHA256:     "0000000000000000000000000000000000000000000000000000000000000000",
 	}}
 	if err := store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
@@ -99,8 +101,16 @@ func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
 	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.ErrorCode != "history_write" {
 		t.Fatalf("publication metadata = %+v, %v", got.HistoryPublish, err)
 	}
-	if got.HistoryPublish.SourceTime == nil || !got.HistoryPublish.SourceTime.Equal(at) || !slices.Equal(got.HistoryPublish.ViewErrorCodes, []string{"cache_read"}) {
+	if got.HistoryPublish.SourceTime == nil || !got.HistoryPublish.SourceTime.Equal(at) || got.HistoryPublish.ViewErrorCodes == nil || !slices.Equal(*got.HistoryPublish.ViewErrorCodes, []string{"cache_read"}) {
 		t.Fatalf("publication overlay metadata = %+v", got.HistoryPublish)
+	}
+	viewCodes = []string{}
+	if err := store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.LoadJournal()
+	if err != nil || got.HistoryPublish.ViewErrorCodes == nil || len(*got.HistoryPublish.ViewErrorCodes) != 0 {
+		t.Fatalf("empty overlay was not preserved: %+v, %v", got.HistoryPublish, err)
 	}
 	for _, attempt := range []edge.HistoryPublishAttempt{{}, {At: time.Now(), ErrorCode: "raw filesystem error"}} {
 		if err := store.SaveJournal(edge.Journal{HistoryPublish: &attempt}); err == nil {

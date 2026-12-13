@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -206,7 +207,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		// the authority readers overlay on the unchanged, hash-verified buckets.
 		p.lastPass = cloneHistoryPass(journal.History)
 		p.lastCodes = historyPublicationCodes(journal.History, nil, nil, nil)
-		journal.HistoryPublish = historyPublishAttempt(journal.History, p.lastCodes, at, p.lastSourceTime, "")
+		journal.HistoryPublish = historyPublishAttempt(journal.History, p.lastCodes, at, p.lastSourceTime, "", p.lastRawHash)
 		if err := store.SaveJournal(journal); err != nil {
 			return fmt.Errorf("history publication journal: %w", err)
 		}
@@ -297,6 +298,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	}
 	if historyViewUnchanged(previous, next) {
 		if viewReadErr == nil && viewFound && previousErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
+			next.SourceTime = previous.SourceTime
 			p.setLast(existingRawHash, priceHash, next)
 		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
@@ -337,15 +339,17 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	return errors.Join(writeErr, attemptErr, previousErr)
 }
 
-func historyPublishAttempt(pass *edge.HistoryPass, codes []string, at, sourceTime time.Time, writeCode string) *edge.HistoryPublishAttempt {
+func historyPublishAttempt(pass *edge.HistoryPass, codes []string, at, sourceTime time.Time, writeCode string, viewHash [32]byte) *edge.HistoryPublishAttempt {
 	attempt := &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: writeCode}
 	if !sourceTime.IsZero() {
 		sourceTime = sourceTime.UTC()
 		attempt.SourceTime = &sourceTime
-		attempt.ViewErrorCodes = historyPublicationCodes(pass, nil, nil, nil)
+		viewCodes := historyPublicationCodes(pass, nil, nil, nil)
 		if writeCode != "" {
-			attempt.ViewErrorCodes = append([]string(nil), codes...)
+			viewCodes = append([]string(nil), codes...)
 		}
+		attempt.ViewErrorCodes = &viewCodes
+		attempt.ViewSHA256 = hex.EncodeToString(viewHash[:])
 	}
 	return attempt
 }
@@ -367,7 +371,7 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 	if writeErr != nil {
 		code = "history_write"
 	}
-	journal.HistoryPublish = historyPublishAttempt(journal.History, nil, at, time.Time{}, code)
+	journal.HistoryPublish = historyPublishAttempt(journal.History, nil, at, time.Time{}, code, [32]byte{})
 	if err := store.SaveJournal(journal); err != nil {
 		return fmt.Errorf("history publication journal: %w", err)
 	}

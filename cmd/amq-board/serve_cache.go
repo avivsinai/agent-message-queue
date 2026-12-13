@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log"
 	"os"
@@ -39,6 +41,7 @@ type serveSnapshot struct {
 	historyStamp         historyViewStamp
 	historyJournalStamp  historyViewStamp
 	historyDocumentValid bool
+	historyViewHash      string
 	historyPublication   *edge.Journal
 	historySnapshot      *boardusage.HistoryViewSnapshot
 	historyUnavailable   bool
@@ -87,6 +90,27 @@ func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStam
 		return historyViewStamp{}, err
 	}
 	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
+}
+
+func historyViewSHA256(store edge.HistoryViewPersistence) (string, error) {
+	if store == nil {
+		return "", nil
+	}
+	if hasher, ok := store.(interface {
+		HashHistoryView() ([32]byte, bool, error)
+	}); ok {
+		hash, found, err := hasher.HashHistoryView()
+		if err != nil || !found {
+			return "", err
+		}
+		return hex.EncodeToString(hash[:]), nil
+	}
+	raw, found, err := store.LoadHistoryView()
+	if err != nil || !found {
+		return "", err
+	}
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:]), nil
 }
 
 func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.Journal, error) {
@@ -243,6 +267,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 				snapshot = c.model.MachineHistoryData
 			}
 		}
+		viewHash := c.historyViewHash
+		if historyErr == nil && store != nil && (!c.historyChecked || stamp != c.historyStamp || !c.historyDocumentValid) {
+			viewHash, historyErr = historyViewSHA256(store)
+		}
 		publication, publicationErr := readHistoryPublication(store)
 		if publicationErr == nil && store != nil {
 			c.historyPublication = publication
@@ -259,11 +287,8 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if publication != nil && snapshot != nil {
 			overlaid := *snapshot
 			overlaid.Pass = cloneHistoryPass(publication.History)
-			if publication.HistoryPublish.SourceTime != nil {
-				overlaid.SourceTime = publication.HistoryPublish.SourceTime.UTC()
-				if publication.HistoryPublish.ViewErrorCodes != nil {
-					overlaid.ErrorCodes = append([]string(nil), publication.HistoryPublish.ViewErrorCodes...)
-				}
+			if publication.HistoryPublish.ViewErrorCodes != nil && c.historyViewHash == publication.HistoryPublish.ViewSHA256 {
+				overlaid.ErrorCodes = append([]string(nil), (*publication.HistoryPublish.ViewErrorCodes)...)
 			}
 			snapshot = &overlaid
 		}
@@ -274,6 +299,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			model = board.WithMachineHistoryPublication(model, time.Time{}, "")
 		}
 		c.historyChecked = store != nil
+		c.historyViewHash = viewHash
 		c.historyStamp = stamp
 		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)

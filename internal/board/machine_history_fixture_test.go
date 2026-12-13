@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,18 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 		m := WithMachineHistorySnapshot(Model{UsageState: "ready"}, &view)
 		if h := machineHistoryFields(m); h.State != "partial" || h.Pass.State != "partial" {
 			t.Fatalf("partial history became failed: %+v", h)
+		}
+	})
+	t.Run("combined codes are a non-mutating union", func(t *testing.T) {
+		view := machineHistoryFixture(t)
+		view.Pass.ErrorCodes = []string{"cache_read", "collection_error"}
+		view.ErrorCodes = []string{"cache_read", "collection_error"}
+		m := WithMachineHistorySnapshot(Model{UsageState: "ready"}, &view)
+		if got := machineHistoryFields(m).Pass.ErrorCodes; !slices.Equal(got, []string{"cache_read", "collection_error"}) {
+			t.Fatalf("combined history codes = %v", got)
+		}
+		if !slices.Equal(view.Pass.ErrorCodes, []string{"cache_read", "collection_error"}) {
+			t.Fatalf("projection mutated cached pass codes: %v", view.Pass.ErrorCodes)
 		}
 	})
 	t.Run("complete without usage", func(t *testing.T) {

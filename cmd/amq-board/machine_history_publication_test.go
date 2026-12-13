@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +132,33 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	if healthy.Stale || healthy.PublicationErrorCode != "" || healthy.State != "last complete" {
 		t.Fatalf("healthy recovery did not reach the view: %+v", healthy)
 	}
-	if reads := testHTTP.store.reads.Load(); reads != 1 {
-		t.Fatalf("metadata-only status changes re-read the view %d times", reads)
+	if reads := testHTTP.store.reads.Load(); reads != 2 {
+		t.Fatalf("one document reload plus metadata-only reads = %d; want 2", reads)
+	}
+
+	pass := *view.Pass
+	pass.State = "complete"
+	pass.ErrorCodes = nil
+	viewHash := sha256.Sum256(data)
+	emptyCodes := []string{}
+	journal.History = &pass
+	journal.HistoryPublish = &edge.HistoryPublishAttempt{
+		At: *testHTTP.clock, SourceTime: &view.SourceTime,
+		ViewErrorCodes: &emptyCodes, ViewSHA256: hex.EncodeToString(viewHash[:]),
+	}
+	if err := testHTTP.store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	recovered := readPublishedMachineHistory(t, testHTTP)
+	if len(recovered.ErrorCodes) != 0 || recovered.State == "failed" {
+		t.Fatalf("persisted empty overlay retained old errors: %+v", recovered)
+	}
+	journal.HistoryPublish.ViewSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+	if err := testHTTP.store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	staleOverlay := readPublishedMachineHistory(t, testHTTP)
+	if !slices.Equal(staleOverlay.ErrorCodes, view.ErrorCodes) || !staleOverlay.SourceTime.Equal(view.SourceTime) {
+		t.Fatalf("unbound journal changed document metadata: %+v", staleOverlay)
 	}
 }

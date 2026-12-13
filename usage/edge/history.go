@@ -154,12 +154,13 @@ type HistoryPersistence interface {
 type HistoryPublishAttempt struct {
 	At        time.Time `json:"at"`
 	ErrorCode string    `json:"error_code,omitempty"`
-	// SourceTime is the bucket publication time, not this attempt's time.
-	// Nil preserves compatibility with journals written before the overlay.
+	// SourceTime is retained for journal compatibility. It is informational;
+	// the hash-bound document remains the authority for bucket-publication time.
 	SourceTime *time.Time `json:"source_time,omitempty"`
-	// ViewErrorCodes replaces the derived document's collection/publication
-	// codes when the bucket index is unchanged. Nil means retain document codes.
-	ViewErrorCodes []string `json:"view_error_codes,omitempty"`
+	// ViewErrorCodes applies only when ViewSHA256 matches the current document.
+	// The pointer preserves an explicitly empty (recovered) code list on disk.
+	ViewErrorCodes *[]string `json:"view_error_codes,omitempty"`
+	ViewSHA256     string    `json:"view_sha256,omitempty"`
 }
 
 func (p HistoryPublishAttempt) Validate() error {
@@ -172,7 +173,21 @@ func (p HistoryPublishAttempt) Validate() error {
 	if p.SourceTime != nil && p.SourceTime.IsZero() {
 		return errors.New("history publish attempt: missing source time")
 	}
-	for _, code := range p.ViewErrorCodes {
+	if p.ViewErrorCodes == nil {
+		if p.ViewSHA256 != "" {
+			return errors.New("history publish attempt: view digest without codes")
+		}
+		return nil
+	}
+	if len(p.ViewSHA256) != 64 {
+		return errors.New("history publish attempt: invalid view digest")
+	}
+	for _, char := range p.ViewSHA256 {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return errors.New("history publish attempt: invalid view digest")
+		}
+	}
+	for _, code := range *p.ViewErrorCodes {
 		switch code {
 		case "cache_read", "cache_write", "collection_error", "unsupported_version", "malformed", "history_recovered", "history_pending", "history_full", "merge_error":
 		default:
