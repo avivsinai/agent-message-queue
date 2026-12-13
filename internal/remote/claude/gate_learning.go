@@ -1,0 +1,41 @@
+package claude
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+)
+
+// recordGateLearning is deliberately separate from the gate result. Learning
+// failures are local diagnostics only and never change permission behavior.
+func recordGateLearning(scope *gateScope, data []byte, result gate.Result) {
+	defer func() {
+		if recover() != nil {
+			fmt.Fprintln(os.Stderr, "permission learning: internal error")
+		}
+	}()
+	if len(data) > 64<<10 {
+		fmt.Fprintln(os.Stderr, "permission learning: input exceeds 64 KiB")
+		return
+	}
+	event, err := permlearn.Parse(data, time.Now())
+	if err == nil {
+		event.Denied = result.Decision == gate.Deny
+		if scope == nil {
+			err = fmt.Errorf("permission learning store is unavailable")
+		} else {
+			err = permlearn.RecordEvent(scope.root, event)
+		}
+	}
+	if err == nil {
+		return
+	}
+	message := []rune(gate.Redact(err.Error()))
+	if len(message) > 256 {
+		message = append(message[:253], '.', '.', '.')
+	}
+	fmt.Fprintf(os.Stderr, "permission learning: %s\n", string(message))
+}
