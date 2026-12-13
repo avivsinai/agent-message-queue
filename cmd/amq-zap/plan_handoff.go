@@ -128,7 +128,7 @@ func readHandoffCandidates(root *fsq.DeliveryRoot, familyRoot, seat string) ([]h
 			if err != nil {
 				return nil, fmt.Errorf("HANDOFF_UNREADABLE: %s:%s: %w", familyRoot, seat, err)
 			}
-			if header.From != seat || header.Kind != format.KindStatus || !slices.Contains(header.To, seat) || !slices.Contains(header.Labels, "zap-handoff") {
+			if header.From != seat || header.Kind != format.KindStatus || len(header.To) != 1 || header.To[0] != seat || !slices.Contains(header.Labels, "zap-handoff") {
 				continue
 			}
 			created, err := time.Parse(time.RFC3339Nano, header.Created)
