@@ -465,6 +465,8 @@ func TestGrokPlansUseExactMintAndResumeShapes(t *testing.T) {
 	}
 }
 
+// TestPiApproveOptInEndToEnd exposed the fresh/resume trust mismatch caused by
+// hashing this runtime-generated marker literally.
 func TestPiSessionMarkerUsesDynamicTrustDigestValue(t *testing.T) {
 	project, executable := testExecutable(t, PiProvider)
 	adapter := NewPiAdapter(executable)
