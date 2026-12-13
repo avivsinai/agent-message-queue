@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
@@ -223,6 +224,9 @@ func writeGateDecision(stdout io.Writer, result gate.Result) int {
 	output.HookSpecificOutput.HookEventName = gateHookType
 	output.HookSpecificOutput.Decision = result.Decision
 	output.HookSpecificOutput.Reason = result.Reason
+	if result.Action == "shared_checkout_mutation" && result.Target != "" {
+		output.HookSpecificOutput.Reason = strings.TrimSpace(result.Reason + " " + result.Target)
+	}
 	data, err := json.Marshal(output)
 	if err == nil {
 		data = append(data, '\n')

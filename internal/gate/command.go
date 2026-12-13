@@ -178,6 +178,10 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if hasCode && len(nested) == 0 {
 				for _, script := range payloads {
 					if command, ok := sharedCheckoutText(script); ok {
+						if !command.globalsSafe {
+							out = append(out, match{"unverified_git_context", "git"})
+							continue
+						}
 						if result, matched := sharedCheckoutMatch(command, facts.Repository); matched {
 							out = append(out, result)
 						}
@@ -1084,11 +1088,11 @@ func externalWrite(tool string) bool {
 func sharedCheckoutText(command string) (gitCommand, bool) {
 	fields := commandTextFields(command)
 	for index, field := range fields {
-		if field != "git" {
+		if program(field) != "git" {
 			continue
 		}
 		parsed := parseGit(fields[index:])
-		if sharedCheckoutCommand(parsed) {
+		if !parsed.globalsSafe || sharedCheckoutCommand(parsed) {
 			return parsed, true
 		}
 	}

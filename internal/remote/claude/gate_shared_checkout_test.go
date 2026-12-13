@@ -32,7 +32,12 @@ func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 		if err := fsq.EnsureRootDirs(queueRoot); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(queueRoot, "meta", "config.json"), []byte(`{"version":1,"agents":["user","seat"],"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		agents := `"user","seat"`
+		if queueRoot == root {
+			agents = `"user"` // Only the base declares the non-human seat.
+		}
+		config := `{"version":1,"agents":[` + agents + `],"one_way_actions":{"enabled":true}}`
+		if err := os.WriteFile(filepath.Join(queueRoot, "meta", "config.json"), []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := fsq.EnsureAgentDirs(queueRoot, "seat"); err != nil {
@@ -59,8 +64,8 @@ func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 		cwd  string
 		ask  bool
 	}{
-		{name: "primary", cwd: repo, ask: true},
-		{name: "linked", cwd: linked},
+		{name: "primary with base-only seat", cwd: repo, ask: true},
+		{name: "linked with base-only seat", cwd: linked},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
@@ -68,8 +73,8 @@ func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 				t.Fatalf("exit = %d", code)
 			}
 			if test.ask {
-				_, decision, _ := gateResponse(t, output.String())
-				if decision != "ask" {
+				_, decision, reason := gateResponse(t, output.String())
+				if decision != "ask" || !strings.Contains(reason, "checkout=primary") || !strings.Contains(reason, "seats=present") {
 					t.Fatalf("primary response = %q", output.String())
 				}
 			} else if output.Len() != 0 {

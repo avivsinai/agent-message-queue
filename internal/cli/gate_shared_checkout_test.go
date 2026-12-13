@@ -63,6 +63,47 @@ func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 	}
 }
 
+func TestGateCheckBaseRootDoesNotReadProcessDirectoryRoster(t *testing.T) {
+	ctx := t.Context()
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGitForGateTest(t, ctx, repo, "init", "-b", "main")
+	runGitForGateTest(t, ctx, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial")
+	root := filepath.Join(base, "queue")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"version":1,"agents":["user"],"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	processDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(processDir, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(processDir, "meta", "config.json"), []byte(`{"version":1,"agents":["user","lead"],"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(processDir)
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	t.Setenv("AM_ROOT", "")
+	clearGatePinForTest(t)
+	var output bytes.Buffer
+	args := []string{"--root", root, "--owner-channel", "terminal", "--json"}
+	if err := runGateCheck(args, strings.NewReader(gateCall(repo, "Bash", map[string]string{"command": "git restore ."})), &output); err != nil {
+		t.Fatal(err)
+	}
+	var result gate.Result
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Decision != gate.Allow {
+		t.Fatalf("process-directory roster changed decision: %+v", result)
+	}
+}
+
 func runGitForGateTest(t *testing.T, ctx context.Context, dir string, args ...string) {
 	t.Helper()
 	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)

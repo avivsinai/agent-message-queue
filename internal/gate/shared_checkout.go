@@ -49,12 +49,7 @@ func sharedCheckoutCommand(command gitCommand) bool {
 }
 
 func sharedCheckoutHelp(args []string) bool {
-	for _, arg := range args {
-		if arg == "-h" || arg == "--help" {
-			return true
-		}
-	}
-	return false
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help")
 }
 
 func resetSharedCheckout(args []string) bool {
@@ -84,7 +79,9 @@ func cleanSharedCheckout(args []string) bool {
 		if arg == "--" {
 			break
 		}
-		if arg == "-n" || longOption(arg, "dry-run") {
+		if longOption(arg, "no-dry-run") {
+			dryRun = false
+		} else if arg == "-n" || longOption(arg, "dry-run") {
 			dryRun = true
 		}
 		if longOption(arg, "force") || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "f") {

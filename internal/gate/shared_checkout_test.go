@@ -8,11 +8,14 @@ import (
 func TestSharedCheckoutMutationRule(t *testing.T) {
 	covered := []string{
 		"git checkout feature", "git checkout -- internal/file.go", "git switch feature",
-		"git restore internal/file.go", "git stash", "git reset --hard HEAD", "git rebase main",
+		"git restore internal/file.go", "git stash", "git stash push -m -h", "git stash -m --help", "git merge -m -h feature",
+		"git reset --hard HEAD", "git rebase main",
 		"git reset --har HEAD", "git reset --ha HEAD", "git reset --h HEAD", "git reset --merge", "git reset --keep", "git reset --future HEAD",
 		"git clean -fd", "git clean --force", "git clean --fo -d", "git clean --forc",
+		"git clean -n --no-dry-run -f", "git clean -n --no-d -f", "git clean -n --no-dry -f",
 		"git pull", "git merge feature", "git bisect start", "git symbolic-ref HEAD refs/heads/other",
 		"python3 -c 'import os; os.system(\"git reset --hard\")'",
+		"python3 -c 'import os; os.system(\"/usr/bin/git reset --hard\")'",
 		"perl -e 'system(\"git reset --hard\")'",
 	}
 	for _, command := range covered {
@@ -65,6 +68,15 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 				t.Fatalf("NeedsSharedCheckoutFacts() = %t, %v; want %t", needed, err, test.covered)
 			}
 		})
+	}
+}
+
+func TestSharedCheckoutInterpreterGitContextFailsClosed(t *testing.T) {
+	facts := actionFacts("python3 -c 'import os; os.system(\"git -C . reset --hard\")'")
+	facts.Repository.Checkout, facts.Repository.Seats = CheckoutPrimary, SeatsPresent
+	result, err := Decide(Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != Ask || !strings.Contains(result.Action, "unverified_git_context") {
+		t.Fatalf("Decide() = %+v, %v; want unverified Git context ask", result, err)
 	}
 }
 

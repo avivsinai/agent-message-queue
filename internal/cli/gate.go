@@ -187,7 +187,7 @@ func loadGatePolicyAndScope(path string, explicit bool) (gate.Policy, gatefacts.
 		return gate.Policy{}, gatefacts.QueueScope{}, err
 	}
 	base := (route.Walker{}).ClassifyRoot(root)
-	if base != root {
+	if base != "" && base != root {
 		_, baseAgents, baseAgentsErr, baseErr := gateconfig.RootAtPathWithAgents(base, nil)
 		agents = append(agents, baseAgents...)
 		agentsErr = errors.Join(agentsErr, baseErr, baseAgentsErr)
