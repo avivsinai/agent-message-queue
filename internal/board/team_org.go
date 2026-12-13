@@ -92,10 +92,10 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		}
 		for _, agent := range session.Agents {
 			node := teamOrgNodeFromFace(index, session.Session, agent)
-			switch {
-			case agent.Role == "consultant":
+			switch agent.Role {
+			case "consultant":
 				team.Consultants = append(team.Consultants, node)
-			case agent.Role == "lead":
+			case "lead":
 				team.Leads = append(team.Leads, node)
 			default:
 				team.Coders = append(team.Coders, node)
