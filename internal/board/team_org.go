@@ -2,12 +2,11 @@ package board
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 )
 
 // TeamOrgPage is the read-only chart projection of the already joined Team
-// page. It is nil when there are no open team records or unreadable entries.
+// page. It is nil when no open or unreadable team records remain.
 type TeamOrgPage struct {
 	Teams []TeamOrgTeam `json:"teams"`
 }
@@ -69,9 +68,11 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		index.stations[teamOrgSeatKey{session: station.Session, handle: station.Handle}] = station
 	}
 	for _, group := range m.Roster {
-		for _, agent := range group.Agents {
-			if agent.Role == "coordinator" {
-				index.coordinators[agent.Handle] = append(index.coordinators[agent.Handle], agent)
+		for _, agents := range [][]RosterAgent{group.Agents, group.Quiet} {
+			for _, agent := range agents {
+				if agent.Role == "coordinator" {
+					index.coordinators[agent.Handle] = append(index.coordinators[agent.Handle], agent)
+				}
 			}
 		}
 	}
@@ -90,7 +91,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 			continue
 		}
 		for _, agent := range session.Agents {
-			node := teamOrgNode(index, session.Session, agent)
+			node := teamOrgNodeFromFace(index, session.Session, agent)
 			switch {
 			case agent.Role == "consultant":
 				team.Consultants = append(team.Consultants, node)
@@ -148,17 +149,13 @@ func teamOrgRoot(index teamOrgIndex, session TeamSessionPage) *TeamOrgNode {
 	return &node
 }
 
-func teamOrgNode(index teamOrgIndex, session string, agent teamAgentFace) TeamOrgNode {
-	return teamOrgNodeFromFace(index, session, agent)
-}
-
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
 	node := TeamOrgNode{
 		Session: session, Handle: clean(face.Handle), Model: clean(face.Model),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting),
 	}
-	if face.Waiting != nil {
+	if len(face.Waiting) > 0 {
 		node.State = "waits"
 	}
 	if index.inboxView {
@@ -169,7 +166,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 			}
 		}
 	}
-	if node.Target == "" && index.floor {
+	if len(face.Waiting) == 0 && index.floor {
 		if _, ok := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]; ok {
 			node.Target = stationPlateID(session, face.Handle)
 		}
@@ -226,6 +223,6 @@ func writeTeamOrgNode(b *strings.Builder, role string, node TeamOrgNode) {
 	b.WriteString(" — ")
 	b.WriteString(node.StateWord)
 	b.WriteString(" — ")
-	b.WriteString(strconv.Itoa(node.WaitingCount))
-	b.WriteString(" questions\n")
+	b.WriteString(teamCountLabel(node.WaitingCount, "question"))
+	b.WriteString("\n")
 }

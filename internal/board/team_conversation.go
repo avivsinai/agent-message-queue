@@ -219,7 +219,8 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	ownerReplies := ownerReplyIndex(s.Messages)
 	for _, ask := range asks {
 		member := out.members[ask.From.Handle]
-		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session || (member.Role != "lead" && !teamCoder(member.Role)) {
+		if !ask.Human || ask.Kind != "question" || member.Session != ask.From.Session ||
+			(member.Role != "lead" && member.Role != "coordinator" && !teamCoder(member.Role)) {
 			continue
 		}
 		envelope := s.messageEnvelope(ask.Key)

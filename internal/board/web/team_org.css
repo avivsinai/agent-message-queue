@@ -4,7 +4,9 @@
 .team-org-tree { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px; }
 .team-org-team { flex: 0 1 260px; min-width: 0; position: relative; }
 .team-org-name { display: block; font-weight: 650; margin-bottom: 12px; }
-.team-org-team > ul { display: flex; flex-direction: column; gap: 12px; }
+.team-org-team > ul { display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.team-org-root, .team-org-leads, .team-org-missing { flex-basis: 100%; }
+.team-org-consultants, .team-org-coders { flex: 1 1 0; }
 .team-org-tree li { position: relative; min-width: 0; }
 .team-org-tree li li { padding-left: 18px; }
 .team-org-tree li li::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; border-left: 1px solid var(--line); }
@@ -22,6 +24,8 @@ a.team-org-node:hover .team-org-handle, a.team-org-node:focus-visible .team-org-
 @media (max-width: 600px) {
   .team-org-tree { display: block; }
   .team-org-team { margin-bottom: 24px; }
+  .team-org-team > ul { flex-direction: column; flex-wrap: nowrap; }
+  .team-org-consultants, .team-org-coders { flex: 0 0 auto; }
   .team-org-consultants > ul { flex-direction: column; flex-wrap: nowrap; }
   .team-org-tree li li { padding-left: 16px; }
 }

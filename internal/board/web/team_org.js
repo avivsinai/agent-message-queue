@@ -20,7 +20,7 @@
       document.createTextNode(" — "),
       element("span", "team-org-state", face.state_word),
       document.createTextNode(" — "),
-      element("span", "team-org-waiting", String(face.waiting_count) + " questions")
+      element("span", "team-org-waiting", String(face.waiting_count) + (face.waiting_count === 1 ? " question" : " questions"))
     );
     return node;
   }

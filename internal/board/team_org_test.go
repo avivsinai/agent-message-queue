@@ -74,12 +74,22 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 			m.Stations = append(m.Stations, newStation(&m, agent, false, now, m.Config, now))
 		}
 	}
-	m.Asks = []Ask{{
-		Key: "q1", Kind: "question", Human: true, Subject: "Need a decision", Opened: now.Add(-time.Minute),
-		From: Participant{Session: "alpha", Handle: "alpha-consultant-2"}, Owner: Participant{Handle: "user"},
-	}}
-	m.Inbox.Items = []OwnerItem{{ID: "q1", Kind: "question", Title: "Need a decision"}}
+	m.Asks = []Ask{
+		{
+			Key: "q0", Kind: "question", Human: true, Subject: "Coordinator decision", Opened: now.Add(-2 * time.Minute),
+			From: Participant{Session: "alpha", Handle: "alpha-coordinator"}, Owner: Participant{Handle: "user"},
+		},
+		{
+			Key: "q1", Kind: "question", Human: true, Subject: "Need a decision", Opened: now.Add(-time.Minute),
+			From: Participant{Session: "alpha", Handle: "alpha-consultant-2"}, Owner: Participant{Handle: "user"},
+		},
+	}
+	m.Inbox.Items = []OwnerItem{
+		{ID: "q0", Kind: "question", Title: "Coordinator decision"},
+		{ID: "q1", Kind: "question", Title: "Need a decision"},
+	}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
+		"q0": {Key: "q0", ID: "q0", Session: "alpha", From: "alpha-coordinator", Kind: "question", Subject: "Coordinator decision"},
 		"q1": {Key: "q1", ID: "q1", Session: "alpha", From: "alpha-consultant-2", Kind: "question", Subject: "Need a decision"},
 	}}
 	snapshot.fillTeam(&m)
@@ -99,6 +109,9 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if alpha == nil || alpha.Root == nil || alpha.Root.Handle != "alpha-coordinator" || alpha.Root.Model != "coordinator-model" {
 		t.Fatalf("alpha coordinator = %+v", alpha)
 	}
+	if alpha.Root.WaitingCount != 1 || alpha.Root.State != "waits" || alpha.Root.Target != inboxAnchor("q0") {
+		t.Fatalf("waiting coordinator = %+v", alpha.Root)
+	}
 	if len(alpha.Leads) != 1 || len(alpha.Consultants) != 2 || len(alpha.Coders) != 2 {
 		t.Fatalf("alpha hierarchy = %+v", alpha)
 	}
@@ -109,8 +122,8 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if waiting.WaitingCount != 1 || waiting.State != "waits" || waiting.StateWord != "waits for you" || waiting.Target != inboxAnchor("q1") {
 		t.Fatalf("waiting consultant = %+v", waiting)
 	}
-	if alpha.Root.Target != stationPlateID("alpha", "alpha-coordinator") {
-		t.Fatalf("coordinator target = %q", alpha.Root.Target)
+	if alpha.Leads[0].Target != stationPlateID("alpha", "alpha-lead") {
+		t.Fatalf("team lead target = %q", alpha.Leads[0].Target)
 	}
 	before, err := json.Marshal(buildTeamOrg(m))
 	if err != nil {
@@ -133,9 +146,9 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`,
-		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 questions",
+		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
 		"record unreadable; hierarchy unavailable.", `href="#` + inboxAnchor("q1") + `"`,
-		".team-org-tree li li::before", "@media (max-width: 600px)",
+		".team-org-tree li li::before", ".team-org-consultants, .team-org-coders { flex: 1 1 0; }", "@media (max-width: 600px)",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("served page lacks %q", want)
@@ -150,13 +163,13 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 	var text strings.Builder
 	writeTeam(&text, m.TeamPage)
-	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model — waits for you — 1 questions") {
+	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model — waits for you — 1 question") {
 		t.Fatalf("text chart does not agree: %s", text.String())
 	}
 }
 
 func TestTeamOrgRepeatsRecordedRootForEachSession(t *testing.T) {
-	m := Model{Roster: []RosterSession{{Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "hub", Role: "coordinator", Model: "opus"}}}}},
+	m := Model{Roster: []RosterSession{{Quiet: []RosterAgent{{RosterEntry: RosterEntry{Handle: "hub", Role: "coordinator", Model: "opus"}}}}},
 		Stations: []Station{{Handle: "hub", State: StationWorking}},
 		TeamPage: TeamViewPage{recordsPresent: true},
 	}
@@ -203,6 +216,27 @@ func TestTeamOrgMissingCoordinatorRetainsEverySeat(t *testing.T) {
 				t.Fatalf("handle text overrode the declared role: %+v", team.Coders)
 			}
 		})
+	}
+}
+
+func TestTeamOrgWaitingWithoutInboxDoesNotOpenFloor(t *testing.T) {
+	m := Model{
+		Config:   Config{Pages: []string{"team", "floor"}},
+		Stations: []Station{{Session: "alpha", Handle: "coder", State: StationWorking}},
+		TeamPage: TeamViewPage{recordsPresent: true, Sessions: []TeamSessionPage{{
+			Session: "alpha", Agents: []teamAgentFace{{
+				Handle: "coder", Role: "coder", State: "working", StateWord: "running",
+				Waiting: []TeamOwnerQuestion{{ID: "missing", FromSession: "alpha", By: "coder", Waiting: true}},
+			}},
+		}}},
+	}
+	org := buildTeamOrg(m)
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart = %+v", org)
+	}
+	node := org.Teams[0].Coders[0]
+	if node.State != "waits" || node.Target != "" {
+		t.Fatalf("waiting node without its Inbox question = %+v", node)
 	}
 }
 
@@ -305,8 +339,10 @@ walk(tree, node => {
   if (node.tag === "a") links.push(node);
 });
 if (teams !== 1 || nodes.length !== 23 || links.length !== 2) throw new Error("wrong tree, nodes, or links: " + teams + "/" + nodes.length + "/" + links.length);
+if (links.map(node => node.attrs["data-handle"]).join(",") !== "coord,consultant") throw new Error("wrong keyboard link order");
+if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("native Tab order was replaced");
 if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
-if (text(tree).indexOf("consultant · gpt — waits for you — 1 questions") < 0) throw new Error("seat line is incomplete");
+if (text(tree).indexOf("consultant · gpt — waits for you — 1 question") < 0) throw new Error("seat line is incomplete");
 if (tree.children.length !== 1 || lists < 4) throw new Error("chart is not one nested list tree");
 context.window.innerWidth = 390;
 context.window.amqRenderTeamOrg(view);
