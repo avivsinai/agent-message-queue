@@ -135,7 +135,8 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.orderID != legacyID || !slices.Contains(plan.argv, board.WithdrawOrderLabel) {
+	refs := slices.Index(plan.argv, "--refs")
+	if plan.orderID != legacyID || !slices.Contains(plan.argv, board.WithdrawOrderLabel) || refs < 0 || refs+1 >= len(plan.argv) || plan.argv[refs+1] != legacyID {
 		t.Fatalf("withdrawal plan: %+v", plan)
 	}
 	var withdrawalNotice bool

@@ -200,8 +200,7 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		b.WriteByte('\n')
 		b.WriteString(strings.TrimSuffix(owedRequestLines(owed, now), "\n"))
 	}
-	// Only the owner initializes a missing cache, including after an upgrade.
-	if read, err := readStandingOrders(root, me, session, now, me == thread.HumanHandle); err != nil {
+	if read, err := readStandingOrders(root, me, session, now, false); err != nil {
 		fmt.Fprintf(&b, "\nCould not read standing orders: %s", sanitizeForTTY(err.Error()))
 	} else {
 		if read.warning != nil {
