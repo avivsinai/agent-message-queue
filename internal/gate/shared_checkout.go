@@ -84,7 +84,7 @@ func cleanSharedCheckout(args []string) bool {
 		} else if arg == "-n" || longOption(arg, "dry-run") {
 			dryRun = true
 		}
-		if longOption(arg, "force") || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "f") {
+		if longOption(arg, "force", "interactive") || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsAny(arg[1:], "fi") {
 			force = true
 		}
 	}

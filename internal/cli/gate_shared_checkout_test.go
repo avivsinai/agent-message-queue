@@ -38,17 +38,34 @@ func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(base, "home"))
 	t.Setenv("AM_ROOT", "")
 	clearGatePinForTest(t)
+	baseRoot := filepath.Join(base, ".agent-mail")
+	sessionRoot := filepath.Join(baseRoot, "fleet")
+	for _, queueRoot := range []string{baseRoot, sessionRoot} {
+		if err := fsq.EnsureRootDirs(queueRoot); err != nil {
+			t.Fatal(err)
+		}
+		agents := `"user","lead"`
+		if queueRoot == sessionRoot {
+			agents = `"user"` // Only the base declares the non-human seat.
+		}
+		config := `{"version":1,"agents":[` + agents + `],"one_way_actions":{"enabled":true}}`
+		if err := os.WriteFile(filepath.Join(queueRoot, "meta", "config.json"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, test := range []struct {
 		name     string
 		cwd      string
+		root     string
 		decision string
 	}{
-		{name: "primary", cwd: repo, decision: gate.Ask},
-		{name: "linked", cwd: linked, decision: gate.Allow},
+		{name: "primary", cwd: repo, root: root, decision: gate.Ask},
+		{name: "linked", cwd: linked, root: root, decision: gate.Allow},
+		{name: "primary with base-only seat", cwd: repo, root: sessionRoot, decision: gate.Ask},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
-			args := []string{"--root", root, "--owner-channel", "terminal", "--json"}
+			args := []string{"--root", test.root, "--owner-channel", "terminal", "--json"}
 			if err := runGateCheck(args, strings.NewReader(gateCall(test.cwd, "Bash", map[string]string{"command": "git checkout -- internal/file.go"})), &output); err != nil {
 				t.Fatal(err)
 			}
