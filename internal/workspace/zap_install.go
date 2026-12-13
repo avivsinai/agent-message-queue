@@ -47,7 +47,10 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 	}
 	prior := worktreeIdentityPlan{content: w.PriorContentDigest, index: w.PriorIndexDigest, admin: w.AdminDir, common: w.CommonDir, head: w.PriorHead, branch: w.PriorBranch, state: 'P'}
 	final := worktreeIdentityPlan{content: w.FinalContentDigest, index: w.FinalIndexDigest, admin: w.FinalAdminDir, common: w.FinalCommonDir, head: w.Head, branch: w.Branch, state: 'F'}
-	target, err := observePlannedWorktree(ctx, w.Target, prior, final)
+	detachedFinal := final
+	detachedFinal.branch = ""
+	detachedFinal.state = 'D'
+	target, err := observePlannedWorktree(ctx, w.Target, prior, final, detachedFinal)
 	if err != nil {
 		return fmt.Errorf("target: %w", err)
 	}
@@ -68,7 +71,7 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 	if w.PriorContentDigest == "absent" {
 		switch {
 		case target == '-' && stage == 'F' && displaced == '-':
-		case target == 'F' && stage == '-' && displaced == '-':
+		case (target == 'F' || target == 'D') && stage == '-' && displaced == '-':
 			if err := syncResumedMove(zapRepositoryRoot(w.FinalCommonDir), w.Stage, w.Target); err != nil {
 				return err
 			}
@@ -82,7 +85,6 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 			if err := moveWorktree(ctx, zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
 				return err
 			}
-			displaced = 'P'
 			if err := secureDisplacedWorktree(ctx, w); err != nil {
 				return err
 			}
@@ -90,8 +92,14 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 			if err := syncResumedMove(zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
 				return err
 			}
-		case target == 'F' && stage == '-' && displaced == 'P':
+			if err := secureDisplacedWorktree(ctx, w); err != nil {
+				return err
+			}
+		case (target == 'F' || target == 'D') && stage == '-' && displaced == 'P':
 			if err := syncResumedMove(zapRepositoryRoot(w.FinalCommonDir), w.Stage, w.Target); err != nil {
+				return err
+			}
+			if err := secureDisplacedWorktree(ctx, w); err != nil {
 				return err
 			}
 			if err := syncResumedMove(zapRepositoryRoot(w.CommonDir), w.Target, w.Displaced); err != nil {
@@ -99,11 +107,6 @@ func installWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 			}
 		default:
 			return zapRefuse("REPAIR_REQUIRED", "return tuple %c%c%c is not legal", target, stage, displaced)
-		}
-		if displaced == 'P' {
-			if err := secureDisplacedWorktree(ctx, w); err != nil {
-				return err
-			}
 		}
 	}
 	if stage == 'F' {
@@ -206,8 +209,6 @@ func secureDisplacedWorktree(ctx context.Context, w zaptx.PlanWorktree) error {
 		if len(locked) > 0 {
 			return nil
 		}
-	} else if w.BranchOld == "absent" {
-		return verifyErr
 	} else if _, attachedErr := VerifyZapWorktreeIdentity(ctx, ZapWorktreeIdentity{Path: w.Displaced, Head: w.PriorHead, Branch: w.PriorBranch, ContentDigest: w.PriorContentDigest, IndexTree: w.PriorIndexDigest}); attachedErr != nil {
 		return attachedErr
 	} else {

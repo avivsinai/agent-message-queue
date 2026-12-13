@@ -394,3 +394,62 @@ func TestZapInstallWorktreesDetachedReturnRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestZapInstallWorktreesResumesBranchTransition(t *testing.T) {
+	// Review #2464: placement, incoming ref CAS, and symbolic attachment are
+	// separate durable steps. Replay accepts each exact intermediate identity.
+	for _, test := range []struct {
+		name    string
+		branch  string
+		prepare func(*testing.T, zaptx.PlanWorktree, string)
+	}{
+		{name: "placement before CAS", branch: "wt-target", prepare: func(t *testing.T, w zaptx.PlanWorktree, repo string) {
+			zapParkAndPlace(t, w, repo)
+		}},
+		{name: "CAS before symbolic HEAD", branch: "wt-target", prepare: func(t *testing.T, w zaptx.PlanWorktree, repo string) {
+			zapParkAndPlace(t, w, repo)
+			zapCASIncomingBranch(t, w, repo)
+		}},
+		{name: "attached prior detached incoming", branch: ""},
+		{name: "new incoming branch", branch: "zap-new-branch"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w, repo := zapPreparedReturnPlan(t, test.branch)
+			if test.branch == "" || test.branch == "zap-new-branch" {
+				w.BranchOld = "absent"
+			}
+			if test.prepare != nil {
+				test.prepare(t, w, repo)
+			}
+			if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{w}); err != nil {
+				t.Fatal(err)
+			}
+			if got := priorBranch(t, w.Target); got != test.branch {
+				t.Fatalf("incoming symbolic branch = %q, want %q", got, test.branch)
+			}
+			if got := priorBranch(t, w.Displaced); got != "" {
+				t.Fatalf("parked symbolic branch = %q, want detached", got)
+			}
+			if got := zapRead(t, filepath.Join(zapWorktreeGitDir(w.Displaced), "locked")); got != "amq-zap-displaced:"+planWorktreeTx(w.Stage)+"\n" {
+				t.Fatalf("displaced lock = %q", got)
+			}
+		})
+	}
+}
+
+func zapParkAndPlace(t *testing.T, w zaptx.PlanWorktree, repo string) {
+	t.Helper()
+	zapGit(t, repo, "worktree", "move", w.Target, w.Displaced)
+	if err := secureDisplacedWorktree(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	zapGit(t, repo, "worktree", "move", w.Stage, w.Target)
+}
+
+func zapCASIncomingBranch(t *testing.T, w zaptx.PlanWorktree, repo string) {
+	t.Helper()
+	displacedRef := "refs/amq-zap/displaced/" + planWorktreeTx(w.Stage) + "/" + w.Branch
+	if err := zapUpdateRefs(context.Background(), repo, zapRefCommands([][2]string{{displacedRef, w.BranchOld}, {zapBranchRef(w.Branch), w.Head}}, nil)); err != nil {
+		t.Fatal(err)
+	}
+}
