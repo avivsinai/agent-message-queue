@@ -60,12 +60,13 @@ type askAnswer struct {
 }
 
 type askState struct {
-	quit    <-chan struct{}
-	release func()
-	mu      sync.Mutex
-	edits   map[string]mirrorBackoff
-	roots   map[string]askQuiet
-	pruneAt time.Time
+	quit            <-chan struct{}
+	release         func()
+	mu              sync.Mutex
+	edits           map[string]mirrorBackoff
+	roots           map[string]askQuiet
+	pruneAt         time.Time
+	tombstoneFailed map[string]bool // ask record path -> failure already logged
 }
 
 type askQuiet struct {
@@ -328,6 +329,22 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 	return settled
 }
 
+func (s *Agent) writeAskOrphanTombstone(path, event string, now time.Time) error {
+	err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "asks", orphanTombstoneDir), "ask", event, now)
+	if err == nil {
+		delete(s.asks.tombstoneFailed, path)
+		return nil
+	}
+	if !s.asks.tombstoneFailed[path] {
+		fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for ask record %q: %q\n", path, err.Error())
+		if s.asks.tombstoneFailed == nil {
+			s.asks.tombstoneFailed = map[string]bool{}
+		}
+		s.asks.tombstoneFailed[path] = true
+	}
+	return err
+}
+
 // Records outlive a disconnected binding, so retention covers every name.
 // A newly posted opener is at most DefaultObligationMaxAge old and thus
 // cannot need pruning in the next day.
@@ -383,8 +400,7 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		} else {
 			s.asks.mu.Lock()
 			defer s.asks.mu.Unlock()
-			if err := s.writeOrphanTombstone(filepath.Join(root, orphanTombstoneDir), "ask", record.Event, now); err != nil {
-				fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for ask record %q: %q\n", path, err.Error())
+			if err := s.writeAskOrphanTombstone(path, record.Event, now); err != nil {
 				next = earliest(next, now.Add(sessionViewReconcile))
 			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				next = earliest(next, now.Add(sessionViewReconcile))

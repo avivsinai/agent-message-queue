@@ -246,6 +246,25 @@ func TestPrunedDialogTombstoneRefusesReply(t *testing.T) {
 	}
 }
 
+func TestDialogTombstoneExpiryRunsOnlyInDailyPrune(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	openPostedDialog(t, f.s, dir, "1")
+	posts := f.agentMessages(machineChanA)
+	event := posts[len(posts)-1].ID.Hex()
+	path := filepath.Join(f.s.stateDir, "dialogs", orphanTombstoneDir, event+".json")
+	if err := f.s.writeOrphanTombstone(filepath.Dir(path), "dialog", event, time.Now().Add(-31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.s.pruneDialogs("alpha", dir, time.Now())
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("dialog tick scanned tombstone expiry: %v", err)
+	}
+	f.s.pruneAsks(time.Now())
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("daily prune kept expired dialog tombstone: %v", err)
+	}
+}
+
 func TestOrphanReplyChecksSecondReference(t *testing.T) {
 	f, _, askID, post, _, _ := orphanAsk(t)
 	pruneAskForOrphan(t, f, askID)
@@ -279,7 +298,10 @@ func TestTombstoneNamespaceSurvivesSessionCleanup(t *testing.T) {
 	if err := f.s.writeOrphanTombstone(filepath.Dir(dialogTomb), "dialog", post.ID.Hex(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	oldNameDir := f.s.dialogPostDir("tombstones")
+	oldNameDir, err := dialog.DirFor("tombstones")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(oldNameDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -301,13 +323,27 @@ func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
+	logs := captureStderr(t, func() {
+		for range 5 {
+			f.s.pruneAsks(time.Now())
+		}
+	})
 	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("ask record was deleted before its tombstone: %v", err)
 	}
-	if !strings.Contains(logs, "could not write orphan tombstone") {
-		t.Fatalf("failed tombstone write log = %q", logs)
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.writeAskOrphanTombstone(path, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs += captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
+	if got := strings.Count(logs, "could not write orphan tombstone"); got != 2 {
+		t.Fatalf("failed tombstone write logged %d times, want once per failure streak: %q", got, logs)
 	}
 }
 
@@ -321,7 +357,11 @@ func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := captureStderr(t, func() { f.s.pruneDialogs("alpha", dir, time.Now()) })
+	logs := captureStderr(t, func() {
+		for range 5 {
+			f.s.pruneDialogs("alpha", dir, time.Now())
+		}
+	})
 	for _, path := range []string{
 		filepath.Join(dir, "requests", req.ID+".json"),
 		filepath.Join(f.s.dialogPostDir("alpha"), req.ID+".json"),
@@ -330,8 +370,18 @@ func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
 			t.Fatalf("dialog record was deleted before its tombstone: %v", err)
 		}
 	}
-	if !strings.Contains(logs, "could not write orphan tombstone") {
-		t.Fatalf("failed dialog tombstone write log = %q", logs)
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.writeDialogOrphanTombstone("alpha", req.ID, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs += captureStderr(t, func() { f.s.pruneDialogs("alpha", dir, time.Now()) })
+	if got := strings.Count(logs, "could not write orphan tombstone"); got != 2 {
+		t.Fatalf("failed dialog tombstone write logged %d times, want once per failure streak: %q", got, logs)
 	}
 }
 

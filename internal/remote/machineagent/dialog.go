@@ -105,6 +105,8 @@ type dialogState struct {
 	// its directories are not read again until one of them changes or the
 	// entry is due.
 	quiet map[string]dialogQuiet
+	// tombstoneFailed holds each dialog whose failed write was logged.
+	tombstoneFailed map[string]bool
 	// quit closes when the dialog worker stops; nil outside it.
 	quit <-chan struct{}
 	// release drops the dialog lead; nil when not held.
@@ -391,7 +393,7 @@ func (s *Agent) dropGoneDialogs(served map[string]bool, now time.Time) (waiting 
 	var names []string
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != orphanTombstoneDir {
+		if e.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
@@ -511,6 +513,23 @@ func seamsLeft(dir string, now time.Time) bool {
 	return true
 }
 
+func (s *Agent) writeDialogOrphanTombstone(name, id, event string, now time.Time) error {
+	err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir), "dialog", event, now)
+	key := name + "/" + id
+	if err == nil {
+		delete(s.dialogs.tombstoneFailed, key)
+		return nil
+	}
+	if !s.dialogs.tombstoneFailed[key] {
+		fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for dialog %q: %q\n", id, err.Error())
+		if s.dialogs.tombstoneFailed == nil {
+			s.dialogs.tombstoneFailed = map[string]bool{}
+		}
+		s.dialogs.tombstoneFailed[key] = true
+	}
+	return err
+}
+
 // pruneDialogs removes the files of each dialog resolved more than
 // dialogKeep ago, the request first, so it never reads as open again. due
 // is when the next kept dialog is to be removed; it is now when one could
@@ -543,8 +562,7 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 				break
 			}
 		}
-		if err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir), "dialog", event, now); err != nil {
-			fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for dialog %q: %q\n", id, err.Error())
+		if err := s.writeDialogOrphanTombstone(name, id, event, now); err != nil {
 			due = now
 			continue
 		}

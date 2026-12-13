@@ -367,23 +367,19 @@ func reactionTarget(evt nostr.Event) string {
 	return target
 }
 
-// Lookup reports whether the relay stores our event with this id. An error
+// Lookup reports whether the relay stores the event with this id. An error
 // proves nothing.
 func (p *Port) Lookup(ctx context.Context, eventID string) (bool, error) {
 	id, err := nostr.IDFromHex(eventID)
 	if err != nil {
 		return false, fmt.Errorf("event id: %w", err)
 	}
-	author, err := nostr.PubKeyFromHex(p.id.Agent)
-	if err != nil {
-		return false, fmt.Errorf("agent public key: %w", err)
-	}
-	events, err := p.read(ctx, nostr.Filter{IDs: []nostr.ID{id}, Authors: []nostr.PubKey{author}, Limit: 1})
+	events, err := p.read(ctx, nostr.Filter{IDs: []nostr.ID{id}, Limit: 1})
 	if err != nil {
 		return false, err
 	}
 	for _, evt := range events {
-		if evt.ID == id && evt.PubKey == author {
+		if evt.ID == id {
 			return true, nil
 		}
 	}
