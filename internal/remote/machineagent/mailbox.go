@@ -20,12 +20,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // mailboxSender is the AMQ handle Buzz prompts come from in a mailbox
 // binding. The bound agent answers it with `amq reply`.
-const mailboxSender = "buzz"
+const mailboxSender = thread.BuzzCarrierHandle
 
 // mailboxSubject labels Buzz prompts in the bound agent's inbox. Agents and
 // the amq-remote skill match on it, so it is a fixed routing key.
