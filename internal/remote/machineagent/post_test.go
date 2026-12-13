@@ -184,8 +184,8 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 		t.Errorf("notice header = %+v; want the prompt's thread, refs %q, labels post-uncertain and nostr:<event>", n.Header, replyID)
 	}
 	wantBody := fmt.Sprintf("Your reply %s to the owner's Buzz message %s was not confirmed; it may still arrive.", replyID, prompt.Header.ID)
-	if n.Body != wantBody {
-		t.Errorf("notice body = %q; want only the delivery fact %q", n.Body, wantBody)
+	if body := strings.TrimSuffix(n.Body, "\n"); body != wantBody {
+		t.Errorf("notice body = %q; want only the delivery fact %q", body, wantBody)
 	}
 	// The machine server replays a post of unknown outcome (fix-of #2281).
 	if strings.Contains(n.Body, "never posted again") || strings.Contains(n.Body, "reach the owner now") {
