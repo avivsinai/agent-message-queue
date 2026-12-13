@@ -340,6 +340,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	var peerConfigPresent bool
 	var sourceConfigFS *fsq.DeliveryRoot
 	var sourceConfigPresent bool
+	var senderQueue, recipientQueue endpointQueue
 	if targetProject != "" {
 		sourceConfigSelection, err := openSourceConfigSelection(sourceFS, root, pin, *ignoreSessionPinFlag)
 		if err != nil {
@@ -347,7 +348,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		}
 		defer sourceConfigSelection.Close()
 		sourceConfigFS = sourceConfigSelection.ConfigFS
-		senderQueue := endpointQueueFor(sourceFS, sourceConfigFS)
+		senderQueue = endpointQueueFor(sourceFS, sourceConfigFS)
 		if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
 			return err
 		}
@@ -373,11 +374,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			return layoutErr
 		}
 		peerConfigFS = peerConfigSelection.ConfigFS
-		peerQueue := endpointQueueFor(deliveryFS, peerConfigFS)
-		if err := checkEndpointRegistration(peerQueue, endpointRecipient, common.Strict, true, recipient); err != nil {
+		recipientQueue = endpointQueueFor(deliveryFS, peerConfigFS)
+		if err := checkEndpointRegistration(recipientQueue, endpointRecipient, common.Strict, true, recipient); err != nil {
 			return err
 		}
-		peerConfigPresent = peerQueue.decls[0].Present
+		peerConfigPresent = recipientQueue.decls[0].Present
 	} else if targetHost == "" {
 		layoutErr := fsq.ValidateExistingMailboxLayout(deliveryFS, recipient)
 		authorization, cleanup, err := openLocalMailboxAuthorization(
@@ -401,7 +402,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			}
 			localMailboxAuthorization = authorization
 		}
-		recipientQueue, closeRecipientQueue, err := openLocalEndpointQueue(deliveryFS, deliveryRoot, pin, *ignoreSessionPinFlag)
+		var closeRecipientQueue func()
+		recipientQueue, closeRecipientQueue, err = openLocalEndpointQueue(deliveryFS, deliveryRoot, pin, *ignoreSessionPinFlag)
 		if err != nil {
 			return err
 		}
@@ -411,12 +413,19 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		}
 	}
 	if targetProject == "" {
-		senderQueue, closeSenderQueue, err := openLocalEndpointQueue(sourceFS, root, pin, *ignoreSessionPinFlag)
+		var closeSenderQueue func()
+		senderQueue, closeSenderQueue, err = openLocalEndpointQueue(sourceFS, root, pin, *ignoreSessionPinFlag)
 		if err != nil {
 			return err
 		}
 		defer closeSenderQueue()
 		if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
+			return err
+		}
+	}
+
+	if targetHost == "" {
+		if err := checkEndpointSendPeers(senderQueue, me, defaultMe(), recipientQueue, targetProject != "", recipient); err != nil {
 			return err
 		}
 	}

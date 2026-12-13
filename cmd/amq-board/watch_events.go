@@ -269,6 +269,7 @@ type eventScheduler struct {
 	acquire      func(context.Context) (board.Snapshot, error)
 	history      func(context.Context)
 	floor        *floorNotifier
+	popups       *questionPopup
 	log          func(string, ...any)
 	open         directoryWatchOpener
 	root         func() (boardContext, error)
@@ -667,6 +668,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.floor.pass(ctx, state, err, afterGap)
 				lastFloor, interval = s.now(), watchFloorGap
 			}
+			if s.popups != nil && s.run.loader != nil {
+				s.popups.pass(ctx, state, err, s.run.loader.ReloadConfig().Board)
+			}
 			if event {
 				s.timing.lastEventPass = now
 			}
@@ -780,6 +784,9 @@ func historyCancellationOnly(err error) bool {
 
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
 	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
+	if run != nil {
+		scheduler.popups = newQuestionPopup(run, log)
+	}
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {

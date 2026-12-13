@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
@@ -219,6 +220,10 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		}
 		svc.Send = func(threadID string, msg dispatch.Message) (string, error) {
 			return sendDispatchMessage(auth, step, follow, news, threadID, msg)
+		}
+		svc.Preflight = func(recipients ...string) error {
+			queue := endpointQueue{root: auth.deliveryFS, decls: roster.For(auth.deliveryRoot, classifyRoot(auth.deliveryRoot))}
+			return checkEndpointSendPeers(queue, r.Actor, defaultMe(), queue, false, recipients...)
 		}
 		res, err := dispatch.Run(r, auth.deliveryFS, svc)
 		if common.JSON {

@@ -474,8 +474,12 @@ func (s *Agent) keepHistory(name, dir, id string) bool {
 			}
 		}
 	}
+	kind := ""
+	if req.ID != "" && (req.Kind == dialog.HistoryKindQuestion || req.Kind == dialog.HistoryKindPermission) {
+		kind = req.Kind
+	}
 	return dialog.AppendHistory(dialog.HistoryEntry{
-		ID: id, Binding: name, Harness: req.Harness, Tool: tool,
+		ID: id, Binding: name, Kind: kind, Harness: req.Harness, Tool: tool,
 		OpenedAt: req.OpenedAt, At: res.At, Outcome: res.Outcome, By: res.By, Label: label,
 	}) == nil
 }
@@ -904,6 +908,11 @@ type decision struct {
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	// A reply in the thread of an ask post answers that ask, whatever its words.
 	if d, ok := s.askReplyOf(m); ok {
+		if d.ask.refusal != "" {
+			if dir, answer, ok := s.dialogReplyOf(m); ok {
+				return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+			}
+		}
 		return d, true
 	}
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
@@ -928,7 +937,7 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 func (s *Agent) act(channel string, d decision) (string, error) {
 	switch d.kind {
 	case decidedAsk:
-		return d.ask.deliver()
+		return s.deliverAsk(d.ask)
 	case decidedMirror:
 		return setMirror(d.name, d.mode, d.at), nil
 	case decidedMirrorPeople:

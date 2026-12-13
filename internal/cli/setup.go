@@ -350,6 +350,16 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
+	dispatchLead := ""
+	if amqrcExists {
+		var selected amqrc
+		if err := json.Unmarshal(amqrcData, &selected); err != nil {
+			return setupState{}, err
+		}
+		if selected.Dispatch != nil {
+			dispatchLead = selected.Dispatch.Lead
+		}
+	}
 	roles, err := launch.ListRoles(options.projectRoot)
 	if err != nil {
 		return setupState{}, err
@@ -463,7 +473,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 
 	handles := projectAgentHandles(projectConfig.Agents)
-	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, handles)
+	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, projectConfig, dispatchLead)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -473,7 +483,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	unionConfig := baseConfig
 	unionConfig.Agents = sortedUnion(currentAgents, handles)
-	unionConfigData, err := marshalSetupBaseConfig(unionConfig, currentBaseData)
+	unionConfigData, err := marshalSetupCompatibleConfig(unionConfig, currentBaseData)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -1157,28 +1167,120 @@ func readOptionalRegular(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-func setupBaseConfig(root string, agents []string) (config.Config, []byte, []string, error) {
+func setupBaseConfig(root string, project launch.ProjectConfig, dispatchLead string) (config.Config, []byte, []string, error) {
 	path := filepath.Join(root, "meta", "config.json")
 	data, exists, err := readOptionalRegular(path)
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}
-	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: agents}
+	peers, err := setupSendPeers(project, dispatchLead)
+	if err != nil {
+		return config.Config{}, nil, nil, err
+	}
+	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: projectAgentHandles(project.Agents), SendPeers: peers}
 	var current []string
 	if exists {
-		loaded, loadErr := config.LoadConfig(path)
-		if loadErr != nil {
-			return config.Config{}, nil, nil, loadErr
+		var existing struct {
+			CreatedUTC string   `json:"created_utc"`
+			Agents     []string `json:"agents"`
 		}
-		for _, agent := range loaded.Agents {
+		if err := json.Unmarshal(data, &existing); err != nil {
+			return config.Config{}, nil, nil, fmt.Errorf("parse existing config: %w", err)
+		}
+		for _, agent := range existing.Agents {
 			if err := fsq.ValidateHandle(agent); err != nil {
 				return config.Config{}, nil, nil, fmt.Errorf("invalid agent in existing config: %w", err)
 			}
 		}
-		cfg.CreatedUTC = loaded.CreatedUTC
-		current = append([]string(nil), loaded.Agents...)
+		cfg.CreatedUTC = existing.CreatedUTC
+		current = append([]string(nil), existing.Agents...)
 	}
 	return cfg, data, current, nil
+}
+
+func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.SendPeers, error) {
+	if len(project.Consultants) == 0 {
+		return nil, nil
+	}
+	roleLead := ""
+	for _, agent := range project.Agents {
+		if agent.Role != "lead" {
+			continue
+		}
+		if roleLead != "" {
+			return nil, fmt.Errorf("consultants require no more than one agent with role %q", "lead")
+		}
+		roleLead = agent.Handle
+	}
+	if dispatchLead != "" && roleLead != "" && dispatchLead != roleLead {
+		return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from role lead %q", dispatchLead, roleLead)
+	}
+	lead := dispatchLead
+	if lead == "" {
+		lead = roleLead
+	}
+	if lead == "" {
+		return nil, fmt.Errorf("consultants require .amqrc dispatch.lead or exactly one agent with role %q", "lead")
+	}
+	peers := make(config.SendPeers, len(project.Consultants))
+	for _, consultant := range project.Consultants {
+		handle := fmt.Sprintf("%s-consultant-%d", project.DefaultSession, consultant.N)
+		peers[handle] = []string{lead}
+	}
+	declared := false
+	for _, agent := range project.Agents {
+		declared = declared || agent.Handle == lead
+	}
+	if !declared || peers[lead] != nil {
+		return nil, fmt.Errorf("consultant lead %q must be a declared non-consultant agent", lead)
+	}
+	return peers, nil
+}
+
+// marshalSetupCompatibleConfig keeps every old peer rule and adds rules for
+// new restricted handles before their mailboxes join the compatible roster.
+func marshalSetupCompatibleConfig(cfg config.Config, original []byte) ([]byte, error) {
+	finalPeers := cfg.SendPeers
+	cfg.SendPeers = nil
+	data, err := config.MarshalPreservingUnknowns(original, cfg)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	var peers map[string]json.RawMessage
+	if raw, present := fields["send_peers"]; present {
+		if err := json.Unmarshal(raw, &peers); err != nil {
+			peers = nil
+		}
+	}
+	if peers == nil {
+		peers = make(map[string]json.RawMessage)
+	}
+	for handle, allowed := range finalPeers {
+		if _, exists := peers[handle]; exists {
+			continue
+		}
+		raw, err := json.Marshal(allowed)
+		if err != nil {
+			return nil, err
+		}
+		peers[handle] = raw
+	}
+	if len(peers) > 0 || finalPeers != nil {
+		raw, err := json.Marshal(peers)
+		if err != nil {
+			return nil, err
+		}
+		fields["send_peers"] = raw
+	}
+	data, err = json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // marshalSetupBaseConfig serializes the setup config while preserving every
@@ -1186,6 +1288,18 @@ func setupBaseConfig(root string, agents []string) (config.Config, []byte, []str
 // never wipes default_agent/project/routing from a live root. original
 // carries the raw existing document (empty when the file does not exist yet).
 func marshalSetupBaseConfig(cfg config.Config, original []byte) ([]byte, error) {
+	if cfg.SendPeers == nil && len(original) > 0 {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(original, &raw); err != nil {
+			return nil, err
+		}
+		delete(raw, "send_peers")
+		var err error
+		original, err = json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	data, err := config.MarshalPreservingUnknowns(original, cfg)
 	if err != nil {
 		return nil, err
@@ -1279,6 +1393,9 @@ func fileDiffers(path string, desired []byte) bool {
 	return err != nil || !exists || !bytes.Equal(current, desired)
 }
 
+// SHORTCUT: setup does not take dispatch locks; a concurrent land can merge
+// before a new rule refuses finish. Add per-item dispatch locking if setup and
+// landing must be atomic.
 func commitSetup(state setupState) ([]string, error) {
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {
