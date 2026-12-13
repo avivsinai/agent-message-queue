@@ -203,8 +203,8 @@ a repository with a linked worktree at `trees/app` can declare this scope.
 }
 ```
 
-Use workspace-relative paths for linked worktrees. The main checkout cannot
-be a transfer target. Name every child session and seat. A Beads
+Use workspace-relative paths for linked worktrees. The main checkout stays
+in place as the anchor. Name every child session and seat. A Beads
 tracker with open work needs a shared remote. Set `kind` to `beads` and
 `remote` to its configured name. Both hosts must be able to use it.
 
@@ -214,3 +214,14 @@ probe uses the pinned connection. It does not begin a transaction. The plan
 does not create Git refs or objects, pause the queue, or export any data.
 A successful plan is a point-in-time observation. Preparation still has to
 verify the content of each artifact.
+
+## Push a transfer
+
+Run `amq-zap push ENV --to HOST [--json]` with the same handoff waivers as
+the plan. Push repairs pending receipts, checks both slots again, and closes
+the source to writes before sealing the queue and selected worktrees.
+
+The source records the grant before it sends it. If the connection fails,
+use `amq-zap status --root R --tx TX` with the reported transaction ID.
+After a grant, keep the source closed even if the destination has yet to
+confirm activation. A completed push leaves the source surrendered.
