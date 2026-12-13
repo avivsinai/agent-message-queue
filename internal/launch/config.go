@@ -27,7 +27,8 @@ const (
 	LauncherCommands    = "commands"
 )
 
-func knownLaunchers() []string {
+// KnownLaunchers lists the backends accepted in launcher preferences.
+func KnownLaunchers() []string {
 	return []string{LauncherCMux, LauncherGhostty, LauncherRex, LauncherTMux, LauncherCommands}
 }
 
@@ -415,7 +416,7 @@ func (cfg LocalConfig) Validate() error {
 	}
 	seen := make(map[string]struct{}, len(cfg.LauncherPreference))
 	for _, launcher := range cfg.LauncherPreference {
-		if !slices.Contains(knownLaunchers(), launcher) {
+		if !slices.Contains(KnownLaunchers(), launcher) {
 			return fmt.Errorf("unsupported launcher preference %q", launcher)
 		}
 		if _, ok := seen[launcher]; ok {

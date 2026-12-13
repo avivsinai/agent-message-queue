@@ -261,7 +261,7 @@ Options:
   -json
         Emit JSON output
   -launcher string
-        Launcher backend (auto or commands) (default "auto")
+        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
   -placement string
@@ -1275,7 +1275,7 @@ Use "amq peer <subcommand> --help" for details.
 ```text
 $ amq who --help
 Usage:
-  amq who [options]
+  amq who [--session <name>] [options]
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
@@ -1287,6 +1287,8 @@ Options:
         Agent handle (or AM_ME)
   -root string
         Root directory for the queue (default ".agent-mail")
+  -session string
+        Show only the named session
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
@@ -3107,7 +3109,7 @@ Options:
   -json
         Emit JSON output
   -launcher string
-        Launcher backend (auto or commands) (default "auto")
+        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
   -placement string
