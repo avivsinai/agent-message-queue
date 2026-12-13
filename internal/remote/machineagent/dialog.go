@@ -946,7 +946,7 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 func (s *Agent) act(channel string, d decision) (string, error) {
 	switch d.kind {
 	case decidedAsk:
-		return d.ask.deliver()
+		return s.deliverAsk(d.ask)
 	case decidedMirror:
 		return setMirror(d.name, d.mode, d.at), nil
 	case decidedMirrorPeople:
