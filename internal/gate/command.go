@@ -1152,10 +1152,6 @@ func DeletionResolutionTarget(cwd, operand string) (key, logicalPath, physicalPa
 	if !filepath.IsAbs(path) {
 		path = cwd + string(filepath.Separator) + path
 	}
-	if strings.HasSuffix(path, "/") || strings.HasSuffix(path, string(filepath.Separator)) || strings.HasSuffix(path, "/.") || strings.HasSuffix(path, string(filepath.Separator)+".") {
-		key = filepath.Clean(path)
-		return key, key, path
-	}
 	parent := rawParentPath(path)
 	key = filepath.Clean(parent)
 	return key, key, parent
