@@ -35,6 +35,7 @@ type mockWatchHistory struct {
 	threads      []string
 	byThread     map[string][]string
 	loads        atomic.Int64
+	failKey      string
 }
 
 func newMockWatchHistory(messages map[string]Message, observations map[string]MessageObservation) *mockWatchHistory {
@@ -99,8 +100,14 @@ func (m *mockWatchHistory) HistoryRange(yield func(Message) bool) {
 	}
 }
 
-func (m *mockWatchHistory) HistoryLoad(_ context.Context, key string) (Message, error) {
+func (m *mockWatchHistory) HistoryLoad(ctx context.Context, key string) (Message, error) {
 	m.loads.Add(1)
+	if err := ctx.Err(); err != nil {
+		return Message{}, err
+	}
+	if key == m.failKey {
+		return Message{}, context.Canceled
+	}
 	msg, ok := m.full[key]
 	if !ok {
 		return Message{}, fmt.Errorf("missing message %s", key)
@@ -267,7 +274,7 @@ func makeWatchTestCorpus(base string, now time.Time, threadCount, msgsPerThread 
 func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	base := "/tmp/board-c2-test"
-	msgs := makeWatchTestCorpus(base, now, 80, 25)
+	msgs := makeWatchTestCorpus(base, now, 400, 5)
 	pub1 := publicationIdentity{generation: 1, directory: base}
 
 	makeSnap := func(gen uint64, pub publicationIdentity, dismissed map[string]bool) Snapshot {
@@ -351,8 +358,28 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 	cutoff := now.Add(-7 * 24 * time.Hour)
 	s1 := makeSnap(1, pub1, map[string]bool{})
 
+	root := base + "/s1"
+	ask := requestMessage("orphan", "todo", "p2p/alpha__beta", "alpha", []string{"beta"}, "s1", now.Add(-24*time.Hour))
+	ask.Root = root
+	ask.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta"}}}
+	withdraw := requestMessage("withdraw", "decision", ask.Thread, "user", []string{"beta"}, "s1", now, ask.ID)
+	withdraw.Root = root
+	withdraw.Context = map[string]any{thread.SettledForContextKey: "alpha", "settlement_reason": "both seats retired"}
+	withdraw.Labels = []string{"settled-through"}
+	withdraw.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"beta", "user"}}}
+	ask.Namespace = base
+	withdraw.Namespace = base
+	withdrawSnap := s1
+	withdrawSnap.Messages = map[string]Message{ask.Key: ask, withdraw.Key: withdraw}
+	compareWithFull(t, "withdraw", withdrawSnap, NewObligationState(), newMockWatchHistory(withdrawSnap.Messages, nil), cutoff)
+
 	// 1. Cold pass: exact parity with full reduction.
 	compareWithFull(t, "cold", s1, obs, hr, cutoff)
+
+	var retained runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&retained)
+	t.Logf("retained heap after %d reduced records: %d B", len(msgs), retained.HeapAlloc)
 
 	// 2. Quiet pass: zero HistoryLoad calls and bounded allocations.
 	hr.loads.Store(0)
@@ -414,7 +441,209 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 	}
 	compareWithFull(t, "dirty-cross-thread", s2, obs, hr2, cutoff)
 
-	// 4. Dismissal evaluated dynamically on the same generation with 0 loads.
+	// 4. One appended message in a 40-record isolated thread loads only the
+	// new envelope, while producing the same obligations as a full reload.
+	large := make(map[string]Message)
+	for i := range 40 {
+		created := now.Add(time.Duration(-60+i) * time.Second).UTC()
+		id := fmt.Sprintf("%s_pid1_eeee%04d", created.Format("2006-01-02T15-04-05.000Z"), i)
+		key := base + "#" + id
+		large[key] = Message{
+			Key: key, Namespace: base, Root: base + "/s1", Session: "s1",
+			Copies: []MessageCopy{{Root: base + "/s1", Session: "s1", Agents: []string{"alice", "bob"}}},
+			ID:     id, Thread: "p2p/large", From: "alice", To: []string{"bob"},
+			Kind: format.KindStatus, Subject: "Progress", Created: created.Format(time.RFC3339Nano),
+			EvidenceHash: syntheticHash(key),
+		}
+	}
+	largeHR := newMockWatchHistory(large, nil)
+	largeObs := NewObligationState()
+	largeSnap := makeSnap(10, publicationIdentity{generation: 10, directory: base}, nil)
+	if _, _, _, _, _, err := largeObs.projectWithHistory(context.Background(), largeSnap, largeHR, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	appendAt := now.Add(2 * time.Second).UTC()
+	appendID := fmt.Sprintf("%s_pid1_eeeeffff", appendAt.Format("2006-01-02T15-04-05.000Z"))
+	appendKey := base + "#" + appendID
+	large[appendKey] = Message{
+		Key: appendKey, Namespace: base, Root: base + "/s1", Session: "s1",
+		Copies: []MessageCopy{{Root: base + "/s1", Session: "s1", Agents: []string{"alice", "bob"}}},
+		ID:     appendID, Thread: "p2p/large", From: "bob", To: []string{"alice"},
+		Kind: format.KindStatus, Subject: "One more update", Created: appendAt.Format(time.RFC3339Nano),
+		EvidenceHash: syntheticHash(appendKey),
+	}
+	largeHR = newMockWatchHistory(large, nil)
+	largeSnap = makeSnap(11, publicationIdentity{generation: 11, directory: base}, nil)
+	largeHR.loads.Store(0)
+	if _, _, _, _, _, err := largeObs.projectWithHistory(context.Background(), largeSnap, largeHR, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if loads := largeHR.loads.Load(); loads != 1 {
+		t.Fatalf("one append loaded %d envelopes from a 41-record thread; want 1", loads)
+	}
+	fullObs := NewObligationState()
+	gotOpen, _, _, _, _, err := largeObs.projectWithHistory(context.Background(), largeSnap, largeHR, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOpen, _, _, _, _, err := fullObs.projectWithHistory(context.Background(), largeSnap, newMockWatchHistory(large, nil), cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotOpen, wantOpen) {
+		t.Fatalf("incremental reduction differs from full reload: got=%v want=%v", gotOpen, wantOpen)
+	}
+
+	// A failed append commits only fully loaded records. The retry resumes at
+	// the retained cursor instead of loading the prefix or failing record again.
+	timeoutAt := now.Add(3 * time.Second).UTC()
+	timeoutID := fmt.Sprintf("%s_pid1_eeeefffe", timeoutAt.Format("2006-01-02T15-04-05.000Z"))
+	timeoutKey := base + "#" + timeoutID
+	large[timeoutKey] = Message{
+		Key: timeoutKey, Namespace: base, Root: base + "/s1", Session: "s1",
+		Copies: []MessageCopy{{Root: base + "/s1", Session: "s1", Agents: []string{"alice", "bob"}}},
+		ID:     timeoutID, Thread: "p2p/large", From: "alice", To: []string{"bob"},
+		Kind: format.KindStatus, Subject: "Retry this update", Created: timeoutAt.Format(time.RFC3339Nano),
+		EvidenceHash: syntheticHash(timeoutKey),
+	}
+	largeHR = newMockWatchHistory(large, nil)
+	largeHR.loads.Store(0)
+	largeSnap = makeSnap(13, publicationIdentity{generation: 13, directory: base}, nil)
+	timeoutCtx, cancelTimeout := context.WithCancel(context.Background())
+	cancelTimeout()
+	if _, _, _, _, _, err := largeObs.projectWithHistory(timeoutCtx, largeSnap, largeHR, cutoff); err == nil {
+		t.Fatal("canceled append unexpectedly succeeded")
+	}
+	if loads := largeHR.loads.Load(); loads != 1 {
+		t.Fatalf("canceled append attempted %d envelope loads; want 1", loads)
+	}
+	largeHR.loads.Store(0)
+	if _, _, _, _, _, err := largeObs.projectWithHistory(context.Background(), largeSnap, largeHR, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if loads := largeHR.loads.Load(); loads != 1 {
+		t.Fatalf("retry after canceled append loaded %d envelopes; want 1", loads)
+	}
+
+	for _, mode := range []string{"changed", "removed", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			rows := map[string]Message{}
+			for k, m := range large {
+				if k != timeoutKey {
+					rows[k] = m
+				}
+			}
+			orig := newMockWatchHistory(rows, nil)
+			a := NewObligationState()
+			old := makeSnap(31, publicationIdentity{generation: 31, directory: base}, nil)
+			next := makeSnap(32, publicationIdentity{generation: 32, directory: base}, nil)
+			project := func(o *ObligationState, snap Snapshot, reader *mockWatchHistory) []any {
+				x, y, z, w, u, v, err := o.projectWithHistoryAt(context.Background(), snap, reader, DefaultConfig(), now, cutoff)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []any{x, y, z, w, u, v}
+			}
+			prior := project(a, old, orig)
+			key := orig.sortedKeys[3]
+			m := rows[key]
+			m.Kind = format.KindReviewRequest
+			m.EvidenceHash = syntheticHash("changed")
+			rows[key] = m
+			if mode == "removed" {
+				delete(rows, key)
+			}
+			if mode == "partial" {
+				rows[key] = orig.full[key]
+				m = large[timeoutKey]
+				m.Kind = format.KindReviewRequest
+				rows[timeoutKey] = m
+				m.Key += "z"
+				m.ID += "z"
+				m.EvidenceHash = syntheticHash(m.Key)
+				rows[m.Key] = m
+				bad := newMockWatchHistory(rows, nil)
+				bad.failKey = m.Key
+				if _, _, _, _, _, err := a.projectWithHistory(context.Background(), next, bad, cutoff); err == nil {
+					t.Fatal("missing failure")
+				}
+				if !reflect.DeepEqual(prior, project(a, old, orig)) {
+					t.Error("canceled append leaked into previous publication")
+				}
+			}
+			reader := newMockWatchHistory(rows, nil)
+			got := project(a, next, reader)
+			want := project(NewObligationState(), next, newMockWatchHistory(rows, nil))
+			if !reflect.DeepEqual(got, want) {
+				t.Error("full mismatch")
+			}
+		})
+	}
+
+	// Coupled review threads also reuse their prefixes; only the new recut
+	// needs an envelope read, and the whole component retains full parity.
+	coupled := make(map[string]Message)
+	for i := range 40 {
+		created := now.Add(time.Duration(-60+i) * time.Second).UTC()
+		id := fmt.Sprintf("%s_pid1_dddd%04d", created.Format("2006-01-02T15-04-05.000Z"), i)
+		key := base + "#" + id
+		coupled[key] = Message{
+			Key: key, Namespace: base, Root: base + "/s1", Session: "s1",
+			Copies: []MessageCopy{{Root: base + "/s1", Session: "s1", Agents: []string{"alice", "bob"}}},
+			ID:     id, Thread: "work/coupled", From: "alice", To: []string{"bob"},
+			Kind: format.KindReviewRequest, Subject: "Coupled review",
+			Context: map[string]any{"task_ref": "bead-coupled"},
+			Created: created.Format(time.RFC3339Nano), EvidenceHash: syntheticHash(key),
+		}
+	}
+	firstCoupledKey := base + "#" + fmt.Sprintf("%s_pid1_dddd%04d", now.Add(-60*time.Second).UTC().Format("2006-01-02T15-04-05.000Z"), 0)
+	responseKey := base + "#" + fmt.Sprintf("%s_pid1_ddddcoupled", now.Add(time.Second).UTC().Format("2006-01-02T15-04-05.000Z"))
+	coupled[responseKey] = Message{
+		Key: responseKey, Namespace: base, Root: base + "/s1", Session: "s1",
+		Copies: []MessageCopy{{Root: base + "/s1", Session: "s1", Agents: []string{"alice", "bob"}}},
+		ID:     strings.TrimPrefix(responseKey, base+"#"), Thread: "work/coupled-response", From: "bob", To: []string{"alice"},
+		Kind: format.KindReviewResponse, Subject: "Coupled response", Refs: []string{coupled[firstCoupledKey].ID},
+		Created: now.Add(time.Second).UTC().Format(time.RFC3339Nano), EvidenceHash: syntheticHash(responseKey),
+	}
+	coupledHR := newMockWatchHistory(coupled, nil)
+	coupledObs := NewObligationState()
+	coupledSnap := makeSnap(20, publicationIdentity{generation: 20, directory: base}, nil)
+	if _, _, _, _, _, err := coupledObs.projectWithHistory(context.Background(), coupledSnap, coupledHR, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	recutAt := now.Add(4 * time.Second).UTC()
+	coupledID := fmt.Sprintf("%s_pid1_dddfffff", recutAt.Format("2006-01-02T15-04-05.000Z"))
+	coupledKey := base + "#" + coupledID
+	coupled[coupledKey] = Message{
+		Key: coupledKey, Namespace: base, Root: base + "/s1", Session: "s1",
+		Copies: []MessageCopy{{Root: base + "/s1", Session: "s1", Agents: []string{"alice", "bob"}}},
+		ID:     coupledID, Thread: "work/coupled", From: "alice", To: []string{"bob"},
+		Kind: format.KindReviewRequest, Subject: "Coupled review recut",
+		Context: map[string]any{"task_ref": "bead-coupled"},
+		Created: recutAt.Format(time.RFC3339Nano), EvidenceHash: syntheticHash(coupledKey),
+	}
+	coupledHR = newMockWatchHistory(coupled, nil)
+	coupledSnap = makeSnap(21, publicationIdentity{generation: 21, directory: base}, nil)
+	coupledHR.loads.Store(0)
+	if _, _, _, _, _, err := coupledObs.projectWithHistory(context.Background(), coupledSnap, coupledHR, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if loads := coupledHR.loads.Load(); loads != 1 {
+		t.Fatalf("one coupled recut loaded %d envelopes; want 1", loads)
+	}
+	gotCoupled, _, _, _, _, err := coupledObs.projectWithHistory(context.Background(), coupledSnap, coupledHR, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCoupled, _, _, _, _, err := NewObligationState().projectWithHistory(context.Background(), coupledSnap, newMockWatchHistory(coupled, nil), cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotCoupled, wantCoupled) {
+		t.Fatalf("coupled incremental reduction differs from full reload: got=%v want=%v", gotCoupled, wantCoupled)
+	}
+
+	// 5. Dismissal evaluated dynamically on the same generation with 0 loads.
 	hr2.loads.Store(0)
 	s2Dismissed := makeSnap(2, publicationIdentity{generation: 2, directory: base}, map[string]bool{recutKey: true})
 	compareWithFull(t, "dismissed", s2Dismissed, obs, hr2, cutoff)
@@ -429,7 +658,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 func TestDigestFactsObservedStreamsWithoutMessageSlice(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	base := "/tmp/board-c2-digest"
-	msgs := makeWatchTestCorpus(base, now, 80, 25)
+	msgs := makeWatchTestCorpus(base, now, 400, 5)
 	hr := newMockWatchHistory(msgs, nil)
 
 	// Pick one row to omit and one row to copy-update, plus one brand-new row.
