@@ -349,7 +349,7 @@ func (cfg ProjectConfig) consultantAgents() ([]ProjectAgentConfig, error) {
 		}
 		command = append(command, effortArgs...)
 		agents = append(agents, ProjectAgentConfig{
-			Handle: handle, Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
+			Handle: handle, Role: "consultant", Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
 		})
 	}
 	return agents, nil

@@ -15,12 +15,16 @@ func TestProjectConfigConsultantsRoundTripAddsLaunchSeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-1"}
+	wantRoles := []string{"", "consultant", "consultant", ""}
 	if len(parsed.Agents) != len(want) {
 		t.Fatalf("launch agents = %#v", parsed.Agents)
 	}
 	for i, handle := range want {
 		if parsed.Agents[i].Handle != handle {
 			t.Errorf("agent %d handle = %q, want %q", i, parsed.Agents[i].Handle, handle)
+		}
+		if parsed.Agents[i].Role != wantRoles[i] {
+			t.Errorf("agent %d role = %q, want %q", i, parsed.Agents[i].Role, wantRoles[i])
 		}
 	}
 	declared, err := MarshalProjectConfig(parsed)
