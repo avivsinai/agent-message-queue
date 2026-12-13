@@ -239,6 +239,20 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 			if code := run([]string{"service", "install", "--root", root}, nil, io.Discard, io.Discard); code != 0 {
 				t.Fatalf("service install exit %d", code)
 			}
+			// bp1h: only reinstall refreshes PATH; status reads the installed value.
+			unitPath, err := loginservice.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit, err := loginservice.Read(unitPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			installedPath := unit.PathEnv
+			if installedPath == "" || strings.Contains(installedPath, "unrelated-tools") {
+				t.Fatalf("installed PATH = %q", installedPath)
+			}
+			t.Setenv("PATH", filepath.Join(root, "unrelated-tools"))
 			savedOutput := neutral.RunOutput
 			t.Cleanup(func() { neutral.RunOutput = savedOutput })
 			neutral.RunOutput = func(name string, args ...string) (string, error) {
@@ -257,7 +271,7 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 			if tc.wantRunning {
 				want = "(running: true)"
 			}
-			if !strings.Contains(text.String(), want) {
+			if !strings.Contains(text.String(), want) || !strings.Contains(text.String(), "runs amq-remote up") || !strings.Contains(text.String(), "Service PATH: "+installedPath) {
 				t.Fatalf("service status text %q; want it to contain %q", text.String(), want)
 			}
 			var jsonOut bytes.Buffer
@@ -268,7 +282,7 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 			if tc.wantRunning {
 				wantJSON = `"running": true`
 			}
-			if !strings.Contains(jsonOut.String(), wantJSON) {
+			if !strings.Contains(jsonOut.String(), wantJSON) || !strings.Contains(jsonOut.String(), `"state": "current"`) || !strings.Contains(jsonOut.String(), `"service_path": `+strconv.Quote(installedPath)) {
 				t.Fatalf("service status JSON %s; want %s", jsonOut.String(), wantJSON)
 			}
 		})
