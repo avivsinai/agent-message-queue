@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPiApprovalOptInFreshResumeAndTrustDigest(t *testing.T) {
@@ -200,6 +201,42 @@ func TestPiApprovalNormalizesAndPinsAgentDir(t *testing.T) {
 	request.ApprovePi = true
 	if _, err := NewPiAdapter(executable).PlanFresh(request); err == nil || !strings.Contains(err.Error(), "must be absolute") {
 		t.Fatalf("relative agent directory error = %v", err)
+	}
+}
+
+func TestPiApprovalMissingWorktreeKeepsSymlinkedParentDenial(t *testing.T) {
+	base := t.TempDir()
+	realWorkspace := filepath.Join(base, "real-workspace")
+	if err := os.Mkdir(realWorkspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkWorkspace := filepath.Join(base, "link-workspace")
+	if err := os.Symlink(realWorkspace, linkWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	agentDir := t.TempDir()
+	data, err := json.Marshal(map[string]bool{linkWorkspace: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "trust.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(piAgentDirEnv, agentDir)
+	_, executable := testExecutable(t, PiProvider)
+	request := planRequest(realWorkspace, PiProvider)
+	request.Cwd = filepath.Join(linkWorkspace, "wt-1")
+	request.Worktree = &WorktreePlan{
+		Path: request.Cwd, Action: WorktreeCreate, BaseRef: "main",
+		BaseCommit: "0123456789012345678901234567890123456789", BaseCommitUTC: time.Unix(1, 0).UTC(),
+	}
+	request.ApprovePi = true
+	plan, err := NewPiAdapter(executable).PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(plan.Argv, "--approve") {
+		t.Fatalf("missing worktree bypassed its denied parent: %v", plan.Argv)
 	}
 }
 

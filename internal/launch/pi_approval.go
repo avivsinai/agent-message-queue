@@ -182,7 +182,7 @@ func piProjectExplicitlyDenied(cwd, trustPath string) (bool, string, error) {
 	if entries == nil {
 		return false, "", errors.New("invalid trust store: expected an object")
 	}
-	current, err := canonicalPiTrustPath(cwd)
+	current, err := resolvedPath(cwd)
 	if err != nil {
 		return false, "", err
 	}
@@ -194,7 +194,7 @@ func piProjectExplicitlyDenied(cwd, trustPath string) (bool, string, error) {
 			if decision == nil {
 				continue
 			}
-			candidate, err := canonicalPiTrustPath(key)
+			candidate, err := resolvedPath(key)
 			if err != nil {
 				return false, "", err
 			}
@@ -215,17 +215,6 @@ func piProjectExplicitlyDenied(cwd, trustPath string) (bool, string, error) {
 		}
 		current = parent
 	}
-}
-
-func canonicalPiTrustPath(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
-		absolute = resolved
-	}
-	return filepath.Clean(absolute), nil
 }
 
 func piTrustPathsEqual(left, right string) bool {
