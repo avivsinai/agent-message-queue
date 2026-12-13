@@ -67,7 +67,7 @@ func TestRunOpsChecksNamesPiSeatWithoutBridge(t *testing.T) {
 	if len(result.Agents) != 1 || result.Agents[0].PiBridge != "not_loaded" {
 		t.Fatalf("agents = %+v, want pi bridge not loaded", result.Agents)
 	}
-	want := `seat worker: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); add ["pi","-e","~/.amq/pi/amq-bridge.ts"] as the seat's command in .amq/launch.json`
+	want := `seat worker: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); run pi install git:github.com/avivsinai/agent-message-queue@dev, then restart the Pi seat`
 	for _, hint := range result.Hints {
 		if hint.Code == "pi_bridge_not_loaded" && hint.Status == "warn" && hint.Message == want {
 			return

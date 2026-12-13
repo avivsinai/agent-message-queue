@@ -4,13 +4,24 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// PiBridgeRemedy names the documented owner action for a launched seat. The
-// path is stable in ~/.amq/pi across Homebrew upgrades. AMQ changes no pi setup.
-const PiBridgeRemedy = `add ["pi","-e","~/.amq/pi/amq-bridge.ts"] as the seat's command in .amq/launch.json`
+// PiBridgeRemedy names the documented package installation for the running
+// release. AMQ changes no pi setup or launched-seat command grammar.
+func PiBridgeRemedy() string {
+	version := "dev"
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		version = info.Main.Version
+	}
+	if version != "dev" && !strings.HasPrefix(version, "v") {
+		version = "v" + version
+	}
+	return "run pi install git:github.com/avivsinai/agent-message-queue@" + version + ", then restart the Pi seat"
+}
 
 // PiBridgeNotice describes a declared pi seat whose bridge has not reported.
 // Existing bridge evidence wins, even when a fresh liveness file is absent:
@@ -20,7 +31,7 @@ func PiBridgeNotice(path, handle string) string {
 	if err == nil || !errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
-	return "AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); " + PiBridgeRemedy
+	return "AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); " + PiBridgeRemedy()
 }
 
 func addPiBridgeNotices(request ReconcileRequest, agents []AgentReconcileResult, binding *BindingRecord, journal *LaunchJournal) {

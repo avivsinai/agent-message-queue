@@ -152,7 +152,7 @@ func TestOutputLaunchResult(t *testing.T) {
 			result: launch.ReconcileResult{
 				Agents: []launch.AgentReconcileResult{{Handle: "pi", ConversationDisposition: launch.DispositionResumed, PiBridgeNotice: launch.PiBridgeNotice("/missing", "pi")}},
 			},
-			want: "  pi: resumed\n  pi: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); add [\"pi\",\"-e\",\"~/.amq/pi/amq-bridge.ts\"] as the seat's command in .amq/launch.json\n",
+			want: "  pi: resumed\n  pi: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); run pi install git:github.com/avivsinai/agent-message-queue@dev, then restart the Pi seat\n",
 		},
 		{
 			name: "inspect evidence names the blocked live state",
