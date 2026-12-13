@@ -37,6 +37,11 @@ func TestDecisionDefaults(t *testing.T) {
 		{"force refspec", "git push origin +feature:feature", "force_push"},
 		{"mirror", "git push --mirror origin", "destructive_or_unverified_push"},
 		{"default branch", "git push origin main", "protected_branch_push"},
+		// Review #2457: a shell-expanded destination can push the protected branch.
+		{"parameter push destination", "B=main; git push origin HEAD:refs/heads/$B", "push_unverified_ref"},
+		{"brace push destination", "git push origin HEAD:refs/heads/{main,x}", "push_unverified_ref"},
+		{"forced brace push destination", "git push origin +HEAD:refs/heads/{claimed,x}", "force_push,push_unverified_ref"},
+		{"quoted push destination", "git push origin 'HEAD:refs/heads/main'", "protected_branch_push"},
 		{"unknown default", "git push origin feature", "push_unverified_branch"},
 		{"other remote", "git push --repo=example.invalid/other.git feature", "push_non_owned_remote"},
 		{"tag flags", "git push origin feature --tags", "tag_or_release_push"},

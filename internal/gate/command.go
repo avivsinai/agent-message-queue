@@ -1075,6 +1075,10 @@ func gitPush(command gitCommand, policy Policy, facts Facts) (string, string, st
 	}
 	for _, ref := range refs {
 		ref = strings.TrimPrefix(ref, "+")
+		if parameterExpansion([]string{ref}) || strings.Contains(ref, opaqueCommand) || strings.Contains(ref, opaqueBacktick) || strings.ContainsAny(ref, "{*?[") {
+			actions = appendUnique(actions, "push_unverified_ref")
+			continue
+		}
 		if !facts.Repository.TagsComplete && !strings.HasPrefix(ref, "refs/") && ref != "HEAD" {
 			actions = appendUnique(actions, "push_unverified_ref")
 			continue
@@ -1651,6 +1655,13 @@ func splitCommands(input string) [][]string {
 		if unicode.IsSpace(char) {
 			flushWord()
 			continue
+		}
+		if strings.ContainsRune("{}", char) && (word.Len() > 0 || index+1 < len(inputRunes) && !unicode.IsSpace(inputRunes[index+1])) {
+			part, known := commandArgs(words)
+			if known && len(part) > 0 && program(part[0]) == "git" && parseGit(part).name == "push" {
+				word.WriteRune(char)
+				continue
+			}
 		}
 		if strings.ContainsRune(";|&(){}", char) {
 			flushCommand()
