@@ -413,7 +413,7 @@ func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
 	}
 }
 
-// agent-message-queue-6yqj Ben F1: a repeated on switch must not expose a
+// Review F1: a repeated on switch must not expose a
 // protective off to a mirror tick. An unwritable decision timestamp makes the
 // old sequence stop after its protective off, without scheduling or sleeps.
 func TestRepeatedMirrorOnNeverReadsOff(t *testing.T) {

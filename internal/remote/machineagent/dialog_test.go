@@ -295,9 +295,16 @@ func TestPendingPromptEventDoesNotMoveToTheNextDialog(t *testing.T) {
 	}
 }
 
-// agent-message-queue-6yqj Ben F5: removed people mode gets a reply instead
-// of reaching the mirrored agent as an ordinary prompt.
+// Removed people mode gets a reply instead of reaching the mirrored agent as
+// an ordinary prompt. The command is nonmutating: a stored on stays on.
 func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
 	f, _ := ownerDialogServer(t)
 	old := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
 	f.startMachine(t)
@@ -305,6 +312,9 @@ func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
 	msgs := f.agentMessages(machineChanA)
 	if len(msgs) != 1 || msgs[0].Content != mirrorPeopleReply {
 		t.Fatalf("legacy mirror people replies = %+v; want %q", msgs, mirrorPeopleReply)
+	}
+	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
+		t.Fatalf("mirror people changed mode to %s; want on", got)
 	}
 }
 
