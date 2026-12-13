@@ -41,6 +41,7 @@ type ProbeOK struct {
 	Gate               ProbeGate         `json:"gate"`
 	Epoch              uint64            `json:"epoch"`
 	Activated          bool              `json:"activated"`
+	Surrendered        bool              `json:"surrendered"`
 	TrackerRemote      string            `json:"tracker_remote,omitempty"`
 }
 

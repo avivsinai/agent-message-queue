@@ -126,13 +126,6 @@ func TestTransferJournal(t *testing.T) {
 				t.Fatalf("unreconciled fence: %v", err)
 			}
 			must(Start(root, local.Peer, h, authority))
-			if tc.final == "active" {
-				opened, _, err := zapgate.Status(root)
-				must(err)
-				opened.State, opened.Reason = zapgate.StateOpen, ""
-				opened.Generation++
-				must(zapgate.WriteGate(control, opened))
-			}
 			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			after, err := os.ReadFile(path)
 			must(err)
@@ -152,6 +145,7 @@ func TestTransferJournal(t *testing.T) {
 				if tc.final == "active" && (opened.GrantHash != granted.GrantHash || v.Plan != strings.Repeat("e", 64)) {
 					t.Fatal(opened, v)
 				}
+				must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			}
 			if tc.role == Source {
 				must(FinishSource(root, tx))

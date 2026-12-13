@@ -150,7 +150,7 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 		return conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
 	}
 	answer := zaptx.ProbeOK{Versions: cfg.Versions, DstSlotReserved: reserved, DstSlotIncarnation: incarnation,
-		Gate: zaptx.ProbeGate{State: g.State, Reason: g.Reason}, Epoch: observation.Epoch, Activated: observation.Activated}
+		Gate: zaptx.ProbeGate{State: g.State, Reason: g.Reason}, Epoch: observation.Epoch, Activated: observation.Activated, Surrendered: observation.Surrendered}
 	if cfg.TrackerReachable != nil && cfg.TrackerReachable(ctx, probe.TrackerRemote) {
 		answer.TrackerRemote = probe.TrackerRemote
 	}
