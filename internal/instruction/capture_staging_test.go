@@ -201,8 +201,9 @@ func TestPublicCleanupKeepsConcurrentCaptureBurst(t *testing.T) {
 		writeExpiredPruneRecord(t, root, cfg, fmt.Sprintf("cleanup-burst-expired-%03d", i), input.ObservedAt.Add(-time.Hour))
 	}
 	cleanupDone := make(chan error, 1)
+	pruneNow := input.ObservedAt
 	go func() {
-		_, err := PruneCaptures(root, input.ObservedAt, false)
+		_, err := PruneCaptures(root, pruneNow, false)
 		cleanupDone <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
