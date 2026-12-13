@@ -211,6 +211,16 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 		!strings.Contains(text, "at least 1") || strings.Contains(text, "/base-lead") {
 		t.Fatalf("retro text exit=%d output=%s", code, text)
 	}
+	var baseRow []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "base-lead ") {
+			baseRow = strings.Fields(line)
+		}
+	}
+	wantBaseRow := []string{"base-lead", "at", "least", "1", "at", "least", "2", "at", "least", "0"}
+	if !reflect.DeepEqual(baseRow, wantBaseRow) {
+		t.Fatalf("base-lead row = %v; want %v", baseRow, wantBaseRow)
+	}
 	if strings.Contains(text, "private dialog prompt") || strings.Contains(text, "private lead question") || strings.Contains(text, "gone-otherproj-collab") || strings.Contains(text, "bad-otherproj-collab") || strings.Contains(text, "evil\x1b[2J") {
 		t.Fatalf("retro text copied private text: %s", text)
 	}

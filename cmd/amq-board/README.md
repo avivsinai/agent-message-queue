@@ -1287,9 +1287,11 @@ list contains no message bodies. Text retro does not add these rows.
 question dialogs left in chat, per session and seat. `amq_questions` uses the question's
 creation time and the sender's routing evidence, not a recipient copy's session;
 `dialog_questions` uses the dialog's resolution time. New history records have a
-typed `question` or `permission` kind. Permissions are excluded. Older records
+typed `question` or `permission` kind. Pi action-gate and trust requests declare
+permission; generic Pi prompts stay untyped. Permissions are excluded. Older records
 without a kind, including pre-upgrade free-text-only evidence, add to
-`unknown_kind_dialogs`, never questions.
+`unknown_kind_dialogs`, never questions. History readers replace unrecognized kinds
+with unknown.
 Exact bindings and ready conversation records join a dialog to its seat. Pi uses
 its seat root before endpoint filtering. An ambiguous, reused, or proven on-board
 retired binding keeps its count with `seat_unresolved: true`, even when its old

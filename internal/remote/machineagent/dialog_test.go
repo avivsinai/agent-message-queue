@@ -533,6 +533,10 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	legacyMulti := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(legacyMulti.ID, dialog.OutcomeAnswered, "", dialog.ByTerminal)
 
+	// An unknown persisted kind is not copied into history.
+	unknownKind := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: "admin", OpenedAt: at.Add(-8 * time.Minute)})
+	resolve(unknownKind.ID, dialog.OutcomeExpired, "", dialog.ByTimeout)
+
 	// An expiry reason does not.
 	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(e2.ID, dialog.OutcomeExpired, "the asking agent ended", dialog.ByTimeout)
@@ -546,7 +550,7 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 		t.Fatal("missing-request history was not retained")
 	}
 	history, err := dialog.History(req.OpenedAt)
-	if err != nil || len(history.Entries) != 6 {
+	if err != nil || len(history.Entries) != 7 {
 		t.Fatalf("history = %+v, %v", history.Entries, err)
 	}
 	byID := map[string]dialog.HistoryEntry{}
@@ -554,7 +558,7 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 		byID[e.ID] = e
 	}
 	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != "" ||
-		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[legacyMulti.ID].Kind != "" || byID[missingID].Kind != "" {
+		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[legacyMulti.ID].Kind != "" || byID[unknownKind.ID].Kind != "" || byID[missingID].Kind != "" {
 		t.Fatalf("history kinds = %q, %q, multi=%q, missing=%q", byID[req.ID].Kind, byID[q.ID].Kind, byID[multi.ID].Kind, byID[missingID].Kind)
 	}
 	if e := byID[req.ID]; e.Label != "Allow once" {
