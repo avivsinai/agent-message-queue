@@ -132,8 +132,8 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	if healthy.Stale || healthy.PublicationErrorCode != "" || healthy.State != "last complete" {
 		t.Fatalf("healthy recovery did not reach the view: %+v", healthy)
 	}
-	if reads := testHTTP.store.reads.Load(); reads != 2 {
-		t.Fatalf("one document reload plus metadata-only reads = %d; want 2", reads)
+	if reads := testHTTP.store.reads.Load(); reads != 1 {
+		t.Fatalf("metadata-only status changes re-read the view %d times", reads)
 	}
 
 	pass := *view.Pass
@@ -160,5 +160,35 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	staleOverlay := readPublishedMachineHistory(t, testHTTP)
 	if !slices.Equal(staleOverlay.ErrorCodes, view.ErrorCodes) || !staleOverlay.SourceTime.Equal(view.SourceTime) {
 		t.Fatalf("unbound journal changed document metadata: %+v", staleOverlay)
+	}
+
+	// A fresh reader must bind persisted recovery to the document it just read.
+	freshReader := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) { return store, nil })
+	freshReader.view.ErrorCodes = []string{"cache_read"}
+	freshReader.view.Pass.ErrorCodes = []string{"cache_read"}
+	freshReader.view.Pass.State = "partial"
+	freshData, err := boardusage.EncodeHistoryView(freshReader.view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := freshReader.store.SaveHistoryView(freshData); err != nil {
+		t.Fatal(err)
+	}
+	freshHash := sha256.Sum256(freshData)
+	freshPass := *freshReader.view.Pass
+	freshPass.State, freshPass.ErrorCodes = "complete", nil
+	freshPass.More = false
+	if err := freshReader.store.SaveJournal(edge.Journal{History: &freshPass, HistoryPublish: &edge.HistoryPublishAttempt{
+		At: *freshReader.clock, SourceTime: &freshReader.view.SourceTime,
+		ViewErrorCodes: &emptyCodes, ViewSHA256: hex.EncodeToString(freshHash[:]),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	coldRecovered := readPublishedMachineHistory(t, freshReader)
+	if len(coldRecovered.ErrorCodes) != 0 || coldRecovered.Pass.State != "complete" {
+		t.Fatalf("cold reader ignored bound recovery: %+v", coldRecovered)
+	}
+	if reads := freshReader.store.reads.Load(); reads != 1 {
+		t.Fatalf("cold reader read the document %d times", reads)
 	}
 }

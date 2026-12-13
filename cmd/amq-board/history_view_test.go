@@ -36,14 +36,6 @@ func (s *historyViewReadCounter) LoadHistoryView() ([]byte, bool, error) {
 	return s.HistoryViewPersistence.LoadHistoryView()
 }
 
-func (s *historyViewReadCounter) HashHistoryView() ([32]byte, bool, error) {
-	s.reads.Add(1)
-	hasher := s.HistoryViewPersistence.(interface {
-		HashHistoryView() ([32]byte, bool, error)
-	})
-	return hasher.HashHistoryView()
-}
-
 func (s *historyViewReadCounter) LoadIndex() (edge.HistoryIndex, error) {
 	s.t.Error("serve read the transcript index")
 	return edge.HistoryIndex{}, errors.New("unexpected transcript index read")

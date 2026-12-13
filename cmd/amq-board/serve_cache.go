@@ -92,25 +92,20 @@ func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStam
 	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
 }
 
-func historyViewSHA256(store edge.HistoryViewPersistence) (string, error) {
-	if store == nil {
-		return "", nil
+func loadHistoryViewWithHash(store edge.HistoryViewPersistence) (*boardusage.HistoryViewSnapshot, string, error) {
+	data, found, err := store.LoadHistoryView()
+	if err != nil {
+		return nil, "", err
 	}
-	if hasher, ok := store.(interface {
-		HashHistoryView() ([32]byte, bool, error)
-	}); ok {
-		hash, found, err := hasher.HashHistoryView()
-		if err != nil || !found {
-			return "", err
-		}
-		return hex.EncodeToString(hash[:]), nil
+	if !found {
+		return nil, "", nil
 	}
-	raw, found, err := store.LoadHistoryView()
-	if err != nil || !found {
-		return "", err
+	view, err := boardusage.DecodeHistoryView(data)
+	if err != nil {
+		return nil, "", errors.New("history view is invalid")
 	}
-	hash := sha256.Sum256(raw)
-	return hex.EncodeToString(hash[:]), nil
+	hash := sha256.Sum256(data)
+	return &view, hex.EncodeToString(hash[:]), nil
 }
 
 func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.Journal, error) {
@@ -250,10 +245,12 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if c.history != nil {
 		store, stamp, historyErr := c.currentHistoryView()
 		var snapshot *boardusage.HistoryViewSnapshot
+		viewHash := c.historyViewHash
+		viewChanged := !c.historyChecked || stamp != c.historyStamp
 		if historyErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
 			snapshot = c.historySnapshot
 		} else if historyErr == nil {
-			snapshot, historyErr = loadHistoryView(store)
+			snapshot, viewHash, historyErr = loadHistoryViewWithHash(store)
 		}
 		c.historyDocumentValid = historyErr == nil && store != nil
 		// Keep the last verified document when a later read fails. A missing
@@ -266,10 +263,6 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			if snapshot == nil {
 				snapshot = c.model.MachineHistoryData
 			}
-		}
-		viewHash := c.historyViewHash
-		if historyErr == nil && store != nil && (!c.historyChecked || stamp != c.historyStamp || !c.historyDocumentValid) {
-			viewHash, historyErr = historyViewSHA256(store)
 		}
 		publication, publicationErr := readHistoryPublication(store)
 		if publicationErr == nil && store != nil {
@@ -286,8 +279,11 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.historyUnavailable = historyErr != nil
 		if publication != nil && snapshot != nil {
 			overlaid := *snapshot
-			overlaid.Pass = cloneHistoryPass(publication.History)
-			if publication.HistoryPublish.ViewErrorCodes != nil && c.historyViewHash == publication.HistoryPublish.ViewSHA256 {
+			bound := publication.HistoryPublish.ViewErrorCodes != nil && viewHash != "" && viewHash == publication.HistoryPublish.ViewSHA256
+			if bound || !viewChanged {
+				overlaid.Pass = cloneHistoryPass(publication.History)
+			}
+			if bound {
 				overlaid.ErrorCodes = append([]string(nil), (*publication.HistoryPublish.ViewErrorCodes)...)
 			}
 			snapshot = &overlaid
