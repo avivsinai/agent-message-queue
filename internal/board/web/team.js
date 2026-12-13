@@ -73,7 +73,7 @@
   function restore(view) {
     if (!view) { return; }
     var selected = selectTeam(view);
-    if (window.amqRenderTeamOrg) { window.amqRenderTeamOrg(view, selected ? selected.id : null); }
+    if (window.amqRenderTeamOrg) { window.amqRenderTeamOrg(view, selected ? selected.dataset.teamSession : null); }
     syncDisclosures(view);
     panes(view).forEach(function (pane) {
       if (pane.closest(".team-session").hidden) { return; }

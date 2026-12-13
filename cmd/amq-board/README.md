@@ -113,7 +113,7 @@ page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
 The Team page also shows a read-only chart from the same team records and
-seat projection. One recorded coordinator sits above the selected open team.
+seat projection. One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.

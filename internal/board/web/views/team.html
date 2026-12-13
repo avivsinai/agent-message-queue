@@ -25,7 +25,7 @@
     </ul>
   </section>{{end}}
   {{range $index, $team := .Sessions}}
-  <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}"{{if $index}} hidden{{end}}>
+  <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}" data-team-session="{{$team.Session}}"{{if $index}} hidden{{end}}>
     <p class="team-facts">{{teamFacts $team}}</p>
     {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
       <span class="session-launch-state">{{.LaunchState}}</span>{{if and (eq .CloseOutcome "action_required") (not .ResumeAction)}} <span class="session-launch-reason">waiting for the team to exit</span>{{end}}

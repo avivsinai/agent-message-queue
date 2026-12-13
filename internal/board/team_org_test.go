@@ -158,7 +158,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		t.Fatalf("coordinator root count = %d, want one above all teams", got)
 	}
 	for _, want := range []string{
-		`data-team-org-session="alpha"`, `data-team-org-session="broken"`,
+		`data-team-org-session="alpha"`, `data-team-org-session="broken"`, `data-team-session="alpha"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
 		"record unreadable; hierarchy unavailable.", "data-team-org-error>", `href="#` + inboxAnchor("q1") + `"`,
 		".team-org-tree li li::before", ".team-org-root::before", ".team-org-team::after", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
@@ -572,9 +572,9 @@ const encoded = {textContent:JSON.stringify({team_org:model})};
 const context = {window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { return id === "model" ? encoded : null; }}};
 vm.createContext(context);
 vm.runInContext(SCRIPT, context);
-context.window.amqRenderTeamOrg(view, "team/alpha");
+context.window.amqRenderTeamOrg(view, "alpha");
 const first = JSON.stringify(shape(tree));
-context.window.amqRenderTeamOrg(view, "team/alpha");
+context.window.amqRenderTeamOrg(view, "alpha");
 if (JSON.stringify(shape(tree)) !== first) throw new Error("refresh duplicated or changed the tree");
 let teams = 0, lists = 0, nodes = [], links = [];
 walk(tree, node => {
@@ -591,14 +591,21 @@ if (text(tree).indexOf("consultant · gpt — waits for you — 1 question") < 0
 if (tree.children.length !== 2 || lists < 4) throw new Error("chart is not one coordinator and team tree");
 model.teams.push({session:"beta", name:"beta", coders:[{session:"beta",handle:"beta-1",model:"pi",state:"working",state_word:"working",waiting_count:0}]});
 encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "team/alpha");
+context.window.amqRenderTeamOrg(view, "alpha");
 let selectedTeams = [];
 walk(tree, node => { if (node.attrs["data-team-org-session"] !== undefined) selectedTeams.push(node.attrs["data-team-org-session"]); });
-if (selectedTeams.join(",") !== "alpha") throw new Error("valid team did not filter the chart: " + selectedTeams);
+if (selectedTeams.join(",") !== "alpha,beta") throw new Error("valid team did not render the full chart: " + selectedTeams);
+const full = JSON.stringify(shape(tree));
 context.window.amqRenderTeamOrg(view, null);
 if (!container.hidden || tree.children.length !== 0 || text(tree) !== "") throw new Error("missing team retained chart content");
-context.window.amqRenderTeamOrg(view, "team/alpha");
-if (container.hidden || JSON.stringify(shape(tree)) !== first) throw new Error("valid team did not restore its chart");
+context.window.amqRenderTeamOrg(view, "alpha");
+if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("valid team did not restore the full chart");
+context.window.amqRenderTeamOrg(view, "");
+if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("base-root team hid the chart");
+context.window.amqRenderTeamOrg(view, "base");
+if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("open team named base hid the chart");
+context.window.amqRenderTeamOrg(view, "delta");
+if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("closed resumable team produced an empty chart");
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
 	cmd := exec.Command(node, "-e", harness)

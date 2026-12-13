@@ -99,8 +99,8 @@ func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	harness := `
 const vm = require("vm");
 const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return [alpha, beta]; return [];}};
-const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha"}, closest(s){return s === ".view" ? view : null;}};
-const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta"}, closest:s => alpha.closest(s)};
+const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
+const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
 const title = {textContent:"alpha"};
 const empty = {hidden:true, textContent:""};
 const chartSelections = [];
@@ -121,7 +121,7 @@ assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
 assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
 assert.strictEqual(links[2].href, "#team/beta", "top-level Teams link");
 assert.strictEqual(links[2].attrs["aria-current"], "page", "Teams aria-current");
-assert.strictEqual(chartSelections.at(-1), "team/beta", "valid team chart selection");
+assert.strictEqual(chartSelections.at(-1), "beta", "valid team chart selection");
 context.window.location.hash = "#team/missing";
 context.window.amqRestoreTeamChat(view);
 assert.strictEqual(empty.hidden, false, "missing team notice shown");
@@ -133,7 +133,7 @@ if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].at
 }
 assert.strictEqual(links[2].href, "#team/alpha", "encoded top-level Teams link");
 assert.strictEqual(empty.hidden, true, "valid team hides notice");
-assert.strictEqual(chartSelections.at(-1), "team/alpha", "valid team restores chart");
+assert.strictEqual(chartSelections.at(-1), "alpha", "valid team restores chart");
 `
 	runPageScript(t, harness, string(data))
 }
