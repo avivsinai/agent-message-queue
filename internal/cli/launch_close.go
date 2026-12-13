@@ -118,15 +118,15 @@ func discoverLaunchCloseProjectRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rc, err := findAndLoadAmqrc(); err == nil && rc.Dir != "" {
-		return canonicalLaunchCloseProjectPath(rc.Dir)
-	} else if err != nil && !errors.Is(err, errAmqrcNotFound) {
-		return "", err
-	}
 	if path, present, err := findProjectLaunchJSONPath(); err != nil {
 		return "", err
 	} else if present {
 		return canonicalLaunchCloseProjectPath(filepath.Dir(filepath.Dir(path)))
+	}
+	if rc, err := findAndLoadAmqrc(); err == nil && rc.Dir != "" {
+		return canonicalLaunchCloseProjectPath(rc.Dir)
+	} else if err != nil && !errors.Is(err, errAmqrcNotFound) {
+		return "", err
 	}
 	if base := detectAgentMailDir(); base != "" {
 		if !filepath.IsAbs(base) {

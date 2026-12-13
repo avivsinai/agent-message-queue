@@ -16,9 +16,33 @@ import (
 // Review #2382: close from a project subdirectory used the subdirectory as
 // ProjectRoot and kept every seat worktree as ticket_project_mismatch.
 func TestLaunchCloseRemoveWorktreesFromProjectSubdirectory(t *testing.T) {
+	for _, parentAmqrc := range []bool{false, true} {
+		name := "project amqrc"
+		if parentAmqrc {
+			name = "parent amqrc"
+		}
+		t.Run(name, func(t *testing.T) {
+			testLaunchCloseRemoveWorktreesFromProjectSubdirectory(t, parentAmqrc)
+		})
+	}
+}
+
+func testLaunchCloseRemoveWorktreesFromProjectSubdirectory(t *testing.T, parentAmqrc bool) {
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "claude", backend)
 	project := filepath.Dir(filepath.Dir(root))
+	if parentAmqrc {
+		data, err := json.Marshal(map[string]string{"root": filepath.Join(project, ".agent-mail")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(project), ".amqrc"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(project, ".amqrc")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runGit := func(dir string, args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -30,19 +54,24 @@ func TestLaunchCloseRemoveWorktreesFromProjectSubdirectory(t *testing.T) {
 			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, output)
 		}
 	}
+	repoRoot := project
+	if parentAmqrc {
+		repoRoot = filepath.Dir(project)
+	}
 	origin := filepath.Join(t.TempDir(), "origin.git")
 	runGit(t.TempDir(), "init", "--bare", "-b", "main", origin)
-	runGit(project, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(project, ".gitignore"), []byte(".agent-mail/\n"), 0o600); err != nil {
+	runGit(repoRoot, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoRoot, ".gitignore"), []byte(".agent-mail/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runGit(project, "add", ".amqrc", ".amq", ".gitignore")
-	runGit(project, "commit", "-m", "project")
-	runGit(project, "remote", "add", "origin", origin)
-	runGit(project, "push", "-u", "origin", "main")
-	runGit(project, "remote", "set-head", "origin", "main")
+	runGit(repoRoot, "add", filepath.Join(project, ".amq"), ".gitignore")
+	runGit(repoRoot, "add", ".amqrc")
+	runGit(repoRoot, "commit", "-m", "project")
+	runGit(repoRoot, "remote", "add", "origin", origin)
+	runGit(repoRoot, "push", "-u", "origin", "main")
+	runGit(repoRoot, "remote", "set-head", "origin", "main")
 	worktree := filepath.Join(t.TempDir(), "seat")
-	runGit(project, "worktree", "add", "--detach", worktree, "origin/main")
+	runGit(repoRoot, "worktree", "add", "--detach", worktree, "origin/main")
 	writeCloseStopTicketAt(t, root, pinned, binding, "claude", launch.ClaudeProvider, deadSeatHolderForTest(t), project, worktree)
 
 	subdirectory := filepath.Join(project, "sub")
