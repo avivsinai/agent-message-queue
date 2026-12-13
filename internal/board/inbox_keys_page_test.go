@@ -107,10 +107,10 @@ const document = {body:{dataset:{answerHoldMs:"15000"}},
   createElement(){return node();}, createTextNode(value){return node(value);}};
 const window = {
   setTimeout(fn, ms){const timer = {fn:fn, at:now + ms, done:false}; timers.push(timer); return timer;},
-  clearTimeout(timer){if (timer) timer.done = true;}, setInterval(){},
+  clearTimeout(timer){if (timer) timer.done = true;}, setInterval(){}, dispatchEvent(){},
   addEventListener(name, fn){if (name === "pagehide") pagehide = fn;}};
 makeRow("");
-const context = {document, window, Map, WeakMap, Number, console, writeToken:"token",
+const context = {document, window, Map, WeakMap, Number, console, Event:function(type){this.type = type;}, writeToken:"token",
   confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
   fetch(url, request){
@@ -153,7 +153,11 @@ key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends.length, 2, "one-way explicit digit plus Enter did not send");
 
 newRow("");
-key("2"); key("Enter"); key("z"); tick(15000);
+key("2"); key("Enter");
+assert.strictEqual(window.amqInboxKeys.pending(), true, "hold was not visible to polling");
+key("z");
+assert.strictEqual(window.amqInboxKeys.pending(), false, "cancel did not release polling");
+tick(15000);
 assert.strictEqual(sends.length, 2, "z did not cancel the hold");
 newRow("");
 key("1"); key("Enter"); key("Escape"); tick(15000);
@@ -218,7 +222,7 @@ scenario("P2", function(){
   newRow(""); optionButtons.reverse();
   key("Enter");
   assert.strictEqual(row.dataset.delivery, undefined, "recommended denial started a hold");
-  assert.ok(result.textContent.includes("pick 1-9 first"), "recommended denial hint is missing");
+  assert.ok(result.textContent.toLowerCase().includes("pick 1-9 first"), "recommended denial hint is missing");
 });
 
 scenario("UNDO", function(){
@@ -232,7 +236,10 @@ scenario("UNDO", function(){
 newRow("");
 const editable = {closest(selector){if (selector === "[data-question]") return row; return selector.includes("input") ? this : null;}};
 const beforeEditable = sends.length;
-key("2", editable); key("Enter", editable); tick(15000);
+const editableDigit = key("2", editable);
+assert.strictEqual(editableDigit.defaultPrevented, undefined, "editable digit was swallowed");
+assert.strictEqual(row.dataset.armedOption, undefined, "editable digit armed an option");
+key("Enter", editable); tick(15000);
 assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyboard answer");
 console.log("Inbox keyboard answer flow passed");
 `

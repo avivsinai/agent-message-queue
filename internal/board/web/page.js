@@ -1723,6 +1723,9 @@
     }).finally(function () { checking = false; });
   }
   refreshButtons.forEach(function (button) { button.addEventListener("click", function () {
+    if (window.amqInboxKeys && window.amqInboxKeys.pending()) {
+      stateError(false); stateText("Refresh waits for the pending answer"); return;
+    }
     refreshBusy(true); stateError(false); stateText("Checking for updates…");
     fetch("refresh", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("refresh failed"); }
@@ -1735,4 +1738,5 @@
     }).finally(function () { refreshBusy(false); });
   }); });
   window.setInterval(check, 15000);
+  window.addEventListener("amq-hold-end", check);
 })();

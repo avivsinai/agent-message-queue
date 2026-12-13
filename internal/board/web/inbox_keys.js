@@ -69,6 +69,7 @@
     function cleanup() {
       window.clearTimeout(timer);
       holds.delete(row);
+      if (holds.size === 0 && window.dispatchEvent) { window.dispatchEvent(new Event("amq-hold-end")); }
       line.remove();
       delete row.dataset.delivery;
     }
@@ -125,7 +126,7 @@
       }
       if (!button) {
         event.preventDefault();
-        status(row, row.dataset.door === "one-way" ? "One-way door: pick 1-9 first." : "pick 1-9 first.");
+        status(row, row.dataset.door === "one-way" ? "One-way door: pick 1-9 first." : "Pick 1-9 first.");
         return;
       }
       event.preventDefault(); button.click();

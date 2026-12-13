@@ -15,7 +15,7 @@ func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let stored = "", activeElement, modelElement, currentTime;
-let reloads = 0, poll, holdPending = false;
+let reloads = 0, poll, holdPending = false, holdEnd, refreshClick;
 const scrolls = [], statuses = [], fetches = [];
 const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
 function element(properties = {}) {
@@ -157,8 +157,9 @@ const document = {
   },
   addEventListener(){}
 };
-const refresh = element({addEventListener(type, fn){if (type === "click") poll = fn;}});
-const liveState = element({set textContent(value){statuses.push(value);}, get textContent(){return statuses[statuses.length - 1] || "";}});
+const refresh = element({addEventListener(type, fn){if (type === "click") { poll = fn; refreshClick = fn; }}});
+const liveState = element();
+Object.defineProperty(liveState, "textContent", {get(){return statuses[statuses.length - 1] || "";}, set(value){statuses.push(value);}});
 currentTime = element({dateTime:"2026-12-11T12:00:00Z", dataset:{confirmed:"2026-12-11T12:00:00Z"}, replaceWith(next){currentTime = next;}});
 modelElement = element({replaceWith(next){modelElement = next;}});
 const window = {
@@ -167,7 +168,7 @@ const window = {
   scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
   scrollTo(x, y){scrolls.push([x, y]); this.scrollX = x; this.scrollY = y;},
   setTimeout(){return 0;}, setInterval(fn, ms){if (ms === 15000) poll = fn; return 0;},
-  addEventListener(){},
+  addEventListener(name, fn){if (name === "amq-hold-end") holdEnd = fn;},
   matchMedia(){return {matches:false, addEventListener(){}};},
   amqInboxKeys:{pending(){return holdPending;}}
 };
@@ -230,7 +231,12 @@ vm.runInContext(SOURCE, context);
   holdPending = true;
   await poll();
   assert.strictEqual(fetches.length, 6, "a pending answer hold allowed a snapshot replacement");
+  await refreshClick();
+  assert.strictEqual(fetches.length, 6, "refresh ran during a pending answer hold");
+  assert.strictEqual(statuses[statuses.length - 1], "Refresh waits for the pending answer", "refresh silence hid the pending answer");
   holdPending = false;
+  await holdEnd();
+  assert.strictEqual(fetches.length, 7, "the last hold end did not resume polling");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))
