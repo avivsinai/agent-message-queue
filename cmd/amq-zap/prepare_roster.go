@@ -2,37 +2,65 @@ package main
 
 import (
 	"fmt"
+	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
-// mergeRoster combines the parked and incoming portable rosters without
-// writing either root. Local version and creation evidence remain authoritative;
-// incoming-only handles append in manifest order. Portable rosters reject
-// unknown keys and policy, so neither can be silently dropped by the merge.
-func mergeRoster(parked, incoming []byte) ([]byte, error) {
-	local, err := zapstate.Roster(parked)
-	if err != nil {
-		return nil, fmt.Errorf("PARKED_DIVERGED: invalid parked roster: %v", err)
+// verifyRosterLineage validates the parked and incoming rosters. The source
+// roster replaces the parked roster during its tenure; creation evidence
+// identifies the family and must not change.
+func verifyRosterLineage(b *fsq.DeliveryRoot, rootArtifact string, parked, incoming *zapstate.Manifest) error {
+	var localCreated, remoteCreated string
+	for _, entry := range parked.Entries {
+		if entryTarget(entry) != "meta/config.json" {
+			continue
+		}
+		data, err := readRecord(b, entryTarget(entry))
+		if err != nil {
+			return err
+		}
+		cfg, err := zapstate.Roster(data)
+		if err != nil {
+			return fmt.Errorf("PARKED_DIVERGED: invalid parked roster: %v", err)
+		}
+		localCreated = cfg.CreatedUTC
 	}
-	remote, err := zapstate.Roster(incoming)
-	if err != nil {
-		return nil, err
+	if err := readIncomingRoster(rootArtifact, incoming, func(created string) { remoteCreated = created }); err != nil {
+		return err
 	}
-	seen := make(map[string]bool, len(local.Agents))
-	for _, handle := range local.Agents {
-		seen[handle] = true
+	if localCreated != "" && remoteCreated != "" && localCreated != remoteCreated {
+		return fmt.Errorf("PARKED_DIVERGED: parked and incoming rosters belong to different families")
 	}
-	for _, handle := range remote.Agents {
-		if !seen[handle] {
-			seen[handle] = true
-			local.Agents = append(local.Agents, handle)
+	return nil
+}
+
+func readIncomingRoster(rootArtifact string, incoming *zapstate.Manifest, found func(string)) error {
+	wanted := false
+	for _, entry := range incoming.Entries {
+		if entryTarget(entry) == "meta/config.json" {
+			wanted = true
 		}
 	}
-	merged, err := config.MarshalPreservingUnknowns(parked, local)
-	if err != nil {
-		return nil, err
+	if !wanted {
+		return nil
 	}
-	return append(merged, '\n'), nil
+	f, err := os.Open(rootArtifact)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, _, err = zapstate.Read(f, func(entry zapstate.Entry, data []byte) error {
+		if entryTarget(entry) != "meta/config.json" {
+			return nil
+		}
+		cfg, err := zapstate.Roster(data)
+		if err != nil {
+			return err
+		}
+		found(cfg.CreatedUTC)
+		return nil
+	})
+	return err
 }

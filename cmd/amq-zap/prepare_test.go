@@ -186,7 +186,7 @@ func TestStageIncomingBytesStagesSharedBlobPerEntry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "root.tar")
 	put(t, path, archive)
 	tx := "00112233445566778899aabbccddeeff"
-	if err := stageIncomingBytes(b, tx, path, &zapstate.Manifest{}, manifest); err != nil {
+	if err := stageIncomingBytes(b, tx, path, manifest); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"outbox/sent/one.md", "inbox/new/one.md"} {

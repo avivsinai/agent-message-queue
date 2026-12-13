@@ -79,6 +79,9 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err != nil {
 			return err
 		}
+		if err := verifyRosterLineage(b, rootArtifact, parked, incoming); err != nil {
+			return err
+		}
 		fresh := begin.Epoch == 1 && begin.Predecessor == strings.Repeat("0", 64)
 		if incoming.Incarnation != begin.SrcSlot || m.Incarnation != begin.DstSlot {
 			return errors.New("DESTINATION_LINEAGE_MISMATCH: manifest and durable begin name different slot incarnations")
@@ -195,7 +198,7 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 			changed.Entries = append(changed.Entries, entry)
 		}
 	}
-	if err := stageIncomingBytes(b, id.Tx, rootArtifact, parked, &changed); err != nil {
+	if err := stageIncomingBytes(b, id.Tx, rootArtifact, &changed); err != nil {
 		return nil, err
 	}
 
@@ -285,13 +288,7 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 
 // stageIncomingBytes reads the root archive and writes each incoming entry's
 // verified bytes to its root-relative staged path under meta/zap/<tx>/stage.
-func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, parked, incoming *zapstate.Manifest) error {
-	parkedRoster := false
-	for _, entry := range parked.Entries {
-		if entryTarget(entry) == "meta/config.json" {
-			parkedRoster = true
-		}
-	}
+func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *zapstate.Manifest) error {
 	stageByEntry := map[string]string{}
 	for _, e := range incoming.Entries {
 		// Identical records can occur at more than one portable path. Key by
@@ -308,16 +305,6 @@ func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, parked, in
 		stage, ok := stageByEntry[e.Root+"\x00"+e.Path]
 		if !ok {
 			return nil
-		}
-		if entryTarget(e) == "meta/config.json" && parkedRoster {
-			local, err := readRecord(b, "meta/config.json")
-			if err != nil {
-				return err
-			}
-			blob, err = mergeRoster(local, blob)
-			if err != nil {
-				return err
-			}
 		}
 		// The transfer family lock is held, so write the staged bytes directly
 		// under the slot root. The delivery-root create path guards against
