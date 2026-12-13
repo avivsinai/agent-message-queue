@@ -880,6 +880,7 @@ const (
 	decidedMirrorPeople = "mirror_people"
 	decidedCommand      = "command"
 	decidedDialog       = "dialog"
+	decidedOrphan       = "orphan"
 )
 
 // decision is an owner message handled outside the session's turn queue.
@@ -896,29 +897,41 @@ type decision struct {
 	// An answer to a dialog in dir.
 	dir    string
 	answer dialog.Answer
+	// A reply whose root exists but whose destination cannot be proven.
+	orphan nostr.Event
 }
 
 // decideOwner reads m as an ask answer, a mirror switch, a slash command or a
 // dialog answer, and returns the first that applies. ok is false when m
 // is none of them: it is a message for the session.
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
-	// A reply in the thread of an ask post answers that ask, whatever its words.
-	if d, ok := s.askReplyOf(m); ok {
-		return d, true
-	}
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
 		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
 	}
 	if s.legacyMirrorPeopleOf(m) {
 		return decision{kind: decidedMirrorPeople}, true
 	}
-	// The owner's slash command is typed into the terminal; while a dialog
-	// is open it waits, so it is never taken as an answer.
+	_, tagged := replyRefs(m.event)
+	if tagged {
+		if dir, answer, ok := s.dialogReplyOf(m); ok {
+			return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+		}
+	}
+	// A reply in the thread of a readable ask post answers that ask.
+	if d, ok := s.askReplyOf(m); ok {
+		return d, true
+	}
+	if d, ok := s.orphanReplyOf(m); ok {
+		return d, true
+	}
+	// A refs-less slash command keeps its priority over a free-text dialog.
 	if cmd, ok := s.ownerCommandOf(m); ok {
 		return decision{kind: decidedCommand, cmd: cmd}, true
 	}
-	if dir, answer, ok := s.dialogReplyOf(m); ok {
-		return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+	if !tagged {
+		if dir, answer, ok := s.dialogReplyOf(m); ok {
+			return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+		}
 	}
 	return decision{}, false
 }
@@ -935,6 +948,9 @@ func (s *Agent) act(channel string, d decision) (string, error) {
 		return mirrorPeopleReply, nil
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
+	case decidedOrphan:
+		fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: question expired or record unreadable\n", d.orphan.ID.Hex())
+		return orphanReplyAck(d.orphan.Content), nil
 	}
 	ack, _, err := writeAnswer(d.dir, d.answer)
 	if err == nil {

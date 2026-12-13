@@ -31,7 +31,8 @@ const routeSessionPrefix = "route/"
 // a turn, and its acknowledgement is posted once per event (postOnce). Any
 // other message is a turn: it waits in its route's queue, and each route
 // runs one turn at a time (runBound). A message in a channel that is not
-// an active route of this agent does nothing.
+// an active route of this agent does nothing, except that an orphan reply
+// gets its one not-delivered acknowledgement.
 //
 // The event's claim, remote-events/<agent>/<event>.json, is the eventClaim
 // that turnBinding reads, created exclusively after the decision and
@@ -55,10 +56,6 @@ const routeSessionPrefix = "route/"
 func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 	done := make(chan struct{})
 	r, routed := s.channelRoute(in.Channel)
-	if !routed {
-		close(done)
-		return done
-	}
 	if !s.owners.running() {
 		return done
 	}
@@ -100,6 +97,10 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 			fmt.Fprintf(os.Stderr, "machine agent: the owner's %s in %s was not carried out: the machine agent stopped\n", d.kind, ch)
 			close(done)
 		}
+		return done
+	}
+	if !routed {
+		close(done)
 		return done
 	}
 	// A claim that cannot be written here is written, or refused, by
