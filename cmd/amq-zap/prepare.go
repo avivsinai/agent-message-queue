@@ -1,0 +1,370 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+)
+
+// planAbsentEntry is the digest sentinel for a side of a tuple that does not
+// exist. It mirrors the plan package's absent marker.
+const planAbsentEntry = "absent"
+
+// realPreparer builds the staged generation and the canonical plan for one
+// destination transaction. It runs only on the prepared request, after Offer
+// has read the artifact bytes into the private staging directory. It performs
+// no install: activation moves the verified bytes into place later.
+type realPreparer struct {
+	slot zapslot.Slot
+}
+
+// newRealPreparer wires the production prepare seam for one destination slot.
+func newRealPreparer(slot zapslot.Slot) *realPreparer {
+	return &realPreparer{slot: slot}
+}
+
+// Prepare implements destinationPreparer. The plan embeds id's nonce, digest
+// and epoch so the durable plan, the prepared journal record and activation
+// agree. It returns the sha256 of the canonical plan bytes written to
+// <control>/plans/<tx>.json. A refusal preserves the staged evidence.
+func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact) (string, error) {
+	if p.slot.Root == "" || p.slot.Control == "" || !zaptx.ValidTx(id.Tx) {
+		return "", zaptx.ErrConflict
+	}
+	// The first artifact is the root archive; the rest are worktree exports in
+	// committed scope order.
+	if len(artifacts) == 0 || artifacts[0].Name != "root" {
+		return "", errors.New("PROTO_MISMATCH: prepare requires the root archive first")
+	}
+	rootArtifact := filepath.Join(staging, "artifact-root")
+
+	var planDigest string
+	err := zapgate.WithTransferFamily(p.slot.Root, func(b, c *fsq.DeliveryRoot, m zapgate.Marker, g zapgate.Gate) error {
+		incoming, err := readIncomingManifest(rootArtifact)
+		if err != nil {
+			return err
+		}
+		if incoming.Env != m.Env {
+			return errors.New("DESTINATION_LINEAGE_MISMATCH: incoming manifest is for a different environment")
+		}
+
+		// 1. Lineage. The destination is held in the transfer fence. A fresh
+		// slot has an empty portable tree; a return has parked state whose last
+		// seal the incoming manifest must name. Scan the parked portable state
+		// without requiring emptiness, then classify.
+		parked, err := familyManifest(b, m, false)
+		if err != nil {
+			return err
+		}
+		fresh := len(parked.Entries) == 0
+		if !fresh && incoming.Incarnation != m.Incarnation {
+			// A return must come back to the same chain generation that sealed
+			// this slot.
+			return errors.New("DESTINATION_LINEAGE_MISMATCH: incoming manifest is not the parked generation")
+		}
+
+		plan, err := buildRootPlan(b, c, id, parked, incoming, rootArtifact)
+		if err != nil {
+			return err
+		}
+
+		// A18: each non-waived sealed handoff must be present in that root and
+		// seat's incoming mail.
+		if err := verifyHandoffs(incoming); err != nil {
+			return err
+		}
+
+		// Worktrees are staged and recorded by the worktree plan builder.
+		worktrees, err := buildWorktreePlans(ctx, b, id, staging, artifacts[1:])
+		if err != nil {
+			return err
+		}
+		plan.Worktrees = worktrees
+
+		digest, err := writePlan(c, id.Tx, plan)
+		if err != nil {
+			return err
+		}
+		planDigest = digest
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return planDigest, nil
+}
+
+// readIncomingManifest verifies and reads the staged root archive.
+func readIncomingManifest(rootArtifact string) (*zapstate.Manifest, error) {
+	f, err := os.Open(rootArtifact)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	m, _, err := zapstate.Read(f, nil)
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// entryTarget is the slot-relative portable path a manifest entry installs to.
+func entryTarget(e zapstate.Entry) string {
+	if e.Root == "base" {
+		return e.Path
+	}
+	// A session root's entries live under its session directory.
+	return strings.TrimPrefix(e.Root, "session/") + "/" + e.Path
+}
+
+// stageRel returns the root-relative staged or displaced path for one target.
+func stageRel(tx, kind, target string) string {
+	return filepath.Join("meta", "zap", tx, kind, target)
+}
+
+// buildRootPlan classifies parked and incoming portable entries into the op
+// table and stages the incoming bytes under meta/zap/<tx>/stage. Root entry
+// tuples are queue files; the transaction layer executes the renames at
+// activation, so Stage and Displaced are root-relative paths that activation
+// re-digests on the same delivery root.
+func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming *zapstate.Manifest, rootArtifact string) (*zaptx.Plan, error) {
+	parkedByTarget := map[string]zapstate.Entry{}
+	for _, e := range parked.Entries {
+		parkedByTarget[entryTarget(e)] = e
+	}
+	incomingByTarget := map[string]zapstate.Entry{}
+	for _, e := range incoming.Entries {
+		incomingByTarget[entryTarget(e)] = e
+	}
+
+	// Stage every incoming entry's verified bytes before computing final
+	// digests, so Final is DigestPlanPath over the staged bytes.
+	if err := stageIncomingBytes(b, id.Tx, rootArtifact, incoming); err != nil {
+		return nil, err
+	}
+
+	targets := map[string]bool{}
+	for t := range parkedByTarget {
+		targets[t] = true
+	}
+	for t := range incomingByTarget {
+		targets[t] = true
+	}
+	ordered := make([]string, 0, len(targets))
+	for t := range targets {
+		ordered = append(ordered, t)
+	}
+	sort.Strings(ordered)
+
+	plan := &zaptx.Plan{
+		Version: zaptx.PlanVersion,
+		Tx:      id.Tx,
+		Digest:  id.Digest,
+		Nonce:   id.Nonce,
+		Epoch:   id.Epoch,
+		Entries: []zaptx.PlanEntry{},
+	}
+
+	for _, target := range ordered {
+		if err := checkTargetSafety(target); err != nil {
+			return nil, err
+		}
+		parkedEntry, hasParked := parkedByTarget[target]
+		incomingEntry, hasIncoming := incomingByTarget[target]
+
+		prior := planAbsentEntry
+		if hasParked {
+			d, err := zaptx.DigestPlanPath(b, target)
+			if err != nil {
+				return nil, err
+			}
+			prior = d
+		}
+		final := planAbsentEntry
+		stage := ""
+		if hasIncoming {
+			stage = stageRel(id.Tx, "stage", target)
+			d, err := zaptx.DigestPlanPath(b, stage)
+			if err != nil {
+				return nil, err
+			}
+			final = d
+		}
+
+		// Keep compares raw record content (the manifest SHA-256), because the
+		// plan digest is path-qualified and so differs between the target and
+		// the staged copy of identical bytes. A keep records the target-path
+		// digest on both sides; activation checks the target against it.
+		sameContent := hasParked && hasIncoming && parkedEntry.SHA256 == incomingEntry.SHA256
+
+		switch {
+		case sameContent:
+			// keep: unchanged identity, no staging paths.
+			plan.Entries = append(plan.Entries, zaptx.PlanEntry{
+				Op: "keep", Target: target, Prior: prior, Final: prior,
+			})
+		case !hasParked && hasIncoming:
+			// place: stage -> target.
+			plan.Entries = append(plan.Entries, zaptx.PlanEntry{
+				Op: "place", Target: target, Stage: stage, Prior: prior, Final: final,
+			})
+		case hasParked && !hasIncoming:
+			// delete: displace target -> displaced.
+			plan.Entries = append(plan.Entries, zaptx.PlanEntry{
+				Op: "delete", Target: target,
+				Displaced: stageRel(id.Tx, "displaced", target),
+				Prior:     prior, Final: final,
+			})
+		default:
+			// replace: displace target -> displaced, then place stage -> target.
+			plan.Entries = append(plan.Entries, zaptx.PlanEntry{
+				Op: "place", Target: target, Stage: stage,
+				Displaced: stageRel(id.Tx, "displaced", target),
+				Prior:     prior, Final: final,
+			})
+		}
+	}
+	return plan, nil
+}
+
+// stageIncomingBytes reads the root archive and writes each incoming entry's
+// verified bytes to its root-relative staged path under meta/zap/<tx>/stage.
+func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *zapstate.Manifest) error {
+	stageBySHA := map[string]string{}
+	for _, e := range incoming.Entries {
+		stageBySHA[e.SHA256] = stageRel(tx, "stage", entryTarget(e))
+	}
+	f, err := os.Open(rootArtifact)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, _, err = zapstate.Read(f, func(e zapstate.Entry, blob []byte) error {
+		stage, ok := stageBySHA[e.SHA256]
+		if !ok {
+			return nil
+		}
+		// The transfer family lock is held, so write the staged bytes directly
+		// under the slot root. The delivery-root create path guards against
+		// uncoordinated writers; this write is coordinated by the transfer lock.
+		return writeStagedFile(filepath.Join(b.Base(), stage), blob)
+	})
+	return err
+}
+
+// writeStagedFile writes one staged file, creating parents and syncing the
+// file. The caller holds the transfer family lock.
+func writeStagedFile(path string, blob []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(blob); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// verifyHandoffs checks each non-waived sealed handoff is present in the
+// incoming mail of its root and seat.
+func verifyHandoffs(incoming *zapstate.Manifest) error {
+	for _, h := range incoming.Handoffs {
+		if h.Waived {
+			continue
+		}
+		if h.ID == "" {
+			return errors.New("PROTO_MISMATCH: a non-waived handoff carries an id")
+		}
+		if !handoffPresent(incoming, h) {
+			return fmt.Errorf("UNSETTLED_STATE: sealed handoff %s/%s/%s is not in the incoming mail", h.Root, h.Seat, h.ID)
+		}
+	}
+	return nil
+}
+
+// handoffPresent reports whether the sealed handoff id appears in the incoming
+// entries for its root and seat.
+func handoffPresent(incoming *zapstate.Manifest, h zapstate.Handoff) bool {
+	for _, e := range incoming.Entries {
+		if e.Root != h.Root {
+			continue
+		}
+		if strings.Contains(e.Path, h.Seat) && strings.Contains(e.Path, h.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkTargetSafety refuses absolute or escaping targets and any target inside
+// the reserved host-local transfer directory.
+func checkTargetSafety(target string) error {
+	clean := filepath.Clean(target)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("UNSUPPORTED_LAYOUT: target %q escapes the slot", target)
+	}
+	slash := filepath.ToSlash(clean)
+	if slash == "meta/zap" || strings.HasPrefix(slash, "meta/zap/") {
+		return fmt.Errorf("UNSUPPORTED_LAYOUT: target %q is inside the reserved transfer directory", target)
+	}
+	return nil
+}
+
+// buildWorktreePlans stages each incoming worktree export and records its plan.
+// The worktree builder is the only part that touches Git; it creates no branch.
+// Worktree staging lands with the Z3 build increment; an offer with no worktree
+// exports yields an empty, non-nil slice.
+func buildWorktreePlans(ctx context.Context, b *fsq.DeliveryRoot, id prepareIdentity, staging string, artifacts []zaptx.Artifact) ([]zaptx.PlanWorktree, error) {
+	return []zaptx.PlanWorktree{}, nil
+}
+
+// writePlan validates, canonicalizes and writes the plan to
+// <control>/plans/<tx>.json, returning the sha256 of the canonical bytes.
+func writePlan(c *fsq.DeliveryRoot, tx string, plan *zaptx.Plan) (string, error) {
+	data, err := zaptx.MarshalPlan(*plan)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	// CreateExclusiveStream creates the plans parent directory itself.
+	name := filepath.Join("plans", tx+".json")
+	if err := c.CreateExclusiveStream(name, 0600, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if err := c.SyncRegularNoFollow(name); err != nil {
+		return "", err
+	}
+	if err := c.SyncDirChain("plans"); err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
+// Retain the workspace import for the worktree staging increment.
+var _ = workspace.DigestWorktreeFiles

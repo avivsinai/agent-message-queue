@@ -1,0 +1,150 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+)
+
+// buildRootArchive writes a real root archive holding the given portable
+// entries, returning the archive bytes.
+func buildRootArchive(t *testing.T, env string, entries map[string][]byte) []byte {
+	t.Helper()
+	mailboxes := map[string]bool{}
+	for path := range entries {
+		if path == "meta/config.json" {
+			continue
+		}
+		parts := strings.Split(path, "/")
+		if len(parts) >= 4 && parts[0] == "agents" {
+			mailboxes[parts[1]] = true
+		}
+	}
+	var seats []string
+	for seat := range mailboxes {
+		seats = append(seats, seat)
+	}
+	sort.Strings(seats)
+	root := zapstate.Root{Key: "base", Namespace: "source", Mailboxes: seats}
+	m := &zapstate.Manifest{Schema: zapstate.Schema, Env: env, Incarnation: "0123456789abcdef0123456789abcdef",
+		Roots: []zapstate.Root{root}}
+	for path, data := range entries {
+		e, err := zapstate.Classify(root, path, data)
+		if err != nil {
+			t.Fatalf("classify %q: %v", path, err)
+		}
+		m.Entries = append(m.Entries, e)
+	}
+	sort.Slice(m.Entries, func(i, j int) bool { return m.Entries[i].Path < m.Entries[j].Path })
+	var buf bytes.Buffer
+	_, err := zapstate.Write(&buf, m, func(e zapstate.Entry) ([]byte, error) {
+		return entries[e.Path], nil
+	})
+	if err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestRealPreparerFreshPlace exercises the real preparer on a fresh destination:
+// every incoming portable entry becomes a place op, the plan is canonical, and
+// the durable prepared record binds the plan digest.
+func TestRealPreparerFreshPlace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	slot := destinationSlot(t)
+	if err := zapslot.Add(slot); err != nil {
+		t.Fatal(err)
+	}
+
+	msg, err := (format.Message{Header: format.Header{ID: "one", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "hi"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := buildRootArchive(t, slot.Env, map[string][]byte{
+		"agents/alice/outbox/sent/one.md": msg,
+	})
+
+	d := newDestination(context.Background(), slot)
+	d.withPreparer(newRealPreparer(slot))
+	defer func() { _ = d.Close() }()
+
+	tx := "00112233445566778899aabbccddeeff"
+	nonce := "ffeeddccbbaa99887766554433221100"
+	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899",
+		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: nonce, Versions: versions()}
+	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+
+	offer, stream := offerFor(t, tx, map[string][]byte{"root": archive})
+	if err := d.PreflightOffer(offer); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	if err := d.Offer(offer, bytes.NewReader(stream)); err != nil {
+		t.Fatalf("offer: %v", err)
+	}
+	if _, err := d.Prepared(); err != nil {
+		t.Fatalf("prepared: %v", err)
+	}
+
+	planBytes, err := os.ReadFile(filepath.Join(slot.Control, "plans", tx+".json"))
+	if err != nil {
+		t.Fatalf("read plan: %v", err)
+	}
+	sum := sha256.Sum256(planBytes)
+	view, err := zaptx.Read(slot.Root, tx)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	if view.Plan != hex.EncodeToString(sum[:]) {
+		t.Fatalf("journaled plan %q != sha256 of plan file %x", view.Plan, sum)
+	}
+	plan, err := zaptx.DecodePlan(planBytes)
+	if err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	if len(plan.Entries) != 1 {
+		t.Fatalf("want 1 entry, got %+v", plan.Entries)
+	}
+	e := plan.Entries[0]
+	if e.Op != "place" || e.Target != "agents/alice/outbox/sent/one.md" || e.Prior != "absent" {
+		t.Fatalf("unexpected place op: %+v", e)
+	}
+	if e.Stage != filepath.Join("meta", "zap", tx, "stage", e.Target) {
+		t.Fatalf("stage path not root-relative under meta/zap: %q", e.Stage)
+	}
+	if e.Final == "absent" || e.Final == e.Prior {
+		t.Fatalf("place must carry a final digest: %+v", e)
+	}
+	// The staged bytes must re-digest to the recorded final identity.
+	identity, err := fsq.SnapshotDeliveryRoot(slot.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsq.OpenDeliveryRoot(slot.Root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	got, err := zaptx.DigestPlanPath(b, e.Stage)
+	if err != nil {
+		t.Fatalf("digest staged: %v", err)
+	}
+	if got != e.Final {
+		t.Fatalf("staged digest %q != plan final %q", got, e.Final)
+	}
+}
