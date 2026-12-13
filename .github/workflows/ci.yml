@@ -75,9 +75,9 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
-      - name: Native team close/reopen proof
+      - name: Team close/reopen contract proof
         run: |
-          go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
+          go test ./cmd/amq-board ./internal/launch -run '^TestDispatchOwnerLaunchCloseAndResume$|^TestClaudePlansUseExactMintAndResumeShapes$' -count=1 -v | tee resume-proof.log && grep -q -- '--- PASS: TestDispatchOwnerLaunchCloseAndResume' resume-proof.log && grep -q -- '--- PASS: TestClaudePlansUseExactMintAndResumeShapes' resume-proof.log
       - name: Test
         run: go test ./...
       - name: Race tests (activity)
@@ -159,9 +159,9 @@ jobs:
         run: uptime && sysctl -n hw.ncpu vm.loadavg
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
-      - name: Native team close/reopen proof
+      - name: Team close/reopen contract proof
         run: |
-          go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
+          go test ./cmd/amq-board ./internal/launch -run '^TestDispatchOwnerLaunchCloseAndResume$|^TestClaudePlansUseExactMintAndResumeShapes$' -count=1 -v | tee resume-proof.log && grep -q -- '--- PASS: TestDispatchOwnerLaunchCloseAndResume' resume-proof.log && grep -q -- '--- PASS: TestClaudePlansUseExactMintAndResumeShapes' resume-proof.log
       - name: Test
         run: go test ./...
       - name: Load after macOS tests
