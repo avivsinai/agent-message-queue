@@ -259,9 +259,6 @@ func (b *GhosttyBackend) layoutCreatedTerminals(windowID string, layout Placemen
 	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
 		return nil
 	}
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("ghostty main layout requires macOS")
-	}
 	if layout.ConsultantCount() > 0 {
 		if err := b.layoutGhosttyConsultants(windowID, layout, ids); err != nil {
 			logf := b.logf
