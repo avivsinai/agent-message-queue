@@ -93,13 +93,15 @@
 
   window.amqInboxKeys = {holdThenSend: holdThenSend};
   var inbox = document.getElementById("view-inbox");
-  if (!inbox || !inbox.dataset.writeToken) { return; }
+  var content = document.getElementById("content");
+  if (!inbox || !inbox.dataset.writeToken || !content) { return; }
   rows(inbox).forEach(function (row, i) { row.tabIndex = i === 0 ? 0 : -1; });
 
   function onInboxKey(event) {
     if (event.target.closest("input, textarea, select, [contenteditable=true]")) { return; }
     var row = event.target.closest("[data-question]");
-    if (!row || !inbox.contains(row)) { return; }
+    var currentInbox = document.getElementById("view-inbox");
+    if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
     var key = event.key;
     var hold = holds.get(row);
     if ((key === "z" || key === "Escape") && hold) {
@@ -109,7 +111,7 @@
     if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
       event.preventDefault();
       var delta = key === "j" || key === "ArrowDown" ? 1 : -1;
-      focusItem(inbox, rows(inbox).indexOf(row) + delta);
+      focusItem(currentInbox, rows(currentInbox).indexOf(row) + delta);
     } else if (/^[1-9]$/.test(key)) {
       if (armOption(row, Number(key))) { event.preventDefault(); }
     } else if (key === "Enter") {
@@ -135,8 +137,8 @@
       status(row, "1-9 pick · Enter send · e own words · j/k move · z undo");
     }
   }
-  inbox.addEventListener("keydown", onInboxKey);
-  inbox.addEventListener("click", function (event) {
+  content.addEventListener("keydown", onInboxKey);
+  content.addEventListener("click", function (event) {
     var button = event.target.closest("[data-undo-answer]");
     if (!button) { return; }
     var row = button.closest("[data-question]");

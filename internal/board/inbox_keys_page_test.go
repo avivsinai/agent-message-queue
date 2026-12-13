@@ -81,6 +81,7 @@ function makeRow(door) {
     },
     querySelectorAll(selector){return selector === "[data-option]" ? optionButtons : [];},
     closest(selector){return selector === "[data-question]" ? this : null;}};
+  inbox.row = row;
   optionButtons = ["Allow deploy", "Deny deploy"].map(function(label){
     return {dataset:{option:label}, textContent:label, disabled:false,
       classList:{toggle(name, on){this[name] = on;}}, setAttribute(){}, removeAttribute(){},
@@ -89,11 +90,11 @@ function makeRow(door) {
       click(){answerClick({target:this});}};
   });
 }
-const inbox = {dataset:{writeToken:"token"},
-  querySelectorAll(){return [row];}, contains(candidate){return candidate === row;},
+let inbox = {dataset:{writeToken:"token"},
+  querySelectorAll(){return [this.row];}, contains(candidate){return candidate === this.row;},
   addEventListener(name, fn){if (name === "keydown") keydown = fn;}};
 const content = {querySelectorAll(){return [row];},
-  addEventListener(name, fn){if (name === "click") clicks.push(fn);}};
+  addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn;}};
 const document = {body:{dataset:{answerHoldMs:"15000"}},
   getElementById(id){if (id === "view-inbox") return inbox; if (id === "content") return content; return null;},
   createElement(){return node();}, createTextNode(value){return node(value);}};
@@ -157,10 +158,18 @@ assert.deepStrictEqual(sends[3], {label:"Allow deploy", keepalive:true}, "pagehi
 tick(15000);
 assert.strictEqual(sends.length, 4, "pagehide and the timer both sent");
 
+// Replacing the view keeps the persistent content listener alive.
+inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return [this.row];},
+  contains(candidate){return candidate === this.row;},
+  addEventListener(){throw new Error("replacement view was rebound");}};
+newRow("");
+key("1"); key("Enter"); tick(15000);
+assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener");
+
 newRow("");
 const editable = {closest(selector){return selector.includes("input") ? this : null;}};
 key("2", editable); key("Enter", editable); tick(15000);
-assert.strictEqual(sends.length, 4, "editable text triggered a keyboard answer");
+assert.strictEqual(sends.length, 5, "editable text triggered a keyboard answer");
 console.log("Inbox keyboard answer flow passed");
 `
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
