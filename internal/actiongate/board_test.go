@@ -153,4 +153,22 @@ func TestBoardDenialValidatesExistingAnswerBeforeWriting(t *testing.T) {
 			t.Fatalf("exact answer retry did not publish once: %+v, %v", visible, err)
 		}
 	})
+	t.Run("denied external without answer stays read-only", func(t *testing.T) {
+		store, call, id, dir := pendingExternalBoardRequest(t)
+		if err := store.DenyTool(id, call.ToolCallID, "already denied", testTime.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		rootBefore := actionGateTreeDigest(t, store.root.Base())
+		dialogBefore := actionGateTreeDigest(t, dir)
+		auth, err := store.RecordBoardDenial(id, call.ToolCallID, "late-board-denial", boardToolDigest(t, store, id, testTime), testTime.Add(2*time.Second))
+		if !errors.Is(err, ErrBoardDecisionConflict) || errors.Is(err, ErrBoardDenialConflict) || auth.Decision != gate.Deny {
+			t.Fatalf("late denial without answer = %+v, %v", auth, err)
+		}
+		if rootAfter := actionGateTreeDigest(t, store.root.Base()); rootAfter != rootBefore {
+			t.Fatal("late denial changed the approval tree")
+		}
+		if dialogAfter := actionGateTreeDigest(t, dir); dialogAfter != dialogBefore {
+			t.Fatal("late denial changed the dialog and private store tree")
+		}
+	})
 }

@@ -63,7 +63,15 @@ func TestBoardOwnerExternalDenialIsConsumedByExactRetry(t *testing.T) {
 	if err != nil || view.Status != Denied || view.ActiveAttempt != "" {
 		t.Fatalf("exact retry did not record external denial: %+v, %v", view, err)
 	}
-	_, err = store.RecordBoardDenial(id, call.ToolCallID, "board-external-denial-third", boardToolDigest(t, store, id, testTime), testTime.Add(4*time.Second))
+	rootBefore, dialogBefore := actionGateTreeDigest(t, store.root.Base()), actionGateTreeDigest(t, dir)
+	auth, err = store.RecordBoardDenial(id, call.ToolCallID, "board-external-denial", boardToolDigest(t, store, id, testTime), testTime.Add(4*time.Second))
+	if err != nil || auth.Decision != gate.Deny {
+		t.Fatalf("consumed exact board replay = %+v, %v", auth, err)
+	}
+	if rootAfter, dialogAfter := actionGateTreeDigest(t, store.root.Base()), actionGateTreeDigest(t, dir); rootAfter != rootBefore || dialogAfter != dialogBefore {
+		t.Fatal("consumed exact replay changed the approval or dialog tree")
+	}
+	_, err = store.RecordBoardDenial(id, call.ToolCallID, "board-external-denial-third", boardToolDigest(t, store, id, testTime), testTime.Add(5*time.Second))
 	if !errors.Is(err, ErrBoardDenialConflict) {
 		t.Fatalf("consumed external denial lost its typed conflict: %v", err)
 	}

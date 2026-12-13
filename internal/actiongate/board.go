@@ -45,7 +45,7 @@ func (s *Store) RecordBoardDenial(requestID, toolCallID, receipt, verifiedDigest
 		if err != nil {
 			return err
 		}
-		_, request, _, _, err := dialog.Lookup(dir, r.DialogID)
+		_, request, answer, _, err := dialog.Lookup(dir, r.DialogID)
 		if err != nil {
 			return err
 		}
@@ -57,6 +57,23 @@ func (s *Store) RecordBoardDenial(requestID, toolCallID, receipt, verifiedDigest
 			return err
 		}
 		proof := boardProofDigest(r.DialogBinding, r.DialogID, r.ID, toolCallID, dialog.OutcomeDenied, receipt, verifiedDigest)
+		if r.Status == Denied {
+			if answer != nil && validateExistingBoardAnswer(r.DialogBinding, r.DialogID, r.ID, toolCallID, request, answer, option, proof, receipt, verifiedDigest) == nil {
+				reason := "owner denied one-way action"
+				if r.RequestedChannel == "external" {
+					reason = "owner denied external action"
+				}
+				auth = Authorization{Decision: gate.Deny, Reason: reason, Action: r.Action, Target: r.Target,
+					RequestID: r.ID, AttemptID: r.Attempt, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}
+				return errReadOnly
+			}
+			if answer != nil && answer.Credential != receipt && answer.Event == verifiedDigest &&
+				verifiedExistingBoardDenial(r.DialogBinding, r.DialogID, r.ID, toolCallID, request, answer, option) {
+				return ErrBoardDenialConflict
+			}
+			return fmt.Errorf("%w: denied request has no exact board replay", ErrBoardDecisionConflict)
+		}
+		// Only a pending request may create board evidence.
 		if err := recordBoardEvidence(dir, r.DialogBinding, r.DialogID, r.ID, toolCallID, request, option, proof, receipt, verifiedDigest, now.UTC()); err != nil {
 			return err
 		}
