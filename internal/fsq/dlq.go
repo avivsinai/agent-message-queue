@@ -119,8 +119,8 @@ func setRetryState(env *DLQEnvelope, state string) {
 
 var readRandom = rand.Read
 
-// GenerateDLQID creates a unique ID for a DLQ envelope.
-func GenerateDLQID() (string, error) {
+// generateDLQID creates a unique ID for a DLQ envelope.
+func generateDLQID() (string, error) {
 	b := make([]byte, 6)
 	if _, err := readRandom(b); err != nil {
 		return "", err
@@ -272,7 +272,7 @@ func moveInboxMessageToDLQ(root *DeliveryRoot, agent, readDir, envelopeSourceDir
 		return "", fmt.Errorf("read original: %w", err)
 	}
 
-	dlqID, err := GenerateDLQID()
+	dlqID, err := generateDLQID()
 	if err != nil {
 		return "", fmt.Errorf("generate dlq id: %w", err)
 	}

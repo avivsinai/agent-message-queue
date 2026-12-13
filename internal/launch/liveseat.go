@@ -46,7 +46,7 @@ type SeatDisposition struct {
 	StartMode  string
 }
 
-func EligibleToKeep(facts SeatFacts) bool {
+func eligibleToKeep(facts SeatFacts) bool {
 	return facts.Managed && facts.Owned && facts.Attached && facts.Live &&
 		facts.Inspect == InspectPresent && facts.ProfileMatch && !facts.Foreign && !facts.Stale && !facts.Missing
 }
@@ -79,7 +79,7 @@ func classifyLiveSeats(roster []SeatFacts) []SeatDisposition {
 }
 
 func classifyOneLiveSeat(facts SeatFacts) SeatDisposition {
-	if EligibleToKeep(facts) {
+	if eligibleToKeep(facts) {
 		if facts.OnLive == OnLiveKeep {
 			return SeatDisposition{Handle: facts.Handle, Decision: SeatKept, StartMode: StartModeResumed}
 		}
