@@ -268,8 +268,8 @@ A writer that commits lifecycle references protecting raw evidence must use
 `instruction.WithOwnerEvidenceLock(root, commit)` with the authorized delivery
 root. Publishing the reference and changing evidence therefore use one shared
 serialization boundary. Lock acquisition has a bounded wait. Terminal capture
-waits up to two seconds on its asynchronous observation path, below the Pi
-receiver's four-second command timeout. Other evidence writers keep the short
+waits up to two seconds on its asynchronous observation path, below the Claude
+prompt hook's four-second command budget. Other evidence writers keep the short
 default. Failure to acquire or commit is returned to the caller; uncertain
 history is not treated as permission or completion.
 
