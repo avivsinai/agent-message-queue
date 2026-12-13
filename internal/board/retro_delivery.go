@@ -158,7 +158,6 @@ type retroDeliveryReviewState struct {
 	deliveredAt       time.Time
 	deliveryHead      string
 	namespace         string
-	root              string
 	task              string
 	approvals         *retroApprovalIndex
 	latestRound       int
@@ -338,12 +337,11 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				prior.deliveredAt = event.at
 				prior.deliveryHead = event.head
 				prior.namespace = event.namespace
-				prior.root = event.root
 				prior.task = event.task
 			} else {
 				reviews[len(report.Rows)] = &retroDeliveryReviewState{
 					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
-					deliveryHead: event.head, namespace: event.namespace, root: event.root, task: event.task,
+					deliveryHead: event.head, namespace: event.namespace, task: event.task,
 					rounds: map[int]*retroDeliveryReviewRound{},
 				}
 			}
@@ -541,10 +539,10 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 }
 
 // changesRequested counts distinct review openers with a typed
-// changes-requested response for the delivered head, not model history's
-// coarser review rounds or a final pass record.
+// changes-requested response in the delivered task's history, not model
+// history's coarser review rounds or a final pass record.
 func (r *retroDeliveryReviewState) changesRequested() int {
-	return r.approvals.changesRequested(r.root, r.task, r.deliveryHead)
+	return r.approvals.changesRequested(r.namespace, r.task)
 }
 
 func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {

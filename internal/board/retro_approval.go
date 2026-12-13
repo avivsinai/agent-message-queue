@@ -17,9 +17,9 @@ type retroApprovalEvidence struct {
 }
 
 // retroApprovalKey joins a delivery to its typed verdicts by task ref,
-// namespace and the delivery's exact pre-merge head. The task ref is
-// the opener's task_ref string — the same label the delivery event carries —
-// so an internal task ID that differs from its alias still matches.
+// namespace and pre-merge head. The task ref is the opener's task_ref string —
+// the same label the delivery event carries — so an internal task ID that
+// differs from its alias still matches.
 type retroApprovalKey struct {
 	namespace string
 	taskRef   string
@@ -120,15 +120,21 @@ func retroUniqueContextTask(bindings []RequestTask) bool {
 // same head, or more than one distinct GO response, is ambiguous. Delivery or
 // merge time is never used as the approval.
 // changesRequested counts distinct requests whose selected typed response
-// requests changes on the exact pre-merge head.
-func (idx *retroApprovalIndex) changesRequested(namespace, taskRef, head string) int {
-	if idx == nil || head == "" || taskRef == "" {
+// requests changes anywhere in the delivered task's review history. A delivery
+// head identifies only the last round; earlier rounds have different heads.
+func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string) int {
+	if idx == nil || taskRef == "" {
 		return 0
 	}
 	count := 0
-	for _, evidence := range idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, head: head}] {
-		if evidence.verdict == format.ReviewVerdictChangesRequested {
-			count++
+	for key, evidence := range idx.byKey {
+		if key.namespace != namespace || key.taskRef != taskRef {
+			continue
+		}
+		for _, response := range evidence {
+			if response.verdict == format.ReviewVerdictChangesRequested {
+				count++
+			}
 		}
 	}
 	return count

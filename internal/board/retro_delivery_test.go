@@ -129,12 +129,13 @@ func TestRetroDeliveryJoinsPerDeliveryCIAndReviews(t *testing.T) {
 
 func TestRetroDeliveryCountsChangeRequestsPerReviewedDelivery(t *testing.T) {
 	state, created := modelHistoryFixture(t)
-	sha := strings.Repeat("a", 40)
-	delivery := modelHistoryDelivery("t-cr", sha, "S")
-	delivery["head"] = sha
+	mergeSHA := strings.Repeat("a", 40)
+	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)}
+	delivery := modelHistoryDelivery("t-cr", mergeSHA, "S")
+	delivery["head"] = heads[2]
 	modelHistoryEvent(t, &state, created, "d-cr", "alpha", "alpha-1", "handoff", 30, delivery, "task:t-cr")
 	modelHistoryEvent(t, &state, created, "r-cr-final", "alpha", "alpha-lead", "review_response", 33, modelHistoryReview("t-cr", "pass", 3, false), "task:t-cr")
-	modelHistoryEvent(t, &state, created, "d-open", "alpha", "alpha-1", "handoff", 40, modelHistoryDelivery("t-open", sha, "S"), "task:t-open")
+	modelHistoryEvent(t, &state, created, "d-open", "alpha", "alpha-1", "handoff", 40, modelHistoryDelivery("t-open", mergeSHA, "S"), "task:t-open")
 	// The land-time model record carries only a final pass. The two typed
 	// changes-requested replies still belong to this exact reviewed PR.
 	if state.Tasks == nil {
@@ -144,19 +145,19 @@ func TestRetroDeliveryCountsChangeRequestsPerReviewedDelivery(t *testing.T) {
 	for i, id := range []string{"req-typed-1", "req-typed-2"} {
 		round := i + 1
 		state.Messages["models#"+id] = Message{
-			Namespace: state.BaseRoot, Key: "models#" + id, Root: state.BaseRoot, ID: id,
+			Namespace: "models", Key: "models#" + id, Root: state.BaseRoot, ID: id,
 			Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: "review_request",
 			Thread: "p2p/alpha-1__alpha-lead", Created: created.Add(time.Duration(30+round) * time.Minute).Format(time.RFC3339Nano),
 			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
-			Context: map[string]any{"handoff": map[string]any{"commit": sha, "reviewer": "alpha-lead"}, "task_ref": "t-cr"},
+			Context: map[string]any{"handoff": map[string]any{"commit": heads[i], "reviewer": "alpha-lead"}, "task_ref": "t-cr"},
 		}
 		response := "resp-typed-" + string(rune('0'+round))
 		state.Messages["models#"+response] = Message{
-			Namespace: state.BaseRoot, Key: "models#" + response, Root: state.BaseRoot, ID: response,
+			Namespace: "models", Key: "models#" + response, Root: state.BaseRoot, ID: response,
 			Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"}, Kind: "review_response",
 			Thread: "p2p/alpha-1__alpha-lead", Refs: []string{id}, Created: created.Add(time.Duration(31+round) * time.Minute).Format(time.RFC3339Nano),
 			Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
-			Context: map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": sha}},
+			Context: map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": heads[i]}},
 		}
 	}
 	until := created.Add(90 * time.Minute)
