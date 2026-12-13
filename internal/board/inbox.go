@@ -17,16 +17,20 @@ import (
 type OwnerItem struct {
 	ruling     bool
 	question   *QuestionPlan
-	messageKey string     // exact private selection key; never serialized
-	ID         string     `json:"id"`   // the card or request it links to
-	Kind       string     `json:"kind"` // question, review_request, todo, bead, task
-	Bead       string     `json:"bead,omitempty"`
-	Title      string     `json:"title"`
-	Summary    string     `json:"summary,omitempty"`
-	From       string     `json:"from,omitempty"`
-	Since      time.Time  `json:"since"`
-	ReplyBy    *time.Time `json:"reply_by,omitempty"`
-	Blocking   bool       `json:"blocking"`
+	messageKey string // exact private selection key; never serialized
+	// ToolApproval is private server-side routing for the owner resolver.
+	// The browser receives only the request ID in the rendered control.
+	toolApprovalID string
+	ToolApproval   *InboxToolApproval `json:"-"`
+	ID             string             `json:"id"`   // the card or request it links to
+	Kind           string             `json:"kind"` // question, review_request, todo, bead, task
+	Bead           string             `json:"bead,omitempty"`
+	Title          string             `json:"title"`
+	Summary        string             `json:"summary,omitempty"`
+	From           string             `json:"from,omitempty"`
+	Since          time.Time          `json:"since"`
+	ReplyBy        *time.Time         `json:"reply_by,omitempty"`
+	Blocking       bool               `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
@@ -177,6 +181,9 @@ type Inbox struct {
 	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
 	Older         *OlderObligations `json:"older_obligations,omitempty"`
 	MaxAge        string            `json:"mail_max_age,omitempty"`
+	// A companion read failure is not zero pending approvals and cannot be
+	// turned into a claim that every known request is shown.
+	ToolApprovalsUnavailable bool `json:"tool_approvals_unavailable,omitempty"`
 }
 
 // buildInbox fills m.Inbox from the one rule of what waits on the owner: the
@@ -312,15 +319,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		}
 	}
 	// One order rule for every item kind: blocking first, then oldest.
-	slices.SortStableFunc(inbox.Items, func(a, b OwnerItem) int {
-		if a.Blocking != b.Blocking {
-			if a.Blocking {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
-	})
+	sortOwnerItems(inbox.Items)
 	inbox.Answered = answeredItems(messages, answerReceipts, now)
 	inbox.Decided = s.decidedRecords(now, decidedWindow, peers, sessionPaths)
 	inbox.DecidedWindow = decidedWindow

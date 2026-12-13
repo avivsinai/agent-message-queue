@@ -11,6 +11,24 @@
       <p class="request-note">{{.Partition}}</p>
     </div></details>
   </div>
+  {{with .Approvals}}
+  <section class="request-group tool-approvals" aria-labelledby="requests-tool-approvals">
+    <h2 class="request-group-head" id="requests-tool-approvals">Tool approvals <span class="stage-count">{{if .Unavailable}}{{.StateLabel}}{{else}}{{len .Records}}{{end}}</span></h2>
+    <p class="request-note">These records come from the action-gate state, not agent text. Decide pending requests from Inbox. Raw tool input is not retained. State read at {{.ReadAt}}.</p>
+    {{if .Unavailable}}<p class="request-note tool-approval-warning">{{.Unavailable}}</p>{{end}}
+    {{if .Outside}}<p class="request-note">{{.OutsideText}}.</p>{{end}}
+    {{if .Empty}}<div class="empty">No tool approvals are recorded.</div>{{end}}
+    <div class="work-list">{{range .Records}}
+    <article class="strip request-row tool-approval-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+      <div class="item-main">
+        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3><span class="flag{{if eq .State "Pending"}} flag-you{{end}}">{{.State}}</span></div>
+        <div class="item-meta"><span>from {{.Origin}}</span><span>requested {{if .RequestedAt}}<time datetime="{{.RequestedAt}}">{{.Requested}}</time>{{else}}{{.Requested}}{{end}}</span>{{if .ExpiresAt}}<span>expires <time datetime="{{.ExpiresAt}}">{{.Expires}}</time></span>{{end}}{{if .Evidence}}<span>owner evidence {{.Evidence}}</span>{{end}}</div>
+        <p class="owner-summary">{{.Detail}}</p>
+      </div>
+    </article>{{end}}
+    </div>
+  </section>
+  {{end}}
   {{range .Groups}}
   <section class="request-group" aria-labelledby="{{.ID}}">
     <h2 class="request-group-head" id="{{.ID}}">{{.Addressee}} <span class="stage-count">{{.Count}}</span></h2>

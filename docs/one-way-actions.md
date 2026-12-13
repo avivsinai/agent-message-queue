@@ -2,9 +2,10 @@
 
 AMQ can make a harness ask the owner before selected one-way tool calls. It is
 local policy evaluation, not a second permission system. The existing harness,
-terminal and Buzz paths supply owner evidence. Claude approval is bound to the
-exact call, spent on success, and retained for a limited retry only after proven
-started failure. AMQ stores a bounded, sanitized approval and audit record.
+terminal, Buzz and authenticated board owner-action paths supply owner
+evidence. Claude approval is bound to the exact call, spent on success, and
+retained for a limited retry only after proven started failure. AMQ stores a
+bounded, sanitized approval and audit record.
 
 When the policy is enabled, every gate decision appends one JSON line to
 `~/.amq/gate-decisions.jsonl`. A disabled or missing policy creates no AMQ
@@ -129,6 +130,35 @@ result or post-tool event. A later state transaction then closes the
 unresolved reservation and the new call asks again. This never
 turns a denial or cancellation into approval.
 
+## Board owner decisions
+
+Pending tool approvals appear in the board Inbox. Requests retains pending,
+approved, denied, expired and spent records as read-only history after a
+decision. Expiry comes from the state reader; the board does not extend an
+approval or edit the state file. Agent text cannot create or approve a record.
+An approved reservation that expires without a successful run is labeled
+`Approved, expired before a successful run` and leaves Inbox and Status Needs
+you. Failed approval reads make Status Needs you unknown, not a complete count.
+
+The browser sends only its deny choice and owner action receipt ID. The board
+does not approve requests; owners use the existing terminal or signed Buzz
+approval path. The server derives the tool-call ID, verified operation digest, root and
+membership. Pending queue requests must match the published roster seat and
+exact `ready` harness conversation; revoked conversations retain history only.
+Native requests use their exact trusted native binding and harness session.
+The binding root must also match the base root or a published session root,
+not merely the shared AMQ home. Harness-session identifiers stay private after
+membership verification. Missing or inconsistent state, including missing
+queue membership, hides controls rather than proving an empty list.
+
+Board controls require the existing write token, origin check, owner pin,
+an unpinned owner terminal outside an agent session, fresh snapshot and
+snapshot lock. Every decision re-reads the current validated state and its
+original tool binding before recording `ByBoard` evidence. Replaying the same
+receipt and intent is idempotent. A different receipt cannot replace the first
+decision. A spent approval cannot be reopened; an expired one grants no new
+execution. The board never executes
+the tool call.
 ## Doctor self-test
 
 When Claude settings exist, `amq doctor` locates the installed AMQ
@@ -400,8 +430,10 @@ for owner display. This command does not grant permission, execute the call, cre
 or spend an existing approval. With no root, use
 the shared native policy above. `--owner-channel` accepts `terminal` or
 `buzz` only when the caller really has that channel. An empty value expresses
-no channel. Board owner actions are not an evidence channel yet. `--cwd` supplies a working directory when the input
-has none; the process working directory is the final fallback.
+no channel. Authenticated board owner actions supply `ByBoard` evidence as
+described above, not by passing agent prose or a claimed `by` field. `--cwd`
+supplies a working directory when the input has none; the process working
+directory is the final fallback.
 
 `amq gate status [--json]` reports adapter support. Claude uses PreToolUse for
 classification and PostToolUse/PostToolUseFailure for completion. Pi uses

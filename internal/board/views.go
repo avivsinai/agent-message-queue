@@ -128,9 +128,15 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
-		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
-		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
-		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
+		page: func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
+		text: func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
+		fields: func(m Model) map[string]any {
+			out := map[string]any{"requests": requestSummary(m.Requests)}
+			if m.ToolApprovals != nil {
+				out["tool_approvals"] = m.ToolApprovals
+			}
+			return out
+		},
 	},
 	{
 		ID: "orders", Title: "Standing orders", nav: secondaryNav,
