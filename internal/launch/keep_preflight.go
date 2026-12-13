@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // replacementConversation returns the record for the replacement ticket. A
@@ -68,7 +71,7 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if !reflect.DeepEqual(target.plan.Wrapper, ticket.Wrapper) {
 		return fmt.Errorf("keep_conversation_requires_model_only: wrapper changed")
 	}
-	if !maps.Equal(target.plan.EnvOverlay, ticket.TargetEnv) {
+	if !keepConversationEnvironmentMatches(ticket, target.plan) {
 		return fmt.Errorf("keep_conversation_requires_model_only: environment changed")
 	}
 	newProvider, err := providerExecutable(target.plan)
@@ -102,6 +105,25 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 		return fmt.Errorf("resume plan must contain a dynamic saved identity carrier")
 	}
 	return nil
+}
+
+func keepConversationEnvironmentMatches(ticket ExecutionTicket, plan AgentPlan) bool {
+	previous := ticket.TargetEnv
+	// Pi plans from before ConversationEnv lack only the managed-seat marker.
+	// Accept that one upgrade while keeping every other environment byte strict.
+	if ticket.Provider == PiProvider && plan.ConversationID != "" &&
+		slices.Contains(plan.ConversationEnv, sessionguard.PiSessionEnv) &&
+		plan.EnvOverlay[sessionguard.PiSessionEnv] == plan.ConversationID {
+		if _, marked := previous[sessionguard.PiSessionEnv]; !marked {
+			upgraded := cloneEnv(previous)
+			if upgraded == nil {
+				upgraded = make(map[string]string, 1)
+			}
+			upgraded[sessionguard.PiSessionEnv] = plan.ConversationID
+			previous = upgraded
+		}
+	}
+	return maps.Equal(plan.EnvOverlay, previous)
 }
 
 func validateKeepConversationInputs(ticket ExecutionTicket, current ProjectAgentConfig, plan AgentPlan) error {
