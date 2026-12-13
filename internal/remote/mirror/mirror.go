@@ -737,13 +737,24 @@ func ModeOf(dir string) Mode {
 	if err != nil {
 		return ModeOff
 	}
-	var legacyErr = os.ErrNotExist
-	if !on && marker(dir, switchedFile) {
+	legacyOn := false
+	if !on {
 		// Before the on marker existed, only an explicit on decision wrote
-		// switched. A binding that never chose a mode has no such file.
-		_, legacyErr = switchedAt(dir)
+		// switched. Read it directly: presence checked before a read is not
+		// positive evidence if a cleanup removes the file between the calls.
+		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
+		switch {
+		case err == nil:
+			var at time.Time
+			if err := at.UnmarshalText(bytes.TrimSpace(raw)); err != nil {
+				return ModeOff
+			}
+			legacyOn = true
+		case !errors.Is(err, os.ErrNotExist):
+			return ModeOff
+		}
 	}
-	if !on && legacyErr != nil {
+	if !on && !legacyOn {
 		return ModeOff
 	}
 	for _, exclusion := range []string{offFile, legacyPeopleFile} {
@@ -752,10 +763,7 @@ func ModeOf(dir string) Mode {
 			return ModeOff
 		}
 	}
-	if on || (!on && legacyErr == nil) {
-		return ModeOn
-	}
-	return ModeOff
+	return ModeOn
 }
 
 func regularMarker(dir, name string) (bool, error) {
