@@ -47,7 +47,9 @@ func TestExternalApprovalPairingCheckedAtSignatureReceiptAndRetry(t *testing.T) 
 	if !complete {
 		t.Fatal("test input is incomplete")
 	}
-	verify := externalApprovalVerifier(home, input)
+	detail := "\"claimed\" checked out at \"/private/worktrees/other\""
+	text = withGateDetail(text, detail)
+	verify := externalApprovalVerifier(home, input, detail)
 	for _, test := range []struct {
 		name              string
 		created, received time.Duration

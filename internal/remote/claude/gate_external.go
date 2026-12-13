@@ -49,7 +49,7 @@ func externalBindingVerifier(scope *gateScope, in permissionInput, verify action
 	}
 }
 
-func externalApprovalVerifier(home string, in permissionInput) actiongate.ExternalApprovalVerifier {
+func externalApprovalVerifier(home string, in permissionInput, detail string) actiongate.ExternalApprovalVerifier {
 	root := amqhome.Under(home)
 	return func(request actiongate.Request, dialogRequest dialog.Request, event nostr.Event, receivedAt, now time.Time) error {
 		if event.PubKey.Hex() != request.OwnerPubKey {
@@ -68,6 +68,7 @@ func externalApprovalVerifier(home string, in permissionInput) actiongate.Extern
 			}
 		}
 		text, complete := dialogText(in.ToolName, in.Cwd, in.ToolInput)
+		text = withGateDetail(text, detail)
 		if !complete || event.Content != dialog.ExternalCommandText(dialogRequest, text) {
 			return fmt.Errorf("signed action differs from the current tool input")
 		}
@@ -77,7 +78,7 @@ func externalApprovalVerifier(home string, in permissionInput) actiongate.Extern
 
 // requestExternalGate publishes a signed-owner request without waiting. The
 // original call stays denied and pending; only a later exact retry may execute.
-func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.Authorization, now time.Time) gate.Result {
+func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.Authorization, detail string, now time.Time) gate.Result {
 	result := gate.Result{Decision: gate.Deny, Action: auth.Action, Target: auth.Target,
 		Reason: "denied; approval requested; wait for the approval notice, then retry the exact same command; do not change it; help: " + externalApprovalHelp}
 	deny := func(reason string) gate.Result {
@@ -128,7 +129,7 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		OpenedAt: now.UTC(), ExpiresAt: auth.ExpiresAt.UTC(), PID: 0,
 		Complete: true, ApprovalRequest: auth.RequestID, ToolCallID: in.ToolUseID,
 	}
-	req.Text = dialog.ExternalCommandText(req, text)
+	req.Text = dialog.ExternalCommandText(req, withGateDetail(text, detail))
 	if len(req.Text) > maxDialogText {
 		return deny("external approval action is too long to show completely")
 	}

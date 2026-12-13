@@ -109,14 +109,13 @@ func gateDecisionsForTest(t *testing.T, home string) []map[string]string {
 	return records
 }
 
-func TestGateHookShowsClaimingWorktreeOnlyInReason(t *testing.T) {
-	home := t.TempDir()
-	enableGateForTest(t, home)
+func claimRepo(t *testing.T) (repo, other string) {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, other := filepath.Join(base, "repo"), filepath.Join(base, "other")
+	repo, other = filepath.Join(base, "repo"), filepath.Join(base, "other")
 	for _, args := range [][]string{
 		{"init", "-b", "feature", repo},
 		{"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"},
@@ -128,6 +127,13 @@ func TestGateHookShowsClaimingWorktreeOnlyInReason(t *testing.T) {
 			t.Fatalf("git %v: %v: %s", args, err, output)
 		}
 	}
+	return repo, other
+}
+
+func TestGateHookShowsClaimingWorktreeOnlyInReason(t *testing.T) {
+	home := t.TempDir()
+	enableGateForTest(t, home)
+	repo, other := claimRepo(t)
 	var output bytes.Buffer
 	if code := RunGateHook(home, strings.NewReader(gatePayload(repo, "git push origin HEAD:refs/heads/claimed")), &output); code != 0 {
 		t.Fatalf("exit = %d", code)

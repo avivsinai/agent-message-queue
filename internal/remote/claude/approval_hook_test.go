@@ -147,6 +147,25 @@ func approvalFixture(t *testing.T, cwd, command string) (string, string, string,
 	return home, dir, transcript, string(input)
 }
 
+func TestGatePhoneDialogShowsClaimingWorktree(t *testing.T) {
+	repo, other := claimRepo(t)
+	_, dir, _, input := approvalFixture(t, repo, "git push origin HEAD:refs/heads/claimed")
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if !strings.Contains(request.Text, other) {
+		t.Fatalf("phone dialog text = %q; want claiming path", request.Text)
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "allow" {
+		t.Fatalf("signed phone answer decision = %v", decision)
+	}
+}
+
 func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	published := 0

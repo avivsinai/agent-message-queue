@@ -124,7 +124,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 			return writeDecision(gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})
 		}
 		call.OwnerPubKey, call.AgentPubKey = owner, agent
-		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in))
+		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in, result.Detail))
 		auth, authErr = scope.Store().PrepareExternal(call, now, verifier)
 	} else {
 		auth, authErr = actiongate.NewEngine(scope.Store(), scope.actor).Authorize(call, now)
@@ -140,7 +140,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return 0
 	}
 	if auth.Decision == gate.Ask && external {
-		return writeDecision(requestExternalGate(scope, in, auth, time.Now()))
+		return writeDecision(requestExternalGate(scope, in, auth, result.Detail, time.Now()))
 	}
 	if auth.Decision == gate.Ask && !gate.PermissionModeAsks(in.PermissionMode) {
 		return writeDecision(denyNoPromptGate(scope, in, auth, time.Now()))

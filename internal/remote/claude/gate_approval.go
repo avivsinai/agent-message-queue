@@ -33,6 +33,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	facts := gate.Facts{Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput}
+	var match gate.Result
 	// Even when policy reading fails, find the exact reservation so the
 	// receiver can deny it instead of falling through to an ordinary allow.
 	if policyErr == nil {
@@ -43,7 +44,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			return nil, err
 		}
 		facts.Repository = repository
-		match, _ := gate.Decide(policy, facts)
+		match, _ = gate.Decide(policy, facts)
 		if match.Decision == gate.Allow {
 			return nil, nil
 		}
@@ -96,6 +97,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, fmt.Errorf("gate root has no authenticated queue scope")
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+	req.Text = withGateDetail(req.Text, match.Detail)
 	if name != "" && request.Status != actiongate.Expired {
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
 			return g, err
@@ -113,6 +115,13 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, err
 	}
 	return g, nil
+}
+
+func withGateDetail(text, detail string) string {
+	if detail == "" {
+		return text
+	}
+	return text + "\n\n" + detail
 }
 
 func (g *gateApproval) Close() { g.scope.Close() }

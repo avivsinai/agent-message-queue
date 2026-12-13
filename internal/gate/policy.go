@@ -74,6 +74,7 @@ type Result struct {
 	Target       string `json:"target,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	DisplayInput string `json:"display_input,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 // Normalize validates configuration without reading or changing its source.
@@ -132,7 +133,7 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	if match.detail != "" {
 		detail += "; " + match.detail
 	}
-	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
+	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput), Detail: Redact(match.detail)}
 	switch facts.OwnerChannel {
 	case "terminal", "buzz":
 		return result, nil
