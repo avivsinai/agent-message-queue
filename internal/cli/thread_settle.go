@@ -152,7 +152,7 @@ func runThreadSettle(args []string) error {
 		return UsageError("--me: %v", err)
 	}
 	ownerWrite := !*dryRunFlag && (!*allRequestersFlag || *yesFlag)
-	if me == reservedHumanHandle && ownerWrite {
+	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
 		}
