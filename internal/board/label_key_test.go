@@ -31,6 +31,25 @@ func withTestLabelKeyModel(m Model) Model {
 	return m
 }
 
+func TestNewStoreRefusesInvalidLabelKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(base, identity, "host-test"); err == nil || !strings.Contains(err.Error(), "length is 5 bytes") {
+		t.Fatalf("NewStore error = %v, want invalid label key length", err)
+	}
+}
+
 func TestKeyedLabelVectorAndDomainSeparation(t *testing.T) {
 	key := bytes.Repeat([]byte{0x5a}, boardLabelKeySize)
 	h := hmac.New(sha256.New, key)

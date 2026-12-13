@@ -744,7 +744,9 @@ user's home print as `provider@~/relative`; other homes print as
 `provider@container:<opaque>`. The board falls back to the opaque alias when
 the home-relative form does not round-trip through settings. Both forms are
 accepted and declare the same account without publishing its absolute path.
-A declared
+Opaque aliases are scoped to this install's `board-label-key`. An alias from
+an older, pre-keyed board version is ignored with a warning that names the
+current replacement. A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged
@@ -2012,7 +2014,8 @@ its listener handover.
 
 - On macOS the agents end in `amq-board.HASH.plist` and
   `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
-  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
+  `HASH` remains the unsalted store digest, so the service identity does not
+  rotate when `board-label-key` is lost. The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
   and watch output; the page uses `serve.log` beside it. Each has one rotated
   copy and holds at most 1 MiB.
 - On Linux the units end in `amq-board-HASH.service` and

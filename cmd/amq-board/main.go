@@ -262,6 +262,9 @@ func loadConfigFiles(dir, home string) (board.FileConfig, []string) {
 		return cfg, append(warnings, "no home directory: usage not read")
 	}
 	st, err := boardusage.LoadSettings(userPath, home)
+	if err == nil {
+		err = board.RetireLegacyAccountHomeAliases(userPath, &st)
+	}
 	warnings = append(warnings, st.Warnings...)
 	if err != nil {
 		warnings = append(warnings, "usage not read: "+err.Error())

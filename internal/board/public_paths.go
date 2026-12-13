@@ -1,7 +1,10 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,6 +123,47 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 // provider home whose absolute path must stay private.
 func AccountHomeAlias(labelKey []byte, provider, home string) string {
 	return provider + "@container:" + keyedLabel(labelKey, "account-home", provider, usage.CanonicalHome(home))[:12]
+}
+
+func legacyAccountHomeAlias(provider, home string) string {
+	sum := sha256.Sum256([]byte("container\x00account-home\x00" + provider + "\x00" + usage.CanonicalHome(home)))
+	return provider + "@container:" + hex.EncodeToString(sum[:6])
+}
+
+type accountHomeAliasRetirement struct{ legacy, current string }
+
+// RetireLegacyAccountHomeAliases ignores exact pre-keyed aliases with an
+// actionable warning. Other opaque declarations remain untouched.
+func RetireLegacyAccountHomeAliases(path string, settings *usage.Settings) error {
+	if len(settings.Config.Accounts) == 0 {
+		return nil
+	}
+	labelKey, err := loadBoardLabelKey()
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	var rows []accountHomeAliasRetirement
+	for harness, homes := range settings.Config.Homes {
+		provider := usage.ProviderForHarness(harness)
+		for _, home := range homes {
+			legacy := legacyAccountHomeAlias(provider, home)
+			if seen[legacy] {
+				continue
+			}
+			if _, ok := settings.Config.Accounts[legacy]; !ok {
+				continue
+			}
+			seen[legacy] = true
+			rows = append(rows, accountHomeAliasRetirement{legacy: legacy, current: AccountHomeAlias(labelKey, provider, home)})
+		}
+	}
+	slices.SortFunc(rows, func(a, b accountHomeAliasRetirement) int { return strings.Compare(a.legacy, b.legacy) })
+	for _, row := range rows {
+		delete(settings.Config.Accounts, row.legacy)
+		settings.Warnings = append(settings.Warnings, fmt.Sprintf("%s: usage.accounts[%q]: from an older board version; use %s; ignored", path, row.legacy, row.current))
+	}
+	return nil
 }
 
 func publicAccountKey(labelKey []byte, key string) string {

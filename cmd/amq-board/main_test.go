@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -310,6 +312,34 @@ func TestBoardReadsUsageSettings(t *testing.T) {
 	}
 	if !partial {
 		t.Errorf("a 1 byte budget read the whole listed home: %+v", u.Accounts)
+	}
+}
+
+func TestLegacyAccountHomeAliasWarnsAndIsIgnored(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := boardusage.CanonicalHome(filepath.Join(home, ".codex"))
+	sum := sha256.Sum256([]byte("container\x00account-home\x00openai\x00" + codexHome))
+	legacy := "openai@container:" + hex.EncodeToString(sum[:6])
+	body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"internal","label":"Lab"}}}}`, legacy)
+	configPath := filepath.Join(home, ".amq", "board.json")
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := loadConfigFiles(t.TempDir(), home)
+	current := board.AccountHomeAlias(testLabelKey, "openai", codexHome)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "from an older board version") || !strings.Contains(warnings[0], current) || !strings.Contains(warnings[0], "ignored") {
+		t.Fatalf("legacy alias warnings = %q, want keyed replacement %q", warnings, current)
+	}
+	if _, ok := cfg.Usage.Config.Accounts[legacy]; ok {
+		t.Fatal("retired account declaration was not ignored")
 	}
 }
 
