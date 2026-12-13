@@ -547,8 +547,12 @@ backend is created.
 
 In committed `.amq/launch.json`, `agents[].named` overrides the top-level
 `named` setting, and naming is on by default. A managed Claude fresh plan
-carries `--name <session>/<handle>` in the ticket and trust digest. A resume
-plan never adds or renames a session. Codex, Cursor, Grok, Google CLI (`agy`),
+carries `--name <session>/<handle>` in the ticket and trust digest. A managed
+Codex launch names its conversation `<session>/<handle>` through the same
+naming sidecar `amq coop exec --named` uses, started by the launch wrapper
+after the execution ticket is prepared; the name is set only when the
+conversation has none, and daemon seats keep daemon-thread naming. A resume
+plan never adds or renames a session. Cursor, Grok, Google CLI (`agy`),
 and pi are unnamed under managed launch.
 
 ### Roles

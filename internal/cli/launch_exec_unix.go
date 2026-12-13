@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -113,8 +112,10 @@ func startManagedCodexNaming(ticket launch.ExecutionTicket, root string, execSta
 	if session := os.Getenv(envSession); session != "" {
 		name = session + "/" + ticket.Handle
 	}
-	binary := filepath.Base(ticket.ProviderExecutable)
-	if binary == "" || binary == "." || binary == string(filepath.Separator) {
+	// The sidecar resolves and stats the provider executable, so pass the
+	// trusted absolute ticket path, not a basename resolved against cwd.
+	binary := ticket.ProviderExecutable
+	if binary == "" {
 		binary = "codex"
 	}
 	if err := startCoopNamedTUIInjector(name, binary, harness.Codex, root, ticket.Handle, execStart, ""); err != nil {

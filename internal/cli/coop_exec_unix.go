@@ -415,6 +415,15 @@ func refuseManagedNameFlagOnWrapperArgs(c *coopExecRun, ticket *launch.Execution
 	if c.managedLaunchNonce == "" || !flagWasVisited(c.fs, "named") || !*c.namedFlag {
 		return nil
 	}
+	// Ticket-backed naming needs no provider --name: the managed wrapper
+	// starts the naming sidecar for codex from the prepared ticket. Only a
+	// ticket loaded under the managed execution guard, matching the launch
+	// nonce and carrying Named, authenticates this; a bare --named without
+	// that ticket keeps the refusal.
+	if ticket != nil && ticket.Provider == launch.CodexProvider &&
+		ticket.Execution != nil && ticket.Execution.Named {
+		return nil
+	}
 	providerArgs := c.agentArgs
 	if ticket != nil && ticket.Wrapper != nil {
 		prefix := len(ticket.Wrapper.Args) + 1
