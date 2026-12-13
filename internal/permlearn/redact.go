@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
 const (
@@ -81,6 +83,9 @@ func sanitizeMode(text string, limit int, ellipsis bool, bash bool) string {
 		}
 		return r
 	}, text)
+	if strings.Contains(text, `"`) && strings.Contains(text, ":") {
+		text = gate.RedactSharedSecrets(text, "***")
+	}
 	text = passValue.ReplaceAllString(text, "pass:***")
 	if !bash {
 		text = assignmentAnywhere.ReplaceAllString(text, `${1}${2}***`)
@@ -140,7 +145,7 @@ func unknownShape(text string) string {
 			flagBefore = true
 			continue
 		}
-		if afterDash && !compound && displayRelativePath(word) {
+		if afterDash && simple && displayRelativePath(word) {
 			out = append(out, word)
 			continue
 		}
@@ -191,16 +196,25 @@ func maskBashWords(command string) string {
 	}
 	out := make([]string, 0, len(words))
 	maskNext := false
+	maskAfterDash := false
+	var segment []string
 	for _, word := range words {
 		if word.operator {
 			out = append(out, word.raw)
 			maskNext = false
+			maskAfterDash = false
+			segment = nil
 			continue
 		}
+		segment = append(segment, word.text)
 		dropRest, heredoc := bashWordMarkers(word.raw)
 		if dropRest || heredoc {
 			out = append(out, "***")
 			break
+		}
+		if maskAfterDash {
+			out = append(out, "***")
+			continue
 		}
 		if maskNext {
 			out = append(out, "***")
@@ -220,6 +234,9 @@ func maskBashWords(command string) string {
 			out = append(out, word.raw)
 		} else {
 			out = append(out, masked)
+		}
+		if word.text == "--" {
+			maskAfterDash = !safeSimple(segment)
 		}
 		if bashSecretKeyword(word.text) {
 			maskNext = true
@@ -273,6 +290,9 @@ func bashSecretName(name string, equals bool) bool {
 
 func bashSecretWordName(name string) bool {
 	name = strings.ToLower(name)
+	if name == "pw" {
+		return true
+	}
 	for _, keyword := range []string{"authorization", "bearer", "token", "secret", "password", "passwd", "pwd", "pass", "api_key", "access_key", "access_token", "client_secret", "private_key", "cookie", "auth_token", "auth", "key"} {
 		if strings.Contains(name, keyword) {
 			return true
