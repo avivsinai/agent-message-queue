@@ -587,6 +587,8 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	for name, render := range nativeCoderRemovalMarkerFaces(marked) {
 		faces[name] = render
 	}
+	// The local serve discovery record has no public board face.
+	markNativeStrings(reflect.ValueOf(ServeRecord{}), "ServeRecord", marked, true)
 	for name, render := range faces {
 		data, err := render()
 		if err != nil {
