@@ -305,12 +305,14 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			}},
 			{Session: "psi", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "psi", Handle: "psi-lead"}}}},
 			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder"}}}},
+			{Session: "rho", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "rho", Handle: "rho-lead"}}}},
 		},
 		Stations: []Station{
 			{Session: "omega", Handle: "omega-lead", State: StationWorking},
 			{Session: "omega", Handle: "omega-1", State: StationWorking},
 			{Session: "psi", Handle: "psi-lead", State: StationWorking},
 			{Session: "alpha", Handle: "alpha-1", State: StationWorking},
+			{Session: "rho", Handle: "rho-lead", State: StationWorking},
 		},
 	}
 	snapshot := Snapshot{BaseRoot: root}
@@ -319,8 +321,12 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 		t.Fatalf("Coders page changed with Team role recovery: %+v", m.Coders)
 	}
 	snapshot.fillTeam(&m)
-	if len(m.TeamPage.Sessions) != 2 {
-		t.Fatalf("open and closed role-less records = %+v", m.TeamPage.Sessions)
+	var sessionNames []string
+	for _, session := range m.TeamPage.Sessions {
+		sessionNames = append(sessionNames, session.Session)
+	}
+	if strings.Join(sessionNames, ",") != "alpha,omega" {
+		t.Fatalf("open, closed, and record-less role-less sessions = %v", sessionNames)
 	}
 	if m.TeamPage.Org == nil {
 		t.Fatal("open role-less records have no chart")
@@ -340,6 +346,23 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	for _, seat := range team.Others {
 		if seat.Target != stationPlateID("omega", seat.Handle) {
 			t.Fatalf("role-less seat target = %+v", seat)
+		}
+	}
+	m.LaunchSessions = []SessionInfo{{Name: "psi", Agents: []string{"psi-lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}}}
+	m.Conversations = []Conversation{{Session: "psi", Handle: "psi-lead", ID: "saved-psi", Source: "launch", State: "ready"}}
+	snapshot.fillTeam(&m)
+	var resumable *TeamSessionPage
+	for i := range m.TeamPage.Sessions {
+		if m.TeamPage.Sessions[i].Session == "psi" {
+			resumable = &m.TeamPage.Sessions[i]
+		}
+	}
+	if resumable == nil || !resumable.closed || resumable.ResumeAction == nil || len(resumable.Agents) != 1 || resumable.Agents[0].RoleLabel != "Unknown" {
+		t.Fatalf("closed resumable role-less team = %+v", resumable)
+	}
+	for _, chartTeam := range m.TeamPage.Org.Teams {
+		if chartTeam.Session == "psi" {
+			t.Fatal("closed resumable role-less team entered the chart")
 		}
 	}
 }
@@ -515,7 +538,9 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 		!strings.Contains(compact[media:], ".team-org-team::before { top: -28px; bottom: -28px; height: auto;") ||
 		!strings.Contains(compact[media:], ".team-org-team:last-child::before { bottom: auto; height: 44px;") ||
 		!strings.Contains(compact, ".team-org-name { display: block; padding-left: 16px;") ||
-		!strings.Contains(compact, ".team-org-team > .read-error { padding-left: 16px;") {
+		!strings.Contains(compact, ".team-org-team > .read-error { padding-left: 16px;") ||
+		!strings.Contains(compact, ".team-org-tree { display: flex; flex-wrap: wrap; align-items: stretch;") ||
+		!strings.Contains(compact, ".team-org-team::before { top: -28px; bottom: 0;") {
 		t.Fatal("390 px CSS does not keep one stacked lead and consultant tree with a joined trunk")
 	}
 	for _, forbidden := range []string{"innerHTML", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {

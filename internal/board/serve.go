@@ -269,20 +269,17 @@ func (l *Live) teamRecordsReady() bool {
 	if err != nil || page.RecordReadError {
 		return false
 	}
-	// Group eligibility depends only on declared roles, so station and usage
-	// readings cannot change which session names this record check expects.
 	listedClosed := make(map[string]bool)
 	for _, session := range page.Sessions {
 		if session.closed {
 			listedClosed[session.Session] = true
 		}
 	}
-	expected := make(map[string]bool)
-	for _, group := range readTeam(roster, nil, nil).Sessions {
-		if records[group.Session].closed && !listedClosed[group.Session] {
-			continue
+	expected := teamRecordSessions(roster, records)
+	for session := range expected {
+		if records[session].closed && !listedClosed[session] {
+			delete(expected, session)
 		}
-		expected[group.Session] = true
 	}
 	if len(expected) != len(page.Sessions) {
 		return false

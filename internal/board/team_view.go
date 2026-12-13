@@ -9,12 +9,27 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
+// teamRecordSessions computes Team session candidates before launch state
+// filters closed records. It includes declared teams and every record,
+// including record-only teams, independent of station and usage evidence.
+func teamRecordSessions(roster []RosterSession, records map[string]teamRecordFacts) map[string]bool {
+	sessions := make(map[string]bool, len(records))
+	for _, group := range readTeam(roster, nil, nil).Sessions {
+		sessions[group.Session] = true
+	}
+	for session := range records {
+		sessions[session] = true
+	}
+	return sessions
+}
+
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
+	candidates := teamRecordSessions(m.Roster, records)
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
@@ -25,13 +40,13 @@ func (s Snapshot) fillTeam(m *Model) {
 	for i, session := range seats.Sessions {
 		sessionIndex[session.Session] = i
 	}
-	// Team-only recovery: an open record keeps its exact role-less roster
-	// seats on Team. The shared Coders projection remains unchanged.
+	// Team-only recovery: a record keeps its exact role-less roster seats on
+	// Team. The launch check below decides closed-record eligibility. Coders
+	// keeps its separate projection unchanged.
 	notOnTeam := make([]TeamSeat, 0, len(seats.NotOnTeam))
 	for _, seat := range seats.NotOnTeam {
-		record, recorded := records[seat.Session]
 		key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
-		if recorded && !record.closed && seat.Role == "" && rosterSeats[key] {
+		if candidates[seat.Session] && seat.Role == "" && rosterSeats[key] {
 			i, exists := sessionIndex[seat.Session]
 			if !exists {
 				i = len(seats.Sessions)
@@ -45,8 +60,8 @@ func (s Snapshot) fillTeam(m *Model) {
 	}
 	seats.NotOnTeam = notOnTeam
 	var recordOnly []string
-	for session, record := range records {
-		if _, exists := sessionIndex[session]; !exists && !record.closed {
+	for session := range candidates {
+		if _, exists := sessionIndex[session]; !exists {
 			recordOnly = append(recordOnly, session)
 		}
 	}
