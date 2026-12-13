@@ -1486,40 +1486,52 @@
         payload.text = row.querySelector(".own-words textarea").value;
         if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
       }
-      if (!navigator.onLine) {
-        result(row, "Not sent: the board server did not answer. Nothing was sent.", "Try again, or copy the command from Details.", true);
-        return;
+      async function sendAnswer(keepalive) {
+        if (stale(row)) {
+          result(row, "Not sent: the board snapshot changed during the hold.", "Update, then choose again.", true);
+          return;
+        }
+        if (!navigator.onLine) {
+          result(row, "Not sent: the board server did not answer. Nothing was sent.", "Try again, or copy the command from Details.", true);
+          return;
+        }
+        row.dataset.delivery = "sending";
+        disable(row, true);
+        var label = button.textContent;
+        button.textContent = "Sending…";
+        button.setAttribute("aria-busy", "true");
+        result(row, "Sending…", "", false);
+        function uncertain(command) {
+          row.dataset.delivery = "unconfirmed";
+          var check = row.querySelector(".check-thread");
+          if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; }
+          check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
+          check.hidden = false;
+          result(row, "Delivery unconfirmed. Check the thread:", "", true);
+        }
+        try {
+          var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
+          if (keepalive) { request.keepalive = true; }
+          var response = await fetch("actions", request);
+          var reply = await response.json();
+          if (response.ok && reply.id) {
+            row.dataset.delivery = "sent";
+            row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
+            var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+            var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
+            result(row, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
+          } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+            delete row.dataset.delivery;
+            disable(row, false);
+            result(row, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
+          } else { uncertain(reply.check_thread); }
+        } catch (_) { uncertain(); }
+        finally { button.textContent = label; button.removeAttribute("aria-busy"); }
       }
-      row.dataset.delivery = "sending";
-      disable(row, true);
-      var label = button.textContent;
-      button.textContent = "Sending…";
-      button.setAttribute("aria-busy", "true");
-      result(row, "Sending…", "", false);
-      function uncertain(command) {
-        row.dataset.delivery = "unconfirmed";
-        var check = row.querySelector(".check-thread");
-        if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; }
-        check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
-        check.hidden = false;
-        result(row, "Delivery unconfirmed. Check the thread:", "", true);
-      }
-      try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
-        var reply = await response.json();
-        if (response.ok && reply.id) {
-          row.dataset.delivery = "sent";
-          row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
-          var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
-          var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-          result(row, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
-        } else if (response.status >= 400 && response.status < 500 && reply.reason) {
-          delete row.dataset.delivery;
-          disable(row, false);
-          result(row, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
-        } else { uncertain(reply.check_thread); }
-      } catch (_) { uncertain(); }
-      finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+      var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
+      if (window.amqInboxKeys) {
+        window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel);
+      } else { sendAnswer(false); }
     });
     content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-overrule-option]");
