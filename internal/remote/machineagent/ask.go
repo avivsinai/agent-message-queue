@@ -267,10 +267,25 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 		default:
 		}
 		ob := byID[id]
-		if rec.Root != t.binding.Root || rec.From != t.binding.Handle || ob != nil && ob.Open() {
+		if rec.Root != t.binding.Root || rec.From != t.binding.Handle {
 			continue
 		}
 		path := filepath.Join(dir, id+".json")
+		if ob != nil && ob.Open() {
+			if rec.Closing {
+				s.asks.mu.Lock()
+				fresh, found, readErr := readAskPost(dir, id)
+				if readErr == nil && found && fresh.Closing {
+					fresh.Closing = false
+					readErr = s.writeAskPostState(dir, id, fresh)
+				}
+				s.asks.mu.Unlock()
+				if readErr != nil {
+					settled = false
+				}
+			}
+			continue
+		}
 		if rec.Event != "" {
 			s.asks.mu.Lock()
 			fresh, found, readErr := readAskPost(dir, id)

@@ -318,6 +318,15 @@ func (p *phoneAckSignalPosts) Send(ctx context.Context, m buzzop.Message) buzzop
 }
 
 func TestAskDecisionPhonePickDuringCloseEditDoesNotDeliverTwice(t *testing.T) {
+	t.Run("accepted edit", func(t *testing.T) {
+		testAskDecisionPhonePickDuringCloseEdit(t, false)
+	})
+	t.Run("failed edit keeps closing until retry", func(t *testing.T) {
+		testAskDecisionPhonePickDuringCloseEdit(t, true)
+	})
+}
+
+func testAskDecisionPhonePickDuringCloseEdit(t *testing.T, rejectFirst bool) {
 	f, root, h, post, _ := postDecisionForTest(t)
 	startAskOwner(t, f)
 	signal := &phoneAckSignalPosts{posts: f.s.posts, ack: make(chan struct{})}
@@ -325,7 +334,7 @@ func TestAskDecisionPhonePickDuringCloseEditDoesNotDeliverTwice(t *testing.T) {
 	var closeEdit, replied, hookTimedOut atomic.Bool
 	var ownerDone <-chan struct{}
 	f.relay.BeforePublish = func(nostr.Event) {
-		if !closeEdit.Load() || !replied.CompareAndSwap(false, true) {
+		if rejectFirst || !closeEdit.Load() || !replied.CompareAndSwap(false, true) {
 			return
 		}
 		evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
@@ -348,17 +357,57 @@ func TestAskDecisionPhonePickDuringCloseEditDoesNotDeliverTwice(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	closeEdit.Store(true)
-	f.s.askTick(time.Now())
-	if !replied.Load() {
-		t.Fatal("close edit did not run the phone-reply probe")
+	if rejectFirst {
+		f.relay.RejectKind.Store(40003)
 	}
-	if hookTimedOut.Load() {
-		t.Fatal("phone reply did not start its acknowledgment")
+	closeEdit.Store(true)
+	f.s.askTick(now)
+	dir := f.s.askDir("alpha")
+	if rejectFirst {
+		rec, found, err := readAskPost(dir, h.ID)
+		if err != nil || !found || !rec.Closing {
+			t.Fatalf("record after refused close edit = %+v, found %v, err %v", rec, found, err)
+		}
+		evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+		ownerDone = f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt})
+	} else {
+		if !replied.Load() {
+			t.Fatal("close edit did not run the phone-reply probe")
+		}
+		if hookTimedOut.Load() {
+			t.Fatal("phone reply did not start its acknowledgment")
+		}
 	}
 	waitClosed(t, ownerDone)
 	if ids := inboxPrompts(t, root); len(ids) != 1 {
 		t.Fatalf("answers after phone reply during close edit = %v", ids)
+	}
+	if !rejectFirst {
+		return
+	}
+	f.relay.RejectKind.Store(0)
+	f.s.askTick(now.Add(dialogEditBackoffMin))
+	if _, err := os.Stat(filepath.Join(dir, "done", h.ID+".json")); err != nil {
+		t.Fatalf("record after close retry: %v", err)
+	}
+}
+
+func TestAskDecisionOpenQuestionClearsStaleClosing(t *testing.T) {
+	f, root, h, post, rec := postDecisionForTest(t)
+	rec.Closing = true
+	if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	startAskOwner(t, f)
+	f.s.askTick(time.Now())
+	fresh, found, err := readAskPost(f.s.askDir("alpha"), h.ID)
+	if err != nil || !found || fresh.Closing {
+		t.Fatalf("reopened record = %+v, found %v, err %v", fresh, found, err)
+	}
+	evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("answers after reopening = %v", ids)
 	}
 }
 
