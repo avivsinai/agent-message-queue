@@ -68,6 +68,7 @@ type LaunchJournal struct {
 	Placement           PlacementPreview  `json:"placement,omitempty"`
 	ConsultantHighWater int               `json:"consultant_high_water,omitempty"`
 	CallerContext       map[string]string `json:"caller_context,omitempty"`
+	ApprovePi           bool              `json:"approve_pi,omitempty"`
 	// CandidateBinding is an immutable backend marker for an exact resource
 	// discovered before reconciliation can publish the created phase.
 	CandidateBinding *BindingRecord     `json:"candidate_binding,omitempty"`
@@ -491,6 +492,7 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 		Placement:           preview,
 		ConsultantHighWater: request.consultantHighWater,
 		CallerContext:       cloneCallerContext(request.CallerContext),
+		ApprovePi:           request.ApprovePi,
 	}
 	record.ProjectPhysical, err = stableTreeIdentity(projectIdentity)
 	if err != nil {
@@ -539,6 +541,9 @@ func (record LaunchJournal) ValidateRequest(request ReconcileRequest) error {
 	}
 	if !reflect.DeepEqual(record.CallerContext, request.CallerContext) {
 		return fmt.Errorf("launch journal caller context changed")
+	}
+	if record.ApprovePi != request.ApprovePi {
+		return fmt.Errorf("launch journal pi approval changed")
 	}
 	if err := journalPlacementMatches(record, request); err != nil {
 		return err

@@ -148,6 +148,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		}
 		b.WriteString("\n")
 	}
+	if inbox.ToolApprovalsUnavailable {
+		fmt.Fprintf(b, "  %s\n", toolApprovalsUnavailableNotice())
+	}
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		var facts []string
@@ -872,6 +875,7 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	v := m.Requests
 	fmt.Fprintf(b, "\n== Requests (outside task counts) ==\n")
 	fmt.Fprintf(b, "  %s\n", requestHeadline(m.Inbox, "in the Inbox"))
+	writeToolApprovals(b, m.ToolApprovals, now)
 	for _, note := range requestBookkeeping(v) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
 	}

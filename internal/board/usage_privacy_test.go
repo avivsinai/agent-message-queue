@@ -663,10 +663,19 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	if _, err := SelectView(t.Context(), "status", snapshot, &model, false); err != nil {
 		t.Fatalf("prepare Status: %v", err)
 	}
+	attachToolApprovals(&model, fixtureToolApprovalSet())
+	for _, record := range model.ToolApprovals.Records {
+		if record.Session != "" {
+			t.Fatal("a queue or native harness session reached the public projection")
+		}
+	}
 	if got, want := model.TeamPage.Sessions[0].Agents[0].Activity.State, model.Stations[0].HookActivity.State; got != want {
 		t.Fatalf("Team hook state = %q, want %q", got, want)
 	}
 	faces := nativeFaceRenderers(model)
+	for name, render := range nativeStatusFaces(t, snapshot, model, nil) {
+		faces[name] = render
+	}
 	history := addNativeModelHistoryFaces(t, snapshot, faces)
 	if len(snapshot.ModelObservations) != 1 || snapshot.ModelObservations[0].ConversationID != fixtureNativeSessionID {
 		t.Fatal("privacy fixture did not retain its native observation")
@@ -677,6 +686,15 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	for _, name := range []string{"models/html", "models/json", "models/text"} {
 		if faces[name] == nil {
 			t.Fatalf("missing models privacy face %q", name)
+		}
+	}
+	for _, name := range []string{"model/json", "overview/text", "inbox/json", "inbox/text", "requests/json", "requests/text", "status/json", "status/text", "status/html", "html", "pane", "served/html", "served/model-json", "served/pane-json", "serve/", "serve/model.json", "serve/pane.json"} {
+		data, err := faces[name]()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		if !bytes.Contains(data, []byte("fixture-target")) {
+			t.Errorf("gate records are missing from %s", name)
 		}
 	}
 	for name, face := range faces {
