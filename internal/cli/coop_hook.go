@@ -170,6 +170,7 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
 		return nil
 	}
+	notifyRulesChangedAtSessionStart(root, me)
 	peers := coopHookPeers(root, me, now)
 	unread, unreadErr := coopHookUnread(root, me)
 
