@@ -58,3 +58,11 @@ func byRepoID(scope planScope, id string) planRepository {
 	}
 	return planRepository{ID: id}
 }
+
+func pathRelative(root, target string) string {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}

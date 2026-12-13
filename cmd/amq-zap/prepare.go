@@ -383,10 +383,6 @@ func checkTargetSafety(target string) error {
 	return nil
 }
 
-// buildWorktreePlans stages each incoming worktree export and records its plan.
-// The worktree builder is the only part that touches Git; it creates no branch.
-// Worktree staging lands with the Z3 build increment; an offer with no worktree
-// exports yields an empty, non-nil slice.
 // buildWorktreePlans stages each incoming worktree export as a registered
 // detached worktree in the destination repository and records its plan entry.
 // Stage, Target and Displaced are absolute worktree paths that activation feeds
@@ -417,7 +413,7 @@ func (p *realPreparer) readPriorWorktrees(seal *zaptx.SourceSeal) (map[string]wo
 			if !ok {
 				return nil, fmt.Errorf("PARKED_DIVERGED: retained worktree %s is absent", binding.EntryID)
 			}
-			result[artifact.RepoID+"\x00"+entry.ID] = entry
+			result[artifact.RepoID+"\x00"+binding.Path] = entry
 		}
 	}
 	return result, nil
@@ -491,14 +487,17 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 	}
 	for i := range targets {
 		a := targets[i]
+		parkedContent, parkedIndex, err := workspace.ZapInspectWorktree(ctx, a.target)
+		if err != nil {
+			return nil, err
+		}
+		if priorSeal == nil && parkedContent != "absent" {
+			return nil, errors.New("DESTINATION_NOT_EMPTY: fresh preparation found a parked worktree")
+		}
 		if priorSeal != nil {
-			sealed, ok := prior[a.repoID+"\x00"+a.entry.ID]
+			sealed, ok := prior[a.repoID+"\x00"+pathRelative(p.slot.Workspace, a.target)]
 			if !ok {
 				return nil, fmt.Errorf("PARKED_DIVERGED: retained worktree %s/%s is absent from the previous seal", a.repoID, a.entry.ID)
-			}
-			parkedContent, parkedIndex, err := workspace.ZapInspectWorktree(ctx, a.target)
-			if err != nil {
-				return nil, err
 			}
 			sealedContent, err := workspace.DigestWorktreeFiles(sealed)
 			if err != nil || parkedContent != sealedContent || parkedIndex != sealed.IndexTree {

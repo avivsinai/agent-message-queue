@@ -3,14 +3,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
@@ -125,7 +129,6 @@ func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
 }
 
 func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
-	t.Skip("awaiting digest-bound destination worktree target mapping")
 	t.Setenv("HOME", t.TempDir())
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -154,7 +157,7 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 		}
 	}
 	artifact := filepath.Join(base, "worktree.tar")
-	if code := run([]string{"worktree", "export", "--repo", src, artifact}); code != 0 {
+	if code := run([]string{"worktree", "export", "--repo", src, "--worktree", filepath.Join(base, "source-delta"), artifact}); code != 0 {
 		t.Fatal("worktree export failed")
 	}
 	entries, err := workspace.ZapReadWorktreeArtifact(artifact)
@@ -172,7 +175,7 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	}
 	// Park a registered linked worktree at the exact incoming target. Its name
 	// and branch deliberately differ from the incoming worktree.
-	target := filepath.Join(parked, filepath.FromSlash(incoming.Path))
+	target := filepath.Join(parked, "delta")
 	if out, err := zapTestGit("-C", parked, "worktree", "move", filepath.Join(base, "parked-delta"), target); err != nil {
 		t.Fatalf("move parked worktree: %v\n%s", err, out)
 	}
@@ -189,21 +192,68 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	retainedWorktree := filepath.Join(base, "retained-worktree.tar")
+	if code := run([]string{"worktree", "export", "--repo", parked, "--worktree", target, retainedWorktree}); code != 0 {
+		t.Fatal("retained worktree export failed")
+	}
+	retainedEntries, err := workspace.ZapReadWorktreeArtifact(retainedWorktree)
+	if err != nil || len(retainedEntries) != 1 {
+		t.Fatalf("retained entries: %d, %v", len(retainedEntries), err)
+	}
+	retainedRoot := buildRootArchive(t, slotEnvForReturn, "fedcba9876543210fedcba9876543210", nil)
+	retainedDescriptors := []zaptx.Artifact{
+		{Name: "root", Size: int64(len(retainedRoot)), SHA256: digestBytes(retainedRoot)},
+		{Name: "repo-0", Size: fileSize(t, retainedWorktree), SHA256: fileDigest(t, retainedWorktree), RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: retainedEntries[0].ID, Path: "delta"}}},
+	}
+	retainedManifest, err := json.Marshal(retainedDescriptors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retainedDigest := digestBytes(retainedManifest)
 	slot := destinationSlot(t)
+	slot.Root = filepath.Join(parked, "queue")
+	slot.Control = filepath.Join(parked, "control")
+	if err := fsq.EnsureRootDirs(slot.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(slot.Control, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	slot.RootIdentity, err = fsq.StableTreeIdentity(slot.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	slot.Incarnation = "fedcba9876543210fedcba9876543210"
 	slot.Workspace = parked
+	put(t, filepath.Join(parked, ".amq", "zap.json"), []byte(`{"version":1,"env":"`+slot.Env+`","root":"queue","sessions":[],"repositories":[{"id":"app","anchor":".","worktrees":["delta"]}],"seats":[],"tracker":{"kind":"none","remote":""}}`))
+	if out, err := zapTestGit("-C", parked, "add", ".amq/zap.json"); err != nil {
+		t.Fatalf("add scope: %v %s", err, out)
+	}
+	if out, err := zapTestGit("-C", parked, "commit", "-qm", "declare scope"); err != nil {
+		t.Fatalf("commit scope: %v %s", err, out)
+	}
 	if err := zapslot.Add(slot); err != nil {
 		t.Fatal(err)
 	}
 	d := newDestination(context.Background(), slot)
 	d.withPreparer(newRealPreparer(slot))
-	tx := "00112233445566778899aabbccddeeff"
-	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899", DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
-	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
-		t.Fatal(err)
+	returnTx := "00112233445566778899aabbccddeeff"
+	previousTx := "11223344556677889900aabbccddeeff"
+	peer := slot.PeerHostID
+	remoteSlot := "aabbccddeeff00112233445566778899"
+	priorHello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Destination, Tx: previousTx, SrcSlot: slot.Incarnation, DstSlot: remoteSlot, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("1", 32)}
+	priorBegin := zaptx.Begin{Env: slot.Env, Role: zaptx.Source, SrcSlot: slot.Incarnation, DstSlot: remoteSlot, Peer: peer, Epoch: 1, Predecessor: priorHello.Predecessor, Nonce: priorHello.Nonce}
+	priorPrepared := zaptx.Prepared{Tx: previousTx, Digest: retainedDigest, Nonce: strings.Repeat("2", 32)}
+	priorGrant := zaptx.GrantDigest(previousTx, priorBegin, priorPrepared)
+	returnHello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: returnTx, SrcSlot: remoteSlot, DstSlot: slot.Incarnation, Epoch: 2, Predecessor: priorGrant, Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
+	prepareReturnLineage(t, slot, peer, priorHello, priorPrepared, retainedManifest, retainedRoot, retainedWorktree, returnHello)
+	if err := d.AuthorizeHello(peer, returnHello); err != nil {
+		t.Fatalf("authorize return hello: %v", err)
 	}
 	_ = d.Close()
-	archive := buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", nil)
+	tx := returnTx
+	hello := returnHello
+	archive := buildRootArchive(t, slot.Env, remoteSlot, nil)
 	staging := filepath.Join(slot.Control, "receive-"+tx)
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		t.Fatal(err)
@@ -215,7 +265,7 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	}
 	put(t, filepath.Join(staging, "artifact-repo-0"), data)
 	id := prepareIdentity{Tx: tx, Digest: hello.Predecessor, Nonce: hello.Nonce, Epoch: 1}
-	if _, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0"}}); err != nil {
+	if _, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0", RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: incoming.ID, Path: "delta"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	planFile, err := os.Open(filepath.Join(slot.Control, "plans", tx+".json"))
@@ -260,5 +310,74 @@ func TestRealPreparerRefusesUnboundWorktreeTargets(t *testing.T) {
 	_, err := newRealPreparer(zapslot.Slot{Workspace: t.TempDir()}).buildWorktreePlans(context.Background(), prepareIdentity{Tx: "00112233445566778899aabbccddeeff"}, t.TempDir(), []zaptx.Artifact{{Name: "repo-0"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "UNSUPPORTED_LAYOUT") && !strings.Contains(err.Error(), "INVALID_SCOPE") {
 		t.Fatalf("unbound target error = %v", err)
+	}
+}
+
+const slotEnvForReturn = "proj"
+
+func digestBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func fileDigest(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digestBytes(data)
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+func prepareReturnLineage(t *testing.T, slot zapslot.Slot, peer string, priorHello zaptx.Hello, priorPrepared zaptx.Prepared, manifest, root []byte, worktreePath string, returnHello zaptx.Hello) {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zaptx.Start(slot.Root, peer, priorHello, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+		return zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: priorHello.DstSlot, Peer: peer, Role: zaptx.Source}, zaptx.History{GrantHash: priorHello.Predecessor}, nil
+	}); err != nil {
+		t.Fatalf("start prior source: %v", err)
+	}
+	mustStep(t, "prior fenced", zaptx.Append(slot.Root, priorHello.Tx, zaptx.Record{Phase: "fenced"}))
+	gate, marker, err := zapgate.Status(slot.Root)
+	must(err)
+	mustStep(t, "prior gate fence", zaptx.FenceSource(marker, priorHello.Tx, gate))
+	mustStep(t, "prior sealed", zaptx.Append(slot.Root, priorHello.Tx, zaptx.Record{Phase: "sealed", Digest: priorPrepared.Digest}))
+	mustStep(t, "prior prepared", zaptx.Append(slot.Root, priorHello.Tx, zaptx.Record{Phase: "prepared", Digest: priorPrepared.Digest, Nonce: priorPrepared.Nonce}))
+	priorBegin := zaptx.Begin{Env: slot.Env, Role: zaptx.Source, SrcSlot: priorHello.SrcSlot, DstSlot: priorHello.DstSlot, Peer: peer, Epoch: priorHello.Epoch, Predecessor: priorHello.Predecessor, Nonce: priorHello.Nonce}
+	mustStep(t, "prior granted", zaptx.Append(slot.Root, priorHello.Tx, zaptx.Record{Phase: "granted", GrantHash: zaptx.GrantDigest(priorHello.Tx, priorBegin, priorPrepared)}))
+	mustStep(t, "prior acked", zaptx.Append(slot.Root, priorHello.Tx, zaptx.Record{Phase: "acked"}))
+	mustStep(t, "prior finish", zaptx.FinishSource(slot.Root, priorHello.Tx))
+	seal := filepath.Join(slot.Control, "seal-"+priorHello.Tx)
+	must(os.Mkdir(seal, 0o700))
+	put(t, filepath.Join(seal, "manifest.json"), manifest)
+	put(t, filepath.Join(seal, "root"), root)
+	worktree, err := os.ReadFile(worktreePath)
+	must(err)
+	put(t, filepath.Join(seal, "repo-0"), worktree)
+	if err := zaptx.Start(slot.Root, peer, returnHello, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+		return zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: returnHello.SrcSlot, Peer: peer, Role: zaptx.Destination}, zaptx.History{Epoch: 1, GrantHash: returnHello.Predecessor}, nil
+	}); err != nil {
+		t.Fatalf("start return destination: %v", err)
+	}
+}
+
+func mustStep(t *testing.T, step string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", step, err)
 	}
 }

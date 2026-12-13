@@ -16,18 +16,17 @@ type ZapPreparedWorktree struct {
 	StagePath string
 }
 
-// ZapGitCommonDir resolves the literal `git rev-parse --git-common-dir` value
-// for a repository or worktree, made absolute.
+// ZapGitCommonDir returns the canonical common dir only when path is the
+// checkout's own top level, not an arbitrary directory inside it.
 func ZapGitCommonDir(ctx context.Context, path string) (string, error) {
-	out, err := runZapGit(ctx, path, "rev-parse", "--git-common-dir")
+	identity, err := worktreeGitIdentity(ctx, path)
 	if err != nil {
 		return "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve the common dir of %s: %v", path, err)
 	}
-	value := strings.TrimSpace(out.String())
-	if !filepath.IsAbs(value) {
-		value = filepath.Join(path, value)
+	if !sameWorktreePath(identity.topLevel, path) {
+		return "", zapRefuse("UNSUPPORTED_LAYOUT", "%s is not the top level of its Git checkout", path)
 	}
-	return filepath.Clean(value), nil
+	return identity.commonDir, nil
 }
 
 // ZapWorktreeAdminDir returns the real git dir of a worktree, resolving the
