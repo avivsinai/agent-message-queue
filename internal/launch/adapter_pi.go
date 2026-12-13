@@ -6,6 +6,8 @@ import (
 	"log"
 	"regexp"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // piMinimumVersion is the oldest pi release whose --session-id flag uses an
@@ -99,7 +101,7 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	}
 	argv = append(argv, "--session-id", sessionID)
 	plan := AgentPlan{
-		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
+		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, sessionID), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: sessionID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
@@ -140,7 +142,7 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 	}
 	argv = append(argv, "--session-id", request.Conversation.ID)
 	plan := AgentPlan{
-		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
+		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, request.Conversation.ID), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
@@ -156,6 +158,15 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 
 func (adapter *PiAdapter) CaptureIdentity(CaptureRequest) CaptureResult {
 	return CaptureResult{State: CaptureUnsupported, Reason: CaptureReasonAdapterMintsIdentity}
+}
+
+func piAgentEnvironment(overlay map[string]string, sessionID string) map[string]string {
+	env := cloneEnv(overlay)
+	if env == nil {
+		env = map[string]string{}
+	}
+	env[sessionguard.PiSessionEnv] = sessionID
+	return env
 }
 
 func piEnvRules() map[string]valueRule { return commonCommittedEnvRules() }
