@@ -32,6 +32,10 @@ func newExternalGateProofFixture(t *testing.T) *externalGateProofFixture {
 	t.Helper()
 	home, cwd := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	// CI 49172314183: a Git probe timing out on only one call changes the
+	// repository facts in the approval fingerprint. Keep Git unavailable
+	// throughout these dialog transitions in a non-repository directory.
+	t.Setenv("PATH", "")
 	t.Setenv("AM_ROOT", "")
 	t.Setenv("AM_ME", "")
 	for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
