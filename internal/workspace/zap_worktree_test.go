@@ -503,10 +503,22 @@ func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(dest, "victim")); !os.IsNotExist(statErr) {
 		t.Fatalf("refused import created the worktree: %v", statErr)
 	}
-	if refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace); refErr == nil && strings.TrimSpace(refs.String()) != "" {
-		t.Fatalf("refused import left transaction refs: %s", refs.String())
+	// Assert no transaction ref and no worktree branch remain, failing on any
+	// git error rather than ignoring it. for-each-ref over both namespaces in
+	// one call must print nothing.
+	refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace, "refs/heads/wt-victim")
+	if refErr != nil {
+		t.Fatalf("list surviving refs: %v", refErr)
 	}
-	if branches, brErr := runZapGit(ctx, dest, "branch", "--format=%(refname)", "wt-victim"); brErr == nil && strings.Contains(branches.String(), "wt-victim") {
-		t.Fatalf("refused import created the worktree branch: %s", branches.String())
+	if strings.TrimSpace(refs.String()) != "" {
+		t.Fatalf("refused import left transaction or branch refs: %s", refs.String())
+	}
+	// The worktree must not be registered either.
+	registered, regErr := runZapGit(ctx, dest, "worktree", "list", "--porcelain")
+	if regErr != nil {
+		t.Fatalf("list worktrees: %v", regErr)
+	}
+	if strings.Contains(registered.String(), "victim") {
+		t.Fatalf("refused import left a registered worktree: %s", registered.String())
 	}
 }
