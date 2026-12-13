@@ -434,6 +434,22 @@ type reductionMessage struct {
 	Notify, ContextError, Created, EvidenceHash string
 }
 
+func reductionContext(context map[string]any) map[string]any {
+	if len(context) == 0 {
+		return nil
+	}
+	reduced := make(map[string]any, 6)
+	for _, key := range []string{format.HandoffKey, format.TaskRefKey, format.DispatchFinish, format.DispatchPullRequest, thread.SettledForContextKey, "decision"} {
+		if value, ok := context[key]; ok {
+			reduced[key] = value
+		}
+	}
+	if len(reduced) == 0 {
+		return nil
+	}
+	return reduced
+}
+
 func newReductionMessage(m Message) reductionMessage {
 	r := reductionMessage{
 		Namespace: m.Namespace, Copies: m.Copies, Key: m.Key, Root: m.Root,
@@ -797,7 +813,7 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 						ct := o.threads[tk]
 						if prefixCount < len(ct.messages) {
 							expected := ct.messages[prefixCount]
-							if m.Key != expected.Key || hashMessageMeta(m) != hashMessageMeta(expected.message()) {
+							if m.Key != expected.Key || hashMessageMeta(m) != hashReductionMessageMeta(expected) {
 								appendOnly = false
 							}
 							prefixCount++
@@ -823,7 +839,7 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 						if err != nil {
 							return loaded.msgs, fp, err
 						}
-						m = newReductionMessage(m).message()
+						m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 						loaded.msgs = append(loaded.msgs, m)
 					}
 					return loaded.msgs, fp, nil
@@ -839,7 +855,7 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 					}
 					// Neither obligation reduction, answered-door detection, nor
 					// blocked-status resolution reads Body or Derived.
-					m = newReductionMessage(m).message()
+					m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 					msgs[i] = m
 				}
 				loaded.msgs = msgs
@@ -869,7 +885,7 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 							})
 							return
 						}
-						m = newReductionMessage(m).message()
+						m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 						msgs[i] = m
 					}
 				}()
@@ -889,7 +905,7 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 		var fp threadFingerprint
 		for _, key := range keys {
 			m := s.Messages[key]
-			m = newReductionMessage(m).message()
+			m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 			msgs = append(msgs, m)
 			fp.add(hashMessageMeta(m))
 		}
@@ -1814,6 +1830,47 @@ func hashMessageMeta(m Message) uint64 {
 			h = fnvAddString(h, ref)
 		}
 		for _, lbl := range m.Labels {
+			h = fnvAddString(h, lbl)
+		}
+	}
+	return h
+}
+
+func hashReductionMessageMeta(r reductionMessage) uint64 {
+	h := uint64(fnvOffset64)
+	h = fnvAddString(h, r.Key)
+	h = fnvAddString(h, r.EvidenceHash)
+	h = fnvAddString(h, r.Root)
+	h = fnvAddString(h, r.Session)
+	h = fnvAddString(h, r.Created)
+	for i := range r.Copies {
+		h = fnvAddString(h, r.Copies[i].Root)
+		h = fnvAddString(h, r.Copies[i].Session)
+		for _, a := range r.Copies[i].Agents {
+			h = fnvAddString(h, a)
+		}
+		h ^= 0xfe
+		h *= fnvPrime64
+	}
+	if r.EvidenceHash == "" {
+		h = fnvAddString(h, r.ID)
+		h = fnvAddString(h, r.Thread)
+		h = fnvAddString(h, r.Kind)
+		h = fnvAddString(h, r.From)
+		h = fnvAddString(h, r.Subject)
+		h = fnvAddString(h, r.ReplyBy)
+		h = fnvAddString(h, r.NewsBy)
+		h = fnvAddString(h, r.ReplyTo)
+		h = fnvAddString(h, r.ReplyProject)
+		h = fnvAddString(h, r.FromProject)
+		h = fnvAddString(h, r.ContextError)
+		for _, to := range r.To {
+			h = fnvAddString(h, to)
+		}
+		for _, ref := range r.Refs {
+			h = fnvAddString(h, ref)
+		}
+		for _, lbl := range r.Labels {
 			h = fnvAddString(h, lbl)
 		}
 	}
