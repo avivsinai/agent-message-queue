@@ -157,9 +157,10 @@ func clearRoutingEnv() {
 // skip; the package never fails wholesale for one fixture's path requirement.
 // detectAgentMailDir stops at HOME, so the real home's queue is never inspected.
 //
-// TMPDIR, TMP and TEMP point inside the private home because the cwd-ancestor
-// root walk starts from t.TempDir(). With a TMPDIR inside the real home, the
-// walk would climb past the private home, which it no longer recognizes as
+// TMPDIR, TMP, TEMP and GOTMPDIR point inside the private home because the
+// cwd-ancestor root walk starts from t.TempDir(). GOTMPDIR takes precedence
+// over os.TempDir in testing.T.TempDir. With any of them inside the real home,
+// the walk would climb past the private home, which it no longer recognizes as
 // home, and resolve the live ~/.amqrc.
 //
 // The private home is also the walk ceiling. Fixtures that re-point HOME at a
@@ -195,6 +196,7 @@ func isolateHome(cleanup *testMainCleanup) string {
 		"TMPDIR":      testTmpDir,
 		"TMP":         testTmpDir,
 		"TEMP":        testTmpDir,
+		"GOTMPDIR":    testTmpDir,
 		"GOPATH":      gopath,
 		"GOMODCACHE":  gomodcache,
 		"GOCACHE":     gocache,
