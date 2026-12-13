@@ -2,9 +2,9 @@ package workspace
 
 // ZapVerifyClosure tests (slice Z4 prepare): the artifact is verified in a
 // private scratch repository, touching no live repository. A good artifact
-// verifies; a digest mismatch and a missing object are refused before any
-// destination effect. Real repositories and real Git plumbing, small
-// histories to stay under five seconds.
+// verifies; a bundle that omits a named ref is refused before any destination
+// effect. Real repositories and real Git plumbing, small histories to stay
+// under five seconds.
 
 import (
 	"archive/tar"
@@ -75,12 +75,6 @@ func zapRewriteArtifact(t *testing.T, artifact, out string, mutate func(*ZapWork
 	if err := os.WriteFile(out, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// zapTamperManifest rewrites only the artifact's manifest.json through mutate.
-func zapTamperManifest(t *testing.T, artifact, out string, mutate func(*ZapWorktreeManifest)) {
-	t.Helper()
-	zapRewriteArtifact(t, artifact, out, mutate, nil)
 }
 
 // zapHeadOnlyBundle builds a bundle from repo that carries only the head ref
@@ -178,35 +172,12 @@ func TestZapVerifyClosureAcceptsCompleteArtifact(t *testing.T) {
 	zapAssertNoSourceZapRefs(t, ctx, repo)
 }
 
-func TestZapVerifyClosureRefusesDigestMismatch(t *testing.T) {
-	ctx := zapTestContext(t)
-	repo, _, artifact := zapExportOne(t)
-	tampered := filepath.Join(t.TempDir(), "tampered.tar")
-	zapTamperManifest(t, artifact, tampered, func(m *ZapWorktreeManifest) {
-		// A different valid-length bundle digest: the bundle bytes are
-		// unchanged, so the digest check must fail before any effect.
-		m.BundleSHA = strings.Repeat("0", 64)
-	})
-	_, err := ZapVerifyClosure(ctx, t.TempDir(), tampered)
-	zapAssertRefusal(t, err, "DIGEST_MISMATCH")
-	zapAssertNoSourceZapRefs(t, ctx, repo)
-}
-
-func TestZapVerifyClosureRefusesMismatchedIndexRef(t *testing.T) {
-	ctx := zapTestContext(t)
-	_, _, artifact := zapExportOne(t)
-	tampered := filepath.Join(t.TempDir(), "tampered.tar")
-	zapTamperManifest(t, artifact, tampered, func(m *ZapWorktreeManifest) {
-		// A well-formed index tree id that does not match the fetched ref:
-		// the digest still matches, so the failure is the OID mismatch found
-		// when the index ref is resolved after the fetch.
-		m.Worktrees[0].IndexTree = strings.Repeat("ab", 20)
-	})
-	_, err := ZapVerifyClosure(ctx, t.TempDir(), tampered)
-	zapAssertRefusal(t, err, "DIGEST_MISMATCH")
-}
-
-func TestZapVerifyClosureRefusesMissingContent(t *testing.T) {
+// The one refusal unique to this function: a bundle that omits a ref the
+// manifest names is refused at the fetch. (The digest-mismatch refusal is
+// already covered by the import tests through zapCheckBundleDigest, and the
+// ref/OID-mismatch refusal by #2439's regression through zapVerifyBundledRefs,
+// so neither is repeated here.)
+func TestZapVerifyClosureRefusesBundleOmittingARef(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo, _, artifact := zapExportOne(t)
 	// Read the manifest, build a head-only bundle that genuinely omits the

@@ -8,11 +8,15 @@ import (
 // ZapVerifyClosure proves a worktree artifact is complete in a private
 // scratch repository before any destination accepts it: the bundle digest
 // matches the manifest, every sidecar digest and size matches, the bundle
-// carries exactly the head and index refs the manifest names, those refs
-// resolve to objects of the declared id and type, and the object closure is
-// fully present. It touches no live repository: every check runs in an
-// os.MkdirTemp git repository created under dir, which is removed again. The
-// manifest is returned so the caller can inspect what was verified.
+// carries exactly the head and index refs the manifest names, and those refs
+// resolve to objects of the declared id and type. The fetch itself proves the
+// object closure: git fetch runs a connectivity check (check_connected in
+// builtin/fetch.c) that refuses to update a ref unless every object reachable
+// from it is present, so a successful fetch means the head's history and the
+// index tree's contents are all here. It touches no live repository: every
+// check runs in an os.MkdirTemp git repository created under dir, which is
+// removed again. The manifest is returned so the caller can inspect what was
+// verified.
 //
 // This is the Z4 prepare step's content gate (DESIGN §4): every check that
 // can fail runs here, ahead of the ownership transaction, so activation never
@@ -57,7 +61,9 @@ func ZapVerifyClosure(ctx context.Context, dir, artifact string) (*ZapWorktreeMa
 		return nil, err
 	}
 	// Fetch the bundle's head and index refs into the scratch repo's private
-	// namespace. A bundle that omits a named ref fails the fetch.
+	// namespace. A bundle that omits a named ref fails the fetch, and the
+	// fetch's own connectivity check (check_connected) guarantees the object
+	// closure of every ref it updates.
 	if err := zapFetchBundle(ctx, scratch, scratch, bundle, manifest); err != nil {
 		return nil, err
 	}
@@ -65,12 +71,6 @@ func ZapVerifyClosure(ctx context.Context, dir, artifact string) (*ZapWorktreeMa
 	// ref's own object id and type must equal the manifest's (no peeling, so a
 	// commit stored under the index ref cannot satisfy the tree check).
 	if err := zapVerifyBundledRefs(ctx, scratch, zapManifestTx(manifest), manifest); err != nil {
-		return nil, err
-	}
-	// One connectivity check over the fetched refs proves the whole object
-	// closure is present, including the blobs the index trees reference;
-	// unlike ls-tree, fsck fails when a referenced blob is missing.
-	if err := zapVerifyConnectivity(ctx, scratch, manifest); err != nil {
 		return nil, err
 	}
 	return manifest, nil
@@ -90,19 +90,4 @@ func zapManifestObjectFormat(manifest *ZapWorktreeManifest) string {
 		}
 	}
 	return ""
-}
-
-// zapVerifyConnectivity runs one fsck connectivity check over the fetched
-// transaction refs. It fails when any object reachable from those refs —
-// history, trees, or the blobs the index trees reference — is missing.
-func zapVerifyConnectivity(ctx context.Context, scratch string, manifest *ZapWorktreeManifest) error {
-	tx := zapManifestTx(manifest)
-	args := []string{"fsck", "--connectivity-only", "--no-dangling"}
-	for _, entry := range manifest.Worktrees {
-		args = append(args, zapRefHead(tx, entry.ID), zapRefIndex(tx, entry.ID))
-	}
-	if _, err := runZapGit(ctx, scratch, args...); err != nil {
-		return zapRefuse("ARTIFACT_CORRUPT", "the artifact's object closure is incomplete: %v", err)
-	}
-	return nil
 }
