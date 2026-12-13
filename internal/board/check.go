@@ -102,7 +102,7 @@ func (p Problem) Incident() string {
 		// the same seat notices again. A marker with no opened_at shares
 		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork, ProblemFleetStalled:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemMergedPRReviewOpen:
 		parts = append(parts, p.Session, p.Handle, p.CardID, p.Request)
@@ -119,7 +119,7 @@ func (p Problem) Incident() string {
 		// once, a seat that later dies alone notifies once, and the same
 		// dead set never re-notifies while it stays dead.
 		parts = append(parts, p.Session, p.Handle)
-	case ProblemBoardStale, ProblemReadyQueueLow, ProblemFleetStalled:
+	case ProblemBoardStale, ProblemReadyQueueLow:
 	default:
 		return ""
 	}

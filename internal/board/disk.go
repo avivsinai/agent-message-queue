@@ -26,6 +26,6 @@ func DiskFreeQueueRoot(root string) *uint64 {
 	if err := syscall.Statfs(root, &fs); err != nil {
 		return nil
 	}
-	free := fs.Bavail * uint64(fs.Bsize)
+	free := uint64(fs.Bavail) * uint64(fs.Bsize)
 	return &free
 }

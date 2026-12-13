@@ -70,14 +70,24 @@ func TestSharedStallTable(t *testing.T) {
 		stop     ModelStop
 		want     string
 	}{
-		{name: "disk-shaped common stopping minute", state: StationStalled, last: now.Add(-36*time.Minute - 1*time.Second), stateWhy: "no activity since mail arrived", want: "Queue volume"},
+		{name: "disk-shaped common stopping minute", state: StationStalled, last: now.Add(-36 * time.Minute), stateWhy: "no activity since mail arrived", want: "Queue volume"},
 		{name: "shared model service error", state: StationModelError, last: now.Add(-2 * time.Minute), stateWhy: "model service unreachable; retry", stop: ModelStop{Detail: "Model service unreachable", At: now.Add(-2 * time.Minute), Retry: true}, want: "share one model error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stations := make([]Station, 0, 3)
-			for _, handle := range []string{"builder", "lead", "reviewer"} {
-				st := Station{Session: "s1", Handle: handle, State: tc.state, StateWhy: tc.stateWhy, LastActivity: tc.last, Counted: true, ModelStop: tc.stop}
-				stations = append(stations, st)
+			stations := make([]Station, 0, 6)
+			for _, session := range []string{"s1", "s2"} {
+				for i, offset := range []time.Duration{-time.Second, 0, time.Minute} {
+					handle := []string{"builder", "lead", "reviewer"}[i]
+					last := tc.last.Add(offset)
+					if tc.state == StationStalled {
+					}
+					stop := tc.stop
+					if tc.state == StationModelError {
+						stop.At = last
+					}
+					st := Station{Session: session, Handle: handle, State: tc.state, StateWhy: tc.stateWhy, LastActivity: last, Counted: true, ModelStop: stop}
+					stations = append(stations, st)
+				}
 			}
 			free := uint64(512 * 1024 * 1024)
 			model := Model{Stations: stations, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}
@@ -85,11 +95,17 @@ func TestSharedStallTable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got) != 1 || got[0].Kind != ProblemFleetStalled || !strings.Contains(got[0].Text, tc.want) {
+			if len(got) != 2 || got[0].Kind != ProblemFleetStalled || got[1].Kind != ProblemFleetStalled || !strings.Contains(got[0].Text, tc.want) {
 				t.Fatalf("grouped = %+v", got)
 			}
-			if got[0].Incident() == "" {
+			if got[0].Incident() == "" || got[0].Incident() == got[1].Incident() {
 				t.Fatal("grouped incident has no stable delivery key")
+			}
+			if tc.state == StationStalled && !strings.Contains(got[0].Text, "18:34:59Z") && !strings.Contains(got[0].Text, "21:43:59Z") {
+				t.Fatalf("cross-minute rolling window lost boundary evidence: %q", got[0].Text)
+			}
+			if tc.state == StationModelError && len(modelRetryEvidence(got)) != 8 {
+				t.Fatalf("model retry evidence = %d, want six individual errors plus two grouped problems", len(modelRetryEvidence(got)))
 			}
 			for _, handle := range []string{"builder", "lead", "reviewer"} {
 				if !strings.Contains(got[0].Text, handle) || !strings.Contains(got[0].Text, tc.last.UTC().Format(time.RFC3339)) && tc.state != StationModelError {
@@ -97,6 +113,26 @@ func TestSharedStallTable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSharedStallTableUncountedSeatDoesNotMeetMinimum(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 22, 20, 0, 0, time.UTC)
+	for _, state := range []StationState{StationStalled, StationModelError} {
+		var stations []Station
+		for i, handle := range []string{"builder", "lead", "reviewer"} {
+			at := now.Add(-36 * time.Minute).Add(time.Duration(i) * time.Second)
+			stations = append(stations, Station{Session: "s1", Handle: handle, State: state, StateWhy: "no activity since mail arrived", LastActivity: at, Counted: i < 2, ModelStop: ModelStop{Detail: "Model service unreachable", At: at}})
+		}
+		got, err := CheckDispatch(Model{Stations: stations, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}, DefaultConfig(), now, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range got {
+			if p.Kind == ProblemFleetStalled {
+				t.Errorf("state %s falsely grouped: %+v", state, p)
+			}
+		}
 	}
 }
 
