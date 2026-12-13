@@ -57,24 +57,6 @@ type sessionLaunchView struct {
 	ResumeAction *pageSessionAction
 }
 
-func addLaunchSessions(f *pageFloor, m Model) {
-	publishedLeads := publishedLeadHandles(m)
-	bySession := map[string]int{}
-	for i := range f.Sessions {
-		bySession[f.Sessions[i].Session] = i
-		f.Sessions[i].LeadHandle = publishedLeads[f.Sessions[i].Session]
-	}
-	for _, launch := range m.LaunchSessions {
-		i, present := bySession[launch.Name]
-		if !present {
-			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(launch.Name)), Session: launch.Name, Anchor: floorSessionAnchor(launch.Name), Count: "0 seats"})
-			i = len(f.Sessions) - 1
-			bySession[launch.Name] = i
-		}
-		applyLaunchState(&f.Sessions[i].sessionLaunchView, launch, m.Conversations)
-	}
-}
-
 func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations []Conversation) {
 	if launch.Close != nil {
 		page.CloseOutcome = launch.Close.Outcome
@@ -112,13 +94,6 @@ func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations
 		page.LaunchState = "Close state unknown: " + clean(reason)
 		page.CloseAction = &pageSessionAction{Session: launch.Name, Reason: "Launch state is unknown; no close action."}
 	}
-}
-
-// attachTeamLaunchState puts the existing launch preview on the team's own page.
-// The boolean lets a closed team remain visible only when its managed launch can resume.
-func attachTeamLaunchState(page *TeamSessionPage, launch SessionInfo, conversations []Conversation) bool {
-	applyLaunchState(&page.sessionLaunchView, launch, conversations)
-	return page.ResumeAction != nil
 }
 
 func launchConversationsReady(launch SessionInfo, conversations []Conversation) bool {

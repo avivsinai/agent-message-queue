@@ -213,7 +213,6 @@ type pageFloorSession struct {
 	// reserved.
 	Anchor   string
 	Stations []pageStation
-	sessionLaunchView
 }
 
 type pageStation struct {
@@ -435,7 +434,6 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}
-	addLaunchSessions(&f, m)
 	f.Coverage = coverageGaps(m.Sources, func(source SourceView) bool { return source.Name == "amq" })
 	return f
 }

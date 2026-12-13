@@ -27,8 +27,8 @@ func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
 		}
 	}
 	for _, session := range buildFloorPage(model, time.Now()).Sessions {
-		if session.Session == "ordinary" && (session.LaunchState == "Closed" || session.ResumeAction != nil) {
-			t.Fatalf("ordinary session advertised close state: %+v", session)
+		if len(session.Stations) == 0 {
+			t.Fatalf("launch-only session created an empty Floor group: %+v", session)
 		}
 	}
 }
@@ -79,15 +79,19 @@ func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 			if test.wantReopen != (managed != nil) {
 				t.Fatalf("managed-launch publication = %+v, want Reopen %t", managed, test.wantReopen)
 			}
+			var page sessionLaunchView
+			if managed != nil {
+				applyLaunchState(&page, *managed, model.Conversations)
+			}
+			if !test.wantReopen && (page.LaunchState == "Closed" || page.ResumeAction != nil) {
+				t.Fatalf("live unbound session advertised Resume: %+v", page)
+			}
+			if test.wantReopen && (page.ResumeAction == nil || !page.ResumeAction.Enabled) {
+				t.Fatalf("closed team lost saved launch conversations: %+v", page)
+			}
 			for _, session := range buildFloorPage(model, now).Sessions {
-				if session.Session != "ordinary" {
-					continue
-				}
-				if !test.wantReopen && (session.LaunchState == "Closed" || session.ResumeAction != nil) {
-					t.Fatalf("live unbound session advertised Reopen: %+v", session)
-				}
-				if test.wantReopen && (session.ResumeAction == nil || !session.ResumeAction.Enabled) {
-					t.Fatalf("closed team lost saved launch conversations: %+v", session)
+				if len(session.Stations) == 0 {
+					t.Fatalf("launch-only session created an empty Floor group: %+v", session)
 				}
 			}
 		})
@@ -114,8 +118,8 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	leads := publishedLeadHandles(model)
 	for i := range model.TeamPage.Sessions {
 		page := &model.TeamPage.Sessions[i]
-		page.LeadHandle = leads[page.Session]
-		attachTeamLaunchState(page, model.LaunchSessions[i], model.Conversations)
+		page.sessionLaunchView = sessionLaunchView{LeadHandle: leads[page.Session]}
+		applyLaunchState(&page.sessionLaunchView, model.LaunchSessions[i], model.Conversations)
 	}
 	data := buildPage(model, "")
 	data.WriteToken = "owner-token"
@@ -151,7 +155,7 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	}
 }
 
-func TestFloorAskRequiresOnePublishedLead(t *testing.T) {
+func TestTeamAskRequiresOnePublishedLead(t *testing.T) {
 	for _, test := range []struct {
 		name, secondRole, want string
 	}{
@@ -163,15 +167,16 @@ func TestFloorAskRequiresOnePublishedLead(t *testing.T) {
 				Stations:       []Station{{Session: "live", Handle: "leader", Role: "lead"}, {Session: "live", Handle: "coder", Role: test.secondRole}},
 				LaunchSessions: []SessionInfo{{Name: "live", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-live", Reason: "seat_live_or_unverified"}}},
 			}
-			floor := buildFloorPage(model, time.Now())
-			if len(floor.Sessions) != 1 || floor.Sessions[0].LeadHandle != test.want || floor.Sessions[0].CloseAction.LeadHandle != test.want {
-				t.Fatalf("Floor lead handoff = %+v", floor.Sessions)
+			page := sessionLaunchView{LeadHandle: publishedLeadHandles(model)["live"]}
+			applyLaunchState(&page, model.LaunchSessions[0], model.Conversations)
+			if page.LeadHandle != test.want || page.CloseAction.LeadHandle != test.want {
+				t.Fatalf("Team lead handoff = %+v", page)
 			}
 		})
 	}
 }
 
-func TestFloorLaunchActionsFollowPublishedEligibility(t *testing.T) {
+func TestTeamLaunchActionsFollowPublishedEligibility(t *testing.T) {
 	model := Model{
 		Stations: []Station{{Session: "live", Handle: "leader", Role: "lead"}},
 		LaunchSessions: []SessionInfo{
@@ -187,10 +192,12 @@ func TestFloorLaunchActionsFollowPublishedEligibility(t *testing.T) {
 			{Session: "closed", Handle: "coder", ID: "old-coder", Source: "launch", State: "ready"},
 		},
 	}
-	floor := buildFloorPage(model, time.Now())
-	byName := map[string]pageFloorSession{}
-	for _, session := range floor.Sessions {
-		byName[session.Session] = session
+	leads := publishedLeadHandles(model)
+	byName := map[string]sessionLaunchView{}
+	for _, launch := range model.LaunchSessions {
+		page := sessionLaunchView{LeadHandle: leads[launch.Name]}
+		applyLaunchState(&page, launch, model.Conversations)
+		byName[launch.Name] = page
 	}
 	if live := byName["live"]; live.CloseAction == nil || live.CloseAction.Enabled || live.CloseAction.LeadHandle != "leader" || live.ResumeAction != nil {
 		t.Fatalf("live action = %+v", live)

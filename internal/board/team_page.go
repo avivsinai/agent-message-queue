@@ -54,6 +54,7 @@ type TeamSessionPage struct {
 	OwnerSendSession string `json:"owner_send_session,omitempty"`
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
+	closed            bool
 	sessionLaunchView `json:"-"`
 }
 
@@ -134,7 +135,7 @@ func teamSessionFacts(session TeamSessionPage) string {
 		facts = append(facts, "ambiguous team lead")
 	}
 	facts = append(facts, teamCountLabel(teamCoderCount(session.Agents), "coder"))
-	if created != "" && !session.RecordReadError {
+	if created != "" && !session.RecordReadError && !session.closed {
 		facts = append(facts, "open since "+created)
 	}
 	return strings.Join(facts, " · ")
@@ -214,6 +215,7 @@ func teamAskLine(questions []TeamOwnerQuestion) string {
 }
 
 func writeTeam(b *strings.Builder, view TeamViewPage) {
+	view.Sessions = openTeamSessions(view.Sessions)
 	b.WriteString("\n== Team ==\n")
 	if view.RecordReadError {
 		b.WriteString("Team records could not be read.\n")

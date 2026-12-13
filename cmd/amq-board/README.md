@@ -457,8 +457,9 @@ handle or presence claim.
 The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
 is read through the shared `internal/team` record reader.
 Its `repo` supplies the header's repository folder name without exposing the
-path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
-not listed unless their managed launch can be resumed. The roster still supplies declared membership; the record does not
+path, and its RFC 3339 `created_utc` supplies `open since` on open teams.
+The HTML Team page lists a closed team only when its managed launch can be
+resumed, and omits `open since`. Team JSON and text omit closed teams. The roster still supplies declared membership; the record does not
 supply Mission text. The unnamed base roster has no team record. A new
 named-session send accepts only the selected team's uniquely declared lead.
 It rechecks the Team projection, shared records, and the live identity
@@ -1665,7 +1666,7 @@ harness home for a harness that writes no record; for example
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
 Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
-Models, Requests, Standing orders, History, Sources and Floor under More. Home summarizes the first owner items,
+Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
@@ -1756,7 +1757,7 @@ team, then runs `amq launch close --session NAME --if-generation GENERATION
 --json` after confirmation. This preserves mail and conversation records. It
 does not pass `--stop` or signal a live seat. If the team is live or cannot be
 verified, the page waits for the team to exit. Exactly one published `lead`
-identity enables "Ask the lead to close"; its handoff asks the lead to let
+identity enables "Ask the lead to close team"; its handoff asks the lead to let
 every coder exit, confirm their exits, exit itself, and report back. Zero or
 multiple published leads disable the handoff; the board does not guess.
 Confirmed Close and Resume, or a publication outside the waiting state, clear

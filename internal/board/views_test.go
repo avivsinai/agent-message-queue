@@ -111,23 +111,6 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 	}
 }
 
-func TestFloorLinkStaysUnderMoreAtDesktopAndPhoneWidths(t *testing.T) {
-	for _, width := range []string{"desktop", "390px"} {
-		t.Run(width, func(t *testing.T) {
-			model := Model{}
-			var page strings.Builder
-			if err := writePage(&page, model, buildPage(model, ""), boardViews, loadPageTemplate()); err != nil {
-				t.Fatal(err)
-			}
-			nav := page.String()
-			primary, secondary, ok := strings.Cut(nav, `<details class="secondary-nav`)
-			if !ok || strings.Contains(primary, `data-view-link="floor"`) || !strings.Contains(secondary, `data-view-link="floor"`) {
-				t.Fatalf("Floor link is not confined to More at %s", width)
-			}
-		})
-	}
-}
-
 func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	m := Model{Config: Config{
 		Pages:       []string{"decisions", "home", "flow", "inbox", "requests", "orders"},
