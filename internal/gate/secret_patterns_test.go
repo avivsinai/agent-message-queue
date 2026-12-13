@@ -18,6 +18,10 @@ func TestRedactJSONSecretValues(t *testing.T) {
 		{name: "truncated value", input: `-d '{"password":"V`, want: `-d '{"password":"***`},
 		{name: "numeric value", input: `{"password":12345}`, want: `{"password":***}`},
 		{name: "numeric PIN", input: `{"pin":1234}`, want: `{"pin":***}`},
+		{name: "escaped quote in raw value", input: `{"password":"ab\"cd"}`, want: `{"password":"***"}`},
+		{name: "escaped quote in truncated raw value", input: `{"password":"ab\"cd`, want: `{"password":"***`},
+		{name: "escaped quote in shell value", input: `-d "{\"password\":\"a\\\"b\"}"`, want: `-d "{\"password\":\"***\"}"`},
+		{name: "array value", input: `{"token":["V"]}`, want: `{"token":[***]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Redact(tc.input); got != tc.want {
