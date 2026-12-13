@@ -243,7 +243,9 @@ paths ask. Git paths include `.git/config`, `.git/config.worktree`,
 configurations under `.git/worktrees`, `.gitconfig`, and `.config/git/config`.
 Agent paths are `.claude/settings*.json` and `.codex/config.toml` directly in
 those directories. Absolute, project-relative, and Windows path forms are
-covered. Missing or ambiguous targets are denied. Only `Edit` and `Write`
+covered. A relative file name resolves lexically against the supplied working
+directory without filesystem reads. Missing or ambiguous targets or working
+directories are denied. Only `Edit` and `Write`
 tool calls are covered: shell writes such as `sed -i`, redirection, `tee`,
 `cp`, `mv`, and `ln -s` are out of scope. The path check does not resolve
 symlinks and is not a general filesystem sandbox; other filesystem
@@ -276,7 +278,9 @@ silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 Direct URL or path push targets ask because this discovery verifies configured
-remotes. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
+remotes. Unknown pull-request and worktree subcommands ask. Shell expansions
+in those verb and option positions ask; known data operands stay ordinary.
+Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
 `url.*`, `push.*`, or `branch.*.push*` configuration ask; the corresponding
 reads do not. Unknown Git verbs ask because they can be aliases or external
 commands. Except for help and version, only `-P` and `--no-pager` are safe

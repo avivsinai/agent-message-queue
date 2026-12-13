@@ -548,7 +548,7 @@ func forge(words []string) []match {
 	}
 	verbIndex := 2
 repoFlags:
-	for (unit == "gh" && noun == "pr" || unit == "glab" && noun == "mr") && verbIndex < len(words) {
+	for pullRequestGroup(unit, noun) && verbIndex < len(words) {
 		word := words[verbIndex]
 		switch {
 		case word == "-R" || word == "--repo":
@@ -560,10 +560,16 @@ repoFlags:
 		}
 	}
 	if verbIndex >= len(words) {
+		if pullRequestGroup(unit, noun) {
+			return []match{{"unverified_shell", target}}
+		}
 		return nil
 	}
 	verb := words[verbIndex]
 	target = unit + " " + noun + " " + verb
+	if pullRequestGroup(unit, noun) && shellOpaque(verb) {
+		return []match{{"unverified_shell", target}}
+	}
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
 		return []match{{"pr_" + verb, target}}
 	}
@@ -582,7 +588,35 @@ repoFlags:
 			return []match{{"release_" + verb, target}}
 		}
 	}
+	if pullRequestGroup(unit, noun) && !knownForgeVerb(unit, noun, verb) {
+		return []match{{"unverified_shell", target}}
+	}
 	return nil
+}
+
+func pullRequestGroup(unit, noun string) bool {
+	return unit == "gh" && noun == "pr" || unit == "glab" && noun == "mr"
+}
+
+func knownForgeVerb(unit, noun, verb string) bool {
+	if verb == "-h" || verb == "--help" {
+		return true
+	}
+	if unit == "gh" && noun == "pr" {
+		switch verb {
+		case "checks", "checkout", "close", "comment", "create", "diff", "edit", "list", "lock",
+			"merge", "ready", "reopen", "revert", "review", "status", "unlock", "update-branch", "view":
+			return true
+		}
+	}
+	if unit == "glab" && noun == "mr" {
+		switch verb {
+		case "approve", "checkout", "close", "comment", "create", "diff", "edit", "list", "lock",
+			"merge", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
+			return true
+		}
+	}
+	return false
 }
 
 func forgeReview(args []string, target string) []match {
@@ -591,6 +625,9 @@ func forgeReview(args []string, target string) []match {
 		word := args[index]
 		if word == "--" {
 			break
+		}
+		if shellOpaque(word) {
+			return []match{{"unverified_shell", target}}
 		}
 		switch {
 		case word == "--approve":
@@ -699,20 +736,30 @@ func gitLocalDeletes(command gitCommand) []match {
 	}
 	switch command.name {
 	case "worktree":
-		if len(command.args) == 0 || command.args[0] != "remove" {
+		if len(command.args) == 0 {
+			return nil
+		}
+		verb := command.args[0]
+		if shellOpaque(verb) || !knownWorktreeVerb(verb) {
+			return []match{{"unverified_shell", "git worktree"}}
+		}
+		if verb != "remove" {
 			return nil
 		}
 		for _, word := range command.args[1:] {
 			if word == "--" {
 				break
 			}
+			if shellOpaque(word) {
+				return []match{{"unverified_shell", "git worktree remove"}}
+			}
 			if longOption(word, "--force") || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
 				return []match{{"worktree_remove_force", "git worktree remove"}}
 			}
 		}
 	case "clean":
-		if destructiveClean(command.args) {
-			return []match{{"clean_destructive", "git clean"}}
+		if action := destructiveClean(command.args); action != "" {
+			return []match{{action, "git clean"}}
 		}
 	}
 	return nil
@@ -722,12 +769,23 @@ func longOption(word, option string) bool {
 	return len(word) >= 3 && strings.HasPrefix(option, word)
 }
 
-func destructiveClean(args []string) bool {
+func knownWorktreeVerb(verb string) bool {
+	switch verb {
+	case "add", "list", "lock", "move", "prune", "remove", "repair", "unlock", "-h", "--help":
+		return true
+	}
+	return false
+}
+
+func destructiveClean(args []string) string {
 	destructive, dryRun := false, false
 	for index := 0; index < len(args); index++ {
 		word := args[index]
 		if word == "--" {
 			break
+		}
+		if shellOpaque(word) {
+			return "unverified_shell"
 		}
 		if strings.HasPrefix(word, "--no-") {
 			dryRun = false
@@ -761,7 +819,10 @@ func destructiveClean(args []string) bool {
 			}
 		}
 	}
-	return destructive && !dryRun
+	if destructive && !dryRun {
+		return "clean_destructive"
+	}
+	return ""
 }
 
 func gitRoutingChanges(command gitCommand) []match {
@@ -1023,16 +1084,62 @@ func protectedConfigWrite(facts Facts) (string, error) {
 	}
 	rawPath := path
 	path = normalizeConfigPath(path)
-	if gitConfigPath(path) {
-		return "repository_routing_change", nil
+	if action := protectedConfigAction(path); action != "" {
+		return action, nil
 	}
-	if agentConfigPath(path) {
-		return "agent_config_change", nil
+	path, err := resolveConfigTarget(facts.Cwd, rawPath)
+	if err != nil {
+		return "", err
+	}
+	path = normalizeConfigPath(path)
+	if action := protectedConfigAction(path); action != "" {
+		return action, nil
 	}
 	if strings.TrimSpace(rawPath) != rawPath {
 		return "", errors.New("Edit/Write tool_input requires one valid file path")
 	}
 	return "", nil
+}
+
+func protectedConfigAction(path string) string {
+	if gitConfigPath(path) {
+		return "repository_routing_change"
+	}
+	if agentConfigPath(path) {
+		return "agent_config_change"
+	}
+	return ""
+}
+
+func resolveConfigTarget(cwd, target string) (string, error) {
+	if absoluteConfigPath(target) || target == "~" || strings.HasPrefix(target, "~/") || strings.HasPrefix(target, "~\\") {
+		return target, nil
+	}
+	target = strings.ReplaceAll(target, "\\", "/")
+	cwd = strings.ReplaceAll(cwd, "\\", "/")
+	if drive := windowsDrive(target); drive != "" {
+		if windowsDrive(cwd) != drive || !absoluteConfigPath(cwd) {
+			return "", errors.New("Edit/Write relative target has an ambiguous drive")
+		}
+		target = target[2:]
+	}
+	homeRelative := cwd == "~" || strings.HasPrefix(cwd, "~/")
+	if !absoluteConfigPath(cwd) && !homeRelative {
+		return "", errors.New("Edit/Write relative target requires an absolute working directory")
+	}
+	return filepath.Join(cwd, target), nil
+}
+
+func absoluteConfigPath(path string) bool {
+	path = strings.ReplaceAll(path, "\\", "/")
+	return strings.HasPrefix(path, "/") || len(path) >= 3 && path[2] == '/' && windowsDrive(path) != ""
+}
+
+func windowsDrive(path string) string {
+	if len(path) < 2 || path[1] != ':' || path[0] < 'A' || path[0] > 'Z' && (path[0] < 'a' || path[0] > 'z') {
+		return ""
+	}
+	return strings.ToLower(path[:1])
 }
 
 func normalizeConfigPath(path string) string {
@@ -1112,6 +1219,10 @@ func deletionPaths(paths []string, facts Facts) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func shellOpaque(word string) bool {
+	return parameterExpansion([]string{word}) || strings.Contains(word, opaqueArgument)
 }
 
 func parameterExpansion(words []string) bool {

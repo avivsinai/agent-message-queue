@@ -85,6 +85,7 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 		{"Write", ".claude./settings.json"},
 		{"Edit", ".codex/config.toml:stream"},
 		{"Write", ".codex/conﬁg.toml"},
+		{"Edit", `K:\Users\example\.claude\settings.json`},
 	} {
 		t.Run(tc.tool+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path})
@@ -98,17 +99,46 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 	}
 }
 
-func TestConfigPathNormalizationUsesUnicodeCaseFolding(t *testing.T) {
-	for _, tc := range []struct{ input, want string }{
-		{"ſ", "s"},
-		{"K", "k"},
-		{"k", "k"},
-		{"\u212a", "k"},
-		{"ﬁ", "fi"},
+func TestRelativeConfigWritesResolveAgainstCwd(t *testing.T) {
+	for _, tc := range []struct{ tool, cwd, path, action string }{
+		{"Write", "/home/example/.claude", "settings.json", "agent_config_change"},
+		{"Edit", "~/.claude", "settings.json", "agent_config_change"},
+		{"Edit", "/home/example/.codex", "config.toml", "agent_config_change"},
+		{"Write", "/home/example/repo/.git", "config", "repository_routing_change"},
+		{"Edit", `C:\Users\example\.claude`, "settings.json", "agent_config_change"},
+		{"Write", `C:\repo\.git`, "config", "repository_routing_change"},
+		{"Edit", `K:\Users\example\.claude`, "settings.json", "agent_config_change"},
+		{"Write", `C:\Users\example\.claude`, "C:settings.json", "agent_config_change"},
 	} {
-		if got := normalizeConfigPath(tc.input); got != tc.want {
-			t.Errorf("normalizeConfigPath(%q) = %q, want %q", tc.input, got, tc.want)
-		}
+		t.Run(tc.tool+" "+tc.cwd+" "+tc.path, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"file_path": tc.path})
+			facts := actionFacts("")
+			facts.Cwd = tc.cwd
+			facts.ToolName, facts.ToolInput = tc.tool, input
+			result, err := Decide(Policy{Enabled: true}, facts)
+			if err != nil || result.Decision != Ask || result.Action != tc.action {
+				t.Fatalf("relative config edit = %+v, %v; want %s ask", result, err, tc.action)
+			}
+		})
+	}
+}
+
+func TestRelativeConfigWriteNeedsUnambiguousCwd(t *testing.T) {
+	for _, tc := range []struct{ cwd, path string }{
+		{"", "settings.json"},
+		{"relative/.codex", "config.toml"},
+		{`D:\Users\example\.claude`, "C:settings.json"},
+	} {
+		t.Run(tc.cwd+" "+tc.path, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"file_path": tc.path})
+			facts := actionFacts("")
+			facts.Cwd = tc.cwd
+			facts.ToolName, facts.ToolInput = "Write", input
+			result, err := Decide(Policy{Enabled: true}, facts)
+			if err != nil || result.Decision != Deny || result.Action != "invalid_tool_input" {
+				t.Fatalf("ambiguous relative edit = %+v, %v; want denial", result, err)
+			}
+		})
 	}
 }
 

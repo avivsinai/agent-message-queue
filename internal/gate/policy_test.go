@@ -222,6 +222,53 @@ func TestGitCleanupDryRunAndOrdinaryHandling(t *testing.T) {
 	}
 }
 
+func TestUnknownAndOpaqueDecisionPointsAsk(t *testing.T) {
+	for _, command := range []string{
+		"gh pr frobnicate",
+		"gh pr -R example/project frobnicate",
+		"gh pr -R example/project",
+		`gh pr "$VERB"`,
+		"glab mr frobnicate",
+		`glab mr "$VERB"`,
+		`gh pr review 42 "$FLAGS"`,
+		`gh pr review 42 -"$FLAGS"`,
+		"git worktree frobnicate",
+		`git worktree "$VERB"`,
+		`git worktree remove "$TARGET"`,
+		`git clean "$FLAGS"`,
+		`git clean -"$FLAGS"`,
+		`git clean "$TARGET"`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+			if err != nil || result.Decision != Ask || result.Action != "unverified_shell" {
+				t.Fatalf("Decide() = %+v, %v; want unverified shell ask", result, err)
+			}
+		})
+	}
+}
+
+func TestKnownVerbsAndDataOperandsKeepOrdinaryHandling(t *testing.T) {
+	for _, command := range []string{
+		"gh pr view 42",
+		`gh pr view "$PR"`,
+		`gh pr -R "$REPO" view 42`,
+		"glab mr view 1",
+		"git worktree list",
+		"git worktree --help",
+		`git worktree remove -- "$TARGET"`,
+		`git clean -- "$TARGET"`,
+		`git clean -n -- "$TARGET"`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+			if err != nil || result.Decision != Allow {
+				t.Fatalf("Decide() = %+v, %v; want allow", result, err)
+			}
+		})
+	}
+}
+
 func TestDecisionNeedsOwnerChannelAndValidConfiguration(t *testing.T) {
 	facts := actionFacts("gh pr merge 42")
 	var result Result
