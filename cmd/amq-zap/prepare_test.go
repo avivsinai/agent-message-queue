@@ -23,7 +23,7 @@ import (
 
 // buildRootArchive writes a real root archive holding the given portable
 // entries, returning the archive bytes.
-func buildRootArchive(t *testing.T, env string, entries map[string][]byte) []byte {
+func buildRootArchive(t *testing.T, env, incarnation string, entries map[string][]byte) []byte {
 	t.Helper()
 	mailboxes := map[string]bool{}
 	for path := range entries {
@@ -41,7 +41,7 @@ func buildRootArchive(t *testing.T, env string, entries map[string][]byte) []byt
 	}
 	sort.Strings(seats)
 	root := zapstate.Root{Key: "base", Namespace: "source", Mailboxes: seats}
-	m := &zapstate.Manifest{Schema: zapstate.Schema, Env: env, Incarnation: "0123456789abcdef0123456789abcdef",
+	m := &zapstate.Manifest{Schema: zapstate.Schema, Env: env, Incarnation: incarnation,
 		Roots: []zapstate.Root{root}}
 	for path, data := range entries {
 		e, err := zapstate.Classify(root, path, data)
@@ -67,6 +67,7 @@ func buildRootArchive(t *testing.T, env string, entries map[string][]byte) []byt
 func TestRealPreparerFreshPlace(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	slot := destinationSlot(t)
+	slot.Incarnation = "fedcba9876543210fedcba9876543210"
 	if err := zapslot.Add(slot); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestRealPreparerFreshPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := buildRootArchive(t, slot.Env, map[string][]byte{
+	archive := buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": msg,
 	})
 
@@ -174,7 +175,7 @@ func TestStageIncomingBytesStagesSharedBlobPerEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := buildRootArchive(t, slot.Env, map[string][]byte{
+	archive := buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": msg,
 		"agents/alice/inbox/new/one.md":   msg,
 	})
@@ -185,7 +186,7 @@ func TestStageIncomingBytesStagesSharedBlobPerEntry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "root.tar")
 	put(t, path, archive)
 	tx := "00112233445566778899aabbccddeeff"
-	if err := stageIncomingBytes(b, tx, path, manifest); err != nil {
+	if err := stageIncomingBytes(b, tx, path, &zapstate.Manifest{}, manifest); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"outbox/sent/one.md", "inbox/new/one.md"} {
@@ -201,7 +202,7 @@ func TestVerifyHandoffsUsesExactOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", map[string][]byte{"agents/alice/outbox/sent/one.md": msg})), nil)
+	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", "aabbccddeeff00112233445566778899", map[string][]byte{"agents/alice/outbox/sent/one.md": msg})), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,20 +247,20 @@ func TestBuildRootPlanKeepReplaceDelete(t *testing.T) {
 	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/one.md"), one)
 	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/two.md"), two)
 	put(t, filepath.Join(slot.Root, "agents/alice/outbox/sent/three.md"), three)
-	parked, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, map[string][]byte{
+	parked, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": two, "agents/alice/outbox/sent/three.md": three,
 	})), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	incoming, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, map[string][]byte{
+	incoming, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": changed,
 	})), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "root.tar")
-	put(t, archive, buildRootArchive(t, slot.Env, map[string][]byte{
+	put(t, archive, buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": one, "agents/alice/outbox/sent/two.md": changed,
 	}))
 	id := prepareIdentity{Tx: "00112233445566778899aabbccddeeff", Digest: strings.Repeat("0", 64), Nonce: strings.Repeat("f", 32), Epoch: 1}

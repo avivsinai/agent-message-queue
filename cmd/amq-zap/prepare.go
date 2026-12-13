@@ -51,9 +51,13 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		return "", errors.New("PROTO_MISMATCH: prepare requires the root archive first")
 	}
 	rootArtifact := filepath.Join(staging, "artifact-root")
+	_, begin, _, _, err := zaptx.DestinationEvidence(p.slot.Root, id.Tx)
+	if err != nil {
+		return "", err
+	}
 
 	var planDigest string
-	err := zapgate.WithTransferFamily(p.slot.Root, func(b, c *fsq.DeliveryRoot, m zapgate.Marker, g zapgate.Gate) error {
+	err = zapgate.WithTransferFamily(p.slot.Root, func(b, c *fsq.DeliveryRoot, m zapgate.Marker, g zapgate.Gate) error {
 		incoming, err := readIncomingManifest(rootArtifact)
 		if err != nil {
 			return err
@@ -75,11 +79,14 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err != nil {
 			return err
 		}
-		fresh := len(parked.Entries) == 0
-		if !fresh && incoming.Incarnation != m.Incarnation {
-			// A return must come back to the same chain generation that sealed
-			// this slot.
-			return errors.New("DESTINATION_LINEAGE_MISMATCH: incoming manifest is not the parked generation")
+		fresh := begin.Epoch == 1 && begin.Predecessor == strings.Repeat("0", 64)
+		if incoming.Incarnation != begin.SrcSlot || m.Incarnation != begin.DstSlot {
+			return errors.New("DESTINATION_LINEAGE_MISMATCH: manifest and durable begin name different slot incarnations")
+		}
+		if !fresh {
+			// The retained previous source seal is required before a return can
+			// prove that every parked entry and worktree is unchanged.
+			return errors.New("PARKED_DIVERGED: retained previous source seal evidence is unavailable")
 		}
 
 		// Refuse unsettled parked state before staging anything: a non-empty
@@ -188,7 +195,7 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 			changed.Entries = append(changed.Entries, entry)
 		}
 	}
-	if err := stageIncomingBytes(b, id.Tx, rootArtifact, &changed); err != nil {
+	if err := stageIncomingBytes(b, id.Tx, rootArtifact, parked, &changed); err != nil {
 		return nil, err
 	}
 
@@ -278,7 +285,13 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 
 // stageIncomingBytes reads the root archive and writes each incoming entry's
 // verified bytes to its root-relative staged path under meta/zap/<tx>/stage.
-func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *zapstate.Manifest) error {
+func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, parked, incoming *zapstate.Manifest) error {
+	parkedRoster := false
+	for _, entry := range parked.Entries {
+		if entryTarget(entry) == "meta/config.json" {
+			parkedRoster = true
+		}
+	}
 	stageByEntry := map[string]string{}
 	for _, e := range incoming.Entries {
 		// Identical records can occur at more than one portable path. Key by
@@ -295,6 +308,16 @@ func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *
 		stage, ok := stageByEntry[e.Root+"\x00"+e.Path]
 		if !ok {
 			return nil
+		}
+		if entryTarget(e) == "meta/config.json" && parkedRoster {
+			local, err := readRecord(b, "meta/config.json")
+			if err != nil {
+				return err
+			}
+			blob, err = mergeRoster(local, blob)
+			if err != nil {
+				return err
+			}
 		}
 		// The transfer family lock is held, so write the staged bytes directly
 		// under the slot root. The delivery-root create path guards against
@@ -377,6 +400,9 @@ func checkTargetSafety(target string) error {
 // to git worktree move; no branch is created here. Entries are sorted by id so
 // the plan digest is deterministic.
 func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact) ([]zaptx.PlanWorktree, error) {
+	if len(artifacts) > 0 {
+		return nil, errors.New("UNSUPPORTED_LAYOUT: worktree artifacts do not carry destination-bound repository and entry identities")
+	}
 	if len(artifacts) == 0 {
 		return []zaptx.PlanWorktree{}, nil
 	}
