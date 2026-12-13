@@ -38,15 +38,15 @@ type Begin struct {
 }
 
 type Record struct {
-	At        time.Time     `json:"at,omitzero"`
-	Prior     *zapgate.Gate `json:"prior,omitempty"`
-	Plan      string        `json:"plan,omitempty"`
-	Phase     string        `json:"phase"`
-	Begin     *Begin        `json:"begin,omitempty"`
-	Digest    string        `json:"digest,omitempty"`
-	Nonce     string        `json:"nonce,omitempty"`
-	GrantHash string        `json:"grant_hash,omitempty"`
-	Epoch     uint64        `json:"epoch,omitempty"`
+	At                 time.Time     `json:"at,omitzero"`
+	Prior              *zapgate.Gate `json:"prior,omitempty"`
+	Plan               string        `json:"plan,omitempty"`
+	Phase              string        `json:"phase"`
+	Begin              *Begin        `json:"begin,omitempty"`
+	Digest             string        `json:"digest,omitempty"`
+	Nonce              string        `json:"nonce,omitempty"`
+	GrantHash          string        `json:"grant_hash,omitempty"`
+	Epoch              uint64        `json:"epoch,omitempty"`
 	Reason             string        `json:"reason,omitempty"`
 	ReclaimFirst       time.Time     `json:"reclaim_first_at,omitzero"`
 	ReclaimIncarnation string        `json:"reclaim_incarnation,omitempty"`
