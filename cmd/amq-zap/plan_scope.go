@@ -30,6 +30,7 @@ type planScope struct {
 
 type planRepository struct {
 	ID        string   `json:"id"`
+	Anchor    string   `json:"anchor,omitempty"`
 	Worktrees []string `json:"worktrees"`
 }
 
@@ -77,6 +78,9 @@ func loadPlanScopeMode(ctx context.Context, dirPath, env, root string, requireEx
 			return scope, fmt.Errorf("INVALID_SCOPE: each repository needs a unique id and selected worktrees")
 		}
 		ids[repo.ID] = true
+		if repo.Anchor != "" && repo.Anchor != "." && !zapstate.Safe(repo.Anchor) {
+			return scope, fmt.Errorf("INVALID_SCOPE: invalid repository anchor")
+		}
 		for _, path := range repo.Worktrees {
 			if path != "." && !zapstate.Safe(path) || paths[path] {
 				return scope, fmt.Errorf("INVALID_SCOPE: invalid or duplicate worktree")

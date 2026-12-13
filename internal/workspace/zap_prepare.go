@@ -227,3 +227,16 @@ func zapNearestDevice(path string) (uint64, error) {
 		path = next
 	}
 }
+
+// ZapPortablePathsCollide reports path equality, ancestry, case-fold or
+// Unicode-normalization collisions using the same portable-name rule as export.
+func ZapPortablePathsCollide(a, b string) bool {
+	if ZapWorktreePathsOverlap(a, b) {
+		return true
+	}
+	a = filepath.ToSlash(filepath.Clean(a))
+	b = filepath.ToSlash(filepath.Clean(b))
+	a = normNFC(strings.ToLower(a))
+	b = normNFC(strings.ToLower(b))
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}

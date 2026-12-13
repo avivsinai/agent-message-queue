@@ -8,8 +8,10 @@ import (
 )
 
 type boundWorktreeArtifact struct {
-	Artifact zaptx.Artifact
-	Entries  []workspaceBinding
+	Artifact  zaptx.Artifact
+	RepoRoot  string
+	CommonDir string
+	Entries   []workspaceBinding
 }
 
 type workspaceBinding struct {
@@ -53,6 +55,7 @@ func bindWorktreeDestinations(workspace string, scope planScope, artifacts []zap
 		if len(byPath) != 0 {
 			return nil, fmt.Errorf("UNSUPPORTED_LAYOUT: repository %q omits destination scope worktrees", artifact.RepoID)
 		}
+		// CommonDir is resolved separately from the local anchor or parked worktrees.
 		bound = append(bound, result)
 	}
 	if len(seen) != len(scope.Repositories) {

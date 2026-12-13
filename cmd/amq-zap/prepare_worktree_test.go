@@ -257,8 +257,8 @@ func TestRealPreparerRefusesUnboundWorktreeTargets(t *testing.T) {
 	if code := run([]string{"worktree", "export", "--repo", src, artifact}); code != 0 {
 		t.Fatal("worktree export failed")
 	}
-	_, err := newRealPreparer(zapslot.Slot{Workspace: t.TempDir()}).buildWorktreePlans(context.Background(), prepareIdentity{Tx: "00112233445566778899aabbccddeeff"}, t.TempDir(), []zaptx.Artifact{{Name: "repo-0"}})
-	if err == nil || !strings.Contains(err.Error(), "UNSUPPORTED_LAYOUT") {
+	_, err := newRealPreparer(zapslot.Slot{Workspace: t.TempDir()}).buildWorktreePlans(context.Background(), prepareIdentity{Tx: "00112233445566778899aabbccddeeff"}, t.TempDir(), []zaptx.Artifact{{Name: "repo-0"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "UNSUPPORTED_LAYOUT") && !strings.Contains(err.Error(), "INVALID_SCOPE") {
 		t.Fatalf("unbound target error = %v", err)
 	}
 }
