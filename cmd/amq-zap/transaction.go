@@ -1,0 +1,83 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+)
+
+// Transaction commands inspect local evidence. They never replay a step or change the gate.
+func zapRunInspection(op string, args []string, jsonOut bool) int {
+	fs := flag.NewFlagSet(op, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	root := zapRootFlag(fs)
+	var tx string
+	usage := fmt.Errorf("expected %s --root R TX", op)
+	wantArgs := 1
+	if op == "status" {
+		wantArgs = 0
+		usage = fmt.Errorf("expected status --root R [--tx TX]")
+		fs.Func("tx", "transaction ID", func(value string) error {
+			if tx != "" || value == "" {
+				return usage
+			}
+			tx = value
+			return nil
+		})
+	}
+	if fs.Parse(args) != nil || *root == "" || fs.NArg() != wantArgs {
+		return reportRootError(usage, exitcode.ExitUsage, jsonOut)
+	}
+	if op != "status" {
+		tx = fs.Arg(0)
+	} else if tx == "" {
+		return zapRunStatus(*root, jsonOut)
+	}
+	if !zaptx.ValidTx(tx) {
+		return reportRootError(fmt.Errorf("TX must be 32 lowercase hexadecimal digits"), exitcode.ExitUsage, jsonOut)
+	}
+	view, err := zaptx.Read(*root, tx)
+	if err != nil {
+		return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+	}
+	if op == "status" {
+		return zapPrintTransaction(view, jsonOut)
+	}
+	if view.Next == "inspect" {
+		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
+	}
+	next := view.Next
+	if op == "abort" {
+		if !view.CanAbort() {
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap recover to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
+		}
+		next = "abort"
+	}
+	if jsonOut {
+		return zapPrintJSON(struct {
+			Next     string `json:"next"`
+			ReadOnly bool   `json:"read_only"`
+		}{next, true})
+	}
+	fmt.Printf("read-only advice for %s, next step %s\n", tx, next)
+	return 0
+}
+
+func zapPrintTransaction(view zaptx.View, jsonOut bool) int {
+	if jsonOut {
+		return zapPrintJSON(struct {
+			zaptx.View
+			CanAbort bool `json:"can_abort"`
+			ReadOnly bool `json:"read_only"`
+		}{view, view.CanAbort(), true})
+	}
+	fmt.Printf("tx %s role %s phase %s epoch %d gate %s", view.Tx, view.Role, view.Phase, view.Epoch, view.Gate)
+	if view.Digest != "" {
+		fmt.Printf(" digest %s", view.Digest)
+	}
+	fmt.Printf(" can_abort %t next %s\n", view.CanAbort(), view.Next)
+	return 0
+}

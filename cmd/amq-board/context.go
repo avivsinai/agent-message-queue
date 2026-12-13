@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 type boardContext struct {
@@ -122,7 +123,7 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 		runner.initialActor = initial.Me
 		runner.actorCaptured = true
 	}
-	pin := map[string]string{"AM_ROOT": initial.Root, "AM_ROOT_ID": initial.RootID, "AM_BASE_ROOT": initial.BaseRoot, "AM_BASE_ROOT_ID": initial.BaseRootID, "AM_SESSION": initial.Session, "AM_ME": initial.Me}
+	pin := map[string]string{sessionpin.EnvRoot: initial.Root, sessionpin.EnvRootID: initial.RootID, sessionpin.EnvBaseRoot: initial.BaseRoot, sessionpin.EnvBaseRootID: initial.BaseRootID, sessionpin.EnvSession: initial.Session, sessionpin.EnvMe: initial.Me}
 	runner.amqEnv = []string{}
 	for _, entry := range environ {
 		key, _, _ := strings.Cut(entry, "=")
@@ -211,7 +212,7 @@ func verifyWorkingDirProject(envDir string, environ []string, selectRoute boardS
 	if selectRoute.root != "" || strings.TrimSpace(envDir) == "" {
 		return nil
 	}
-	if envLookup(environ, "AM_ROOT") == "" && envLookup(environ, "AM_BASE_ROOT") == "" {
+	if envLookup(environ, sessionpin.EnvRoot) == "" && envLookup(environ, sessionpin.EnvBaseRoot) == "" {
 		return nil
 	}
 	absDir, err := filepath.Abs(envDir)

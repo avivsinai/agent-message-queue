@@ -439,9 +439,13 @@ func (a *Attachment) finalReply(root *fsq.DeliveryRoot, ent entry, created time.
 // when another consumer moved it since.
 func (a *Attachment) replyBody(root *fsq.DeliveryRoot, inbox string, r mailprompt.Reply) (string, error) {
 	var err error
-	for _, box := range []string{r.Box, "cur"} {
+	leaf := fsq.MailboxInboxNew
+	if r.Box == fsq.BoxCur {
+		leaf = fsq.MailboxInboxCur
+	}
+	for _, candidate := range []fsq.MailboxLeaf{leaf, fsq.MailboxInboxCur} {
 		var msg format.Message
-		msg, err = format.ReadMessageFileRoot(root, filepath.Join("agents", inbox, "inbox", box, r.Name))
+		msg, err = format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(inbox, candidate), r.Name))
 		if err == nil {
 			return strings.TrimSpace(msg.Body), nil
 		}
@@ -655,7 +659,7 @@ func (a *Attachment) locked(ref string, wait bool, fn func(*fsq.DeliveryRoot) er
 func (a *Attachment) dir() string { return filepath.Join("extensions", "remote", "mailbox", a.target) }
 
 func (a *Attachment) hasInbox(root *fsq.DeliveryRoot) bool {
-	info, err := root.Stat(filepath.Join("agents", a.handle, "inbox"))
+	info, err := root.Stat(fsq.MailboxRootRelativePath(a.handle, fsq.MailboxLeaf("inbox")))
 	return err == nil && info.IsDir()
 }
 

@@ -139,7 +139,7 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 	if path, err := machineWakeSettingsPath(); err == nil {
 		extra = append(extra, path)
 	}
-	events := newCoopWaitEvents(agent, extra...)
+	events := newCoopWaitEvents(root, me, extra...)
 	defer events.close()
 	var (
 		release  func()

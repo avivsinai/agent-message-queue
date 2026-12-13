@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"path/filepath"
@@ -103,7 +104,7 @@ func validateKeyDirSymlinks(root, dir string) error {
 func share(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("share", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "AMQ root directory (default AM_ROOT)")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "AMQ root directory (default AM_ROOT)")
 	session := fs.String("session", "", "shared session id (required)")
 	renew := fs.Bool("renew", false, "re-print preimages for a fresh attestation window (all kinds)")
 	days := fs.Int("days", 0, "attestation window in days (default 30; 1..90; on renew, an explicit --days that cannot exceed the current bounds is REFUSED, not silently bumped)")

@@ -125,6 +125,10 @@ func init() {
 			},
 		},
 		{Name: "upgrade", Summary: "Upgrade amq to the latest release", Handler: runUpgradeRegistry},
+		{
+			Name: "zap", Summary: "Move an environment to another host and back", Handler: runZap,
+			LongDescription: []string{"Run the amq-zap companion with the supplied arguments unchanged. Install the companion next to amq or on PATH."},
+		},
 		{Name: "env", Summary: "Output shell commands to set environment variables", Handler: runEnv},
 		{
 			Name:        "coop",
@@ -320,6 +324,8 @@ func topLevelUsageLines() []string {
 		`Use "amq <command> --help" for more information about a command.`,
 		`Use "amq-zap slot add --root R --control C" to register a queue family.`,
 		`Use "amq-zap pause|status|resume --root R" to control writes to that family.`,
+		`Use "amq-zap root export|import --root B FILE" to save or stage a paused family offline.`,
+		`Use "amq-zap root discard --root B --digest HASH" to discard only the staged copy.`,
 	)
 	return lines
 }

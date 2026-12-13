@@ -811,6 +811,12 @@ func (r *DeliveryRoot) mkdirHeld(dir string) (created bool, err error) {
 // path already exists. Callers that treat existence as idempotence must check
 // os.ErrExist rather than replacing the file.
 func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.FileMode) error {
+	return r.CreateExclusiveStream(relPath, perm, func(w io.Writer) error { return writeAll(w, data) })
+}
+
+// CreateExclusiveStream streams and syncs a new file below the pinned root.
+// As with CreateExclusiveFile, the caller owns parent directory sync.
+func (r *DeliveryRoot) CreateExclusiveStream(relPath string, perm os.FileMode, write func(io.Writer) error) error {
 	release, guardErr := zapfence.Guard(r.queueBase())
 	if guardErr != nil {
 		return guardErr
@@ -825,7 +831,7 @@ func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.
 			return err
 		}
 	}
-	return r.writeAndSync(relPath, data, perm)
+	return r.writeStreamAndSync(relPath, perm, write)
 }
 
 func (r *DeliveryRoot) writeAndSync(name string, data []byte, perm os.FileMode) (err error) {
@@ -1274,7 +1280,7 @@ func (r *DeliveryRoot) RemoveDLQEnvelopeLock(agent, filename string) error {
 	if err := ValidateMessageFilename(filename); err != nil {
 		return err
 	}
-	err := r.Remove(filepath.Join("agents", agent, "dlq", "locks", filename+".lock"))
+	err := r.Remove(filepath.Join(MailboxRootRelativePath(agent, MailboxDLQLocks), filename+".lock"))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -1301,7 +1307,7 @@ func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*Deli
 		return fmt.Errorf("DLQ envelope lock callback is nil")
 	}
 	return r.WithPinnedBatch(func(batch *DeliveryRoot) error {
-		lockDir := filepath.Join("agents", agent, "dlq", "locks")
+		lockDir := MailboxRootRelativePath(agent, MailboxDLQLocks)
 		if err := batch.root.MkdirAll(lockDir, 0o700); err != nil {
 			return fmt.Errorf("prepare DLQ envelope lock directory: %w", err)
 		}

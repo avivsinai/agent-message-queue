@@ -679,10 +679,14 @@ service runs. A temporary build (`go run`) is refused. The service restarts
 `up` for the same root while the service runs exits 6, and while a manual `up`
 runs, the service retries every 10 s and takes over when it stops.
 
-`amq-remote service status` reports the root the installed unit runs and its
-state: `current` (the unit install would write now), `stale` (another
-`amq-remote` binary: install again), `other_root`, or `missing`; and whether
-its process runs now. `amq-remote service uninstall` stops the service and
+Install preserves the installing command's `PATH`, with the installed binary's
+directory first and duplicates removed. Reinstalling refreshes it. Entries
+containing a newline or another control character are omitted with a warning.
+
+`amq-remote service status` reports the root the installed unit runs, its
+stored service `PATH`, and its state: `current` (the unit install would write
+now, apart from the stored `PATH`), `stale` (another `amq-remote` binary:
+install again), `other_root`, or `missing`; and whether its process runs now. `amq-remote service uninstall` stops the service and
 removes its unit; when the stop fails (no login session to reach), it still
 removes the unit and says that the running endpoint stops at logout. Neither
 command changes a unit it did not write. `doctor` names `service install` when
@@ -866,13 +870,7 @@ check. When the
 post is still not confirmed after 10 minutes, or the relay refused it, the
 machine agent sends the handle one message from `amq-remote` labelled
 `post-uncertain`. An answer of unknown outcome may still arrive late; a refused
-one will not. A second
-`amq reply` to the same message is dropped. If the owner still needs the
-answer, send it, starting with "May be a repeat:", as
-`amq send --to user --kind question` (see
-[Requests to the owner](#requests-to-the-owner)). Do not close that request:
-only open requests are posted, so one closed before it is posted is never
-shown. The owner's reply closes it.
+one will not.
 
 For a Codex mailbox session, attach first checks whether the app-server daemon
 has its thread loaded. Otherwise it records the nearest invoking ancestor whose

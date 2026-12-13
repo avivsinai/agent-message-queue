@@ -190,13 +190,13 @@ func rawString(raw json.RawMessage) string {
 const rolloutHeadMax = 4 << 20
 
 // Rollout is the current rollout file of thread under codexHome (see
-// CurrentRollout), when its session_meta line names the paginated history
+// currentRollout), when its session_meta line names the paginated history
 // mode, the one that keeps completed items. "" otherwise.
 func Rollout(codexHome, thread string) string {
 	if codexHome == "" {
 		return ""
 	}
-	path, _ := CurrentRollout(filepath.Join(codexHome, "sessions"), thread)
+	path, _ := currentRollout(filepath.Join(codexHome, "sessions"), thread)
 	if meta, ok := rolloutMeta(path); !ok || meta.HistoryMode != "paginated" {
 		return ""
 	}
@@ -363,11 +363,11 @@ func (k *rolloutPick) result() (string, bool) {
 	return k.path, true
 }
 
-// CurrentRollout is the rollout file Codex reads for thread, of the regular
+// currentRollout is the rollout file Codex reads for thread, of the regular
 // files at any depth under sessions (see rolloutPick). It reads the whole
 // sessions directory. ok is false when no file matches or the directory
 // cannot be read; path is "" when the current file exists only compressed.
-func CurrentRollout(sessions, thread string) (path string, ok bool) {
+func currentRollout(sessions, thread string) (path string, ok bool) {
 	if sessions == "" || !hyphenatedUUID.MatchString(thread) {
 		return "", false
 	}
@@ -388,7 +388,7 @@ func CurrentRollout(sessions, thread string) (path string, ok bool) {
 	return k.result()
 }
 
-// CurrentRolloutSince is CurrentRollout read only from the date folders
+// CurrentRolloutSince is currentRollout read only from the date folders
 // where a file newer than known can be, with known a rollout file of thread
 // under sessions. Codex names a new rollout file, a thread/revert's
 // included, and its sessions/YYYY/MM/DD folder by one local time of its
