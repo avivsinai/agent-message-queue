@@ -50,6 +50,9 @@ func ListTx(root string, peer Host) ([]Owed, error) {
 			continue
 		}
 		raw, ok, err := readBundle(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -152,11 +155,14 @@ func ListTxMetadataForInspection(root string, peer Host) ([]PendingMetadata, err
 const maxBundleBytes = 3*4 + MaxRecordBytes + ed25519.SignatureSize + MaxPayloadBytes
 
 // readBundle reads a tx bundle without following a symlink at its name. ok
-// is false for a missing, non-regular or oversized file, which holds no
-// valid bundle.
+// is false for non-regular or oversized evidence. Missing files propagate
+// os.ErrNotExist so inspection can distinguish consumption from corruption.
 func readBundle(path string) (raw []byte, ok bool, err error) {
 	file, _, err := fsq.OpenRegularNoFollowBounded(path, 0)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, fsq.ErrNotRegularFile) {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	if errors.Is(err, fsq.ErrNotRegularFile) {
 		return nil, false, nil
 	}
 	if err != nil {

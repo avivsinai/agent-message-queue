@@ -23,3 +23,14 @@ func TestProbeTransferValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusedProbeEndsExchange(t *testing.T) {
+	peer, _, done := pullPair(t, &ServerConfig{})
+	_, err := peer.Probe(t.Context(), zaptx.Probe{Proto: Protocol, Env: "test", SrcSlot: "source"})
+	if err == nil {
+		t.Fatal("unadmitted probe succeeded")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("server continued after refusal: %v", err)
+	}
+}

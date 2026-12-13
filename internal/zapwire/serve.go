@@ -50,6 +50,8 @@ type ServerConfig struct {
 
 // Serve exchanges frames after the authenticated peer handshake. Probe reads
 // gate and journal evidence without taking control.lock or writing a record.
+// Its state machine is start -> probe admitted -> pages -> end; refusal -> end.
+// After ProbeOK only the advertised page sequence or EOF is accepted.
 // A successful pull runs SourceServe inline on the reversed connection.
 func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) error {
 	tx := ""
@@ -70,11 +72,15 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			if tx != "" || probeDone {
 				return conn.Refuse("PROTO_MISMATCH", "probe is a one-shot read-only exchange")
 			}
-			probeDone = true
-			if err := serveProbe(ctx, conn, peer, body, cfg); err != nil {
+			admitted, err := serveProbe(ctx, conn, peer, body, cfg)
+			if err != nil || !admitted {
 				return err
 			}
+			probeDone = true
 			continue
+		}
+		if probeDone && kind != frameProbeTransfers {
+			return conn.Refuse("PROTO_MISMATCH", "probe accepts only pending transfer pages")
 		}
 		if kind == frameProbeTransfers {
 			if tx != "" || !probeDone || cfg.PendingTransfers == nil {
@@ -172,29 +178,29 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 	}
 }
 
-func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) error {
+func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) (bool, error) {
 	var probe zaptx.Probe
 	if err := decodeJSON(body, &probe); err != nil || probe.Proto != Protocol {
-		return refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
+		return false, refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
 	}
 	if probe.Env != cfg.Slot.Env || !validSlotLabel(probe.SrcSlot) || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local {
-		return conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
+		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
 	}
 	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
-		return conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
+		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
 	reserved, err := cfg.ProbeReservation(probe)
 	if err != nil || !reserved {
-		return conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
+		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
 	g, m, err := zapgate.Status(cfg.Root)
 	if err != nil || g.Env != cfg.Slot.Env || m.Incarnation != cfg.Incarnation {
-		return conn.Refuse("SLOT_MOVED", "local slot binding is unavailable")
+		return false, conn.Refuse("SLOT_MOVED", "local slot binding is unavailable")
 	}
 	incarnation := cfg.Incarnation
 	observation, err := zaptx.Observe(m, g)
 	if err != nil {
-		return conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
+		return false, conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
 	}
 	answer := zaptx.ProbeOK{Versions: cfg.Versions, DstSlotReserved: reserved, DstSlotIncarnation: incarnation,
 		Gate: zaptx.ProbeGate{State: g.State, Reason: g.Reason}, Epoch: observation.Epoch, Activated: observation.Activated, Surrendered: observation.Surrendered}
@@ -205,7 +211,7 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 		answer.Versions = maps.Clone(answer.Versions)
 		answer.Versions["zap_pending_transfers"] = "1"
 	}
-	return conn.Reply(frameProbeOK, answer)
+	return true, conn.Reply(frameProbeOK, answer)
 }
 
 // servePull reverses roles on the same authenticated connection. On success

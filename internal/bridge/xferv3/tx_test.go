@@ -72,6 +72,9 @@ func TestInspectionRejectsMalformedPendingEvidence(t *testing.T) {
 	if _, err := ListTxMetadataForInspection(local.root, remote.host); err != nil {
 		t.Fatalf("writer staging file blocked inspection: %v", err)
 	}
+	if _, _, err := readBundle(filepath.Join(filepath.Dir(path), "vanished")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("vanished bundle error = %v, want ENOENT", err)
+	}
 	for _, tc := range []struct {
 		name   string
 		mutate func()
