@@ -21,6 +21,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
+var errAMQContextChanged = errors.New("AMQ context or root identity changed; restart required")
+
 type boardContext struct {
 	Root       string `json:"root"`
 	RootID     string `json:"root_id"`
@@ -151,7 +153,7 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 				return err
 			}
 			if !reflect.DeepEqual(actual, initial) {
-				return errors.New("AMQ context or root identity changed; restart required")
+				return errAMQContextChanged
 			}
 		}
 		return nil

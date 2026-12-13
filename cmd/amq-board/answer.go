@@ -158,7 +158,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 		runner := pinned.Run.(execRunner)
 		if err := runner.amqValidate(ctx); err != nil {
-			return refuse("owner mailbox identity changed")
+			if errors.Is(err, errAMQContextChanged) {
+				return refuse("owner mailbox identity changed")
+			}
+			return refuse(err.Error())
 		}
 		runners[i] = runner
 	}
