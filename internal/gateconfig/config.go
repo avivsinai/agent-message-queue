@@ -3,6 +3,7 @@
 package gateconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,18 +45,38 @@ func RootWithAgents(root *fsq.DeliveryRoot) (policy gate.Policy, agents []string
 	if err := json.Unmarshal(data, &config); err != nil {
 		return gate.Policy{}, nil, nil, fmt.Errorf("decode gate policy: %w", err)
 	}
-	var declared struct {
-		Agents []string `json:"agents"`
-	}
-	if agentsErr = json.Unmarshal(data, &declared); agentsErr != nil {
-		agentsErr = fmt.Errorf("decode declared agents: %w", agentsErr)
-	}
-	agents = declared.Agents
+	agents, agentsErr = decodeDeclaredAgents(data)
 	if config.Policy == nil {
 		return gate.Policy{}, agents, agentsErr, nil
 	}
 	policy, err = config.Policy.Normalize()
 	return policy, agents, agentsErr, err
+}
+
+func decodeDeclaredAgents(data []byte) ([]string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("decode declared agents: %w", err)
+	}
+	raw, ok := fields["agents"]
+	if !ok {
+		return nil, errors.New("declared agents are missing")
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, errors.New("declared agents are null")
+	}
+	var agents []string
+	if err := json.Unmarshal(raw, &agents); err != nil {
+		return nil, fmt.Errorf("decode declared agents: %w", err)
+	}
+	seen := make(map[string]struct{}, len(agents))
+	for _, handle := range agents {
+		if _, duplicate := seen[handle]; duplicate {
+			return nil, fmt.Errorf("declared agent %q is duplicated", handle)
+		}
+		seen[handle] = struct{}{}
+	}
+	return agents, nil
 }
 
 // RootAtPath reads a selected root's policy. The optional verifier runs

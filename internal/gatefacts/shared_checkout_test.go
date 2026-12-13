@@ -46,6 +46,18 @@ func TestResolveSharedCheckoutReadsPrimaryLinkedAndDeclaredSeats(t *testing.T) {
 	if linkedFacts.Checkout != gate.CheckoutLinked || linkedFacts.Seats != gate.SeatsPresent {
 		t.Fatalf("linked facts = %+v", linkedFacts)
 	}
+	fallback := linkedFacts
+	fallback.Worktree = filepath.Join(base, "unregistered-fallback")
+	if err := os.Mkdir(fallback.Worktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err = ResolveSharedCheckout(ctx, linked, fallback, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.Checkout != gate.CheckoutUnknown {
+		t.Fatalf("unregistered fallback checkout = %s, want unknown", fallback.Checkout)
+	}
 }
 
 func TestResolveSharedCheckoutKeepsReadErrorsUnknown(t *testing.T) {
@@ -65,22 +77,30 @@ func TestPrepareSharedCheckoutSkipsResolverForUncoveredCommand(t *testing.T) {
 	original := sharedCheckoutResolve
 	t.Cleanup(func() { sharedCheckoutResolve = original })
 	calls := 0
-	sharedCheckoutResolve = func(_ context.Context, _ string, repository gate.Repository, _ QueueScope) (gate.Repository, error) {
+	baseCalls := 0
+	scope := QueueScope{ReadBase: func() ([]string, bool, error) {
+		baseCalls++
+		return nil, true, nil
+	}}
+	sharedCheckoutResolve = func(_ context.Context, _ string, repository gate.Repository, scope QueueScope) (gate.Repository, error) {
 		calls++
+		if scope.ReadBase != nil {
+			_, _, _ = scope.ReadBase()
+		}
 		return repository, nil
 	}
 	facts := gate.Facts{ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"git status"}`)}
-	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, QueueScope{}); err != nil {
+	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, scope); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 {
-		t.Fatalf("uncovered command resolver calls = %d", calls)
+	if calls != 0 || baseCalls != 0 {
+		t.Fatalf("uncovered command resolver/base calls = %d/%d", calls, baseCalls)
 	}
 	facts.ToolInput = json.RawMessage(`{"command":"git restore ."}`)
-	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, QueueScope{}); err != nil {
+	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, scope); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("covered command resolver calls = %d", calls)
+	if calls != 1 || baseCalls != 1 {
+		t.Fatalf("covered command resolver/base calls = %d/%d", calls, baseCalls)
 	}
 }

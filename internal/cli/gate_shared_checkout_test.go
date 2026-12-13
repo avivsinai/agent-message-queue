@@ -78,6 +78,30 @@ func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 			}
 		})
 	}
+	if err := os.WriteFile(filepath.Join(baseRoot, "meta", "config.json"), []byte("{bad json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, command, decision string
+	}{
+		{name: "uncovered command skips base roster read", command: "git status", decision: gate.Allow},
+		{name: "covered command reads base roster", command: "git restore .", decision: gate.Ask},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			args := []string{"--root", sessionRoot, "--owner-channel", "terminal", "--json"}
+			if err := runGateCheck(args, strings.NewReader(gateCall(repo, "Bash", map[string]string{"command": test.command})), &output); err != nil {
+				t.Fatal(err)
+			}
+			var result gate.Result
+			if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Decision != test.decision {
+				t.Fatalf("decision = %+v, want %s", result, test.decision)
+			}
+		})
+	}
 }
 
 func TestGateCheckBaseRootDoesNotReadProcessDirectoryRoster(t *testing.T) {

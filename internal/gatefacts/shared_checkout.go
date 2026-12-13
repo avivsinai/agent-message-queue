@@ -19,6 +19,7 @@ type QueueScope struct {
 	Agents      []string
 	AgentsKnown bool
 	Err         error
+	ReadBase    func() (agents []string, known bool, err error)
 }
 
 var sharedCheckoutResolve = ResolveSharedCheckout
@@ -44,14 +45,25 @@ func PrepareSharedCheckout(ctx context.Context, cwd string, policy gate.Policy, 
 // asks rather than allowing a covered mutation.
 func ResolveSharedCheckout(ctx context.Context, cwd string, repository gate.Repository, scope QueueScope) (gate.Repository, error) {
 	repository.Checkout = gate.CheckoutUnknown
-	primary, err := workspace.DiscoverPrimaryWorktree(ctx, cwd)
+	primary, worktrees, err := workspace.DiscoverRegisteredWorktrees(ctx, cwd)
 	if err == nil {
 		switch (route.Walker{}).RelateTrees(repository.Worktree, primary) {
 		case route.TreeRelationSame:
 			repository.Checkout = gate.CheckoutPrimary
 		case route.TreeRelationDifferent:
-			repository.Checkout = gate.CheckoutLinked
+			for _, worktree := range worktrees[1:] {
+				if (route.Walker{}).RelateTrees(repository.Worktree, worktree) == route.TreeRelationSame {
+					repository.Checkout = gate.CheckoutLinked
+					break
+				}
+			}
 		}
+	}
+	if scope.ReadBase != nil {
+		agents, known, baseErr := scope.ReadBase()
+		scope.Agents = append(scope.Agents, agents...)
+		scope.AgentsKnown = scope.AgentsKnown && known
+		scope.Err = errors.Join(scope.Err, baseErr)
 	}
 	repository.Seats = sharedSeatPresence(scope)
 	return repository, errors.Join(err, scope.Err)

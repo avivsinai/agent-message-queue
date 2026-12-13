@@ -100,11 +100,6 @@ func (s *gateScope) refresh() {
 		if err = sessionguard.VerifyEnvPinOn(s.root); err == nil {
 			var agentsErr error
 			policy, s.agents, agentsErr, err = gateconfig.RootWithAgents(s.root)
-			if base := s.membership.BaseRoot; base != "" && base != s.root.Base() {
-				_, baseAgents, baseAgentsErr, baseErr := gateconfig.RootAtPathWithAgents(base, nil)
-				s.agents = append(s.agents, baseAgents...)
-				agentsErr = errors.Join(agentsErr, baseErr, baseAgentsErr)
-			}
 			s.agentsKnown = agentsErr == nil
 			s.agentsErr = agentsErr
 		}
@@ -127,7 +122,14 @@ func (s *gateScope) factScope() gatefacts.QueueScope {
 	if s == nil || !s.queue || s.root == nil {
 		return gatefacts.QueueScope{}
 	}
-	return gatefacts.QueueScope{Queue: true, Agents: s.agents, AgentsKnown: s.agentsKnown, Err: s.agentsErr}
+	scope := gatefacts.QueueScope{Queue: true, Agents: s.agents, AgentsKnown: s.agentsKnown, Err: s.agentsErr}
+	if base := s.membership.BaseRoot; base != "" && base != s.root.Base() {
+		scope.ReadBase = func() ([]string, bool, error) {
+			_, agents, agentsErr, err := gateconfig.RootAtPathWithAgents(base, nil)
+			return agents, agentsErr == nil && err == nil, errors.Join(err, agentsErr)
+		}
+	}
+	return scope
 }
 
 func (s *gateScope) Store() *actiongate.Store {

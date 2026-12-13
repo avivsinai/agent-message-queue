@@ -186,13 +186,14 @@ func loadGatePolicyAndScope(path string, explicit bool) (gate.Policy, gatefacts.
 	if err != nil {
 		return gate.Policy{}, gatefacts.QueueScope{}, err
 	}
+	scope := gatefacts.QueueScope{Queue: true, Agents: agents, AgentsKnown: agentsErr == nil, Err: agentsErr}
 	base := (route.Walker{}).ClassifyRoot(root)
 	if base != "" && base != root {
-		_, baseAgents, baseAgentsErr, baseErr := gateconfig.RootAtPathWithAgents(base, nil)
-		agents = append(agents, baseAgents...)
-		agentsErr = errors.Join(agentsErr, baseErr, baseAgentsErr)
+		scope.ReadBase = func() ([]string, bool, error) {
+			_, baseAgents, baseAgentsErr, baseErr := gateconfig.RootAtPathWithAgents(base, nil)
+			return baseAgents, baseAgentsErr == nil && baseErr == nil, errors.Join(baseErr, baseAgentsErr)
+		}
 	}
-	scope := gatefacts.QueueScope{Queue: true, Agents: agents, AgentsKnown: agentsErr == nil, Err: agentsErr}
 	return policy, scope, nil
 }
 
