@@ -23,17 +23,18 @@ const (
 // BindingRecord is disposable runtime state. It never identifies an AMQ
 // session and never grants authority to execute a plan.
 type BindingRecord struct {
-	BootID           string              `json:"boot_id,omitempty"`
-	Version          int                 `json:"version"`
-	Backend          string              `json:"backend"`
-	HostIdentity     string              `json:"host_identity"`
-	InstanceIdentity string              `json:"instance_identity"`
-	Profile          string              `json:"profile"`
-	LaunchNonce      string              `json:"launch_nonce"`
-	Revision         string              `json:"revision,omitempty"`
-	Resources        ResourceIdentitySet `json:"resources"`
-	Placement        PlacementPreview    `json:"placement,omitempty"`
-	CallerContext    map[string]string   `json:"caller_context,omitempty"`
+	BootID              string              `json:"boot_id,omitempty"`
+	Version             int                 `json:"version"`
+	Backend             string              `json:"backend"`
+	HostIdentity        string              `json:"host_identity"`
+	InstanceIdentity    string              `json:"instance_identity"`
+	Profile             string              `json:"profile"`
+	LaunchNonce         string              `json:"launch_nonce"`
+	Revision            string              `json:"revision,omitempty"`
+	Resources           ResourceIdentitySet `json:"resources"`
+	Placement           PlacementPreview    `json:"placement,omitempty"`
+	ConsultantHighWater int                 `json:"consultant_high_water,omitempty"`
+	CallerContext       map[string]string   `json:"caller_context,omitempty"`
 }
 
 type ResourceIdentitySet struct {
@@ -47,6 +48,9 @@ type ResourceIdentity struct {
 }
 
 func (record BindingRecord) Validate() error {
+	if record.ConsultantHighWater < 0 {
+		return fmt.Errorf("consultant high-water mark must not be negative")
+	}
 	if record.Version != BindingVersion {
 		return fmt.Errorf("unsupported binding version %d", record.Version)
 	}

@@ -2,9 +2,7 @@ package launch
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -50,8 +48,7 @@ func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]
 // tmuxNoServer accepts only a complete raw tmux diagnostic for this exact
 // socket. Searching the wrapped error could find these words in argv instead.
 func tmuxNoServer(out, socket string, err error) bool {
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+	if code, ok := commandExitCode(err); !ok || code != 1 {
 		return false
 	}
 	out = strings.TrimRight(out, "\r\n")

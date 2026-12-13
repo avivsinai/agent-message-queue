@@ -1,0 +1,120 @@
+package board
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func newTeamTestRepositories() []TeamRepository {
+	return []TeamRepository{{
+		Name: "example", ProjectRoot: "/srv/example-private", Base: "refs/remotes/origin/HEAD",
+		Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-example", "haiku": "claude-haiku-example"},
+		DefaultCoders: []string{"sonnet"}, LauncherPreference: []string{"ghostty", "commands"},
+	}}
+}
+
+func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.TeamRoots = newTeamTestRepositories()
+	model := Model{Config: cfg}
+	view := newTeam(cfg.TeamRoots, nil)
+	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "claude-opus-5-5" {
+		t.Fatalf("New team projection = %+v", view)
+	}
+	models := view.Repositories[0].Models
+	if len(models) != 2 || models[0].Alias != "haiku" || models[1].ID != "claude-sonnet-example" {
+		t.Fatalf("model choices not deterministic: %+v", models)
+	}
+	if len(view.Repositories[0].DefaultCoderRows) != 1 || view.Repositories[0].DefaultCoderRows[0].Number != 1 {
+		t.Fatal("configured coder number did not start at one")
+	}
+
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "test-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	start, end := strings.Index(html, `id="view-newteam"`), strings.Index(html, `id="view-requests"`)
+	if start < 0 || end <= start {
+		t.Fatal("New team view is missing from the registered page")
+	}
+	section := html[start:end]
+	for _, unwanted := range []string{"<form", "/srv/example-private"} {
+		if strings.Contains(section, unwanted) {
+			t.Fatalf("New team leaked authority or used a native form: %q", unwanted)
+		}
+	}
+	at := -1
+	for _, want := range []string{"New team", ">Name<", ">Mission, in your words<", ">Repository<", "<legend>Coders</legend>", "Add a coder", "Start team", "<button type=\"button\" class=\"newteam-cancel\"", ">Cancel</button>"} {
+		next := strings.Index(section, want)
+		if next <= at {
+			t.Fatalf("New team section order is wrong near %q", want)
+		}
+		at = next
+	}
+	for _, want := range []string{"Your words go to the team lead. Start launches the team lead and its coders.", "It names the team and its coders.", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
+		if !strings.Contains(section+pageJS, want) {
+			t.Errorf("New team is missing %q", want)
+		}
+	}
+
+	spec, err := boardViews.lookup("newteam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := json.Marshal(spec.JSONFields(model))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	writeNewTeam(&text, model)
+	for name, raw := range map[string]string{"json": string(fields), "text": text.String(), "page-model": html} {
+		if strings.Contains(raw, "/srv/example-private") {
+			t.Fatalf("%s exposed a repository path", name)
+		}
+	}
+	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":"claude-opus-5-5"`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
+		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
+	}
+}
+
+func TestNewTeamLeadsPrimaryNavigationWithoutChangingLanding(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.TeamRoots = newTeamTestRepositories()
+	var out strings.Builder
+	if err := writeLiveHTML(&out, Model{Config: cfg}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	newTeamLink := strings.Index(html, `data-view-link="newteam"`)
+	inboxLink := strings.Index(html, `data-view-link="inbox"`)
+	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="newteam"`) != 1 {
+		t.Fatal("New team is not the first and only primary navigation link")
+	}
+	if !strings.Contains(html, `data-default-view="inbox"`) {
+		t.Fatal("New team changed the landing view")
+	}
+}
+
+func TestNewTeamEmptyDefaultsAreArrays(t *testing.T) {
+	repository := newTeamTestRepositories()[0]
+	repository.DefaultCoders = nil
+	encoded, err := json.Marshal(newTeam([]TeamRepository{repository}, nil))
+	if err != nil || !strings.Contains(string(encoded), `"default_coders":[]`) {
+		t.Fatalf("empty default coders = %s, %v", encoded, err)
+	}
+}
+
+func TestNewTeamMissingConfigurationIsExplicit(t *testing.T) {
+	model := Model{Config: DefaultConfig()}
+	view := newTeam(model.Config.TeamRoots, nil)
+	if view.Available || view.Repositories == nil || !strings.Contains(view.Reason, "team.roots") {
+		t.Fatalf("empty New team projection = %+v", view)
+	}
+	var text strings.Builder
+	writeNewTeam(&text, model)
+	if !strings.Contains(text.String(), "No configured repositories or models") {
+		t.Fatalf("missing configuration text = %q", text.String())
+	}
+}
