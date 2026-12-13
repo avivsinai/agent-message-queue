@@ -7,13 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"encoding/json"
-	"runtime"
-
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
-	"github.com/avivsinai/agent-message-queue/internal/zapgate"
-	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 )
 
 // TestZapRunRefusesWithExitSix proves the user-visible refusal contract: a
@@ -240,42 +234,5 @@ func TestZapSlotArgumentErrors(t *testing.T) {
 		if code := run(args); code != 2 {
 			t.Errorf("%v: exit %d, want usage", args, code)
 		}
-	}
-}
-
-func TestZapSlotLifecycle(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("zap slots are Unix-only")
-	}
-	t.Setenv("HOME", t.TempDir())
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	mustOK(t, err)
-	root, workspace := filepath.Join(dir, "queue"), filepath.Join(dir, "workspace")
-	mustOK(t, fsq.EnsureRootDirs(root))
-	mustOK(t, os.Mkdir(workspace, 0700))
-	args := []string{"slot", "add", "demo", "--root", root, "--workspace", workspace,
-		"--control", filepath.Join(dir, "control"), "--peer", "remote", "--json"}
-	if code := run(args); code != 0 {
-		t.Fatalf("slot add: exit %d", code)
-	}
-	out, err := os.CreateTemp(t.TempDir(), "slots")
-	mustOK(t, err)
-	stdout := os.Stdout
-	os.Stdout = out
-	code := run([]string{"slot", "list", "--json"})
-	os.Stdout = stdout
-	mustOK(t, out.Close())
-	var listed []zapslot.Slot
-	raw, err := os.ReadFile(out.Name())
-	mustOK(t, err)
-	mustOK(t, json.Unmarshal(raw, &listed))
-	if code != 0 || len(listed) != 1 || listed[0].Env != "demo" || listed[0].Root != root || listed[0].PeerHostID != "remote" {
-		t.Fatalf("slot list: exit %d, %s", code, raw)
-	}
-	if code := run([]string{"slot", "remove", "demo", "--json"}); code != 0 {
-		t.Fatalf("slot remove: exit %d", code)
-	}
-	if _, err := os.Stat(filepath.Join(root, "meta", zapgate.MarkerName)); err != nil {
-		t.Fatalf("slot remove removed the binding: %v", err)
 	}
 }

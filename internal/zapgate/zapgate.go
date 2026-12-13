@@ -458,6 +458,13 @@ func Status(root string) (Gate, Marker, error) {
 // It writes the binding marker only at B; children created later inherit the
 // slot through FamilyBase without stamping.
 func SlotAdd(root, control, env, incarnation string) error {
+	return SlotAddWithPublication(root, control, env, incarnation, nil)
+}
+
+// SlotAddWithPublication runs publish after the binding commit, while the
+// same control, idle-writer and registration locks are still held. Registry
+// records published here cannot interleave with a same-control removal.
+func SlotAddWithPublication(root, control, env, incarnation string, publish func(Marker) error) error {
 	if runtime.GOOS == "windows" {
 		return ErrUnsupportedOS
 	}
@@ -508,7 +515,13 @@ func SlotAdd(root, control, env, incarnation string) error {
 					return err
 				}
 				m := Marker{Env: env, Incarnation: incarnation, Control: control, RootPath: base, RootToken: token}
-				return publishSlot(m)
+				if err := publishSlot(m); err != nil {
+					return err
+				}
+				if publish != nil {
+					return publish(m)
+				}
+				return nil
 			})
 		})
 	})

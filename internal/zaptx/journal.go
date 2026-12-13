@@ -24,6 +24,28 @@ type entry struct {
 	Record
 }
 
+// openControl opens the physical control directory without acquiring its
+// lock. Callers that mutate or remove state must already hold control.lock.
+func openControl(m zapgate.Marker) (*fsq.DeliveryRoot, error) {
+	physical, err := filepath.EvalSymlinks(m.Control)
+	if err != nil || physical != m.Control {
+		return nil, ErrJournal
+	}
+	id, err := fsq.SnapshotDeliveryRoot(physical)
+	if err != nil {
+		return nil, err
+	}
+	c, err := fsq.OpenDeliveryRoot(physical, id)
+	if err != nil {
+		return nil, err
+	}
+	if c.FileInfo().Mode().Perm()&0077 != 0 {
+		_ = c.Close()
+		return nil, ErrJournal
+	}
+	return c, nil
+}
+
 // withControl takes the same lock as pause and resume. Revalidate the
 // binding after locking and read the gate through the pinned directory.
 func withControl(root string, run func(*fsq.DeliveryRoot, zapgate.Gate) error) error {
@@ -31,22 +53,11 @@ func withControl(root string, run func(*fsq.DeliveryRoot, zapgate.Gate) error) e
 	if err != nil {
 		return err
 	}
-	physical, err := filepath.EvalSymlinks(m.Control)
-	if err != nil || physical != m.Control {
-		return ErrJournal
-	}
-	id, err := fsq.SnapshotDeliveryRoot(physical)
-	if err != nil {
-		return err
-	}
-	c, err := fsq.OpenDeliveryRoot(physical, id)
+	c, err := openControl(m)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if c.FileInfo().Mode().Perm()&0077 != 0 {
-		return ErrJournal
-	}
 	f, info, err := c.OpenRegularNoFollow(zapgate.ControlLockName)
 	if err != nil {
 		return err
@@ -259,6 +270,33 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		}
 		return c.SyncDirChain("tx")
 	})
+}
+
+// Observation describes durable local evidence without taking control.lock.
+// It cannot substitute for an authorization check at transaction start.
+type Observation struct {
+	Epoch uint64
+}
+
+// Observe refuses competing or incomplete attempts. Callers hold the
+// appropriate lock or recheck the binding and gate before acting.
+func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
+	if g.Env != m.Env || g.Incarnation != m.Incarnation {
+		return Observation{}, ErrJournal
+	}
+	c, err := openControl(m)
+	if err != nil {
+		return Observation{}, err
+	}
+	defer func() { _ = c.Close() }()
+	_, idx, err := scan(c, g, "")
+	if err != nil {
+		return Observation{}, err
+	}
+	if idx.pending != "" {
+		return Observation{}, ErrBusy
+	}
+	return Observation{Epoch: idx.epoch}, nil
 }
 
 // Read returns advice only. It does not contact the peer or change admission.
