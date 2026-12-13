@@ -122,6 +122,54 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	return s, nil
 }
 
+// AuthorizeHello validates a transaction against read-only local journal
+// evidence. It does not write a begin record or take control.lock; Start
+// repeats authorization under the transaction lock before any mutation.
+func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
+	gate, marker, err := zapgate.Status(root)
+	if err != nil {
+		return err
+	}
+	if slot.Env != marker.Env || slot.Local != marker.Incarnation {
+		return ErrUnauthorized
+	}
+	control, err := openControl(marker)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = control.Close() }()
+	current, idx, err := scan(control, gate, h.Tx)
+	if err != nil {
+		return err
+	}
+	history := History{Epoch: idx.epoch, GrantHash: idx.grant}
+	if idx.epoch == 0 {
+		history.GrantHash = "0000000000000000000000000000000000000000000000000000000000000000"
+	}
+	if idx.pending != "" && !current.terminal() {
+		if idx.pending != h.Tx {
+			return ErrBusy
+		}
+		pending, err := load(control, gate, h.Tx)
+		if err != nil {
+			return err
+		}
+		history.PendingTx = h.Tx
+		history.Pending = &pending.begin
+		if idx.epoch == 0 {
+			history.GrantHash = pending.begin.Predecessor
+		}
+	}
+	if current.terminal() {
+		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
+		if (idx.pending != "" && idx.pending != h.Tx) || current.begin != b || h.Predecessor != current.begin.Predecessor {
+			return ErrConflict
+		}
+		history = History{Epoch: current.begin.Epoch - 1, GrantHash: current.begin.Predecessor}
+	}
+	return Authorize(authenticatedPeer, h, slot, history)
+}
+
 type index struct {
 	acked       bool
 	fenced      bool

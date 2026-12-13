@@ -94,6 +94,8 @@ func TestTransferJournal(t *testing.T) {
 			}
 			h := Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: opposite(local.Role), Epoch: b.Epoch, Predecessor: b.Predecessor, Nonce: b.Nonce}
 			must(Start(root, local.Peer, h, authority))
+			wireSlot := Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}
+			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			other := h
 			other.Tx = strings.Repeat("4", 32)
 			if err := Start(root, local.Peer, other, authority); !errors.Is(err, ErrBusy) {
@@ -125,6 +127,7 @@ func TestTransferJournal(t *testing.T) {
 				t.Fatalf("unreconciled fence: %v", err)
 			}
 			must(Start(root, local.Peer, h, authority))
+			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			after, err := os.ReadFile(path)
 			must(err)
 			if string(before) != string(after) {
@@ -143,6 +146,7 @@ func TestTransferJournal(t *testing.T) {
 				if tc.final == "active" && (opened.GrantHash != granted.GrantHash || v.Plan != strings.Repeat("e", 64)) {
 					t.Fatal(opened, v)
 				}
+				must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			}
 			start, ok, err := TenureStart(root)
 			must(err)
@@ -180,6 +184,30 @@ func TestTransferJournal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAuthorizeHelloReadsJournal(t *testing.T) {
+	root := t.TempDir()
+	control := filepath.Join(t.TempDir(), "control")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root, control, "demo", "b"); err != nil {
+		t.Fatal(err)
+	}
+	h := Hello{Proto: 1, Tx: strings.Repeat("1", 32), Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	_, marker, err := zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.DstSlot = marker.Incarnation
+	slot := Slot{Env: h.Env, Local: h.DstSlot, Remote: h.SrcSlot, Peer: "other", Role: Destination}
+	if err := AuthorizeHello(root, "other", h, slot); err != nil {
+		t.Fatal(err)
+	}
+	if err := AuthorizeHello(root, "other", h, Slot{}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("without reservation: %v", err)
 	}
 }
 
