@@ -750,6 +750,27 @@ func TestAskDecisionRejectsOptionsThatDifferFromShownPost(t *testing.T) {
 	}
 }
 
+func TestAskDecisionRejectsLongerShownLabel(t *testing.T) {
+	for _, shown := range []string{"Ship everything", "Shipping"} {
+		t.Run(shown, func(t *testing.T) {
+			f, root, h, post, record := postDecisionForTest(t)
+			record.Text = strings.Replace(record.Text, "1. Ship:", "1. "+shown+":", 1)
+			record.QuestionDigest = askQuestionDigest(record.Text)
+			if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, record); err != nil {
+				t.Fatal(err)
+			}
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, "1", time.Now())
+			if ids := inboxPrompts(t, root); len(ids) != 0 {
+				t.Fatalf("longer shown label %q delivered an answer: %v", shown, ids)
+			}
+			if ack := f.lastAgentPost(machineChanA); !strings.Contains(ack, "question record changed") {
+				t.Fatalf("longer-label refusal = %q", ack)
+			}
+		})
+	}
+}
+
 func TestAskDecisionAcceptsOlderRenderedLayout(t *testing.T) {
 	f, root, h, post, record := postDecisionForTest(t)
 	record.Text = strings.Replace(record.Text, "Options:\n", "Options:\n\n", 1)
