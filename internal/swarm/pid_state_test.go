@@ -91,12 +91,20 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("delivered transitions with unavailable refresh state = %d, want one", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("delivered transitions with unavailable refresh state = %d, want reset and completion", len(entries))
 	}
-	body, err := os.ReadFile(filepath.Join(root, "agents", "codex", "inbox", "new", entries[0].Name()))
-	if err != nil || !strings.Contains(string(body), "task_completed") {
-		t.Fatalf("task message = %q, %v, want actual completion after startup", body, err)
+	var bodies []string
+	for _, entry := range entries {
+		body, err := os.ReadFile(filepath.Join(root, "agents", "codex", "inbox", "new", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, string(body))
+	}
+	joined := strings.Join(bodies, "\n")
+	if !strings.Contains(joined, "task_completed") || !strings.Contains(joined, "bridge_state_reset") {
+		t.Fatalf("task messages = %q, want state reset and actual completion after startup", joined)
 	}
 }
 

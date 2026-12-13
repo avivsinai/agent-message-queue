@@ -2,13 +2,17 @@ package swarm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func startBridgeForTest(t *testing.T, cfg BridgeConfig, completed <-chan struct{}) (chan struct{}, chan error, context.CancelFunc) {
@@ -89,6 +93,27 @@ func bridgeMessagesForTest(t *testing.T, root, handle string) []string {
 	return messages
 }
 
+func stderrForTest(t *testing.T, fn func()) string {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = write
+	defer func() { os.Stderr = old; _ = read.Close(); _ = write.Close() }()
+	fn()
+	os.Stderr = old
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestBridgeRestartDeliversCompletionDuringDowntime(t *testing.T) {
 	_, tasks := setupTasksDir(t, t.Name())
 	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "downtime completion", "status": TaskStatusInProgress, "assigned_to": "codex"})
@@ -114,6 +139,18 @@ func TestBridgeRestartDeliversCompletionDuringDowntime(t *testing.T) {
 	messages := bridgeMessagesForTest(t, root, "codex")
 	if len(messages) != 1 || !strings.Contains(messages[0], "task_completed") || !strings.Contains(messages[0], `"ci_status": "green"`) {
 		t.Fatalf("restart messages = %q, want one completion with evidence", messages)
+	}
+	_, done, _ = startBridgeForTest(t, cfg, completed)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("third start = %v, want stop after unchanged catch-up", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("third start did not finish its unchanged catch-up within 5s")
+	}
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 1 {
+		t.Fatalf("unchanged third start replayed notices: %q", messages)
 	}
 }
 
@@ -149,6 +186,45 @@ func TestBridgeResumeDeliversChangedStatesOnlyOnce(t *testing.T) {
 	}
 }
 
+func TestBridgeIdentityIncludesTaskList(t *testing.T) {
+	team := "bridge-task-list-identity"
+	_, firstTasks := setupTasksDir(t, team)
+	writeTasksJSON(t, firstTasks, nil)
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: team, AgentHandle: "codex", AMQRoot: root}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	baselineBridgeForTest(t, cfg)
+	firstStore, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondHome := t.TempDir()
+	t.Setenv("HOME", secondHome)
+	secondTasks := filepath.Join(secondHome, claudeConfigDir, tasksSubdir, team)
+	if err := os.MkdirAll(secondTasks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTasksJSON(t, secondTasks, []map[string]any{
+		{"id": "one", "title": "one", "status": TaskStatusPending},
+		{"id": "two", "title": "two", "status": TaskStatusPending},
+		{"id": "three", "title": "three", "status": TaskStatusPending},
+		{"id": "four", "title": "four", "status": TaskStatusPending},
+	})
+	secondStore, _, _, resume, err := openBridgeState(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resume || firstStore.path == secondStore.path {
+		t.Fatalf("different task list resumed the old snapshot: first = %s, second = %s", firstStore.path, secondStore.path)
+	}
+	baselineBridgeForTest(t, cfg)
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 0 {
+		t.Fatalf("different task list emitted historical additions: %q", messages)
+	}
+}
+
 func TestBridgeFirstRunDoesNotDeliverHistory(t *testing.T) {
 	_, tasks := setupTasksDir(t, t.Name())
 	writeTaskFile(t, tasks, "old.json", map[string]any{"id": "old", "title": "old completion", "status": TaskStatusCompleted, "assigned_to": "codex"})
@@ -163,6 +239,59 @@ func TestBridgeFirstRunDoesNotDeliverHistory(t *testing.T) {
 }
 
 func TestBridgeCorruptStateResetsAndRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*bridgeStateFile)
+	}{
+		{name: "corrupt"},
+		{name: "identity mismatch", mutate: func(state *bridgeStateFile) { state.Identity.TeamName = "other-team" }},
+		{name: "version mismatch", mutate: func(state *bridgeStateFile) { state.Version++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			team := "bridge-corrupt-" + strings.ReplaceAll(tc.name, " ", "-")
+			_, tasks := setupTasksDir(t, team)
+			writeTaskFile(t, tasks, "old.json", map[string]any{"id": "old", "title": "old completion", "status": TaskStatusCompleted, "assigned_to": "codex"})
+			root := t.TempDir()
+			cfg := BridgeConfig{TeamName: team, AgentHandle: "codex", AMQRoot: root, UsePoll: true, PollInterval: time.Hour}
+			store, err := newBridgeStateStore(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			data := []byte("not json")
+			if tc.mutate != nil {
+				state := bridgeStateFile{Version: bridgeStateVersion, Identity: store.identity, LastStates: map[string]string{}, LastDepsSatisfied: map[string]bool{}}
+				tc.mutate(&state)
+				data, err = json.Marshal(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(store.path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ready, done, cancel := startBridgeForTest(t, cfg, nil)
+			waitBridgeReady(t, ready, done)
+			stopBridgeForTest(t, done, cancel)
+			messages := bridgeMessagesForTest(t, root, "codex")
+			kept, err := filepath.Glob(store.path + ".*.kept")
+			if err != nil || len(kept) != 1 {
+				t.Fatalf("kept corrupt state paths = %v, %v", kept, err)
+			}
+			if len(messages) != 1 || !strings.Contains(messages[0], "bridge_state_reset") || !strings.Contains(messages[0], kept[0]) ||
+				!strings.Contains(messages[0], "bridge state was unreadable and was reset: check the task list for changes while the bridge was down") {
+				t.Fatalf("corrupt-state messages = %q, kept = %v", messages, kept)
+			}
+		})
+	}
+}
+
+func TestBridgeUnpreservedStateNotifiesAndDisablesSaving(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permissions do not refuse renames on Windows")
+	}
 	_, tasks := setupTasksDir(t, t.Name())
 	writeTaskFile(t, tasks, "old.json", map[string]any{"id": "old", "title": "old completion", "status": TaskStatusCompleted, "assigned_to": "codex"})
 	root := t.TempDir()
@@ -177,16 +306,20 @@ func TestBridgeCorruptStateResetsAndRuns(t *testing.T) {
 	if err := os.WriteFile(store.path, []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Dir(store.path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(store.path), 0o700) })
 	ready, done, cancel := startBridgeForTest(t, cfg, nil)
 	waitBridgeReady(t, ready, done)
 	stopBridgeForTest(t, done, cancel)
 	messages := bridgeMessagesForTest(t, root, "codex")
-	kept, err := filepath.Glob(store.path + ".*.kept")
-	if err != nil || len(kept) != 1 {
-		t.Fatalf("kept corrupt state paths = %v, %v", kept, err)
+	if len(messages) != 1 || !strings.Contains(messages[0], "state saving is off for this run, so changes while the bridge is down will be missed") ||
+		!strings.Contains(messages[0], "bridge state was unreadable and was reset: check the task list for changes while the bridge was down") {
+		t.Fatalf("unpreserved-state messages = %q", messages)
 	}
-	if len(messages) != 1 || !strings.Contains(messages[0], "bridge_state_reset") || !strings.Contains(messages[0], kept[0]) || !strings.Contains(messages[0], "check for downtime changes") {
-		t.Fatalf("corrupt-state messages = %q, kept = %v", messages, kept)
+	if kept, err := filepath.Glob(store.path + ".*.kept"); err != nil || len(kept) != 0 {
+		t.Fatalf("failed preservation created kept files = %v, %v", kept, err)
 	}
 }
 
@@ -212,7 +345,14 @@ func TestBridgeFailedSaveRetainsCatchUpState(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(store.path), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	store.saveAfterPoll(true, states, deps)
+	failureLog := stderrForTest(t, func() {
+		for i := range 20 {
+			store.saveAfterPoll(i == 0, states, deps)
+		}
+	})
+	if strings.Count(failureLog, "save state") != 1 {
+		t.Fatalf("20 failed retries logged %q, want one save failure", failureLog)
+	}
 	if err := os.Chmod(filepath.Dir(store.path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -230,5 +370,9 @@ func TestBridgeFailedSaveRetainsCatchUpState(t *testing.T) {
 	messages := bridgeMessagesForTest(t, root, "codex")
 	if len(messages) != 1 || !strings.Contains(messages[0], "task_completed") {
 		t.Fatalf("restart after failed save delivered %q, want one completion", messages)
+	}
+	recoveryLog := stderrForTest(t, func() { store.saveAfterPoll(false, states, deps) })
+	if strings.Count(recoveryLog, "state saving recovered") != 1 {
+		t.Fatalf("successful retry logged %q, want one recovery line", recoveryLog)
 	}
 }

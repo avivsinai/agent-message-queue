@@ -21,6 +21,7 @@ type bridgeIdentity struct {
 	TeamName    string `json:"team_name"`
 	AgentHandle string `json:"agent_handle"`
 	AgentID     string `json:"agent_id"`
+	TasksDir    string `json:"tasks_dir"`
 }
 
 type bridgeStateFile struct {
@@ -49,7 +50,11 @@ func newBridgeStateStore(cfg BridgeConfig) (*bridgeStateStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("canonical AMQ root: %w", err)
 	}
-	identity := bridgeIdentity{AMQRoot: root, TeamName: cfg.TeamName, AgentHandle: cfg.AgentHandle, AgentID: cfg.AgentID}
+	tasksDir, err := filepath.Abs(TeamTasksDir(cfg.TeamName))
+	if err != nil {
+		return nil, err
+	}
+	identity := bridgeIdentity{AMQRoot: root, TeamName: cfg.TeamName, AgentHandle: cfg.AgentHandle, AgentID: cfg.AgentID, TasksDir: tasksDir}
 	encoded, err := json.Marshal(identity)
 	if err != nil {
 		return nil, err
@@ -85,26 +90,31 @@ func openBridgeState(cfg BridgeConfig) (*bridgeStateStore, map[string]string, ma
 	if renameErr := os.Rename(store.path, kept); renameErr != nil {
 		store.writable = false
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: preserve unreadable state %s: %v; continuing without state writes\n", store.path, renameErr)
+		store.resetNotice(cfg, fmt.Sprintf("state remains at %s; preserve failed: %v; state saving is off for this run, so changes while the bridge is down will be missed", store.path, renameErr))
 		return store, nil, nil, false, nil
 	}
+	store.resetNotice(cfg, "previous state kept at "+kept)
+	return store, nil, nil, false, nil
+}
+
+func (s *bridgeStateStore) resetNotice(cfg BridgeConfig, details string) {
 	reset := BridgeEvent{
 		Type:    "bridge_state_reset",
 		TaskID:  "bridge-state",
-		Title:   "bridge state reset",
+		Title:   "bridge state was unreadable and was reset: check the task list for changes while the bridge was down",
 		Status:  "running",
-		Details: "previous state kept at " + kept,
-		Reason:  "check for downtime changes",
+		Details: details,
 	}
 	if err := deliverBridgeEvent(cfg, reset); err != nil {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: deliver state reset notice: %v\n", err)
 	}
-	return store, nil, nil, false, nil
 }
 
 func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied map[string]bool) {
 	if s == nil || !s.writable {
 		return
 	}
+	failedBefore := s.dirty
 	s.dirty = true
 	data, err := json.MarshalIndent(bridgeStateFile{
 		Version: bridgeStateVersion, Identity: s.identity,
@@ -114,15 +124,20 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 		_, err = fsq.WriteStateFile(filepath.Dir(s.path), filepath.Base(s.path), append(data, '\n'), 0o600)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "amq swarm bridge: save state %s: %v\n", s.path, err)
+		if !failedBefore {
+			fmt.Fprintf(os.Stderr, "amq swarm bridge: save state %s: %v\n", s.path, err)
+		}
 		return
 	}
 	s.dirty = false
+	if failedBefore {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: state saving recovered: %s\n", s.path)
+	}
 }
 
 // SHORTCUT: two bridges with one identity can duplicate notices; rename keeps
-// the file valid. Use the self-upgrade process lock if multi-writer prevention
-// becomes necessary.
+// the file valid. If multi-writer prevention becomes necessary, use the
+// self-upgrade process lock keyed by the identity digest, not the PID.
 func (s *bridgeStateStore) saveAfterPoll(changed bool, lastStates map[string]string, lastDepsSatisfied map[string]bool) {
 	if changed || s != nil && s.dirty {
 		s.save(lastStates, lastDepsSatisfied)
