@@ -92,6 +92,12 @@ func setupCloseStopSession(t *testing.T, session, handle string, backend launch.
 
 func writeCloseStopTicket(t *testing.T, root string, pinned *fsq.DeliveryRoot, binding launch.BindingRecord, handle, provider string, execHolder launch.HolderIdentity) {
 	t.Helper()
+	project := filepath.Dir(filepath.Dir(root))
+	writeCloseStopTicketAt(t, root, pinned, binding, handle, provider, execHolder, project, project)
+}
+
+func writeCloseStopTicketAt(t *testing.T, root string, pinned *fsq.DeliveryRoot, binding launch.BindingRecord, handle, provider string, execHolder launch.HolderIdentity, project, cwd string) {
+	t.Helper()
 	lease, err := launch.AcquireLease(pinned, binding.LaunchNonce)
 	if err != nil {
 		t.Fatal(err)
@@ -108,9 +114,9 @@ func writeCloseStopTicket(t *testing.T, root string, pinned *fsq.DeliveryRoot, b
 		Provider:           provider,
 		Backend:            launch.LauncherTMux,
 		Profile:            binding.Profile,
-		ProjectRoot:        filepath.Dir(filepath.Dir(root)),
+		ProjectRoot:        project,
 		SessionRoot:        root,
-		Cwd:                filepath.Dir(filepath.Dir(root)),
+		Cwd:                cwd,
 		ProviderExecutable: providerBin,
 		AMQExecutable:      amqBin,
 		TargetArgv:         []string{providerBin},
