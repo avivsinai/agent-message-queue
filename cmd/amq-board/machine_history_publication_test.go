@@ -146,6 +146,11 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 		At: *testHTTP.clock, SourceTime: &view.SourceTime, ViewPass: &pass,
 		ViewErrorCodes: &emptyCodes, ViewSHA256: hex.EncodeToString(viewHash[:]),
 	}
+	collectorPass := pass
+	collectorPass.State = "partial"
+	collectorPass.More = true
+	collectorPass.ErrorCodes = []string{"cache_read"}
+	journal.History = &collectorPass
 	if err := testHTTP.store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
 	}

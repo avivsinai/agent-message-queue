@@ -216,7 +216,6 @@ func historyPassSummary(got usage.Result, stats historyStats, started, finished 
 
 func finishHistory(got usage.Result, attempt usage.Attempt, now time.Time, journal edge.Journal, store edge.HistoryPersistence, pass *edge.HistoryPass) usage.Result {
 	journal.History = pass
-	journal.HistoryPublish = nil
 	attempt.StartedAt = usage.Some(now)
 	attempt.FinishedAt = usage.Some(now)
 	if len(got.Failures) > 0 {

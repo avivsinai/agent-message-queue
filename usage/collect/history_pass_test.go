@@ -11,7 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-func TestHistoryCollectorOnlyAdvanceInvalidatesPublishedOverlay(t *testing.T) {
+func TestHistoryCollectorOnlyAdvanceRetainsPublishedOverlay(t *testing.T) {
 	_, store := historyReviewFixture(t)
 	start := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
 	attempt := usage.Attempt{ID: "transcript-history:one", Operation: historyOperation, ReservedAt: start}
@@ -24,8 +24,11 @@ func TestHistoryCollectorOnlyAdvanceInvalidatesPublishedOverlay(t *testing.T) {
 	finishHistory(usage.Result{}, attempt, start.Add(time.Second), journal, store,
 		&edge.HistoryPass{State: "partial", More: true, ErrorCodes: []string{"cache_read"}, StartedAt: start, FinishedAt: start.Add(time.Second)})
 	got, err := store.LoadJournal()
-	if err != nil || got.HistoryPublish != nil {
-		t.Fatalf("collector retained an overlay for a different pass: %+v, %v", got.HistoryPublish, err)
+	if err != nil || got.HistoryPublish == nil || got.HistoryPublish.ViewPass == nil || got.HistoryPublish.ViewPass.State != "complete" || got.HistoryPublish.ViewErrorCodes == nil || len(*got.HistoryPublish.ViewErrorCodes) != 0 || got.HistoryPublish.ViewSHA256 != digest {
+		t.Fatalf("collector changed publication A: %+v, %v", got.HistoryPublish, err)
+	}
+	if got.History == nil || got.History.State != "partial" || !got.History.More {
+		t.Fatalf("collection B did not advance independently: %+v", got.History)
 	}
 }
 
