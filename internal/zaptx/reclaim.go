@@ -1,10 +1,12 @@
 package zaptx
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -59,34 +61,77 @@ func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
 	if err != nil {
 		return state{}, err
 	}
-	var latest state
+	var pending *state
+	var consumed *state
 	for _, file := range entries {
 		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
 		if !ok || !hexID(id, 32) {
 			return state{}, ErrJournal
 		}
-		item, err := load(c, g, id)
-		if err != nil && !errors.Is(err, ErrSuperseded) {
-			// Reclaim replay may run while the slot and gate still name the
-			// retired incarnation. Parse the journal with its own gate lineage.
-			item, err = load(c, zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonRecovery, Generation: g.Generation + 1, Env: g.Env, Incarnation: g.Incarnation}, id)
-		}
-		if err != nil && !errors.Is(err, ErrSuperseded) {
+		item, err := loadReclaimJournal(c, id)
+		if err != nil {
 			return state{}, err
 		}
-		if item.tx == "" {
-			continue
+		if item.phase == "superseded" {
+			return item, nil
 		}
-		if latest.tx == "" || item.begin.Epoch > latest.begin.Epoch {
-			latest = item
-		} else if item.begin.Epoch == latest.begin.Epoch {
+		if item.phase == "active" || item.phase == "acked" {
+			if consumed == nil || item.begin.Epoch > consumed.begin.Epoch {
+				copy := item
+				consumed = &copy
+			}
+		}
+		if !item.terminal() && item.phase != "aborted" {
+			if pending != nil {
+				return state{}, ErrJournal
+			}
+			copy := item
+			pending = &copy
+		}
+	}
+	if pending != nil {
+		if pending.begin.Env != g.Env || pending.begin.local() != g.Incarnation {
+			return state{}, ErrConflict
+		}
+		if consumed != nil && consumed.begin.Epoch > pending.begin.Epoch {
+			return state{}, ErrJournal
+		}
+		return *pending, nil
+	}
+	if consumed != nil {
+		if consumed.begin.Env != g.Env || consumed.begin.local() != g.Incarnation {
+			return state{}, ErrConflict
+		}
+		return *consumed, nil
+	}
+	return state{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
+}
+
+func loadReclaimJournal(c *fsq.DeliveryRoot, tx string) (state, error) {
+	s := state{tx: tx}
+	data, err := c.ReadRegularNoFollow(filepath.Join("tx", tx+".jsonl"))
+	if err != nil {
+		return state{}, err
+	}
+	lines := bytes.SplitAfter(data, []byte{'\n'})
+	if len(lines) == 0 || len(lines[len(lines)-1]) != 0 {
+		return state{}, ErrJournal
+	}
+	for _, line := range lines[:len(lines)-1] {
+		var e entry
+		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.Record.At.IsZero() || e.Record.At.Location() != time.UTC || s.advance(e.Record) != nil {
+			return state{}, ErrJournal
+		}
+		if e.Phase == "begin" && e.Prior != nil && e.Prior.Generation != e.Generation {
+			return state{}, ErrJournal
+		}
+		s.generation = e.Generation
+		encoded, err := json.Marshal(e)
+		if err != nil || !bytes.Equal(line, append(encoded, '\n')) {
 			return state{}, ErrJournal
 		}
 	}
-	if latest.tx == "" {
-		return state{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
-	}
-	return latest, nil
+	return s, nil
 }
 
 func reclaimRecordTime(s state) time.Time {
@@ -151,8 +196,11 @@ func ReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence
 		if !expected.Reclaimed {
 			return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
 		}
-		retired := zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonTransferFence, Generation: last.generation, Env: last.begin.Env, Incarnation: last.begin.local()}
-		return retired, reclaimSuccessor(last, r), nil
+		retired := last.priorGate
+		if retired == nil {
+			return zapgate.Gate{}, zapgate.Gate{}, ErrJournal
+		}
+		return *retired, reclaimSuccessor(last, r), nil
 	}
 	if expected.Reclaimed || g.State != zapgate.StateClosed || (g.Reason != zapgate.ReasonTransferFence && g.Reason != zapgate.ReasonSurrendered) {
 		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
@@ -160,7 +208,7 @@ func ReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence
 	if !hexID(incarnation, 32) || incarnation == g.Incarnation || first.IsZero() || second.IsZero() || first.Location() != time.UTC || second.Location() != time.UTC {
 		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
 	}
-	record := Record{Phase: "superseded", Reason: "reclaim", At: second, ReclaimFirst: first, ReclaimIncarnation: incarnation}
+	record := Record{Phase: "superseded", Reason: "reclaim", At: second, ReclaimFirst: first, ReclaimIncarnation: incarnation, ReclaimPriorState: g.State, ReclaimPriorReason: g.Reason}
 	if err := last.advance(record); err != nil {
 		return zapgate.Gate{}, zapgate.Gate{}, err
 	}

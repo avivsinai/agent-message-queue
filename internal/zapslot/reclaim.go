@@ -61,17 +61,21 @@ func Reclaim(env string, expected zaptx.ReclaimEvidence, candidate string, first
 			if g.State == zapgate.StateOpen && g.Reason == "" {
 				return fmt.Errorf("this host already owns %s", g.Env)
 			}
+			if !expected.Reclaimed && (s.Incarnation != g.Incarnation || m.Incarnation != g.Incarnation) {
+				return errors.New("SLOT_INVALID: slot and gate binding disagree")
+			}
 			old, next, err := zaptx.ReclaimLocked(c, g, expected, candidate, first, second)
 			if err != nil {
 				return err
 			}
 			switch {
 			case s.Incarnation == old.Incarnation && m.Incarnation == old.Incarnation:
-			case s.Incarnation == next.Incarnation && m.Incarnation == old.Incarnation && current == old:
-			case s.Incarnation == next.Incarnation && m.Incarnation == next.Incarnation && current == old:
-			case s.Incarnation == next.Incarnation && m.Incarnation == next.Incarnation && current == next:
-				result = s
-				return nil
+			case s.Incarnation == next.Incarnation && m.Incarnation == old.Incarnation:
+			case s.Incarnation == next.Incarnation && m.Incarnation == next.Incarnation:
+				if current == next {
+					result = s
+					return nil
+				}
 			default:
 				return fmt.Errorf("UNSETTLED_STATE: reclaim records do not match the slot and gate")
 			}

@@ -50,6 +50,8 @@ type Record struct {
 	Reason             string        `json:"reason,omitempty"`
 	ReclaimFirst       time.Time     `json:"reclaim_first_at,omitzero"`
 	ReclaimIncarnation string        `json:"reclaim_incarnation,omitempty"`
+	ReclaimPriorState  string        `json:"reclaim_prior_state,omitempty"`
+	ReclaimPriorReason string        `json:"reclaim_prior_reason,omitempty"`
 }
 
 func hexID(s string, n int) bool {
@@ -102,6 +104,7 @@ type state struct {
 	digest     string
 	prepared   Prepared
 	records    []Record
+	priorGate  *zapgate.Gate
 }
 
 func (s *state) terminal() bool {
@@ -174,6 +177,10 @@ func (s *state) advance(r Record) error {
 			return ErrConflict
 		}
 		expected.Reason, expected.At, expected.ReclaimFirst, expected.ReclaimIncarnation = r.Reason, r.At, r.ReclaimFirst, r.ReclaimIncarnation
+		expected.ReclaimPriorState, expected.ReclaimPriorReason = r.ReclaimPriorState, r.ReclaimPriorReason
+		if r.ReclaimPriorState != zapgate.StateClosed || (r.ReclaimPriorReason != zapgate.ReasonTransferFence && r.ReclaimPriorReason != zapgate.ReasonSurrendered) {
+			return ErrConflict
+		}
 	default:
 		return ErrConflict
 	}
@@ -192,6 +199,10 @@ func (s *state) advance(r Record) error {
 		s.prepared = Prepared{Tx: s.tx, Digest: r.Digest, Nonce: r.Nonce}
 	}
 	s.records = append(s.records, r)
+	if r.Phase == "superseded" {
+		g := zapgate.Gate{State: r.ReclaimPriorState, Reason: r.ReclaimPriorReason, Generation: s.generation, Env: s.begin.Env, Incarnation: s.begin.local()}
+		s.priorGate = &g
+	}
 	s.phase = r.Phase
 	return nil
 }

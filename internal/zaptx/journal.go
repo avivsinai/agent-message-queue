@@ -239,6 +239,12 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 			return state{}, idx, ErrJournal
 		}
 		item, err := load(c, g, id)
+		if errors.Is(err, ErrConflict) && id != tx {
+			item, err = loadReclaimJournal(c, id)
+			if err == nil && item.begin.local() != g.Incarnation {
+				continue
+			}
+		}
 		if err != nil && !errors.Is(err, ErrSuperseded) {
 			return state{}, idx, err
 		}
