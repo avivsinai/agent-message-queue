@@ -184,8 +184,8 @@ func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
 // TestFrameValuesStable pins the on-wire numbering. A new frame must append
 // after frameRefuse; inserting one earlier renumbers existing peers' frames.
 func TestFrameValuesStable(t *testing.T) {
-	if frameAbort != 31 || frameRefuse != 32 || framePull != 33 {
-		t.Fatalf("frame numbering changed: abort=%d refuse=%d pull=%d", frameAbort, frameRefuse, framePull)
+	if frameAbort != 31 || frameRefuse != 32 || framePull != 33 || frameProbeTransfers != 34 {
+		t.Fatalf("frame numbering changed: abort=%d refuse=%d pull=%d probeTransfers=%d", frameAbort, frameRefuse, framePull, frameProbeTransfers)
 	}
 }
 

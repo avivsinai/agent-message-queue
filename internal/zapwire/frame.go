@@ -26,7 +26,6 @@ const (
 const (
 	frameProbe byte = 20 + iota
 	frameProbeOK
-	frameProbeTransfers
 	frameHello
 	frameHelloOK
 	frameOffer
@@ -39,6 +38,7 @@ const (
 	frameAbort
 	frameRefuse
 	framePull
+	frameProbeTransfers
 )
 
 // Refusal is a peer's typed protocol refusal. Transport failures are not
