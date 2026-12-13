@@ -535,21 +535,11 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	}
 	defer func() { _ = stderrReader.Close() }()
 	defer func() { _ = stderrWriter.Close() }()
-	var stdinReader, stdinWriter *os.File
-	var stdinCopyResult chan error
-	pipeStdin := r.stdin != nil
-	if _, direct := r.stdin.(*os.File); direct {
-		pipeStdin = false
+	commandIn, err := prepareCommandStdin(cmd, r.stdin)
+	if err != nil {
+		return nil, err
 	}
-	if pipeStdin {
-		stdinReader, stdinWriter, err = os.Pipe()
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = stdinReader.Close() }()
-		defer func() { _ = stdinWriter.Close() }()
-		cmd.Stdin = stdinReader
-	}
+	defer commandIn.close()
 	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
 	killProcessGroupOnCancel(cmd)
 	if err := cmd.Start(); err != nil {
@@ -560,26 +550,8 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	// output open. Cancellation and failed exits retain the bounded close.
 	_ = stdoutWriter.Close()
 	_ = stderrWriter.Close()
-	closeInput := func() {}
-	if pipeStdin {
-		_ = stdinReader.Close()
-		closeInput = func() {
-			_ = stdinReader.Close()
-			_ = stdinWriter.Close()
-		}
-		stdinCopyResult = make(chan error, 1)
-		// SHORTCUT: a reader that never reaches EOF keeps this goroutine alive;
-		// current callers use in-memory readers. Use an interruptible reader
-		// before adding streaming input.
-		go func() {
-			_, err := io.Copy(stdinWriter, r.stdin)
-			if ignoreStdinCopyError(err) {
-				err = nil
-			}
-			_ = stdinWriter.Close()
-			stdinCopyResult <- err
-		}()
-	}
+	commandIn.start()
+	closeInput := commandIn.close
 	var forcedClose atomic.Bool
 	closeReaders := func() {
 		closeInput()
@@ -645,13 +617,9 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 			err = fmt.Errorf("%s: incomplete output: %w", argv[0], outputErr)
 		}
 	}
-	if err == nil && stdinCopyResult != nil {
-		select {
-		case inputErr := <-stdinCopyResult:
-			if inputErr != nil {
-				err = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
-			}
-		default:
+	if err == nil {
+		if inputErr := commandIn.resultErr(); inputErr != nil {
+			err = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
 		}
 	}
 	if stdout.over {
@@ -721,6 +689,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	if argv[0] == "git" {
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
 	}
+	commandIn, err := prepareCommandStdin(cmd, r.stdin)
+	if err != nil {
+		return err
+	}
+	defer commandIn.close()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -732,6 +705,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	commandIn.start()
+	stopInputClose := context.AfterFunc(ctx, func() {
+		time.AfterFunc(pipeCloseDelay, commandIn.close)
+	})
+	defer stopInputClose()
 	lr := &limitReader{r: pipe, max: maxOut, overflow: cancel}
 	consumeErr := consume(lr)
 	cancelledByConsume := false
@@ -742,6 +720,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 		_, _ = io.Copy(io.Discard, lr)
 	}
 	waitErr := cmd.Wait()
+	if waitErr == nil {
+		if inputErr := commandIn.resultErr(); inputErr != nil {
+			waitErr = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
+		}
+	}
 	if lr.over {
 		return fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
 	}

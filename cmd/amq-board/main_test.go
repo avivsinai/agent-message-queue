@@ -278,6 +278,54 @@ func TestRunLimitedIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
 	}
 }
 
+func TestRunStreamIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	input := strings.Repeat("x", 4<<20)
+	for range 40 {
+		err := (execRunner{stdin: strings.NewReader(input)}).RunStream(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 0"}, 1<<20, func(r io.Reader) error {
+			_, err := io.Copy(io.Discard, r)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("RunStream: %v", err)
+		}
+	}
+}
+
+func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	stdinR, stdinW := io.Pipe()
+	defer func() { _ = stdinR.Close() }()
+	defer func() { _ = stdinW.Close() }()
+	stop := errors.New("stop stream")
+	results := make(chan error, 1)
+	go func() {
+		results <- (execRunner{stdin: stdinR}).RunStream(context.Background(), t.TempDir(), []string{"sh", "-c", `(while IFS= read -r _; do :; done) <&0 &
+printf 'prefix'
+exit 0`}, 1<<20, func(r io.Reader) error {
+			prefix := make([]byte, len("prefix"))
+			if _, err := io.ReadFull(r, prefix); err != nil || string(prefix) != "prefix" {
+				return errors.New("missing command prefix")
+			}
+			return stop
+		})
+	}()
+	select {
+	case err := <-results:
+		if !errors.Is(err, stop) {
+			t.Fatalf("RunStream error = %v; want the consume result", err)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		_ = stdinW.Close()
+		t.Fatal("inherited stdin kept RunStream blocked after parent exit")
+	}
+	_ = stdinW.Close()
+}
+
 // Review #2476: an inherited stdin whose writer stays open must not keep
 // cmd.Wait blocked before the successful-output grace starts.
 func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
