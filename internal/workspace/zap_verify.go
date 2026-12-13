@@ -40,7 +40,7 @@ func ZapVerifyClosure(ctx context.Context, dir, artifact string) (*ZapWorktreeMa
 	if err != nil {
 		return nil, zapRefuse("IMPORT_FAILED", "cannot create the verification scratch directory: %v", err)
 	}
-	defer os.RemoveAll(scratch)
+	defer func() { _ = os.RemoveAll(scratch) }()
 	initArgs := []string{"init", "--quiet"}
 	if format := zapManifestObjectFormat(manifest); format != "" {
 		initArgs = append(initArgs, "--object-format="+format)
