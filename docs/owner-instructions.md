@@ -52,14 +52,11 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi owner-input capture is not supported in this release. Earlier Pi input
-handlers can transform `event.text`, and the extension cannot verify the
-original submitted words before those handlers run. New Pi capture
-configuration is refused. The Pi extension registers no capture handler and
-writes no evidence; ordinary typed input continues to the agent unchanged. A
-Claude terminal must match its live
-target, instance, native session, and `UserPromptSubmit` report. Ordinary
-prompt and grant handling continues even when capture is disabled or fails.
+Pi owner-input capture is [not supported yet](ISSUE_URL); ordinary typed input continues to the agent unchanged.
+
+A Claude terminal must match its live target, instance, native session, and
+`UserPromptSubmit` report. Ordinary prompt and grant handling continues even
+when capture is disabled or fails.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native

@@ -110,11 +110,7 @@ posts no option-less copy of a pi prompt beside it.
 
 ## Owner terminal evidence
 
-Pi owner-input capture is not supported in this release. Pi lets earlier input
-handlers transform `event.text`, but this extension cannot verify the original
-submitted words before those handlers run. New Pi capture configuration is
-refused. The extension registers no capture handler and writes no owner
-evidence. Ordinary typed input continues to the agent unchanged.
+Pi owner-input capture is [not supported yet](ISSUE_URL); ordinary typed input continues to the agent unchanged.
 
 ## Doorbell guard
 
