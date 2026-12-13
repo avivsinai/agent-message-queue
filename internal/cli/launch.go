@@ -355,6 +355,11 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 }
 
 func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
+	for i := range result.Agents {
+		if result.Agents[i].PiBridgeNotice != "" {
+			result.Agents[i].PiBridgeNotice += launch.PiBridgeRemedy(cliVersion)
+		}
+	}
 	if jsonOutput {
 		return writeJSON(os.Stdout, result)
 	}
@@ -393,7 +398,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 			}
 		}
 		if agent.PiBridgeNotice != "" {
-			if err := writeStdout("  %s: %s%s\n", agent.Handle, agent.PiBridgeNotice, launch.PiBridgeRemedy(cliVersion)); err != nil {
+			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
 				return err
 			}
 		}
