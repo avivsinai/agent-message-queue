@@ -100,6 +100,20 @@ func TestRetroAskRoutesCountsPerSeat(t *testing.T) {
 		}
 	}
 
+	markers, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"Retro.AskRoutes[0].Session", "Retro.AskRoutes[0].Handle", "Retro.AskRoutes[0].Binding",
+		"Retro.Comparison.CurrentAskRoutes[0].Session", "Retro.Comparison.CurrentAskRoutes[0].Handle", "Retro.Comparison.CurrentAskRoutes[0].Binding",
+		"Retro.Comparison.PreviousAskRoutes[0].Session", "Retro.Comparison.PreviousAskRoutes[0].Handle", "Retro.Comparison.PreviousAskRoutes[0].Binding",
+	} {
+		if !strings.Contains(string(markers), `"`+field+`"`) {
+			t.Errorf("privacy marker golden omits %s", field)
+		}
+	}
+
 	cfg := board.FileConfig{Board: state.Input.Config}
 	code := 0
 	output := captureTestStdout(t, func() {

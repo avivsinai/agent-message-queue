@@ -16,14 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-type retroAskRouteSeat struct {
-	Session         string `json:"session,omitempty"`
-	Handle          string `json:"handle,omitempty"`
-	Binding         string `json:"binding,omitempty"`
-	SeatUnresolved  bool   `json:"seat_unresolved,omitempty"`
-	AMQQuestions    int    `json:"amq_questions"`
-	DialogQuestions int    `json:"dialog_questions"`
-}
+type retroAskRouteSeat = board.RetroAskRouteSeat
 
 type retroAskSeatKey struct {
 	session, handle string

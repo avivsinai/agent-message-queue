@@ -45,6 +45,18 @@ type RetroOwnerWait struct {
 	LowerBound       bool    `json:"lower_bound,omitempty"`
 }
 
+// RetroAskRouteSeat counts owner questions sent through AMQ and retained
+// resolved question dialogs for one seat. An unresolved binding keeps its
+// count without being assigned to a guessed session or handle.
+type RetroAskRouteSeat struct {
+	Session         string `json:"session,omitempty"`
+	Handle          string `json:"handle,omitempty"`
+	Binding         string `json:"binding,omitempty"`
+	SeatUnresolved  bool   `json:"seat_unresolved,omitempty"`
+	AMQQuestions    int    `json:"amq_questions"`
+	DialogQuestions int    `json:"dialog_questions"`
+}
+
 // RetroView is the measured request history since a time.
 type RetroView struct {
 	Since       time.Time          `json:"since"`

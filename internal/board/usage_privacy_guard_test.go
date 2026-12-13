@@ -378,6 +378,13 @@ func nativeRetroReviewFaces(t *testing.T, snapshot *Snapshot, marked map[string]
 	comparison.Previous.Reviews = &previous
 	markedView := markNativeStrings(reflect.ValueOf(view), "Retro.View", marked).Interface().(RetroView)
 	markedComparison := markNativeStrings(reflect.ValueOf(comparison), "Retro.Comparison", marked).Interface().(RetroComparison)
+	markAskRoutes := func(path string) []RetroAskRouteSeat {
+		routes := []RetroAskRouteSeat{{Session: "fixture-session", Handle: "fixture-seat", Binding: "fixture-binding"}}
+		return markNativeStrings(reflect.ValueOf(routes), path, marked).Interface().([]RetroAskRouteSeat)
+	}
+	askRoutes := markAskRoutes("Retro.AskRoutes")
+	currentAskRoutes := markAskRoutes("Retro.Comparison.CurrentAskRoutes")
+	previousAskRoutes := markAskRoutes("Retro.Comparison.PreviousAskRoutes")
 
 	// Keep native identifiers and message prose in the typed source supplied
 	// to the ordinary reflection pass. Generic fixture keys keep the golden
@@ -399,6 +406,13 @@ func nativeRetroReviewFaces(t *testing.T, snapshot *Snapshot, marked map[string]
 			var out strings.Builder
 			err := WriteRetroReviewText(&out, *markedView.Reviews)
 			return []byte(out.String()), err
+		},
+		"retro/ask-routes/json": func() ([]byte, error) { return json.Marshal(askRoutes) },
+		"retro/comparison-ask-routes/json": func() ([]byte, error) {
+			return json.Marshal(struct {
+				Current  []RetroAskRouteSeat `json:"current_ask_routes"`
+				Previous []RetroAskRouteSeat `json:"previous_ask_routes"`
+			}{Current: currentAskRoutes, Previous: previousAskRoutes})
 		},
 		"retro/comparison-reviews/json": func() ([]byte, error) { return json.Marshal(markedComparison) },
 		"retro/comparison-reviews/text": func() ([]byte, error) {
