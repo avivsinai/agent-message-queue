@@ -2,6 +2,7 @@ package zapwire
 
 import (
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
@@ -35,7 +36,7 @@ func TestRefusedProbeEndsExchange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("server continued after refusal: %v", err)
 		}
-	case <-t.Context().Done():
+	case <-time.After(2 * time.Second):
 		t.Fatal("server did not end after refused probe")
 	}
 }
