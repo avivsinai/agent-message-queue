@@ -45,7 +45,7 @@ func drainInboxItemsWithClaimHook(
 	err = deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
 		var err error
 		items, err = drainInboxItemsPinned(batch, root, me, includeBody, limit, validator, afterClaim)
-		return err
+		return refreshDrainPresence(batch, me, items, err)
 	})
 	return items, err
 }

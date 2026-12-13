@@ -14,7 +14,10 @@ import (
 // Review found the handoff lock opened before the queue was admitted.
 func TestHandoffAdmitsBeforeLock(t *testing.T) {
 	root, _ := handoffFixture(t)
-	base := zapgate.FamilyBase(root)
+	base, familyErr := zapgate.FamilyBase(root)
+	if familyErr != nil {
+		t.Fatal(familyErr)
+	}
 	if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
 		t.Fatal(err)
 	}

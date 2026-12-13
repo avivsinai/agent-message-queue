@@ -54,7 +54,7 @@ outside portable mailbox state.
 | handoff | Plan both legs, admit their roots, lock the sender and check for prior deliveries | TestHandoffAdmitsBeforeLock |
 | thread settle --stale-resolved | Admit both roots of each independent board reply | TestThreadSettleStaleResolvedUsesBoardAuthority, TestThreadSettleStaleResolvedAcceptsPinnedChild |
 | dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
-| drain, read, monitor | Each collection including claims, receipts and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause |
+| drain, read, monitor | Each collection including claims, receipts, presence and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause, TestRegisteredDrainPresence |
 | wake | Admit presence before the lifecycle lock and mailbox creation before mkdir | TestWakeQueuePause |
 | wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
 | init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
@@ -65,8 +65,8 @@ outside portable mailbox state.
 | dlq retry and purge | Queue changes including envelope sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
 | instruction lifecycle | Publish owner evidence | TestInstructionLifecycleCLI |
 | amq-bridge identity, trust, peer, apply-file, put, enqueue, dial and discard | One local change, including trust rollback | TestIdentityInitHonorsPause, TestPauseRefusesBridgeDiscard, TestPeerPairPrintedNextStepRunsThroughDialSet |
-| amq-remote up and attach | Provision and register, release before the supervisor loop, reacquire for cleanup. Attach admits the selected mailbox. | TestUpReleasesAdmissionOnRegistryError, TestMailboxAttachRecordsTheHarness |
-| Remote events, mailbox prompts and routed replies | Destination admission before delivery or claim. A transient route failure keeps the command pending. | TestEventCursorCommitsOnlyAfterAdmittedMail, TestMailboxBindingDeliversAndEndsOnTheFinalReply, TestImportCrossProjectRepliesToCallerRoot |
+| amq-remote up and attach | Provision and register, release before the supervisor loop. The host registry cleanup runs outside admission. Attach admits the selected mailbox. | TestUpReleasesAdmissionOnRegistryError, TestUpForgetsRegistrationDuringPause, TestMailboxAttachRecordsTheHarness |
+| Remote events, mailbox prompts and routed replies | Admit every matching destination before the first event delivery. Admit the target before a claim. A transient route failure keeps the command pending. | TestEventsAdmitBatchBeforeDelivery, TestEventCursorCommitsOnlyAfterAdmittedMail, TestMailboxBindingDeliversAndEndsOnTheFinalReply, TestImportCrossProjectRepliesToCallerRoot |
 | amq-board owner action | Admit the base for team record changes | TestPausedQueueProtectsPinnedDescendants |
 | Bridge up, listen and sync, remote serve, ACP host and stdio, swarm bridge and chatwatch | Hold the family writer lease while serving. A conflicting pause returns WRITERS_ACTIVE. | TestStdioRefusesPausedQueue, TestWriterLeaseBlocksPause, TestWriterLeaseRefusesClosedGate, TestWriterReleaseRemovesAdmission |
 

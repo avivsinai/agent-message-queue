@@ -75,7 +75,9 @@ func (s *EventsMailSink) NewEventsDelivery(linkName string, subs []manifest.Even
 	if clock == nil {
 		clock = time.Now
 	}
-	return func(ctx context.Context, batch linkio.EventsBatch) error {
+	return func(_ context.Context, batch linkio.EventsBatch) error {
+		var deliveries []eventMail
+		var roots []string
 		for i := range subs {
 			sub := subs[i]
 			var chosen []linkio.EventItem
@@ -88,14 +90,49 @@ func (s *EventsMailSink) NewEventsDelivery(linkName string, subs []manifest.Even
 			if len(chosen) == 0 {
 				continue
 			}
-			if err := s.deliverSubscription(ctx, linkName, &sub, chosen, batch.Truncated, clock().UTC()); err != nil {
-				// Surface delivery errors so the carrier drops the ack and the
-				// server re-delivers after re-subscribe.
-				return fmt.Errorf("link events mail: %w", err)
+			subject, body := buildEventMail(linkName, chosen, batch.Truncated)
+			notify := sub.Notify
+			if notify == "" {
+				notify = eventNotifyDefault
+			}
+			at := clock().UTC()
+			for _, raw := range sub.To {
+				addr, err := parseEventAddress(raw)
+				if err != nil {
+					return fmt.Errorf("parse recipient %q: %w", raw, err)
+				}
+				plan, err := s.Walker.PlanDelivery(s.Root, addr.Project, addr.Session, route.DeliveryOptions{})
+				if err != nil {
+					return fmt.Errorf("plan route for %s: %w", raw, err)
+				}
+				deliveries = append(deliveries, eventMail{recipient: raw, handle: addr.Handle, root: plan.DeliveryRoot, subject: subject, body: body, notify: notify, at: at})
+				roots = append(roots, plan.DeliveryRoot)
+			}
+		}
+		// A single cursor covers every subscription. A paused destination must
+		// refuse the batch before an earlier recipient gets mail that a retry repeats.
+		handles, err := zapgate.AdmitAll(roots...)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			for _, h := range handles {
+				h.Release()
+			}
+		}()
+		for _, delivery := range deliveries {
+			if err := s.deliverOne(linkName, delivery); err != nil {
+				return fmt.Errorf("link events mail: deliver to %s: %w", delivery.recipient, err)
 			}
 		}
 		return nil
 	}
+}
+
+type eventMail struct {
+	recipient, handle, root string
+	subject, body, notify   string
+	at                      time.Time
 }
 
 // eventRecipientAddress is a parsed recipient address.
@@ -133,53 +170,17 @@ func parseEventAddress(raw string) (eventRecipientAddress, error) {
 	return eventRecipientAddress{Handle: handle, Project: project, Session: session}, nil
 }
 
-// deliverSubscription resolves each recipient address and writes one mail
-// per matching recipient's delivery root.
-func (s *EventsMailSink) deliverSubscription(ctx context.Context, linkName string, sub *manifest.EventSubscription, events []linkio.EventItem, truncated bool, at time.Time) error {
-	if len(sub.To) == 0 {
-		return nil
-	}
-	// Compute the mail body once per subscription; it's the same for every
-	// recipient.
-	subject, body := buildEventMail(linkName, events, truncated)
-	notify := sub.Notify
-	if notify == "" {
-		notify = eventNotifyDefault
-	}
-	walker := s.Walker
-	for _, raw := range sub.To {
-		addr, err := parseEventAddress(raw)
-		if err != nil {
-			return fmt.Errorf("parse recipient %q: %w", raw, err)
-		}
-		if err := s.deliverOne(ctx, addr, subject, body, linkName, notify, at, walker); err != nil {
-			return fmt.Errorf("deliver to %s: %w", raw, err)
-		}
-	}
-	return nil
-}
-
-// deliverOne plans the route, opens the delivery root and writes one mail.
-func (s *EventsMailSink) deliverOne(ctx context.Context, addr eventRecipientAddress, subject, body, linkName, notify string, at time.Time, walker route.Walker) error {
-	plan, err := walker.PlanDelivery(s.Root, addr.Project, addr.Session, route.DeliveryOptions{})
-	if err != nil {
-		return fmt.Errorf("plan route: %w", err)
-	}
-	admission, gateErr := zapgate.Admit(plan.DeliveryRoot)
-	if gateErr != nil {
-		return gateErr
-	}
-	defer admission.Release()
-	identity, err := fsq.SnapshotDeliveryRoot(plan.DeliveryRoot)
+func (s *EventsMailSink) deliverOne(linkName string, mail eventMail) error {
+	identity, err := fsq.SnapshotDeliveryRoot(mail.root)
 	if err != nil {
 		return fmt.Errorf("snapshot delivery root: %w", err)
 	}
-	dr, err := fsq.OpenDeliveryRoot(plan.DeliveryRoot, identity)
+	dr, err := fsq.OpenDeliveryRoot(mail.root, identity)
 	if err != nil {
 		return fmt.Errorf("open delivery root: %w", err)
 	}
 	defer func() { _ = dr.Close() }()
-	id, err := format.NewMessageID(at)
+	id, err := format.NewMessageID(mail.at)
 	if err != nil {
 		return fmt.Errorf("message id: %w", err)
 	}
@@ -188,22 +189,22 @@ func (s *EventsMailSink) deliverOne(ctx context.Context, addr eventRecipientAddr
 			Schema:   format.CurrentSchema,
 			ID:       id,
 			From:     s.From,
-			To:       []string{addr.Handle},
+			To:       []string{mail.handle},
 			Thread:   eventThreadPrefix + linkName,
-			Subject:  subject,
-			Created:  at.Format(time.RFC3339Nano),
+			Subject:  mail.subject,
+			Created:  mail.at.Format(time.RFC3339Nano),
 			Kind:     format.KindEvent,
 			Priority: format.PriorityLow,
 			Labels:   []string{EventLabel},
-			Notify:   notify,
+			Notify:   mail.notify,
 		},
-		Body: body,
+		Body: mail.body,
 	}
 	data, err := msg.Marshal()
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	if _, err := fsq.DeliverToInboxes(dr, []string{addr.Handle}, id+".md", data); err != nil {
+	if _, err := fsq.DeliverToInboxes(dr, []string{mail.handle}, id+".md", data); err != nil {
 		// Convert route-specific usage errors back to a typed refusal so the
 		// carrier logs a clean reason.
 		var ue *exitcode.ExitCodeError

@@ -377,7 +377,7 @@ func runHandoff(args []string) error {
 		}
 		handles, err := zapgate.AdmitAll(roots...)
 		if err != nil {
-			return zapAdmissionError(err)
+			return err
 		}
 		defer func() {
 			for _, h := range handles {

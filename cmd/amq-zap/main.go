@@ -32,6 +32,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -305,21 +306,55 @@ func zapSlotFlags(fs *flag.FlagSet) (root, control *string) {
 	return root, control
 }
 
+// Remote up owns a host registry lock outside the queue family.
+func remoteWriterActive(base string) bool {
+	path, err := registry.DefaultPath()
+	if err != nil {
+		return false
+	}
+	file, err := registry.New(path).Load()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(base)
+	if err != nil {
+		return false
+	}
+	for _, entry := range file.Entries {
+		if entry.Adapter != "remote" {
+			continue
+		}
+		family, err := zapgate.FamilyBase(entry.Root)
+		if err != nil {
+			continue
+		}
+		other, err := os.Stat(family)
+		if err != nil || !os.SameFile(info, other) {
+			continue
+		}
+		if held, err := registry.ProbeLifetimeLock(path, entry.ID); err == nil && held {
+			return true
+		}
+	}
+	return false
+}
+
 func zapSlotError(err error) int {
 	if err == nil {
 		return 0
 	}
+	var active *zapgate.WritersActiveError
+	if errors.As(err, &active) && remoteWriterActive(active.Root) {
+		if active.Name != "" {
+			active.Name += ", "
+		}
+		active.Name += "amq-remote up"
+	}
 	fmt.Fprintln(os.Stderr, err)
 	if errors.Is(err, zapgate.ErrNotFamilyBase) {
-		return 2
+		return exitcode.ExitUsage
 	}
-	var refusal *zapgate.Refusal
-	var copied *zapgate.BindingCopiedError
-	var writersActive *zapgate.WritersActiveError
-	if errors.As(err, &refusal) || errors.As(err, &copied) || errors.As(err, &writersActive) || errors.Is(err, zapgate.ErrAlreadyBound) || errors.Is(err, zapgate.ErrUnsupportedOS) {
-		return exitcode.ExitActionRequired
-	}
-	return 1
+	return exitcode.ExitActionRequired
 }
 
 func zapRunSlotAdd(args []string, jsonOut bool) int {

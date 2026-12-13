@@ -137,7 +137,7 @@ func drainForTurnItems(deliveryRoot *fsq.DeliveryRoot, root, me string, limit in
 	err = deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
 		var err error
 		items, rest, err = drainForTurnPinned(batch, root, me, limit, validator)
-		return err
+		return refreshDrainPresence(batch, me, items, err)
 	})
 	return items, rest, err
 }

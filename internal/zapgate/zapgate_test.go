@@ -14,7 +14,7 @@ import (
 func TestSlotLifecycle(t *testing.T) {
 	base := t.TempDir()
 	control := t.TempDir()
-	// P0-1: child is any direct directory with agents/, not just session*.
+	// child is any direct directory with agents/, not just session*.
 	child := filepath.Join(base, "collab")
 	if err := os.MkdirAll(filepath.Join(child, "agents"), 0o700); err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestBindingCopied(t *testing.T) {
 }
 
 // TestBindingTokenDevChange: a stored token with another st_dev and the
-// same file id still matches (P0-2).
+// same file id still matches.
 func TestBindingTokenDevChange(t *testing.T) {
 	base := t.TempDir()
 	control := t.TempDir()
@@ -252,7 +252,7 @@ func TestStatusRoundTrips(t *testing.T) {
 	if g.State != StateOpen || m.Env != "env-1" || m.Incarnation != "inc-1" {
 		t.Fatalf("Status = gate %+v marker %+v", g, m)
 	}
-	// Control must be absolute (P1-4).
+	// Control must be absolute.
 	if !filepath.IsAbs(m.Control) {
 		t.Fatalf("control path not absolute: %s", m.Control)
 	}
@@ -267,7 +267,7 @@ func TestStatusRoundTrips(t *testing.T) {
 }
 
 // TestDirectChildRootsPredicate: any direct directory with agents/ is a
-// child, regardless of name (P0-1).
+// child, regardless of name.
 func TestDirectChildRootsPredicate(t *testing.T) {
 	base := t.TempDir()
 	// Various names that classifySessionChild would accept.
@@ -345,7 +345,7 @@ func TestWriterLeaseRefusesClosedGate(t *testing.T) {
 }
 
 // TestSlotAddRelativeControl: a relative --control path is stored as an
-// absolute canonical path (P1-4).
+// absolute canonical path.
 func TestSlotAddRelativeControl(t *testing.T) {
 	base := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
@@ -386,7 +386,7 @@ func TestSlotAddControlNotExist(t *testing.T) {
 }
 
 // TestAdmitPreReadStarvation: a closing gate refuses new admissions
-// without holding LOCK_SH (P1-2). This is a behavioral test: after pause
+// without holding LOCK_SH. This is a behavioral test: after pause
 // writes "closing", a new Admit must refuse immediately.
 func TestAdmitPreReadStarvation(t *testing.T) {
 	base := t.TempDir()

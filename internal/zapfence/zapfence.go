@@ -19,30 +19,43 @@ var ErrUnadmitted = errors.New("ZAP_UNADMITTED")
 
 // FamilyBase follows an existing alias before classifying its physical name.
 // For a child that has not yet been created, inspect its existing parent.
-func FamilyBase(root string) string {
+func FamilyBase(root string) (string, error) {
 	parent := root + "/.."
 	name := filepath.Base(root)
-	if info, err := os.Stat(parent + "/meta/config.json"); err != nil || !info.Mode().IsRegular() {
-		if _, err := os.Lstat(root); !os.IsNotExist(err) {
-			return root
-		}
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
 		parent = filepath.Dir(root)
-		if info, err := os.Stat(parent + "/meta/config.json"); err != nil || !info.Mode().IsRegular() {
-			return root
-		}
-	} else if physical, err := filepath.EvalSymlinks(root); err == nil {
+	} else if err != nil {
+		return "", err
+	}
+	config, err := os.Stat(parent + "/meta/config.json")
+	if os.IsNotExist(err) {
+		return root, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !config.Mode().IsRegular() {
+		return root, nil
+	}
+	if physical, err := filepath.EvalSymlinks(root); err == nil {
 		name = filepath.Base(physical)
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	if !SessionChildName(name) {
-		return root
+		return root, nil
 	}
-	if info, err := os.Stat(parent + "/agents"); err != nil || !info.IsDir() {
-		return root
+	agents, err := os.Stat(parent + "/agents")
+	if os.IsNotExist(err) {
+		return root, nil
 	}
-	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
-		return resolved
+	if err != nil {
+		return "", err
 	}
-	return root
+	if !agents.IsDir() {
+		return root, nil
+	}
+	return filepath.EvalSymlinks(parent)
 }
 
 // SessionChildName recognizes canonical and legacy session names, excluding base storage.
@@ -104,14 +117,35 @@ func held(root string) bool {
 
 // Guard pins unregistered writes against registration until the last durable step.
 // Registered writes are already protected by admission or a writer lease.
-func Guard(root string) (func(), error) {
-	base := FamilyBase(root)
-	meta := filepath.Join(base, "meta")
-	info, err := os.Stat(meta)
-	if os.IsNotExist(err) || err == nil && !info.IsDir() {
-		return noRelease, nil
-	}
+func Guard(root string) (_ func(), guardErr error) {
+	defer func() {
+		if guardErr != nil && !errors.Is(guardErr, ErrUnadmitted) {
+			guardErr = fmt.Errorf("%w: %w", ErrUnadmitted, guardErr)
+		}
+	}()
+
+	base, err := FamilyBase(root)
 	if err != nil {
+		return nil, fmt.Errorf("%w: resolve queue family: %w", ErrUnadmitted, err)
+	}
+	meta := filepath.Join(base, "meta")
+	if _, err := os.Stat(meta); os.IsNotExist(err) {
+		// A queue can already have writers before its first metadata file.
+		// Do not create queue state in arbitrary non-queue directories.
+		agents, err := os.Stat(filepath.Join(base, "agents"))
+		if os.IsNotExist(err) {
+			return noRelease, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !agents.IsDir() {
+			return noRelease, nil
+		}
+		if err := os.Mkdir(meta, 0700); err != nil && !os.IsExist(err) {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	marker := filepath.Join(meta, "zap-binding")

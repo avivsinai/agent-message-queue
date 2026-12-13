@@ -1,9 +1,7 @@
 // Package zapgate implements the zap slot admission gate. A registered AMQ
-// root carries meta/zap-binding. Every mutating AMQ command takes shared
+// root carries meta/zap-binding. A one-shot portable write takes shared
 // admission on the slot's admission lock before its first effect. Pause
-// takes the exclusive lock; resume reopens the gate.
-//
-// The package imports only lock and fsq (bus layer).
+// takes the exclusive lock. Resume reopens the gate.
 package zapgate
 
 import (
@@ -14,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
@@ -98,7 +97,7 @@ func BindingPath(root string) string {
 }
 
 // FamilyBase uses the same physical family as the write fence.
-func FamilyBase(root string) string { return zapfence.FamilyBase(root) }
+func FamilyBase(root string) (string, error) { return zapfence.FamilyBase(root) }
 
 // LoadMarker reads meta/zap-binding. present is false when no marker exists.
 func LoadMarker(root string) (m Marker, present bool, err error) {
@@ -131,7 +130,7 @@ func VerifyBinding(root string, m Marker) error {
 	if err != nil {
 		return err
 	}
-	// Path match first (P0-2): a same-filesystem mv reads as a copy.
+	// Path match first: a same-filesystem mv reads as a copy.
 	if resolved != m.RootPath {
 		return &BindingCopiedError{Root: root}
 	}
@@ -181,13 +180,24 @@ func (h *Handle) Release() {
 
 }
 
+// Keep the original typed error available to every caller, including companions.
+func classifyAdmission(err *error) {
+	if *err != nil && exitcode.GetExitCode(*err) != exitcode.ExitActionRequired {
+		*err = exitcode.WithExitCode(exitcode.ExitActionRequired, *err)
+	}
+}
+
 // Admit takes shared admission on root's slot. It resolves the family base
 // B for root, loads B/meta/zap-binding. An unregistered base returns a
 // Handle with no lock file (Release is a no-op). A registered base whose
 // marker does not match its directory refuses *BindingCopiedError. A closing
 // or closed gate refuses with a *Refusal.
-func Admit(root string) (*Handle, error) {
-	base := FamilyBase(root)
+func Admit(root string) (_ *Handle, admissionErr error) {
+	defer classifyAdmission(&admissionErr)
+	base, err := FamilyBase(root)
+	if err != nil {
+		return nil, err
+	}
 	m, present, err := LoadMarker(base)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -205,7 +215,7 @@ func Admit(root string) (*Handle, error) {
 }
 
 func admitWithMarker(root, base string, m Marker) (*Handle, error) {
-	// P1-2: pre-read the gate before taking LOCK_SH. A closing or closed
+	// Pre-read the gate before taking LOCK_SH. A closing or closed
 	// gate refuses immediately without holding the shared lock, preventing
 	// starvation of a waiting LOCK_EX (pause).
 	g, err := m.readGate()
@@ -214,10 +224,6 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 	}
 	if g.State != StateOpen {
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
-	}
-	// P1-4: control must be absolute.
-	if !filepath.IsAbs(m.Control) {
-		return nil, fmt.Errorf("zapgate: marker control path is not absolute: %s", m.Control)
 	}
 	lockPath := filepath.Join(m.Control, AdmissionLockName)
 	// No O_CREATE: slot add already created the lock file.
@@ -310,7 +316,10 @@ func WriteGate(control string, g Gate) error {
 // Pause writes {closing, manual-pause}, takes LOCK_EX, then writes
 // {closed, manual-pause}. It refuses to overwrite a non-manual-pause reason.
 func Pause(root string) error {
-	base := FamilyBase(root)
+	base, err := FamilyBase(root)
+	if err != nil {
+		return err
+	}
 	m, present, err := LoadMarker(base)
 	if err != nil {
 		return err
@@ -353,7 +362,7 @@ func pauseLocked(base string, m Marker) error {
 	ok, err := lock.TryLock(wf)
 	if err != nil || !ok {
 		_ = wf.Close()
-		return &WritersActiveError{Root: base}
+		return writersActive(base)
 	}
 	defer func() {
 		_ = lock.Unlock(wf)
@@ -376,7 +385,10 @@ func pauseLocked(base string, m Marker) error {
 
 // Resume reopens a manual-pause gate. Other reasons refuse.
 func Resume(root string) error {
-	base := FamilyBase(root)
+	base, err := FamilyBase(root)
+	if err != nil {
+		return err
+	}
 	m, present, err := LoadMarker(base)
 	if err != nil {
 		return err
@@ -415,7 +427,10 @@ func resumeLocked(root string, m Marker) error {
 
 // Status reads the gate through root's binding.
 func Status(root string) (Gate, Marker, error) {
-	base := FamilyBase(root)
+	base, err := FamilyBase(root)
+	if err != nil {
+		return Gate{}, Marker{}, err
+	}
 	m, present, err := LoadMarker(base)
 	if err != nil {
 		return Gate{}, Marker{}, err
@@ -441,7 +456,10 @@ func SlotAdd(root, control, env, incarnation string) error {
 	if env == "" || incarnation == "" {
 		return fmt.Errorf("zapgate: env and incarnation are required")
 	}
-	base := FamilyBase(root)
+	base, err := FamilyBase(root)
+	if err != nil {
+		return err
+	}
 	if base != root {
 		return fmt.Errorf("%w: %s is a session of %s; run amq-zap slot add --root %s", ErrNotFamilyBase, root, base, base)
 	}
@@ -461,7 +479,7 @@ func SlotAdd(root, control, env, incarnation string) error {
 	if err := os.MkdirAll(control, 0700); err != nil {
 		return err
 	}
-	base, err := canonical(base)
+	base, err = canonical(base)
 	if err != nil {
 		return err
 	}
@@ -601,7 +619,7 @@ func withIdleWriters(root string, publish func() error) error {
 			return err
 		}
 		if !ok {
-			return &WritersActiveError{Root: r}
+			return writersActive(r)
 		}
 	}
 	return publish()
@@ -649,8 +667,12 @@ func (l *WriterLease) Release() {
 // A registered root whose gate is not open returns
 // a *Refusal. The lease is held for the process lifetime; the companion
 // does no per-unit gate check in the roots it leases.
-func AcquireWriterLease(root string) (*WriterLease, error) {
-	base := FamilyBase(root)
+func AcquireWriterLease(root string) (_ *WriterLease, admissionErr error) {
+	defer classifyAdmission(&admissionErr)
+	base, err := FamilyBase(root)
+	if err != nil {
+		return nil, err
+	}
 	// Always take the writer lock, registered or not. A companion that
 	// starts before slot add must be visible to a later pause.
 	lockPath := filepath.Join(base, "meta", WritersLockName)
@@ -709,7 +731,8 @@ func (h *Handle) Incarnation() string { return h.incarnation }
 // roots are admitted without a lock. On the first refusal, every
 // already-taken handle is released. The caller releases all returned
 // handles.
-func AdmitAll(roots ...string) ([]*Handle, error) {
+func AdmitAll(roots ...string) (_ []*Handle, admissionErr error) {
+	defer classifyAdmission(&admissionErr)
 	// An environment label can be shared by distinct families. Deduplicate by the verified base.
 	type entry struct {
 		root string
@@ -719,7 +742,10 @@ func AdmitAll(roots ...string) ([]*Handle, error) {
 	var entries []entry
 	seen := map[string]bool{}
 	for _, root := range roots {
-		base := FamilyBase(root)
+		base, err := FamilyBase(root)
+		if err != nil {
+			return nil, err
+		}
 		m, present, err := LoadMarker(base)
 		if err != nil {
 			return nil, err

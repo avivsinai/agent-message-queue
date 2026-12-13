@@ -63,7 +63,11 @@ func TestWakeQueuePause(t *testing.T) {
 func TestSeatChangesRefusePause(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, _, _ := setupCloseStopSession(t, "collab", "claude", backend)
-	if err := zapgate.SlotAdd(zapgate.FamilyBase(root), t.TempDir(), "e", "i"); err != nil {
+	base, familyErr := zapgate.FamilyBase(root)
+	if familyErr != nil {
+		t.Fatal(familyErr)
+	}
+	if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
 		t.Fatal(err)
 	}
 	if err := zapgate.Pause(root); err != nil {

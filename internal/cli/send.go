@@ -693,7 +693,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) error) error {
 	handles, err := zapgate.AdmitAll(m.sourceFS.Base(), m.deliveryFS.Base())
 	if err != nil {
-		return zapAdmissionError(err)
+		return err
 	}
 	release := func() {
 		for _, h := range handles {

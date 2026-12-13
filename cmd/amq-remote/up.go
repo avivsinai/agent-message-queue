@@ -263,12 +263,6 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		// can claim the slot only after it is actually empty. A cleanup
 		// failure is never silent: a leftover row would present a
 		// dead endpoint as active to every registry consumer.
-		cleanup, err := zapgate.Admit(c.root)
-		if err != nil {
-			say(stderr, "amq-remote up: registration cleanup refused: %v", err)
-			return
-		}
-		defer cleanup.Release()
 		if _, ferr := store.Forget(entryID); ferr != nil {
 			say(stderr, "amq-remote up: WARNING: could not remove registration %s from %s: %v", entryID, regPath, ferr)
 		}

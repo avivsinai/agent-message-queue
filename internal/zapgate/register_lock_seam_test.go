@@ -12,6 +12,10 @@ import (
 // Review found registration could race a write before its last durable step.
 func TestSlotAddWaitsForRegisterLock(t *testing.T) {
 	base, control := probeFamily(t)
+	// Registration could pass an in-flight write when meta was initially absent.
+	if err := os.RemoveAll(filepath.Join(base, "meta")); err != nil {
+		t.Fatal(err)
+	}
 	id, err := fsq.SnapshotDeliveryRoot(base)
 	if err != nil {
 		t.Fatal(err)

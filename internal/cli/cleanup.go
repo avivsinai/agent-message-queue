@@ -324,8 +324,7 @@ func runCleanup(args []string) error {
 		}
 	}
 
-	// cleanup takes admission after its prompt, then rechecks its
-	// candidates: a pause between the prompt and here refuses the cleanup.
+	// Admit after confirmation so a pause during the prompt prevents deletion.
 	admission, err := admitZapGate(common.Root)
 	if err != nil {
 		return err

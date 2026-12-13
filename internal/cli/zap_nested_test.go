@@ -40,7 +40,10 @@ func TestDispatchNextKeepsAdmissionThroughClaim(t *testing.T) {
 func TestLaunchCloseRefusesPausedSlot(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, _, _ := setupCloseStopSession(t, "collab", "claude", backend)
-	base := zapgate.FamilyBase(root)
+	base, familyErr := zapgate.FamilyBase(root)
+	if familyErr != nil {
+		t.Fatal(familyErr)
+	}
 	if err := zapgate.SlotAdd(base, t.TempDir(), "e", "i"); err != nil {
 		t.Fatal(err)
 	}
