@@ -43,6 +43,56 @@ func sessionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
 	return f, b.Root, h
 }
 
+func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
+	t.Helper()
+	f, root, h := sessionQuestion(t)
+	h.Context = map[string]any{"decision": map[string]any{
+		"options": []any{
+			map[string]any{"label": "Ship", "summary": "Publish the candidate"},
+			map[string]any{"label": "Wait", "summary": "Keep it local"},
+		},
+		"recommended": "Ship",
+		"why":         "The checks passed",
+	}}
+	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f, root, h
+}
+
+func TestAskDecisionPostShowsOptions(t *testing.T) {
+	f, _, h := sessionDecisionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	for _, want := range []string{
+		"Options:\n1. Ship: Publish the candidate\n2. Wait: Keep it local",
+		"Recommended: Ship", "Why: The checks passed", "number or option label",
+	} {
+		if !strings.Contains(posts[0].Content, want) {
+			t.Fatalf("decision post lacks %q: %q", want, posts[0].Content)
+		}
+	}
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	records, err := readAskPosts(f.s.askDir(route.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := records[h.ID]
+	if record.Decision == nil || record.QuestionDigest != askQuestionDigest(record.Text) {
+		t.Fatalf("decision record = %+v", record)
+	}
+}
+
 // A connected mailbox posts an owner question once, with its deadline and reply instructions.
 func TestAskIsPostedOnce(t *testing.T) {
 	f, _, h := sessionQuestion(t)
