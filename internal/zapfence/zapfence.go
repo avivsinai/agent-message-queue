@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // ErrUnadmitted is returned when a write targets a registered zap slot
@@ -28,7 +29,7 @@ func FamilyBase(root string) (string, error) {
 		return "", err
 	}
 	config, err := os.Stat(parent + "/meta/config.json")
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 		return root, nil
 	}
 	if err != nil {

@@ -300,10 +300,8 @@ type slotResult struct {
 	Marker      *zapgate.Marker `json:"marker,omitempty"`
 }
 
-func zapSlotFlags(fs *flag.FlagSet) (root, control *string) {
-	root = fs.String("root", "", "AMQ root (base or any family member)")
-	control = fs.String("control", "", "control directory for the slot (slot add only)")
-	return root, control
+func zapRootFlag(fs *flag.FlagSet) *string {
+	return fs.String("root", "", "AMQ root (base or any family member)")
 }
 
 // Remote up owns a host registry lock outside the queue family.
@@ -351,7 +349,7 @@ func zapSlotError(err error) int {
 		active.Name += "amq-remote up"
 	}
 	fmt.Fprintln(os.Stderr, err)
-	if errors.Is(err, zapgate.ErrNotFamilyBase) {
+	if errors.Is(err, zapgate.ErrNotFamilyBase) || errors.Is(err, zapgate.ErrMissingIdentity) {
 		return exitcode.ExitUsage
 	}
 	return exitcode.ExitActionRequired
@@ -360,11 +358,12 @@ func zapSlotError(err error) int {
 func zapRunSlotAdd(args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet("slot add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root, control := zapSlotFlags(fs)
+	root := zapRootFlag(fs)
+	control := fs.String("control", "", "control directory for the slot")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *root == "" || *control == "" {
+	if fs.NArg() != 0 || *root == "" || *control == "" {
 		zapUsage()
 		return 2
 	}
@@ -394,11 +393,11 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 func zapRunPause(args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet("pause", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root, _ := zapSlotFlags(fs)
+	root := zapRootFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *root == "" {
+	if fs.NArg() != 0 || *root == "" {
 		zapUsage()
 		return 2
 	}
@@ -420,11 +419,11 @@ func zapRunPause(args []string, jsonOut bool) int {
 func zapRunResume(args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root, _ := zapSlotFlags(fs)
+	root := zapRootFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *root == "" {
+	if fs.NArg() != 0 || *root == "" {
 		zapUsage()
 		return 2
 	}
@@ -446,11 +445,11 @@ func zapRunResume(args []string, jsonOut bool) int {
 func zapRunStatus(args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root, _ := zapSlotFlags(fs)
+	root := zapRootFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *root == "" {
+	if fs.NArg() != 0 || *root == "" {
 		zapUsage()
 		return 2
 	}

@@ -26,11 +26,11 @@ import (
 // loop phases; runWakeLoop owns every deferred release, so a method return
 // never closes a watcher, stops a timer, or stops signal delivery.
 type wakeLoop struct {
-	presenceRefusal string
-	cfg             wakeConfig
-	sigCh           chan os.Signal
-	restartCh       chan os.Signal
-	inboxNew        string
+	presenceDeferred bool
+	cfg              wakeConfig
+	sigCh            chan os.Signal
+	restartCh        chan os.Signal
+	inboxNew         string
 
 	ordinaryRecoverable    bool
 	ordinaryAgentDir       *wakeAgentDir
@@ -224,14 +224,14 @@ func (l *wakeLoop) touchPresence() bool {
 		}
 	}
 	if GetExitCode(err) == ExitActionRequired {
-		if l.presenceRefusal != err.Error() {
-			l.presenceRefusal = err.Error()
+		if !l.presenceDeferred {
+			l.presenceDeferred = true
 			_ = writeWakeDiagnostic(&l.cfg, "amq wake: presence deferred: %v\n", err)
 		}
 		return false
 	}
-	if l.presenceRefusal != "" && err == nil {
-		l.presenceRefusal = ""
+	if l.presenceDeferred && err == nil {
+		l.presenceDeferred = false
 		_ = writeWakeDiagnostic(&l.cfg, "amq wake: presence resumed\n")
 	}
 	return true

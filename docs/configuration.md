@@ -525,7 +525,14 @@ releases the flock), the new image repeats both steps before its first
 effect.
 
 **Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
-After all leases are released, pause proceeds.
+After all leases are released, pause proceeds. Wake can start or restart
+during a pause. It defers ordinary presence refreshes and follow-up delivery.
+Notifier and doorbell status in the local `presence.json` remain writable.
+One-way actions that require an approval state write fail closed.
+
+Finish the first `amq init` before running `amq-zap slot add` on an empty
+directory. Registration can race with initial directory creation before
+the registration lock exists.
 
 **Known limit**: the gate does not prevent writes that bypass AMQ
 entirely (direct file edits, non-AMQ tools). The gate covers AMQ

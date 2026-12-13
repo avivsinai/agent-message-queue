@@ -50,14 +50,6 @@ func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMes
 	})
 }
 
-// runSendStepQuiet retains every send guard for an internal delivery while
-// suppressing notes meant for a person who explicitly typed --root or --me.
-func runSendStepQuiet(args []string, deliver func(outgoingMessage) error) error {
-	return planSendStep(args, nil, false, false, func(m outgoingMessage) error {
-		return withOutgoingAdmission(m, deliver)
-	})
-}
-
 // planSendStep keeps both capabilities open so a multi-leg operation can
 // admit all its routes together before acquiring any domain locks.
 func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, deliver func(outgoingMessage) error) error {

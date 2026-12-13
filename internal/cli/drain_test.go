@@ -440,6 +440,7 @@ func TestDrainInboxItemsReturnsClaimedResultsWithLaterPostClaimError(t *testing.
 		true,
 		0,
 		&headerValidator{},
+		true,
 		func(claimed string) error {
 			if claimed == "b-interrupted.md" {
 				return injectedErr

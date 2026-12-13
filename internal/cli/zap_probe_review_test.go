@@ -182,3 +182,32 @@ func TestProbeCrossProjectWaitHoldsTargetAdmission(t *testing.T) {
 		t.Errorf("BUG: pause on target blocked for the sender's receipt wait (took %s)", pauseDuration)
 	}
 }
+
+// Review found the notice was delivered but its deduplication state was refused.
+func TestRegisteredRulesChangeOnce(t *testing.T) {
+	root, _ := probeZapRoot(t)
+	for range 2 {
+		if err := notifyRulesChangeSeat(root, "bob", "9.9.9", false, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countDir(t, fsq.AgentInboxNew(root, "bob")); n != 1 {
+		t.Fatalf("got %d notices, want one", n)
+	}
+}
+
+// Review found that an unrelated project file blocked unregistered queues.
+func TestProjectMetaFileAllowsInitAndSend(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "meta"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(project, ".agent-mail")
+	if err := runInit([]string{"--root", root, "--agents", "alice,bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--body", "hello", "--subject", "hello"}); err != nil {
+		t.Fatal(err)
+	}
+}

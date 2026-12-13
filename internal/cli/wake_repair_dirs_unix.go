@@ -893,6 +893,8 @@ func touchWakePresenceInDir(agentDir *wakeAgentDir, me string) error {
 	return updateWakePresenceInDir(agentDir, me, nil)
 }
 
+// Notifier and doorbell status share host-local presence.json. A wake must
+// publish them even when the queue is paused across a restart.
 func setWakeNotifierStatusInDir(
 	agentDir *wakeAgentDir,
 	me, status, mode, reason string,
@@ -927,11 +929,14 @@ func updateWakePresenceInDir(
 	if agentDir == nil {
 		return fmt.Errorf("wake agent directory capability is missing")
 	}
-	release, err := agentDir.guardWrite()
-	if err != nil {
-		return err
+	// A nil update is the ordinary periodic presence touch.
+	if update == nil {
+		release, err := agentDir.guardWrite()
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	defer release()
 	return withWakeLifecycleGuardInDir(agentDir, wakeGuardWait, func(dirfd int) error {
 		return withPresenceLockAt(dirfd, func() error {
 			return updateWakePresenceAt(dirfd, agentDir, me, update)

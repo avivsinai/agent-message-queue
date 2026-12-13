@@ -30,7 +30,7 @@ func TestWakeQueuePause(t *testing.T) {
 			defer func() { _ = agent.Close() }()
 			run := func() error {
 				if op == "presence" {
-					return setWakeDoorbellStatusInDir(agent, me, true, 3)
+					return touchWakePresenceInDir(agent, me)
 				}
 				return ensureWakeMailbox(agent)
 			}
@@ -79,5 +79,23 @@ func TestSeatChangesRefusePause(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") || backend.closed != 0 || before != snapshotTreeDigest(t, root) {
 			t.Errorf("%s closed=%d err=%v", op, backend.closed, err)
 		}
+	}
+}
+
+// Review found startup and re-exec exited on a paused slot.
+func TestPausedWakeStartup(t *testing.T) {
+	root, _ := probeZapRoot(t)
+	agent, err := openExistingWakeAgentDir(root, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = agent.Close() }()
+	if err := zapgate.Pause(root); err != nil {
+		t.Fatal(err)
+	}
+	disabled := true
+	start := wakeStart{flags: &wakeStartFlags{noSelfUpgrade: &disabled}, me: "bob", root: root, activeAgentDir: agent}
+	if err := start.prepareNotifier(); err != nil {
+		t.Fatal(err)
 	}
 }

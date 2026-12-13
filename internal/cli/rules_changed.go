@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/update"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -147,6 +148,11 @@ func liveRulesChangeSeats(root, include string) ([]string, error) {
 }
 
 func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyOnFirstSighting bool) error {
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	return lock.WithExclusiveFileLock(filepath.Join(fsq.AgentBase(root, seat), rulesChangeLockFile), func() error {
 		state, recorded, err := readRulesChangeState(root, seat)
 		if err != nil {
@@ -166,7 +172,7 @@ func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyO
 			return writeRulesChangeState(root, seat, version)
 		}
 		delivered := false
-		sendErr := sendRulesChangeNotice(root, seat, version, &delivered, ignoreSessionPin)
+		sendErr := sendRulesChangeNotice(admission, root, seat, version, &delivered, ignoreSessionPin)
 		if !delivered {
 			return sendErr
 		}
@@ -204,7 +210,7 @@ func writeRulesChangeState(root, seat, version string) error {
 	return err
 }
 
-func sendRulesChangeNotice(root, seat, version string, delivered *bool, ignoreSessionPin bool) error {
+func sendRulesChangeNotice(admission *zapgate.Handle, root, seat, version string, delivered *bool, ignoreSessionPin bool) error {
 	contextJSON, err := json.Marshal(map[string]any{"rules_version": version})
 	if err != nil {
 		return err
@@ -224,7 +230,9 @@ func sendRulesChangeNotice(root, seat, version string, delivered *bool, ignoreSe
 		// Upgrade discovered this root inside its authenticated session tree.
 		args = append(args, "--ignore-session-pin")
 	}
-	return runSendStepQuiet(args, func(message outgoingMessage) error {
+	// The self-notice and its delivery record share one root and admission.
+	return planSendStep(args, nil, false, false, func(message outgoingMessage) error {
+		message.admission = admission
 		message.body = rulesChangeSteps(seatRole(root, seat), version)
 		message.silent = true
 		outcome, err := sendOutgoing(message)

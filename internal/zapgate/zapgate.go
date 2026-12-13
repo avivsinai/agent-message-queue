@@ -38,11 +38,12 @@ const (
 
 // Errors.
 var (
-	ErrNotFamilyBase = fmt.Errorf("NOT_FAMILY_BASE")
-	ErrClosed        = fmt.Errorf("zapgate: gate closed")
-	ErrAlreadyBound  = fmt.Errorf("zapgate: root already has a binding")
-	ErrNotBound      = fmt.Errorf("zapgate: root has no binding")
-	ErrUnsupportedOS = fmt.Errorf("zapgate: slot operations are not supported on %s", runtime.GOOS)
+	ErrMissingIdentity = fmt.Errorf("zapgate: env and incarnation are required")
+	ErrNotFamilyBase   = fmt.Errorf("NOT_FAMILY_BASE")
+	ErrClosed          = fmt.Errorf("zapgate: gate closed")
+	ErrAlreadyBound    = fmt.Errorf("zapgate: root already has a binding")
+	ErrNotBound        = fmt.Errorf("zapgate: root has no binding")
+	ErrUnsupportedOS   = fmt.Errorf("zapgate: slot operations are not supported on %s", runtime.GOOS)
 )
 
 // BindingCopiedError is a typed BINDING_COPIED refusal with remedy.
@@ -454,7 +455,7 @@ func SlotAdd(root, control, env, incarnation string) error {
 		return ErrUnsupportedOS
 	}
 	if env == "" || incarnation == "" {
-		return fmt.Errorf("zapgate: env and incarnation are required")
+		return ErrMissingIdentity
 	}
 	base, err := FamilyBase(root)
 	if err != nil {
