@@ -55,14 +55,14 @@ func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	identity, identityErr := gitText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	identity, identityErr := gitIdentityText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
 	if lines := strings.Split(identity, "\n"); identityErr == nil && len(lines) == 2 && filepath.IsAbs(lines[0]) && filepath.IsAbs(lines[1]) {
 		facts.CommonDir, facts.Worktree = lines[0], lines[1]
 		facts.GitIdentityResolved = true
 	} else if gitNotRepository(cwd, identityErr) {
 		facts.NotGitRepository = true
 	} else if bare, bareErr := gitText(ctx, cwd, "rev-parse", "--is-bare-repository"); bareErr == nil && bare == "true" {
-		if common, commonErr := gitText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"); commonErr == nil && filepath.IsAbs(common) {
+		if common, commonErr := gitIdentityText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"); commonErr == nil && filepath.IsAbs(common) {
 			facts.CommonDir = common
 			facts.GitIdentityResolved = true
 		}
@@ -138,6 +138,14 @@ func gitNotRepository(cwd string, err error) bool {
 			return true
 		}
 	}
+}
+
+func gitIdentityText(ctx context.Context, cwd string, args ...string) (string, error) {
+	data, err := runGitDiagnostic(ctx, cwd, gitPushRoutingConfig, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(data), "\n"), nil
 }
 
 func gitText(ctx context.Context, cwd string, args ...string) (string, error) {
