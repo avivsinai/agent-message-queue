@@ -46,7 +46,7 @@ type turnRecord struct {
 }
 
 func turnsDir(me string) string {
-	return filepath.Join("agents", me, "extensions", extensionLayer, "turns")
+	return filepath.Join(fsq.AgentBase("", me), "extensions", extensionLayer, "turns")
 }
 
 // claimTurn creates the record exclusively; takeMessage makes it durable

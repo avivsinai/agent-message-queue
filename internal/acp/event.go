@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
@@ -92,5 +94,5 @@ func resolveEventID(meta json.RawMessage) (string, *rpcError) {
 }
 
 func eventJournalPath(me, eventID string) string {
-	return filepath.Join("agents", me, "outbox", "acp-events", eventID+".json")
+	return filepath.Join(fsq.AgentBase("", me), "outbox", "acp-events", eventID+".json")
 }
