@@ -161,6 +161,17 @@ func TestAwayRetentionDoesNotAliasHeldSnapshot(t *testing.T) {
 	if !held.AwayPeriods[0].StartedAt.Equal(old.StartedAt) || held.validateAwayPeriods() != nil {
 		t.Fatalf("held snapshot was rewritten: %+v", held.AwayPeriods)
 	}
+	copyState.AwayPeriods[0].Until = requestNow.Add(2 * time.Hour)
+	if !held.AwayPeriods[1].Until.Equal(live.Until) {
+		t.Fatal("acquisition copy aliased a live away period")
+	}
+	shallow := held
+	if err := shallow.retainAwayPeriods(requestNow); err != nil {
+		t.Fatal(err)
+	}
+	if !held.AwayPeriods[0].StartedAt.Equal(old.StartedAt) || held.validateAwayPeriods() != nil {
+		t.Fatalf("retention reused the source array: %+v", held.AwayPeriods)
+	}
 }
 
 func TestAwayLeavesRulingAndRequestsDeadlinesConsistent(t *testing.T) {
