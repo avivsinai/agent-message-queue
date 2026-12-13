@@ -293,6 +293,7 @@ Usage:
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
+With --json, a local send to user adds owner_channel board/phone reachability and a fix hint.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
 Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
 
@@ -1307,6 +1308,7 @@ Checks:
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
   - Claude Code and Codex co-op hooks (missing, incomplete or old)
+  - Declared harness owner channels: post, wait, wake or not offered
   - Installed Claude gate hook: six canned read-only self-test calls
 
 With --ops, also checks runtime health:

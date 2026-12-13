@@ -332,15 +332,7 @@ func serveRecordPath() string {
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
 // them from serve.json. StoreDigest scopes a status URL to one resolved store;
 // older records without it remain readable but never supply a status URL.
-type serveRecord struct {
-	URL          string    `json:"url"`
-	Token        string    `json:"token"`
-	PID          int       `json:"pid"`
-	StartedAt    time.Time `json:"started_at"`
-	ProcessStart string    `json:"process_start,omitempty"`
-	WriteToken   string    `json:"write_token,omitempty"`
-	StoreDigest  string    `json:"store_digest,omitempty"`
-}
+type serveRecord = board.ServeRecord
 
 // withServeLock runs fn with ~/.amq/board, holding serve.json.lock beside
 // the record, so a publish and a conditional removal never interleave.
@@ -411,9 +403,7 @@ func writeServeFile(r serveRecord) error {
 // readServeRecord reads one record file; ok is false for a missing or
 // unreadable record.
 func readServeRecord(path string) (serveRecord, bool) {
-	data, err := os.ReadFile(path)
-	var r serveRecord
-	return r, err == nil && json.Unmarshal(data, &r) == nil
+	return board.ReadServeRecord(path)
 }
 
 // serveRecordForStore reads only the manager PID's sealed record for one

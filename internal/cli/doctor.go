@@ -75,6 +75,7 @@ func runDoctor(args []string) error {
 		"  - Extension metadata manifests and diagnostics",
 		"  - Skill installation (Claude Code / Codex / Grok Build / agy)",
 		"  - Claude Code and Codex co-op hooks (missing, incomplete or old)",
+		"  - Declared harness owner channels: post, wait, wake or not offered",
 		"  - Installed Claude gate hook: six canned read-only self-test calls",
 		"",
 		"With --ops, also checks runtime health:",
@@ -241,6 +242,7 @@ func runDoctor(args []string) error {
 	// Check 7-10: Claude Code, Codex, Grok Build, and (when installed) agy skills
 	result.Checks = append(result.Checks, skillChecks()...)
 	result.Checks = append(result.Checks, doctorCoopHooksChecks(root, ambientRoot)...)
+	result.Checks = append(result.Checks, ownerChannelDoctorChecks(root, ambientRoot)...)
 
 	// Hook config health: flag AMQ-owned SessionStart hooks whose script is gone.
 	result.Checks = append(result.Checks, checkHookConfigs())

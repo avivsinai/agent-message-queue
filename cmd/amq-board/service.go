@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -33,8 +31,7 @@ const (
 )
 
 func storeDigest(storeDir string) string {
-	sum := sha256.Sum256([]byte(storeDir))
-	return hex.EncodeToString(sum[:])
+	return board.StoreDigest(storeDir)
 }
 
 // boardServiceUnit binds one publisher to a store. The full digest in the

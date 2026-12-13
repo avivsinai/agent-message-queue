@@ -565,6 +565,13 @@ classification do not special-case those strings.
 
 ### The human handle is `user`
 
+With `--json`, a local `amq send --to user` result includes `owner_channel`:
+`board` is `served` only for the sender's own live board store, and `phone` is
+`live` only for the sender's live mailbox binding. A missing route includes a
+fix hint. Agent-to-agent sends omit this object. `amq doctor` reports `post,
+wait, wake` for a declared harness with its complete wait and rewake hooks,
+or `not offered` with the missing capabilities and install command.
+
 Use `user` for the owner mailbox. `amq init` and `amq coop init` create its
 mailbox directories even when an explicit agent list omits it. A configured
 project's effective roster includes the reserved handle. For an older root with
