@@ -614,7 +614,12 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("crash_injected", err.Error())
 			return r
 		}
-		splitRaw, splitErr := ghosttyBackend.run(req.Context, "split", liveTerms[len(liveTerms)-1], targetPlanned.plan.Cwd, paneSplitDirection(binding.Placement.Effective.Layout))
+		parent, direction, targetErr := ghosttySeatSplitTarget(allFreshPlan, binding, req.Handle, liveTerms)
+		if targetErr != nil {
+			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty replacement split target: %v", targetErr))
+			return r
+		}
+		splitRaw, splitErr := ghosttyBackend.run(req.Context, "split", parent, targetPlanned.plan.Cwd, direction)
 		if splitErr != nil {
 			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty did not confirm creating replacement split: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", splitErr, req.Session, req.Handle))
 			return r

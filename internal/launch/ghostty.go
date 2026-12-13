@@ -115,6 +115,41 @@ func ghosttyMainSplitPlan(seats, consultants int) []ghosttyMainSplit {
 	return plan
 }
 
+// ghosttySeatSplitTarget reuses the initial top-row parent for a consultant.
+// Other seats retain the existing last-live-pane recovery behavior.
+func ghosttySeatSplitTarget(plan Plan, binding BindingRecord, handle string, live []string) (string, string, error) {
+	if len(live) == 0 {
+		return "", "", errors.New("ghostty recovery has no surviving terminal to split")
+	}
+	parent, direction := live[len(live)-1], paneSplitDirection(binding.Placement.Effective.Layout)
+	layout := binding.Placement.Effective
+	consultants := layout.ConsultantCount()
+	if layout.Layout != PlacementLayoutMain || consultants == 0 {
+		return parent, direction, nil
+	}
+	seat := -1
+	for i, agent := range plan.Agents {
+		if agent.Handle == handle {
+			seat = i
+			break
+		}
+	}
+	if seat < 0 {
+		return "", "", fmt.Errorf("ghostty recovery seat %s is absent from the launch plan", handle)
+	}
+	if seat < 1 || seat > consultants {
+		return parent, direction, nil
+	}
+	_, parentID, err := ghosttySeatIndex(binding, plan.Agents[seat-1].Handle)
+	if err != nil {
+		return "", "", fmt.Errorf("locate Ghostty consultant row parent: %w", err)
+	}
+	if !slices.Contains(live, parentID) {
+		return "", "", errors.New("ghostty consultant row parent is not live")
+	}
+	return parentID, "right", nil
+}
+
 func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if req.JoinBinding != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}

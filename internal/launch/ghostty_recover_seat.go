@@ -406,7 +406,11 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if inPane {
 		newID = old
 	} else {
-		raw, splitErr := b.run(r.Context, "split", before[len(before)-1], target.plan.Cwd, paneSplitDirection(base.Placement.Effective.Layout))
+		parent, direction, targetErr := ghosttySeatSplitTarget(j.Plan, base, target.plan.Handle, before)
+		if targetErr != nil {
+			return targetErr
+		}
+		raw, splitErr := b.run(r.Context, "split", parent, target.plan.Cwd, direction)
 		if splitErr != nil {
 			return splitErr
 		}
