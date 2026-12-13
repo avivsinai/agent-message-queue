@@ -153,6 +153,7 @@ func TestSendPeersChecksRecipientProjectRules(t *testing.T) {
 	}{
 		{name: "recipient-only rule", sender: "alice", recipient: "bob", peer: "target-lead"},
 		{name: "same-named lead in another project", sender: "collab-lead", recipient: "collab-consultant-1", peer: "collab-lead"},
+		{name: "same-named consultant in another project", sender: "collab-consultant-1", recipient: "collab-consultant-1", peer: "collab-lead"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workspace := t.TempDir()
