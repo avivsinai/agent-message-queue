@@ -313,6 +313,46 @@ func TestCoopStandingOrderScanIncludesDelayedRename(t *testing.T) {
 	}
 }
 
+func TestCoopStandingOrderOwnerActionCreatesWarningBaseline(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runSession([]string{"create", "collab", "--root", base}) }); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(fsq.AgentBase(base, "user"), "inbox", "cur", "2026-01-01T00-00-00.000Z_pid1_deadbeef.md")
+	if err := os.WriteFile(badPath, []byte("not valid frontmatter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "user")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	if _, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", base, "--me", "user", "--to", "user", "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", "standing-orders", "--labels", "standing-order", "--body", "Never skip tests", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(base, "extensions", "thread-turn-cache", "user", "standing-orders-v2.json")
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache turnOwedCacheDocument
+	if err := json.Unmarshal(data, &cache); err != nil || cache.ScannedAt != "" {
+		t.Fatalf("baseline scanned_at = %q, err=%v", cache.ScannedAt, err)
+	}
+	root := filepath.Join(base, "collab")
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	setOptionalEnv(t, envSession, "collab", true)
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
+	if stderr != "" || !strings.Contains(stdout, "Standing order: Never skip tests") || !strings.Contains(stdout, "Some standing-order messages could not be read") {
+		t.Fatalf("preamble = %q, stderr = %q", stdout, stderr)
+	}
+}
+
 func TestCoopStandingOrderScanKeepsUnsettledMove(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	base := filepath.Join(t.TempDir(), "mail")

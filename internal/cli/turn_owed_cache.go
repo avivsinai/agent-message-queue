@@ -46,6 +46,7 @@ type turnOwedHeaderCache struct {
 	loaded          bool
 	scannedAt       string
 	storedScannedAt string
+	forceWrite      bool
 }
 
 func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle string) *turnOwedHeaderCache {
@@ -133,7 +134,7 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 		return
 	}
 	records := make(map[string]turnOwedCacheRecord, len(scan.Entries))
-	changed := false
+	changed := c.forceWrite
 	for _, entry := range scan.Entries {
 		if len(entry.Occurrences) == 0 {
 			continue
@@ -160,7 +161,7 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 		}
 		records[path] = turnOwedCacheRecord{Header: headerFromEntry(entry), ContextError: entry.ContextError, Version: occurrence.Version.Fields()}
 	}
-	if len(records) == 0 && c.scannedAt == "" || len(records) > turnOwedCacheMaxRecords {
+	if len(records) == 0 && c.scannedAt == "" && !c.forceWrite || len(records) > turnOwedCacheMaxRecords {
 		return
 	}
 	if len(records) != len(c.records) {

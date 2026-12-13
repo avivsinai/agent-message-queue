@@ -349,6 +349,11 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 			cache.scannedAt = scanStarted.Format(time.RFC3339Nano)
 		}
 		cache.Store(thread.ScanResult{Entries: entries})
+	} else if writeCache && !cache.loaded {
+		// An owner action leaves an unadvanced baseline after an incomplete
+		// first scan. Seats then rescan fully and report unread files.
+		cache.forceWrite = true
+		cache.Store(thread.ScanResult{Entries: entries})
 	}
 	result := standingOrderRead{headerReads: scan.HeaderReads}
 	if len(scanErrors) > 0 {
