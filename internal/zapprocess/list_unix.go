@@ -73,8 +73,10 @@ func parseProcessRow(line string) (process, bool, error) {
 		return process{}, false, nil
 	}
 	p := process{pid: pid, executable: executable}
-	if len(fields) > 7 {
-		p.args = fields[7:]
+	// A nil args slice means argv0 could not be proven. The caller may still
+	// pass a known-newer process, but never certify an old one from argv text.
+	if args, ok := consumeArgv0(fields[7:], executable); ok {
+		p.args = args
 	}
 	started, err := time.ParseInLocation(psStartLayout, strings.Join(fields[1:6], " "), time.Local)
 	if err != nil {
@@ -86,4 +88,24 @@ func parseProcessRow(line string) (process, bool, error) {
 	p.started = started
 	p.startKnown = true
 	return p, true, nil
+}
+
+func consumeArgv0(fields []string, executable string) ([]string, bool) {
+	for i, field := range fields {
+		if executableName(field) != executable {
+			continue
+		}
+		// Either argv0 is exactly the executable, or the fields reconstruct
+		// an executable path. Do not consume a later argument that merely
+		// happens to equal the executable after a renamed argv0.
+		if i != 0 && !strings.Contains(fields[0], "/") {
+			return nil, false
+		}
+		args := fields[i+1:]
+		if args == nil {
+			args = []string{}
+		}
+		return args, true
+	}
+	return nil, false
 }

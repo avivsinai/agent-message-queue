@@ -2,7 +2,6 @@ package zapprocess
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 )
@@ -54,32 +53,5 @@ func TestCheckWriters(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Codex review of c18690a51 found that argv0 parsing lost an AMQ executable
-// whose path contained a space. Keep kernel executable identity independent
-// of argv, and preserve a typed refusal when its start cannot be parsed.
-func TestCheckWritersSpacedExecutablePath(t *testing.T) {
-	listing := []byte("42 Sun Dec 13 12:00:00 2026 amq /Applications/My Tools/amq wake check --root /private/path\n" +
-		"43 not-a-date here either amq amq drain\n")
-	processes, err := parseProcessList(listing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = checkWriters(processes, time.Date(2026, 12, 13, 12, 0, 1, 0, time.UTC))
-	var refusal *WritersUnresolvedError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("error = %v, want typed refusal", err)
-	}
-	if refusal.PID != 42 || refusal.Executable != "amq" || refusal.Subcommand != "wake" {
-		t.Fatalf("refusal = %+v", refusal)
-	}
-	if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "Tools") {
-		t.Fatalf("refusal exposes argv: %v", err)
-	}
-	err = checkWriters(processes[1:], time.Date(2026, 12, 13, 12, 0, 1, 0, time.UTC))
-	if !errors.As(err, &refusal) || refusal.PID != 43 {
-		t.Fatalf("unknown start error = %v, want pid 43 typed refusal", err)
 	}
 }

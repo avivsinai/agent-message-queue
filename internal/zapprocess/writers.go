@@ -44,6 +44,8 @@ func CheckWriters(ctx context.Context, created time.Time) error {
 type process struct {
 	pid        int
 	executable string
+	// args excludes argv0. nil means argv0 was not provable; an empty slice
+	// means it was consumed and there are no arguments.
 	args       []string
 	started    time.Time
 	startKnown bool
@@ -57,6 +59,12 @@ func checkWriters(processes []process, created time.Time) error {
 		if !amqFamily(executable) {
 			continue
 		}
+		// Truncate both values: a process observed in the registration
+		// second can have started either side of the file write. Establish
+		// this before argv parsing so a new plan never refuses itself.
+		if p.startKnown && p.started.Truncate(time.Second).After(created.Truncate(time.Second)) {
+			continue
+		}
 		if !safeCommandName.MatchString(executable) {
 			return &WritersUnresolvedError{PID: p.pid, Executable: "unknown"}
 		}
@@ -64,12 +72,7 @@ func checkWriters(processes []process, created time.Time) error {
 		if !recognized {
 			return &WritersUnresolvedError{PID: p.pid, Executable: executable}
 		}
-		if longRunningWriter(executable, subcommand, p.args) {
-			continue
-		}
-		// Truncate both values: a process observed in the registration
-		// second can have started either side of the file write.
-		if p.startKnown && p.started.Truncate(time.Second).After(created.Truncate(time.Second)) {
+		if longRunningWriter(executable, subcommand, commandArgs(p.args, subcommand)) {
 			continue
 		}
 		return &WritersUnresolvedError{PID: p.pid, Executable: executable, Subcommand: subcommand}
@@ -109,9 +112,9 @@ func firstSubcommand(args []string) (string, bool) {
 		}
 		return "", false
 	}
-	// A bare wake process is a recognized long-running writer. Other bare
-	// invocations remain unresolved, not silently certified as read-only.
-	return "", true
+	// Only the bare amq wake loop is recognized without arguments. Other
+	// bare invocations remain unresolved, not silently certified read-only.
+	return "", false
 }
 
 func globalOptionTakesValue(arg string) bool {
@@ -139,6 +142,15 @@ func longRunningWriter(executable, subcommand string, args []string) bool {
 		return subcommand == "serve" || subcommand == "sync" && hasArg(args, "--watch")
 	}
 	return false
+}
+
+func commandArgs(args []string, subcommand string) []string {
+	for i, arg := range args {
+		if arg == subcommand {
+			return args[i+1:]
+		}
+	}
+	return nil
 }
 
 func hasArg(args []string, want string) bool {
