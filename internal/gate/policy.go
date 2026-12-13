@@ -54,6 +54,10 @@ type Repository struct {
 	CurrentBranch       string              `json:"current_branch,omitempty"`
 	Tags                map[string]bool     `json:"tags,omitempty"`
 	TagsComplete        bool                `json:"tags_complete,omitempty"`
+	// BranchWorktrees is empty for non-push calls, keeping unrelated worktree
+	// changes out of those calls' approval fingerprints.
+	BranchWorktrees         map[string][]string `json:"branch_worktrees,omitempty"`
+	BranchWorktreesComplete bool                `json:"branch_worktrees_complete,omitempty"`
 }
 
 // Facts is one call from a harness, independent of callbacks or persistence.
@@ -84,6 +88,7 @@ type Result struct {
 	Target               string            `json:"target,omitempty"`
 	Reason               string            `json:"reason,omitempty"`
 	DisplayInput         string            `json:"display_input,omitempty"`
+	Detail               string            `json:"detail,omitempty"`
 	PullRequest          *PullRequestMerge `json:"-"`
 	PullRequestHeadError string            `json:"-"`
 }
@@ -141,7 +146,10 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		return Result{Decision: Allow}, nil
 	}
 	detail := actionDetail(match.action, facts.ToolInput)
-	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
+	if match.detail != "" {
+		detail += "; " + match.detail
+	}
+	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput), Detail: Redact(match.detail)}
 	if match.pullRequestMerges > 0 {
 		unverified := slices.Contains(strings.Split(match.action, ","), "unverified_shell")
 		if match.pullRequestMerges != 1 || match.pullRequest == nil || unverified ||
@@ -164,9 +172,9 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 }
 
 type match struct {
-	action, target    string
-	pullRequest       *PullRequestMerge
-	pullRequestMerges int
+	action, target, detail string
+	pullRequest            *PullRequestMerge
+	pullRequestMerges      int
 }
 
 func actionDetail(action string, input json.RawMessage) string {

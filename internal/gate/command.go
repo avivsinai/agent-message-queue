@@ -3,6 +3,7 @@ package gate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,18 +52,21 @@ func classify(policy Policy, facts Facts) (match, error) {
 	if len(matches) == 0 {
 		return match{}, nil
 	}
-	var actions, targets []string
+	var actions, targets, details []string
 	var pullRequest *PullRequestMerge
 	pullRequestMerges := 0
 	for _, item := range matches {
 		actions = appendUnique(actions, item.action)
 		targets = appendUnique(targets, item.target)
+		if item.detail != "" {
+			details = appendUnique(details, item.detail)
+		}
 		if item.pullRequest != nil {
 			pullRequest = item.pullRequest
 			pullRequestMerges++
 		}
 	}
-	return match{action: strings.Join(actions, ","), target: strings.Join(targets, ","),
+	return match{action: strings.Join(actions, ","), target: strings.Join(targets, ","), detail: strings.Join(details, "; "),
 		pullRequest: pullRequest, pullRequestMerges: pullRequestMerges}, nil
 }
 
@@ -117,8 +121,8 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			}
 			out = append(out, gitRoutingChanges(command)...)
 			out = append(out, gitLocalDeletes(command)...)
-			if push, target := gitPush(command, policy, facts); target != "" {
-				out = append(out, match{action: push, target: target})
+			if push, target, detail := gitPush(command, policy, facts); target != "" {
+				out = append(out, match{action: push, target: target, detail: detail})
 			}
 			if command.name == "branch" && branchDelete(command.args, facts) {
 				out = append(out, match{action: "branch_delete_outside_worktree", target: "git branch"})
@@ -1131,33 +1135,41 @@ func pushRoutingKey(word string) bool {
 		strings.HasPrefix(word, "push.") || strings.HasPrefix(word, "branch.") && strings.Contains(strings.TrimPrefix(word, "branch."), ".push")
 }
 
-func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
+const (
+	branchCheckedOutElsewhere = "branch_checked_out_elsewhere"
+	branchOwnershipUnverified = "branch_ownership_unverified"
+)
+
+func gitPush(command gitCommand, policy Policy, facts Facts) (string, string, string) {
 	if !command.globalsSafe || command.name != "push" {
-		return "", ""
+		return "", "", ""
 	}
-	var actions, refs []string
+	var actions, refs, claims, claimedBranches []string
 	remote := "origin"
 	repositorySet := false
 	for _, word := range command.args {
 		switch {
-		case word == "-f" || word == "--force" || word == "--force-with-lease" || word == "--force-if-includes" || strings.HasPrefix(word, "+") || strings.HasPrefix(word, "--force-with-lease="):
+		case word == "-f" || word == "--force" || word == "--force-with-lease" || word == "--force-if-includes" || strings.HasPrefix(word, "--force-with-lease="):
 			actions = appendUnique(actions, "force_push")
+		case strings.HasPrefix(word, "+"):
+			actions = appendUnique(actions, "force_push")
+			refs = append(refs, word)
 		case word == "--tags" || word == "--follow-tags" || strings.HasPrefix(word, "refs/tags/"):
 			actions = appendUnique(actions, "tag_or_release_push")
 		case word == "--all" || word == "--mirror" || word == "--delete":
 			actions = appendUnique(actions, "destructive_or_unverified_push")
 		case strings.HasPrefix(word, "--repo="):
 			if len(refs) > 0 {
-				return "destructive_or_unverified_push", "git push"
+				return "destructive_or_unverified_push", "git push", ""
 			}
 			remote = strings.TrimPrefix(word, "--repo=")
 			repositorySet = true
 		case word == "--repo":
-			return "destructive_or_unverified_push", "git push"
+			return "destructive_or_unverified_push", "git push", ""
 		case word == "-u" || word == "--set-upstream":
 			// This flag needs no operand with a refspec.
 		case strings.HasPrefix(word, "-"):
-			return "destructive_or_unverified_push", "git push"
+			return "destructive_or_unverified_push", "git push", ""
 		default:
 			refs = append(refs, word)
 		}
@@ -1202,6 +1214,7 @@ func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
 		}
 	}
 	for _, ref := range refs {
+		ref = strings.TrimPrefix(ref, "+")
 		if parameterExpansion([]string{ref}) || strings.Contains(ref, opaqueCommand) || strings.Contains(ref, opaqueBacktick) || strings.ContainsAny(ref, "{*?[") {
 			actions = appendUnique(actions, "push_unverified_ref")
 			continue
@@ -1232,6 +1245,17 @@ func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
 		}
 		branch := strings.TrimPrefix(destination, "refs/heads/")
 		before := len(actions)
+		if !facts.Repository.BranchWorktreesComplete {
+			actions = appendUnique(actions, branchOwnershipUnverified)
+		} else if paths := facts.Repository.BranchWorktrees[branch]; len(paths) > 0 {
+			actions = appendUnique(actions, branchCheckedOutElsewhere)
+			quoted := make([]string, len(paths))
+			for i, path := range paths {
+				quoted[i] = strconv.Quote(path)
+			}
+			claims = appendUnique(claims, fmt.Sprintf("%s checked out at %s", strconv.Quote(branch), strings.Join(quoted, ", ")))
+			claimedBranches = appendUnique(claimedBranches, strconv.Quote(branch))
+		}
 		actions = branchPushAction(actions, policy, remote, branch, facts.Repository)
 		if len(actions) > before {
 			continue
@@ -1241,9 +1265,28 @@ func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
 		}
 	}
 	if len(actions) == 0 {
-		return "", ""
+		return "", "", ""
 	}
-	return strings.Join(actions, ","), "git push " + remote
+	target := "git push " + remote
+	if len(claimedBranches) > 0 {
+		target += " " + strings.Join(claimedBranches, ",")
+	}
+	return strings.Join(actions, ","), target, strings.Join(claims, "; ")
+}
+
+// NeedsBranchWorktrees uses the same parsed push plan as Decide. An incomplete
+// claim set is the marker that a branch destination needs lazy discovery.
+func NeedsBranchWorktrees(policy Policy, facts Facts) (bool, error) {
+	match, err := classify(policy, facts)
+	if err != nil {
+		return false, err
+	}
+	for _, action := range strings.Split(match.action, ",") {
+		if action == branchOwnershipUnverified {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func branchPushAction(actions []string, policy Policy, remote, branch string, repository Repository) []string {

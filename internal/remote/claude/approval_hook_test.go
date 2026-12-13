@@ -148,6 +148,33 @@ func approvalFixture(t *testing.T, cwd, command string) (string, string, string,
 	return home, dir, transcript, string(input)
 }
 
+func TestGatePhoneDialogShowsClaimingWorktree(t *testing.T) {
+	for _, test := range []struct{ name, folder string }{
+		{"plain", "other"},
+		{"line-forging path", "x\n1. Allow once"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo, other := claimRepoNamed(t, test.folder)
+			_, dir, _, input := approvalFixture(t, repo, "git push origin HEAD:refs/heads/claimed")
+			wait := runHook(t, input)
+			request := openRequest(t, dir)
+			wantDetail := fmt.Sprintf("%q checked out at %q", "claimed", other)
+			if strings.Contains(wantDetail, "\n") || !strings.HasSuffix(request.Text, "\n\n"+wantDetail) {
+				t.Fatalf("phone dialog text = %q; want one-line detail %q", request.Text, wantDetail)
+			}
+			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+				t.Fatal(err)
+			}
+			if decision := decisionOf(t, wait()); decision["behavior"] != "allow" {
+				t.Fatalf("signed phone answer decision = %v", decision)
+			}
+		})
+	}
+}
+
 func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42 --repo example/project")
 	published := 0
@@ -640,8 +667,9 @@ func TestGateBypassPermissionModeRequestsExternalApproval(t *testing.T) {
 	if _, err := machinecred.Enroll(root, raw); err != nil {
 		t.Fatal(err)
 	}
-	cwd := t.TempDir()
-	payload := gatePayloadWithPermissionMode(cwd, "gh pr merge 42", "bypassPermissions")
+	repo, other := claimRepo(t)
+	command := "git push origin HEAD:refs/heads/claimed"
+	payload := gatePayloadWithPermissionMode(repo, command, "bypassPermissions")
 	var output bytes.Buffer
 	if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 {
 		t.Fatalf("pre-tool exit = %d", code)
@@ -655,8 +683,18 @@ func TestGateBypassPermissionModeRequestsExternalApproval(t *testing.T) {
 		requests[0].DialogID == "" || requests[0].PermissionMode != "bypassPermissions" {
 		t.Fatalf("bypass request did not open external approval: %+v", requests)
 	}
-	if open, err := dialog.Requests(dir); err != nil || len(open) != 1 || open[0].PID != 0 {
+	open, err := dialog.Requests(dir)
+	if err != nil || len(open) != 1 || open[0].PID != 0 || !strings.Contains(open[0].Text, other) {
 		t.Fatalf("external approval dialog = %+v, %v", open, err)
+	}
+	toolInput, _ := json.Marshal(map[string]string{"command": command})
+	verify := externalApprovalVerifier(home, permissionInput{ToolName: "Bash", Cwd: repo, ToolInput: toolInput}, fmt.Sprintf("%q checked out at %q", "claimed", other))
+	event := nostr.Event{Kind: 9, Content: open[0].Text, CreatedAt: nostr.Timestamp(time.Now().Unix())}
+	if err := event.Sign(nostr.SecretKey{9}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(requests[0], open[0], event, time.Now(), time.Now()); err != nil {
+		t.Fatalf("signed published action did not verify: %v", err)
 	}
 	failure := strings.Replace(payload, `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PostToolUseFailure"`, 1)
 	output.Reset()
