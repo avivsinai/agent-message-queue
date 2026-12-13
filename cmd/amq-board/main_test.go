@@ -163,6 +163,11 @@ func TestMain(m *testing.M) {
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
 	}
+	// This fake CLI is an ordinary selected test in a child process. Its parent
+	// prepares AM_ROOT and the other queue pins for each individual invocation.
+	if os.Getenv("AMQ_TEST_TEAM_CONTROL") == "1" {
+		os.Exit(m.Run())
+	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
 	// Child modes above re-exec before this point and keep the parent's

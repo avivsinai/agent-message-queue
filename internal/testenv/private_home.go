@@ -12,6 +12,31 @@ import (
 // keep their configured locations. Optional cleanup runs after the tests and
 // before the private tree is removed.
 func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
+	realHome, err := os.UserHomeDir()
+	if err == nil {
+		realHome, err = filepath.Abs(realHome)
+	}
+	cacheHome, cacheErr := os.UserCacheDir()
+	if err == nil {
+		err = cacheErr
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "resolve real Go cache homes: %v\n", err)
+		os.Exit(1)
+	}
+	goPath := os.Getenv("GOPATH")
+	if goPath == "" {
+		goPath = filepath.Join(realHome, "go")
+	}
+	moduleCache := os.Getenv("GOMODCACHE")
+	if moduleCache == "" {
+		moduleCache = filepath.Join(filepath.SplitList(goPath)[0], "pkg", "mod")
+	}
+	buildCache := os.Getenv("GOCACHE")
+	if buildCache == "" {
+		buildCache = filepath.Join(cacheHome, "go-build")
+	}
+	tempDir := os.TempDir()
 	root, err := os.MkdirTemp("", "amq-test-private-home-")
 	if err == nil {
 		root, err = filepath.EvalSymlinks(root)
@@ -31,6 +56,10 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		_ = os.Unsetenv(name)
 	}
 	for _, value := range []struct{ name, value string }{
+		{"GOCACHE", buildCache},
+		{"GOMODCACHE", moduleCache},
+		{"GOPATH", goPath},
+		{"TMPDIR", tempDir},
 		{"HOME", filepath.Join(root, "home")},
 		{"USERPROFILE", filepath.Join(root, "home")},
 		{"AM_ROOT", filepath.Join(root, "queue")},
