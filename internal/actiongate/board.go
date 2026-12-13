@@ -105,8 +105,10 @@ func recordBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, r
 	if err != nil {
 		return err
 	}
-	if answer != nil && (answer.By != dialog.ByBoard || answer.DocumentDigest != proof) {
-		return fmt.Errorf("%w: dialog already has another owner answer", ErrBoardDecisionConflict)
+	if answer != nil {
+		if err := validateExistingBoardAnswer(binding, dialogID, requestID, toolCallID, request, answer, option, proof, receipt, verifiedDigest); err != nil {
+			return err
+		}
 	}
 	if visible != nil {
 		if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, visible); err != nil {
@@ -205,6 +207,22 @@ func publishBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, 
 	}
 	if !won {
 		return fmt.Errorf("dialog was resolved concurrently")
+	}
+	return nil
+}
+
+func validateExistingBoardAnswer(binding, dialogID, requestID, toolCallID string, request dialog.Request, answer *dialog.Answer, option dialog.Option, proof, receipt, verifiedDigest string) error {
+	if answer.ID != dialogID || answer.By != dialog.ByBoard || answer.Option != option.N || answer.DocumentDigest != proof ||
+		answer.Credential != receipt || answer.Event != verifiedDigest {
+		return fmt.Errorf("%w: existing answer does not match the board denial", ErrBoardDecisionConflict)
+	}
+	candidate := dialog.Resolved{ID: dialogID, Outcome: dialog.OutcomeDenied, Label: option.Label, By: dialog.ByBoard, At: answer.At}
+	if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, &candidate); err != nil {
+		return fmt.Errorf("%w: existing answer is not exact board denial evidence", ErrBoardDecisionConflict)
+	}
+	if answer.At.IsZero() || answer.Text != "" || len(answer.SignedEvent) != 0 || !answer.ReceivedAt.IsZero() ||
+		answer.Agent != "" || answer.Channel != "" || answer.PostEvent != "" {
+		return fmt.Errorf("%w: existing answer has non-board metadata", ErrBoardDecisionConflict)
 	}
 	return nil
 }

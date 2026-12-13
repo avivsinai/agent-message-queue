@@ -41,6 +41,11 @@ func clearAgentSessionForTest(t *testing.T) {
 
 func newGateHTTPFixture(t *testing.T) gateHTTPFixture {
 	t.Helper()
+	return newGateHTTPFixtureActor(t, "")
+}
+
+func newGateHTTPFixtureActor(t *testing.T, actor string) gateHTTPFixture {
+	t.Helper()
 	base := t.TempDir()
 	identity, err := fsq.SnapshotDeliveryRoot(base)
 	if err != nil {
@@ -119,7 +124,7 @@ func newGateHTTPFixture(t *testing.T) gateHTTPFixture {
 	}
 	model := state.Project(board.DefaultConfig(), now, "test")
 	attach(&model)
-	env := board.Env{Dir: base, Now: func() time.Time { return now }, Run: execRunner{}}
+	env := board.Env{Dir: base, Now: func() time.Time { return now }, Run: execRunner{initialActor: actor}}
 	live := &board.Live{WriteToken: "fixture-write-authority", Gate: ownerGate(t.Context(), boardStore, env, func(_ context.Context, model *board.Model, at time.Time) error { attach(model); return nil }), Now: env.Now,
 		Load: func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 		Build: func(context.Context, board.FileConfig, bool) board.Model {
@@ -180,6 +185,21 @@ func TestGateHTTPRequiresWriteAuthorityAndRejectsAgentText(t *testing.T) {
 	if response.Code != http.StatusBadRequest || f.view(t).Status != actiongate.Pending {
 		t.Fatalf("agent text: %d %s; record=%+v", response.Code, response.Body.String(), f.view(t))
 	}
+	t.Run("agent session", func(t *testing.T) {
+		t.Setenv(sessionguard.ClaudeSessionEnv, "11111111-2222-4333-8444-555555555555")
+		response := f.serve(f.request(f.body(board.ActionGateDeny, f.id)))
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "unpinned owner terminal") || f.view(t).Status != actiongate.Pending {
+			t.Fatalf("agent-session decision: %d %s; record=%+v", response.Code, response.Body.String(), f.view(t))
+		}
+	})
+	t.Run("seat-pinned board", func(t *testing.T) {
+		pinned := newGateHTTPFixtureActor(t, "worker")
+		defer pinned.close()
+		response := pinned.serve(pinned.request(pinned.body(board.ActionGateDeny, pinned.id)))
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "board pinned to seat") || pinned.view(t).Status != actiongate.Pending {
+			t.Fatalf("seat-pinned decision: %d %s; record=%+v", response.Code, response.Body.String(), pinned.view(t))
+		}
+	})
 }
 
 func TestGateHTTPDenyUsesExactStoreBinding(t *testing.T) {

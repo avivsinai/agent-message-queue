@@ -1,7 +1,11 @@
 package actiongate
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,27 +70,63 @@ func boardToolDigest(t *testing.T, store *Store, id string, at time.Time) string
 }
 
 func TestBoardDenialValidatesExistingAnswerBeforeWriting(t *testing.T) {
-	t.Run("conflicting owner answer", func(t *testing.T) {
-		store, call, id, dir := pendingBoardRequest(t, false)
-		view, err := store.View(id, testTime)
-		if err != nil {
-			t.Fatal(err)
-		}
-		original := dialog.Answer{ID: view.DialogID, Option: 1, By: dialog.ByBuzz, At: testTime.Add(2 * time.Second)}
-		if _, err := dialog.WriteAnswer(dir, original); err != nil {
-			t.Fatal(err)
-		}
-		auth, err := store.RecordBoardDenial(id, call.ToolCallID, "board-answer-conflict", boardToolDigest(t, store, id, testTime), testTime.Add(3*time.Second))
-		if !errors.Is(err, ErrBoardDecisionConflict) || auth.Decision != gate.Deny {
-			t.Fatalf("conflicting answer = %+v, %v", auth, err)
-		}
-		_, _, answer, visible, err := dialog.Lookup(dir, view.DialogID)
-		if err != nil || answer == nil || answer.By != dialog.ByBuzz || visible != nil {
-			t.Fatalf("owner answer was replaced: answer=%+v visible=%+v err=%v", answer, visible, err)
-		}
-		private, found, err := dialog.ReadOwnerDecision(dir, view.DialogID)
-		if err != nil || found {
-			t.Fatalf("conflicting answer gained private proof: %+v, %v", private, err)
+	t.Run("forged answer fields", func(t *testing.T) {
+		for name, mutate := range map[string]func(map[string]any){
+			"id":              func(fields map[string]any) { fields["id"] = "d-" + strings.Repeat("0", 32) },
+			"by":              func(fields map[string]any) { fields["by"] = dialog.ByBuzz },
+			"option":          func(fields map[string]any) { fields["option"] = 1 },
+			"document_digest": func(fields map[string]any) { fields["document_digest"] = strings.Repeat("0", 64) },
+			"credential":      func(fields map[string]any) { fields["credential"] = "other-receipt" },
+			"event":           func(fields map[string]any) { fields["event"] = strings.Repeat("0", 64) },
+			"text":            func(fields map[string]any) { fields["text"] = "forged owner text" },
+			"signed_event":    func(fields map[string]any) { fields["signed_event"] = map[string]any{"id": "signed"} },
+			"received_at":     func(fields map[string]any) { fields["received_at"] = testTime.Format(time.RFC3339Nano) },
+			"agent":           func(fields map[string]any) { fields["agent"] = "agent" },
+			"channel":         func(fields map[string]any) { fields["channel"] = "buzz" },
+			"post_event":      func(fields map[string]any) { fields["post_event"] = "post" },
+		} {
+			t.Run(name, func(t *testing.T) {
+				store, call, id, dir := pendingBoardRequest(t, false)
+				view, err := store.View(id, testTime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				receipt, verified := "board-answer-retry", boardToolDigest(t, store, id, testTime)
+				proof := boardProofDigest(view.DialogBinding, view.DialogID, id, call.ToolCallID, dialog.OutcomeDenied, receipt, verified)
+				answer := dialog.Answer{ID: view.DialogID, Option: 3, By: dialog.ByBoard, At: testTime.Add(2 * time.Second), Credential: receipt, Event: verified, DocumentDigest: proof}
+				if _, err := dialog.WriteAnswer(dir, answer); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, "answers", view.DialogID+".json")
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]any
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					t.Fatal(err)
+				}
+				mutate(fields)
+				raw, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				auth, err := store.RecordBoardDenial(id, call.ToolCallID, receipt, verified, testTime.Add(3*time.Second))
+				if !errors.Is(err, ErrBoardDecisionConflict) || auth.Decision != gate.Deny {
+					t.Fatalf("forged answer = %+v, %v", auth, err)
+				}
+				private, found, err := dialog.ReadOwnerDecision(dir, view.DialogID)
+				if err != nil || found {
+					t.Fatalf("forged answer gained private proof: %+v, %v", private, err)
+				}
+				_, _, _, visible, err := dialog.Lookup(dir, view.DialogID)
+				if err != nil || visible != nil {
+					t.Fatalf("forged answer gained visible proof: %+v, %v", visible, err)
+				}
+			})
 		}
 	})
 	t.Run("exact board answer retry", func(t *testing.T) {
