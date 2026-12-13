@@ -1,6 +1,7 @@
 package fsq
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,7 +18,14 @@ func (r *DeliveryRoot) OpenNotificationLock(agent string) (*os.File, error) {
 	if err := r.VerifyBase(); err != nil {
 		return nil, err
 	}
-	return r.openExistingDirLock(filepath.Join(MailboxRootRelativePath(agent, MailboxReceipts), NotificationJournal+".lock"), 0600)
+	name := filepath.Join(MailboxRootRelativePath(agent, MailboxReceipts), NotificationJournal+".lock")
+	file, err := r.openExistingDirLock(name, 0600)
+	// Concurrent first opens can return ENOENT on macOS. As in OpenLockFile,
+	// try once more, but never recreate a missing receipts directory here.
+	if errors.Is(err, os.ErrNotExist) {
+		return r.openExistingDirLock(name, 0600)
+	}
+	return file, err
 }
 
 func (r *DeliveryRoot) ReplaceNotificationArchive(agent string, data []byte) error {
