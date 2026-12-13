@@ -1,6 +1,9 @@
 package zaptx
 
 import (
+	"errors"
+	"os"
+
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -35,6 +38,33 @@ func beginDestination(root string, c *fsq.DeliveryRoot, g zapgate.Gate) error {
 		return nil
 	}
 	return zapgate.BeginDestinationLocked(m, g)
+}
+
+// DestinationOwns reports whether durable destination activation or
+// acknowledgement matches this root's open gate. It takes the journal lock
+// and never writes. Missing registration is ordinary false; unreadable or
+// competing transfer evidence is an error, never proof of a move.
+func DestinationOwns(root string) (bool, error) {
+	_, present, err := zapgate.LoadMarker(root)
+	if err != nil || !present {
+		return false, err
+	}
+	owned := false
+	err = withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		if g.State != zapgate.StateOpen || g.GrantHash == "" {
+			return nil
+		}
+		_, idx, err := scan(c, g, "")
+		if err != nil || idx.pending != "" {
+			return err
+		}
+		owned = idx.activeGrant == g.GrantHash && idx.grant == g.GrantHash
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return owned, err
 }
 
 // RecoverDestination completes only the gate effect of an existing record.

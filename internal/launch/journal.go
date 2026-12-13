@@ -589,6 +589,19 @@ func executionOptionsOnlyName(options *PrepareExecutionOptions) bool {
 		len(options.InjectorArgs) == 0 && len(options.SymphonyEvents) == 0 && options.SymphonyWorkspaceKey == ""
 }
 
+func writeJournalReplacing(root *fsq.DeliveryRoot, lease *Lease, record LaunchJournal, expected []byte) error {
+	if expected != nil {
+		current, err := root.ReadFile(filepath.Join(bindingDirectory, journalFilename))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, expected) {
+			return fmt.Errorf("launch journal changed before local write-ahead")
+		}
+	}
+	return WriteJournal(root, lease, record)
+}
+
 func WriteJournal(root *fsq.DeliveryRoot, lease *Lease, record LaunchJournal) error {
 	if err := lease.authorizeWrite(root); err != nil {
 		return err

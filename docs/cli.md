@@ -276,8 +276,6 @@ Options:
         Public PrepareRequestV1 file, or - for stdin (requires --json)
   -require-agent
         Require at least one agent to launch or attach
-  -restore
-        Restore the declared layout after moving this session to another host
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
@@ -3124,8 +3122,6 @@ Options:
         Public PrepareRequestV1 file, or - for stdin (requires --json)
   -require-agent
         Require at least one agent to launch or attach
-  -restore
-        Restore the declared layout after moving this session to another host
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string

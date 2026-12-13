@@ -68,7 +68,6 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
 	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
-	restoreFlag := fs.Bool("restore", false, "Restore the declared layout after moving this session to another host")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
 	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
 	planFlag := fs.String("plan", "", "Public LaunchIntentV1 file, or - for stdin")
@@ -124,11 +123,6 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	if *rebindFlag && strings.TrimSpace(*launcherFlag) == launch.LauncherAuto {
 		return UsageError("--rebind requires an explicit --launcher")
-	}
-	if *restoreFlag {
-		if options.resumeOnly || *rebindFlag || *freshFlag || *allowFreshFlag || *approvePiFlag || *dryRunFlag || flagWasVisited(fs, "launcher") {
-			return UsageError("--restore takes the launcher and placement from the foreign launch journal")
-		}
 	}
 
 	cfg, present, err := loadProjectLaunchConfig()
@@ -194,31 +188,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
-	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag || *restoreFlag
+	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
 	request.ApprovePi = *approvePiFlag
 	request.DryRun = *dryRunFlag
-	if *restoreFlag {
-		journal, err := launch.LoadJournal(deliveryRoot)
-		if err != nil {
-			return ActionRequiredError("restore requires a readable foreign launch journal: %v", err)
-		}
-		currentHost, err := launchHostname()
-		if err != nil || journal.HostIdentity == "" || journal.HostIdentity == currentHost {
-			return ActionRequiredError("--restore requires a launch journal from another host")
-		}
-		request.Launcher = journal.Backend
-		request.Placement = journal.Placement.Requested
-		if request.Placement == nil {
-			placement := journal.Placement.Effective
-			request.Placement = &placement
-		}
-		placement := *request.Placement
-		placement.LauncherPane = ""
-		request.Placement = &placement
-		request.ConfirmRebind = func(_ launch.BindingRecord, foreign bool) (launch.RebindDisposition, bool, error) {
-			return launch.RebindLeave, foreign, nil
-		}
-	}
 	// launch writes roster, trust, journal, and backend state: admit before
 	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
 	var admission *zapgate.Handle
