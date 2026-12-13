@@ -220,6 +220,39 @@ func TestAskDecisionRefusesChangedDigest(t *testing.T) {
 	}
 }
 
+func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	validRoot := record.Root
+	record.Root = filepath.Join(t.TempDir(), "missing")
+	reply := askReply{post: record, id: h.ID, dir: dir, text: "1"}
+	if ack, err := f.s.deliverAsk(reply); err == nil || !strings.Contains(ack, "Not delivered") {
+		t.Fatalf("failed delivery ack = %q, %v", ack, err)
+	}
+	records, err := readAskPosts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records[h.ID].Answer != nil {
+		t.Fatalf("failed delivery retained its claim: %+v", records[h.ID].Answer)
+	}
+	record.Root = validRoot
+	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	reply.post = record
+	if ack, err := f.s.deliverAsk(reply); err != nil || ack != "Answered." {
+		t.Fatalf("retry ack = %q, %v", ack, err)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("retry answers = %v, want one", ids)
+	}
+}
+
 func TestAskDecisionSecondPickAndExactRetryWriteNothingNew(t *testing.T) {
 	f, root, _, post, _ := postDecisionForTest(t)
 	startAskOwner(t, f)
