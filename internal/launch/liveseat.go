@@ -51,10 +51,10 @@ func EligibleToKeep(facts SeatFacts) bool {
 		facts.Inspect == InspectPresent && facts.ProfileMatch && !facts.Foreign && !facts.Stale && !facts.Missing
 }
 
-// ClassifyLiveSeats applies the cohort rule as a pure function: any refused
+// classifyLiveSeats applies the cohort rule as a pure function: any refused
 // live seat turns remaining missing seats into cohort_refused; if every live
 // seat is kept, missing seats are created.
-func ClassifyLiveSeats(roster []SeatFacts) []SeatDisposition {
+func classifyLiveSeats(roster []SeatFacts) []SeatDisposition {
 	rows := make([]SeatDisposition, 0, len(roster))
 	refused := false
 	for _, facts := range roster {
@@ -154,7 +154,7 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 			Handle: cfg.Handle, Runnable: true, OnLive: request.OnLive[cfg.Handle],
 		})
 	}
-	seats := ClassifyLiveSeats(seatFactsFromBinding(participants, &binding, inspection.Status, detect.Profile.Identity(), foreign))
+	seats := classifyLiveSeats(seatFactsFromBinding(participants, &binding, inspection.Status, detect.Profile.Identity(), foreign))
 	kept, created := 0, 0
 	reason := ""
 	for _, seat := range seats {

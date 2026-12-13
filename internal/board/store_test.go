@@ -1106,7 +1106,7 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 			t.Fatalf("closed live bead epic count = %+v, want Of=1 Done=1", card.Epic)
 		}
 	}
-	problems, err := CheckDispatch(model, DefaultConfig(), now, false)
+	problems, err := checkDispatch(model, DefaultConfig(), now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
