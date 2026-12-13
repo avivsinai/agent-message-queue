@@ -29,17 +29,17 @@ type rulesChangeState struct {
 // finishUpgrade reports wake follow-up and tells live seats about the new
 // rules. Notice failures do not turn a completed binary upgrade into a failed
 // upgrade; the next upgrade or SessionStart retries any unrecorded seat.
-func finishUpgrade(version string) error {
+func finishUpgrade(version string, changed bool) error {
 	if err := reportStaleWakesAfterUpgrade(); err != nil {
 		return err
 	}
-	if err := notifyRulesChangedAfterUpgrade(version); err != nil {
+	if err := notifyRulesChangedAfterUpgrade(version, changed); err != nil {
 		_ = writeStderr("warning: rules-change notices: %v\n", err)
 	}
 	return nil
 }
 
-func notifyRulesChangedAfterUpgrade(version string) error {
+func notifyRulesChangedAfterUpgrade(version string, changed bool) error {
 	root, err := resolveUpgradeDiagnosticRoot()
 	if err != nil || strings.TrimSpace(root) == "" {
 		return err
@@ -51,7 +51,7 @@ func notifyRulesChangedAfterUpgrade(version string) error {
 	var errs []error
 	for _, candidate := range upgradeDiagnosticRoots(root) {
 		// Every candidate is in the authenticated root's own session tree.
-		if err := notifyLiveSeatsRulesChanged(candidate, "", version, true); err != nil {
+		if err := notifyLiveSeatsRulesChanged(candidate, "", version, true, changed); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -63,7 +63,7 @@ func notifyRulesChangedAtSessionStart(root, me string) {
 	if version == "" {
 		return
 	}
-	if err := notifyLiveSeatsRulesChanged(root, me, version, false); err != nil {
+	if err := notifyLiveSeatsRulesChanged(root, me, version, false, false); err != nil {
 		_ = writeStderr("warning: rules-change notices: %v\n", err)
 	}
 }
@@ -100,8 +100,9 @@ func releaseRulesVersion(version string) string {
 
 // notifyLiveSeatsRulesChanged sends at most one notice per seat per version.
 // include names the session running SessionStart; its hook is live evidence
-// even when its first presence heartbeat has not landed yet.
-func notifyLiveSeatsRulesChanged(root, include, version string, ignoreSessionPin bool) error {
+// even when its first presence heartbeat has not landed yet. A false
+// notifyOnFirstSighting seeds a missing baseline instead of sending.
+func notifyLiveSeatsRulesChanged(root, include, version string, ignoreSessionPin, notifyOnFirstSighting bool) error {
 	version = releaseRulesVersion(version)
 	if version == "" {
 		return nil
@@ -112,7 +113,7 @@ func notifyLiveSeatsRulesChanged(root, include, version string, ignoreSessionPin
 	}
 	var errs []error
 	for _, seat := range seats {
-		if err := notifyRulesChangeSeat(root, seat, version, ignoreSessionPin); err != nil {
+		if err := notifyRulesChangeSeat(root, seat, version, ignoreSessionPin, notifyOnFirstSighting); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", seat, err))
 		}
 	}
@@ -145,11 +146,24 @@ func liveRulesChangeSeats(root, include string) ([]string, error) {
 	return seats, nil
 }
 
-func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin bool) error {
+func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyOnFirstSighting bool) error {
 	return lock.WithExclusiveFileLock(filepath.Join(fsq.AgentBase(root, seat), rulesChangeLockFile), func() error {
-		notified, err := rulesChangeAlreadyNotified(root, seat, version)
-		if err != nil || notified {
+		state, recorded, err := readRulesChangeState(root, seat)
+		if err != nil {
 			return err
+		}
+		if recorded {
+			cmp, ok := update.CompareVersions(state.Version, version)
+			if !ok {
+				return fmt.Errorf("invalid rules-change record version %q", state.Version)
+			}
+			// Never re-announce the same or an older release after a downgrade.
+			if cmp >= 0 {
+				return nil
+			}
+		} else if !notifyOnFirstSighting {
+			// A first sighting is a baseline, not evidence of a change.
+			return writeRulesChangeState(root, seat, version)
 		}
 		delivered := false
 		sendErr := sendRulesChangeNotice(root, seat, version, &delivered, ignoreSessionPin)
@@ -162,28 +176,23 @@ func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin bool) er
 	})
 }
 
-func rulesChangeAlreadyNotified(root, seat, version string) (bool, error) {
+func readRulesChangeState(root, seat string) (rulesChangeState, bool, error) {
 	path := filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile)
 	data, err := fsq.ReadRegularNoFollowBounded(path, 4096)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return rulesChangeState{}, false, nil
 	}
 	if err != nil {
-		return false, err
+		return rulesChangeState{}, false, err
 	}
 	var state rulesChangeState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return false, fmt.Errorf("invalid rules-change record: %w", err)
+		return rulesChangeState{}, false, fmt.Errorf("invalid rules-change record: %w", err)
 	}
 	if state.Schema != 1 {
-		return false, fmt.Errorf("invalid rules-change record schema %d", state.Schema)
+		return rulesChangeState{}, false, fmt.Errorf("invalid rules-change record schema %d", state.Schema)
 	}
-	cmp, ok := update.CompareVersions(state.Version, version)
-	if !ok {
-		return false, fmt.Errorf("invalid rules-change record version %q", state.Version)
-	}
-	// Never re-announce an older release after a downgrade either.
-	return cmp >= 0, nil
+	return state, true, nil
 }
 
 func writeRulesChangeState(root, seat, version string) error {
@@ -215,7 +224,7 @@ func sendRulesChangeNotice(root, seat, version string, delivered *bool, ignoreSe
 		// Upgrade discovered this root inside its authenticated session tree.
 		args = append(args, "--ignore-session-pin")
 	}
-	return runSendStep(args, nil, func(message outgoingMessage) error {
+	return runSendStepQuiet(args, func(message outgoingMessage) error {
 		message.body = rulesChangeSteps(seatRole(root, seat), version)
 		message.silent = true
 		outcome, err := sendOutgoing(message)

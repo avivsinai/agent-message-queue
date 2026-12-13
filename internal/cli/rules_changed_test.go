@@ -62,22 +62,40 @@ func TestCoopSessionStartAnnouncesSkillChangeOnce(t *testing.T) {
 	if err := presence.Write(root, presence.New("peer", "active", "", time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	writeRulesChangeSkill(t, home, "1.4.0")
+	writeRulesChangeSkill(t, home, "1.3.0")
 	oldVersion := cliVersion
 	cliVersion = "1.3.0"
 	t.Cleanup(func() { cliVersion = oldVersion })
 
+	// The first SessionStart establishes a baseline without calling it a change.
+	_, baselineStderr, err := captureEnvOutput(t, func() error {
+		return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now())
+	})
+	if err != nil {
+		t.Fatalf("baseline SessionStart: %v", err)
+	}
+	for _, seat := range []string{"coder", "peer"} {
+		if got := len(rulesChangeInboxMessages(t, root, seat)); got != 0 {
+			t.Fatalf("baseline delivered %d notices to %s", got, seat)
+		}
+	}
+	if baselineStderr != "" {
+		t.Fatalf("baseline SessionStart stderr = %q", baselineStderr)
+	}
+
+	writeRulesChangeSkill(t, home, "1.4.0")
 	for run := 0; run < 2; run++ {
-		if _, _, err := captureEnvOutput(t, func() error {
+		_, stderr, err := captureEnvOutput(t, func() error {
 			return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now())
-		}); err != nil {
-			t.Fatalf("SessionStart run %d: %v", run+1, err)
+		})
+		if err != nil || stderr != "" {
+			t.Fatalf("SessionStart run %d: stderr=%q err=%v", run+1, stderr, err)
 		}
 	}
 	for _, seat := range []string{"coder", "peer"} {
 		messages := rulesChangeInboxMessages(t, root, seat)
 		if len(messages) != 1 {
-			t.Fatalf("%s inbox has %d messages, want one after two SessionStarts", seat, len(messages))
+			t.Fatalf("%s inbox has %d messages, want one after the change and one repeat", seat, len(messages))
 		}
 		if messages[0].Header.Subject != "AMQ rules changed: v1.4.0" {
 			t.Fatalf("%s subject = %q", seat, messages[0].Header.Subject)
@@ -85,6 +103,58 @@ func TestCoopSessionStartAnnouncesSkillChangeOnce(t *testing.T) {
 	}
 	if body := rulesChangeInboxMessages(t, root, "peer")[0].Body; !strings.Contains(body, "amq-reviewer") {
 		t.Fatalf("reviewer steps = %q", body)
+	}
+}
+
+func TestCoopSessionStartSeedsFirstVersionWithoutNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		matchingSkill bool
+	}{
+		{name: "matching skill", matchingSkill: true},
+		{name: "no skill"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			t.Chdir(t.TempDir())
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			root := initializedSendMailboxRoot(t, "coder", "peer")
+			t.Setenv(envRoot, root)
+			t.Setenv(envMe, "coder")
+			if err := presence.Write(root, presence.New("peer", "active", "", time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			if tc.matchingSkill {
+				writeRulesChangeSkill(t, home, "1.4.0")
+			}
+			oldVersion := cliVersion
+			cliVersion = "1.4.0"
+			t.Cleanup(func() { cliVersion = oldVersion })
+
+			var stderr string
+			for run := 0; run < 2; run++ {
+				_, runStderr, err := captureEnvOutput(t, func() error {
+					return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now())
+				})
+				if err != nil {
+					t.Fatalf("SessionStart run %d: %v", run+1, err)
+				}
+				stderr += runStderr
+			}
+			for _, seat := range []string{"coder", "peer"} {
+				if got := len(rulesChangeInboxMessages(t, root, seat)); got != 0 {
+					t.Fatalf("fresh %s received %d notices, want none", seat, got)
+				}
+				state, recorded, err := readRulesChangeState(root, seat)
+				if err != nil || !recorded || state.Version != "v1.4.0" {
+					t.Fatalf("%s baseline = %+v, recorded=%t, err=%v", seat, state, recorded, err)
+				}
+			}
+			if stderr != "" {
+				t.Fatalf("SessionStart stderr = %q", stderr)
+			}
+		})
 	}
 }
 
@@ -103,7 +173,7 @@ func TestRulesChangeNoticeRetriesFailedDelivery(t *testing.T) {
 	if err := os.WriteFile(sent, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := notifyLiveSeatsRulesChanged(root, "", "v1.4.0", false); err == nil {
+	if err := notifyLiveSeatsRulesChanged(root, "", "v1.4.0", false, true); err == nil {
 		t.Fatal("delivery through a malformed outbox succeeded")
 	}
 	if got := len(rulesChangeInboxMessages(t, root, "coder")); got != 0 {
@@ -119,7 +189,7 @@ func TestRulesChangeNoticeRetriesFailedDelivery(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
 		t.Fatal(err)
 	}
-	if err := notifyLiveSeatsRulesChanged(root, "", "v1.4.0", false); err != nil {
+	if err := notifyLiveSeatsRulesChanged(root, "", "v1.4.0", false, true); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if got := len(rulesChangeInboxMessages(t, root, "coder")); got != 1 {
@@ -138,7 +208,7 @@ func TestRulesChangeConcurrentTriggersSendOnce(t *testing.T) {
 	const triggers = 4
 	errs := make(chan error, triggers)
 	for range triggers {
-		go func() { errs <- notifyLiveSeatsRulesChanged(root, "", "v1.4.0", false) }()
+		go func() { errs <- notifyLiveSeatsRulesChanged(root, "", "v1.4.0", false, true) }()
 	}
 	for range triggers {
 		if err := <-errs; err != nil {

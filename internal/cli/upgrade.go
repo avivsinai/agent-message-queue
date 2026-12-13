@@ -142,11 +142,17 @@ func runUpgrade(args []string, currentVersion string) error {
 		if err := runManagedUpgradeWithManager(kind, managerPath, *yesFlag, *allFlag); err != nil {
 			return err
 		}
-		upgradedVersion, err := managedUpgradeRulesVersion()
+		versionPath := path
+		if kind == update.InstallHomebrew {
+			// Use the stable package symlink. On Linux, os.Executable can
+			// remain bound to the deleted Cellar inode after the delegate.
+			versionPath = filepath.Join(filepath.Dir(managerPath), update.BinaryName)
+		}
+		upgradedVersion, err := managedUpgradeRulesVersion(versionPath)
 		if err != nil {
 			_ = writeStderr("warning: rules-change notices: %v\n", err)
 		}
-		return finishUpgrade(upgradedVersion)
+		return finishUpgrade(upgradedVersion, true)
 	}
 
 	destPath, err := selectUpgradeDestinationWithScoopRoots(
@@ -198,7 +204,7 @@ func runUpgrade(args []string, currentVersion string) error {
 				return err
 			}
 		}
-		return finishUpgrade(latest)
+		return finishUpgrade(latest, false)
 	}
 
 	if err := writeStdoutLine("Upgrading to", latest, "..."); err != nil {
@@ -242,13 +248,13 @@ func runUpgrade(args []string, currentVersion string) error {
 			return err
 		}
 	}
-	return finishUpgrade(latest)
+	return finishUpgrade(latest, true)
 }
 
-func managedUpgradeRulesVersion() (string, error) {
-	_, resolved, err := executablePathForUpgrade()
+func managedUpgradeRulesVersion(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", fmt.Errorf("resolve upgraded executable: %w", err)
+		return "", fmt.Errorf("resolve upgraded executable %s: %w", path, err)
 	}
 	version, err := readEmbeddedVersionForUpgrade(resolved)
 	if err != nil {

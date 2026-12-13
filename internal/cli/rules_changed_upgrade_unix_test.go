@@ -30,6 +30,7 @@ func TestRunUpgradeNotifiesLiveSeatsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinSendSessionForTest(t, root, sessionRoot, "collab")
+	t.Setenv(envMe, "guest")
 	writeRulesChangeIdentity(t, sessionRoot, "guest", "coder")
 	if err := presence.Write(sessionRoot, presence.New("guest", "active", "", time.Now())); err != nil {
 		t.Fatal(err)
@@ -60,15 +61,15 @@ func TestRunUpgradeNotifiesLiveSeatsOnce(t *testing.T) {
 	t.Cleanup(func() { fetchLatestTagForUpgrade = oldFetch })
 	stubUpgradeNetwork(t)
 
-	if _, _, err := captureEnvOutput(t, func() error { return runUpgrade(nil, "dev") }); err != nil {
-		t.Fatalf("upgrade: %v", err)
+	if _, stderr, err := captureEnvOutput(t, func() error { return runUpgrade(nil, "dev") }); err != nil || stderr != "" {
+		t.Fatalf("upgrade: stderr=%q err=%v", stderr, err)
 	}
 	assertUpgradeRulesNotices(t, root, sessionRoot)
 
 	// The already-current branch runs the same notifier. Per-seat records
 	// suppress a second batch even though no binary is replaced this time.
-	if _, _, err := captureEnvOutput(t, func() error { return runUpgrade(nil, "v1.4.0") }); err != nil {
-		t.Fatalf("second upgrade check: %v", err)
+	if _, stderr, err := captureEnvOutput(t, func() error { return runUpgrade(nil, "v1.4.0") }); err != nil || stderr != "" {
+		t.Fatalf("second upgrade check: stderr=%q err=%v", stderr, err)
 	}
 	assertUpgradeRulesNotices(t, root, sessionRoot)
 }
@@ -89,8 +90,8 @@ func TestRunUpgradeHomebrewRereadsMovedBinaryForRulesNotice(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want none", stderr)
 	}
-	if got := len(rulesChangeInboxMessages(t, fixture.root, "coder")); got != 1 || fixture.executableCalls != 2 {
-		t.Fatalf("managed upgrade delivered %d notices with %d executable lookups, want one and two", got, fixture.executableCalls)
+	if got := len(rulesChangeInboxMessages(t, fixture.root, "coder")); got != 1 || fixture.executableCalls != 1 {
+		t.Fatalf("managed upgrade delivered %d notices with %d executable lookups, want one and one", got, fixture.executableCalls)
 	}
 }
 
@@ -112,7 +113,7 @@ func TestRunUpgradeHomebrewUnreadableVersionRetriesLater(t *testing.T) {
 		t.Fatalf("unreadable version left a notified record: %v", err)
 	}
 
-	if err := notifyRulesChangedAfterUpgrade("v1.4.0"); err != nil {
+	if err := notifyRulesChangedAfterUpgrade("v1.4.0", true); err != nil {
 		t.Fatalf("later check: %v", err)
 	}
 	if got := len(rulesChangeInboxMessages(t, fixture.root, "coder")); got != 1 {
@@ -209,25 +210,29 @@ func newManagedUpgradeRulesFixture(t *testing.T) *managedUpgradeRulesFixture {
 }
 
 func TestManagedUpgradeRulesVersionReportsFailures(t *testing.T) {
-	oldExecutable := executablePathForUpgrade
 	oldReadVersion := readEmbeddedVersionForUpgrade
-	t.Cleanup(func() {
-		executablePathForUpgrade = oldExecutable
-		readEmbeddedVersionForUpgrade = oldReadVersion
-	})
+	t.Cleanup(func() { readEmbeddedVersionForUpgrade = oldReadVersion })
 	for _, tc := range []struct {
 		name     string
-		resolve  error
 		read     error
 		wantText string
 	}{
-		{name: "resolve", resolve: errors.New("missing executable"), wantText: "resolve upgraded executable"},
+		{name: "resolve", wantText: "resolve upgraded executable"},
 		{name: "read", read: errors.New("removed Cellar path"), wantText: "read upgraded version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			executablePathForUpgrade = func() (string, string, error) { return "amq", "resolved-amq", tc.resolve }
+			path := filepath.Join(t.TempDir(), "amq")
+			if tc.read != nil {
+				target := filepath.Join(t.TempDir(), "amq-target")
+				if err := os.WriteFile(target, []byte("new"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
 			readEmbeddedVersionForUpgrade = func(string) (string, error) { return "", tc.read }
-			if _, err := managedUpgradeRulesVersion(); err == nil || !strings.Contains(err.Error(), tc.wantText) {
+			if _, err := managedUpgradeRulesVersion(path); err == nil || !strings.Contains(err.Error(), tc.wantText) {
 				t.Fatalf("error = %v, want %q", err, tc.wantText)
 			}
 		})
