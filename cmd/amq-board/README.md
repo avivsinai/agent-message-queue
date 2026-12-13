@@ -107,8 +107,8 @@ commands.
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
 and above, retaining the same navigation DOM and a browser-local choice.
-Every face keeps the Floor and Cost names. Teams sits beside Floor in the
-main navigation. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
+Every face keeps the Floor and Cost names. Teams sits in the main navigation;
+Floor sits under More. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
@@ -457,8 +457,9 @@ handle or presence claim.
 The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
 is read through the shared `internal/team` record reader.
 Its `repo` supplies the header's repository folder name without exposing the
-path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
-not listed. The roster still supplies declared membership; the record does not
+path, and its RFC 3339 `created_utc` supplies `open since` on open teams.
+The HTML Team page lists a closed team only when its managed launch can be
+resumed, and omits `open since`. Team JSON and text omit closed teams. The roster still supplies declared membership; the record does not
 supply Mission text. The unnamed base roster has no team record. A new
 named-session send accepts only the selected team's uniquely declared lead.
 It rechecks the Team projection, shared records, and the live identity
@@ -494,7 +495,9 @@ then passes it on.` There is no message-kind selector; the lead classifies
 messages. It uses the existing `send.handle` action with the selected session
 and live declared lead. Static pages, seat-pinned boards, and teams without one
 declared lead do not offer the form.
-This view does not add/remove coders, change models, or close teams.
+Adding a seat to an existing team is not a board action. This view does not
+change team membership. Close team and Resume team use the existing managed
+launch actions described below.
 
 Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
@@ -1662,8 +1665,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions, Models,
-Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
+Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
+Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
@@ -1736,31 +1739,31 @@ The close-team handoff uses the same authenticated route to a declared lead
 in the pinned named session. Other named-session plates keep their copy-only
 send commands; no session field can select a cross-project or fanout send.
 
-Every Close/Reopen preview and command resolves and validates the selected
+Every Close/Resume preview and command resolves and validates the selected
 session's authenticated context. The board's base identity cannot substitute
 for that session.
 
 A close preview with `binding: absent` does not alone make a session a
-closed managed launch. The Floor withholds launch controls when such a
+closed managed launch. The Team page withholds launch controls when such a
 session has a live seat, or has neither reboot eligibility nor a saved
 launch conversation. When the launch has a durable `closed_at`, presence
 activity at or before it does not count as live; later activity does. A live
-notifier still blocks Reopen. Closes without that timestamp retain the usual
+notifier still blocks Resume. Closes without that timestamp retain the usual
 presence-age rule. The action route requires the same published managed
-launch classification before permitting Close or Reopen.
+launch classification before permitting Close team or Resume team.
 
-For a managed launch, the Floor offers Close only for a vacant or exited
+For a managed launch, the Team page offers Close team only for a vacant or exited
 team, then runs `amq launch close --session NAME --if-generation GENERATION
 --json` after confirmation. This preserves mail and conversation records. It
 does not pass `--stop` or signal a live seat. If the team is live or cannot be
 verified, the page waits for the team to exit. Exactly one published `lead`
-identity enables "Ask the lead to close"; its handoff asks the lead to let
+identity enables "Ask the lead to close team"; its handoff asks the lead to let
 every coder exit, confirm their exits, exit itself, and report back. Zero or
 multiple published leads disable the handoff; the board does not guess.
-Confirmed Close and Reopen, or a publication outside the waiting state, clear
+Confirmed Close and Resume, or a publication outside the waiting state, clear
 the stored close-request wait before the next team generation.
 
-Reopen uses `amq session resume NAME --json` for a closed session only after
+Resume uses `amq session resume NAME --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
 requires every returned conversation disposition to be `resumed`. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME

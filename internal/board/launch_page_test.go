@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestOwnerLaunchPageConfirmsAndClassifiesResults(t *testing.T) {
+func TestTeamLaunchPageClicksCloseAndResumeAndClassifiesResults(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal("Node.js is required to exercise launch confirmation")
@@ -39,7 +39,7 @@ function button(data) {
 }
 const output = {textContent:"", classList:{toggle(){}}};
 const confirm = button(), close = button({"launchStart":"close.session", session:"vacant", generation:"generation-v"}), reopen = button({"launchStart":"resume.session", session:"vacant", generation:"generation-r"}), ask = button({askClose:"", session:"vacant", lead:"leader"});
-close.textContent = "Close"; reopen.textContent = "Reopen";
+close.textContent = "Close team"; reopen.textContent = "Resume team";
 let askAvailable = false;
 const row = {
   dataset:{session:"vacant", closeOutcome:"would_close"},
@@ -63,9 +63,9 @@ vm.runInContext(SCRIPT, context);
   stored.set("test:close-ask:vacant", "A-00000002-0123456789ab");
   context.reply = {id:"close-1", outcome:"closed"};
   await close.handlers.click();
-  if (requests.length || !/Confirm to continue/.test(output.textContent) || !/^Confirm close$/.test(close.textContent)) throw new Error("Close did not request confirmation");
+  if (requests.length || !/Confirm to continue/.test(output.textContent) || !/^Confirm close team$/.test(close.textContent)) throw new Error("Close did not request confirmation");
   await close.handlers.click();
-  if (requests.length !== 1 || !/^Confirm close$/.test(close.textContent)) throw new Error("Close did not retain its confirmation while executing");
+  if (requests.length !== 1 || !/^Confirm close team$/.test(close.textContent)) throw new Error("Close did not retain its confirmation while executing");
   if (removed.length !== startRemovals + 1) throw new Error("confirmed Close did not clear the saved close request without Ask rendered");
   let body = JSON.parse(requests[0].init.body);
   if (body.action !== "close.session" || body.session !== "vacant" || body.generation !== "generation-v" || !/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(body.action_id)) throw new Error("bad Close payload: " + JSON.stringify(body));
@@ -74,9 +74,9 @@ vm.runInContext(SCRIPT, context);
   await reopen.handlers.click();
   await reopen.handlers.click();
   body = JSON.parse(requests[1].init.body);
-  if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Reopen payload");
-  if (!/Reopen confirmed/.test(context.refreshMessage) || !/Click Refresh/.test(output.textContent)) throw new Error("Reopen result used the Close label or lost the refresh instruction");
-  if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Reopen did not clear the saved close request without Ask rendered");
+  if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Resume payload");
+  if (!/Resume confirmed/.test(context.refreshMessage) || !/Click Refresh/.test(output.textContent)) throw new Error("Resume result used the Close label or lost the refresh instruction");
+  if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Resume did not clear the saved close request without Ask rendered");
   stored.set("test:close-ask:vacant", "A-00000003-0123456789ab");
   row.dataset.closeOutcome = "already_closed";
   output.textContent = "";
