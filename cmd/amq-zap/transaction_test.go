@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -115,6 +117,57 @@ func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
 	}
 }
 
+func TestRecoverActivatesGrantedDestination(t *testing.T) {
+	dir := t.TempDir()
+	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", "local"))
+	tx := strings.Repeat("1", 32)
+	kept := filepath.Join(root, "agents", "a", "inbox", "new")
+	mustOK(t, os.MkdirAll(kept, 0700))
+	mustOK(t, os.WriteFile(filepath.Join(kept, "message"), []byte("kept"), 0600))
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	mustOK(t, err)
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	mustOK(t, err)
+	digest, err := zaptx.DigestPlanPath(delivery, "agents/a/inbox/new")
+	mustOK(t, err)
+	mustOK(t, delivery.Close())
+	plan := zaptx.Plan{Version: zaptx.PlanVersion, Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32), Epoch: 1, Entries: []zaptx.PlanEntry{{Op: "keep", Target: "agents/a/inbox/new", Prior: digest, Final: digest}}, Worktrees: []zaptx.PlanWorktree{}}
+	raw, err := zaptx.MarshalPlan(plan)
+	mustOK(t, err)
+	mustOK(t, os.MkdirAll(filepath.Join(control, "plans"), 0700))
+	mustOK(t, os.WriteFile(filepath.Join(control, "plans", tx+".json"), raw, 0600))
+	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: "local", Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	hello := zaptx.Hello{Proto: 1, Tx: tx, Env: begin.Env, Role: zaptx.Source, SrcSlot: begin.SrcSlot, DstSlot: begin.DstSlot, Epoch: 1, Predecessor: begin.Predecessor, Nonce: begin.Nonce}
+	mustOK(t, zaptx.Start(root, begin.Peer, hello, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+		return zaptx.Slot{Env: begin.Env, Local: begin.DstSlot, Remote: begin.SrcSlot, Role: zaptx.Destination, Peer: begin.Peer}, zaptx.History{GrantHash: begin.Predecessor}, nil
+	}))
+	prepared := zaptx.Prepared{Tx: tx, Digest: plan.Digest, Nonce: plan.Nonce}
+	sum := sha256.Sum256(raw)
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "prepared", Digest: plan.Digest, Nonce: plan.Nonce, Plan: hex.EncodeToString(sum[:])}))
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "granted", GrantHash: zaptx.GrantDigest(tx, begin, prepared)}))
+	out, err := os.CreateTemp(t.TempDir(), "recover")
+	mustOK(t, err)
+	stdout := os.Stdout
+	os.Stdout = out
+	code := zapRunInspection("recover", []string{"--root", root, tx}, true)
+	os.Stdout = stdout
+	mustOK(t, out.Close())
+	printed, err := os.ReadFile(out.Name())
+	mustOK(t, err)
+	if code != 0 {
+		t.Fatalf("recover exit %d: %s", code, printed)
+	}
+	view, err := zaptx.Read(root, tx)
+	mustOK(t, err)
+	gate, _, err := zapgate.Status(root)
+	mustOK(t, err)
+	if view.Phase != "active" || gate.State != zapgate.StateOpen {
+		t.Fatalf("recover: phase=%s gate=%s output=%s", view.Phase, gate.State, printed)
+	}
+}
+
 func TestTransferCommandsGiveReadOnlyAdvice(t *testing.T) {
 	dir := t.TempDir()
 	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
@@ -132,7 +185,6 @@ func TestTransferCommandsGiveReadOnlyAdvice(t *testing.T) {
 	for _, tc := range []struct{ command, next string }{
 		{"status", "fence"},
 		{"abort", "abort"},
-		{"recover", "fence"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			args := []string{tc.command, "--root", root}
