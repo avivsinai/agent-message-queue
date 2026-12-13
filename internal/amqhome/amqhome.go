@@ -28,6 +28,15 @@ func Under(home string) string {
 	return filepath.Join(home, dirName)
 }
 
+// ZapSlotIndex is the host-local index entry for one named zap environment.
+func ZapSlotIndex(env string) (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "zap", "slots", env+".json"), nil
+}
+
 // EnsureDir returns ~/.amq after making sure it is a plain directory: it is
 // created with mode 0700 when missing and refused when it is a symlink or
 // not a directory. It checks no mode or owner; a writer that needs more
