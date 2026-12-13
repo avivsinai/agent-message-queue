@@ -93,7 +93,7 @@ func amqBoardTestPackageDir() string {
 
 func buildAMQTestBinary() {
 	amqTestOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "amq-board-test-bin")
+		dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "amq-board-test-bin")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "amq test binary dir: %v\n", err)
 			os.Exit(1)
