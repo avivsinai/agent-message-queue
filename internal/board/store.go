@@ -279,6 +279,9 @@ type Acquisition struct {
 }
 
 func canonicalRootPath(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty root path")
+	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err

@@ -18,6 +18,7 @@ func TestSettledRequestsRequiresExactAuthority(t *testing.T) {
 		}
 	}
 	root := filepath.Join(base, "s2")
+	t.Chdir(root)
 	request := Request{
 		StaleResolved: true,
 		SettleReason:  "Work done",
@@ -36,6 +37,7 @@ func TestSettledRequestsRequiresExactAuthority(t *testing.T) {
 		{name: "other root", session: "s2", root: filepath.Join(base, "s1")},
 		{name: "prefix-only sibling", session: "s2", root: root + "-suffix"},
 		{name: "unresolvable root", session: "s2", root: filepath.Join(base, "missing")},
+		{name: "empty caller root from inside settlement root", session: "s2", root: ""},
 		{name: "exact authority", session: "s2", root: root, mine: true},
 	}
 	alias := filepath.Join(base, "alias")
