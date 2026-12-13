@@ -14,9 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
@@ -186,54 +183,5 @@ func TestWouldClosePreviewWaitsForSeatSettlement(t *testing.T) {
 	}
 	if calls != 3 || report.Outcome != "would_close" {
 		t.Fatalf("preview = %+v after %d calls, want would_close on the third call", report, calls)
-	}
-}
-
-func logBoardCloseHarnessHolders(t *testing.T, root *fsq.DeliveryRoot, handle string) {
-	t.Helper()
-	ticket, err := launch.LoadExecutionTicket(root, handle)
-	if err != nil {
-		t.Logf("close preview ticket for %s: %v", handle, err)
-		return
-	}
-	for _, item := range []struct {
-		name   string
-		holder *launch.HolderIdentity
-	}{
-		{name: "seat_exec", holder: ticket.SeatExecHolder()},
-		{name: "provider", holder: ticket.ProviderProcess},
-	} {
-		if item.holder == nil {
-			continue
-		}
-		state, why := launch.InspectHolder(*item.holder)
-		t.Logf("close preview holder=%s pid=%d state=%q reason=%q", item.name, item.holder.PID, state, why)
-	}
-}
-
-func fixtureLaunchSession(t *testing.T, state board.Snapshot, name string) board.SessionInfo {
-	t.Helper()
-	for _, result := range state.Input.Results {
-		if result.Name != "amq" || result.Result.AMQ == nil {
-			continue
-		}
-		for _, session := range result.Result.AMQ.Sessions {
-			if session.Name == name {
-				return session
-			}
-		}
-	}
-	t.Fatalf("session %q missing from publication", name)
-	return board.SessionInfo{}
-}
-
-func replaceBoardLaunchTrust(t *testing.T, store *launch.TrustStore, root *fsq.DeliveryRoot, plan launch.Plan) {
-	t.Helper()
-	digest, err := launch.ExecutionTrustDigestWithAuthority(plan, "source", root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Replace(launch.TrustRecord{SemanticDigest: digest}); err != nil {
-		t.Fatal(err)
 	}
 }
