@@ -93,7 +93,11 @@ A recipient reports a deviation with a direct `status` reply labelled `deviation
 The board reads a local `decision` from `user` labeled `standing-order`
 as an active standing order. A `decision` from the same owner labeled
 `standing-order-withdrawn` withdraws each order whose message ID appears
-in its `refs`. See [Standing orders](../../../cmd/amq-board/README.md#standing-orders).
+in its `refs`. A change has both that withdrawal and a replacement
+`standing-order` whose `refs` links the withdrawn ID. The board sends matching
+seats passive status notices. The coop SessionStart hook lists active records
+for each seat from only the base-root owner mailbox in the `standing-orders`
+thread. See [Standing orders](../../../cmd/amq-board/README.md#standing-orders).
 
 ## Follow-up and news clocks
 
