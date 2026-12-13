@@ -301,6 +301,16 @@ func runThreadSettle(args []string) error {
 		sortingKeys = append(sortingKeys, key)
 	}
 	sort.Strings(sortingKeys)
+	if !result.DryRun {
+		queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
+		owners := make([]string, 0, len(sortingKeys))
+		for _, key := range sortingKeys {
+			owners = append(owners, groups[key].OwnerHandle)
+		}
+		if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, owners...); err != nil {
+			return err
+		}
+	}
 	var firstErr error
 	for _, key := range sortingKeys {
 		g := groups[key]
@@ -357,10 +367,6 @@ func runThreadSettle(args []string) error {
 				MessageID: "",
 			})
 			continue
-		}
-		queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
-		if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, anc.Owner.Handle); err != nil {
-			return err
 		}
 		msgID := ""
 		err := deliverOutgoing(outgoingMessage{

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -188,6 +189,10 @@ func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyO
 		delivered := false
 		sendErr := sendRulesChangeNotice(admission, root, seat, version, &delivered, ignoreSessionPin)
 		if !delivered {
+			var peerErr *config.SendPeerError
+			if errors.As(sendErr, &peerErr) {
+				return nil
+			}
 			return sendErr
 		}
 		// An outbox error does not undo inbox delivery. Record that delivery

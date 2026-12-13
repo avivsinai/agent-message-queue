@@ -2,14 +2,27 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
+func isolateSetupAmqrc(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", t.TempDir())
+	return dir
+}
+
 func TestSetupSendPeersUsesExplicitLeadAndClearsRemovedRules(t *testing.T) {
+	isolateSetupAmqrc(t)
 	project := launch.ProjectConfig{
 		DefaultSession: "team",
 		Agents: []launch.ProjectAgentConfig{
@@ -55,14 +68,47 @@ func TestSetupSendPeersUsesExplicitLeadAndClearsRemovedRules(t *testing.T) {
 	}
 }
 
+func TestSetupSendPeersUsesDispatchLead(t *testing.T) {
+	dir := isolateSetupAmqrc(t)
+	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail","dispatch":{"lead":"declared-lead"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project := launch.ProjectConfig{DefaultSession: "team", Agents: []launch.ProjectAgentConfig{{Handle: "team-coder"}}, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
+	peers, err := setupSendPeers(project)
+	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"declared-lead"}) {
+		t.Fatalf("dispatch lead peers = %+v, err=%v", peers, err)
+	}
+}
+
 func TestSetupSendPeersRequiresOneExplicitLead(t *testing.T) {
+	isolateSetupAmqrc(t)
 	for _, agents := range [][]launch.ProjectAgentConfig{
 		{{Handle: "team-coder"}},
 		{{Handle: "team-lead-a", Role: "lead"}, {Handle: "team-lead-b", Role: "lead"}},
 	} {
 		project := launch.ProjectConfig{DefaultSession: "team", Agents: agents, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
-		if _, err := setupSendPeers(project); err == nil {
-			t.Fatalf("agents without exactly one lead passed: %+v", agents)
+		if _, err := setupSendPeers(project); err == nil || !strings.Contains(err.Error(), "lead") {
+			t.Fatalf("agents without exactly one lead: err=%v agents=%+v", err, agents)
 		}
+	}
+}
+
+func TestSetupSendPeersRepairsInvalidStoredRules(t *testing.T) {
+	isolateSetupAmqrc(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"version":1,"created_utc":"2026-01-01T00:00:00Z","agents":["team-lead"],"send_peers":{"broken":[]}}`)
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project := launch.ProjectConfig{DefaultSession: "team", Agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}}, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
+	cfg, _, _, err := setupBaseConfig(root, project)
+	if err != nil {
+		t.Fatalf("setup could not repair invalid stored rules: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.SendPeers["team-consultant-1"], []string{"team-lead"}) {
+		t.Fatalf("repaired peers = %+v", cfg.SendPeers)
 	}
 }

@@ -1170,17 +1170,20 @@ func setupBaseConfig(root string, project launch.ProjectConfig) (config.Config, 
 	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: projectAgentHandles(project.Agents), SendPeers: peers}
 	var current []string
 	if exists {
-		loaded, loadErr := config.LoadConfig(path)
-		if loadErr != nil {
-			return config.Config{}, nil, nil, loadErr
+		var existing struct {
+			CreatedUTC string   `json:"created_utc"`
+			Agents     []string `json:"agents"`
 		}
-		for _, agent := range loaded.Agents {
+		if err := json.Unmarshal(data, &existing); err != nil {
+			return config.Config{}, nil, nil, fmt.Errorf("parse existing config: %w", err)
+		}
+		for _, agent := range existing.Agents {
 			if err := fsq.ValidateHandle(agent); err != nil {
 				return config.Config{}, nil, nil, fmt.Errorf("invalid agent in existing config: %w", err)
 			}
 		}
-		cfg.CreatedUTC = loaded.CreatedUTC
-		current = append([]string(nil), loaded.Agents...)
+		cfg.CreatedUTC = existing.CreatedUTC
+		current = append([]string(nil), existing.Agents...)
 	}
 	return cfg, data, current, nil
 }
@@ -1190,17 +1193,26 @@ func setupSendPeers(project launch.ProjectConfig) (config.SendPeers, error) {
 		return nil, nil
 	}
 	lead := ""
-	for _, agent := range project.Agents {
-		if agent.Role != "lead" {
-			continue
-		}
-		if lead != "" {
-			return nil, fmt.Errorf("consultants require exactly one explicit lead role")
-		}
-		lead = agent.Handle
+	rc, err := findAndLoadAmqrc()
+	if err != nil && !errors.Is(err, errAmqrcNotFound) {
+		return nil, err
+	}
+	if err == nil && rc.Config.Dispatch != nil {
+		lead = rc.Config.Dispatch.Lead
 	}
 	if lead == "" {
-		return nil, fmt.Errorf("consultants require an explicit lead role")
+		for _, agent := range project.Agents {
+			if agent.Role != "lead" {
+				continue
+			}
+			if lead != "" {
+				return nil, fmt.Errorf("consultants require exactly one agent with role %q when .amqrc dispatch.lead is unset", "lead")
+			}
+			lead = agent.Handle
+		}
+	}
+	if lead == "" {
+		return nil, fmt.Errorf("consultants require .amqrc dispatch.lead or exactly one agent with role %q", "lead")
 	}
 	peers := make(config.SendPeers, len(project.Consultants))
 	for _, consultant := range project.Consultants {

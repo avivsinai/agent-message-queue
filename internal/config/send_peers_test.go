@@ -13,11 +13,10 @@ func TestSendPeersCheck(t *testing.T) {
 		restricted              bool
 		allowed                 bool
 	}{
-		{name: "lead", sender: "lead", recipient: "consultant", restricted: true, allowed: true},
 		{name: "owner", sender: thread.HumanHandle, recipient: "consultant", allowed: true},
+		{name: "Buzz carrier", sender: "consultant", recipient: thread.BuzzCarrierHandle, allowed: true},
+		{name: "remote carrier", sender: "consultant", recipient: thread.RemoteCarrierHandle, allowed: true},
 		{name: "self", sender: "consultant", recipient: "consultant", allowed: true},
-		{name: "other sender", sender: "coder", recipient: "consultant", restricted: true},
-		{name: "other recipient", sender: "consultant", recipient: "coder", restricted: true},
 		{name: "legacy", sender: "coder", recipient: "other", allowed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

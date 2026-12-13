@@ -3,11 +3,9 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
@@ -113,26 +111,17 @@ func checkEndpointSendPeers(senderQueue endpointQueue, sender, pinnedSender stri
 		for _, actor := range actors {
 			restricted, err := senderQueue.decls.CheckSend(actor, recipient)
 			if err != nil {
-				return logSendPeerRefusal(err)
+				return err
 			}
 			limited, err := recipientQueue.decls.CheckSend(actor, recipient)
 			restricted = restricted || limited
 			if err != nil {
-				return logSendPeerRefusal(err)
+				return err
 			}
 			if restricted && (pinErr != nil || pinned == "") {
-				log.Printf("send peer refusal: sender=%q recipient=%q pinned=false", actor, recipient)
 				return UsageError("send refused: restricted sender %q has no pinned identity for recipient %q", actor, recipient)
 			}
 		}
 	}
 	return nil
-}
-
-func logSendPeerRefusal(err error) error {
-	var peerErr *config.SendPeerError
-	if errors.As(err, &peerErr) {
-		log.Printf("send peer refusal: sender=%q recipient=%q allowed=%q", peerErr.Sender, peerErr.Recipient, peerErr.Allowed)
-	}
-	return err
 }

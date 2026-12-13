@@ -59,8 +59,9 @@ issue `n: 1` again even if an old mailbox remains.
 
 ### Consultant message peers
 
-When consultants are declared, setup requires exactly one agent with the
-explicit `lead` role and writes `send_peers` to the root `meta/config.json`:
+When consultants are declared, setup reads `.amqrc` `dispatch.lead`. If that
+is unset, it requires exactly one agent with the explicit `lead` role. Setup
+writes `send_peers` to the root `meta/config.json`:
 
 ```json
 {
@@ -71,17 +72,20 @@ explicit `lead` role and writes `send_peers` to the root `meta/config.json`:
 ```
 
 A listed handle may exchange messages only with its listed peers. The human
-owner and self-addressed notices are exempt. Send, reply, handoff, and direct
-settlement check both the claimed sender and the process-pinned sender, so a
-consultant cannot claim another handle to bypass its rule. This is a routing
-guard for cooperative agents, not an identity boundary: `AM_ME` is set by the
-process itself and can be scrubbed by a hostile process.
+owner, the `buzz` and `amq-remote` owner carriers, and self-addressed notices
+are exempt. Send, reply, handoff, and direct settlement check both the claimed
+sender and the process-pinned sender, so a consultant cannot claim another
+handle to bypass its rule. A restricted sender with `AM_ME` unset is refused
+even when `--me` names an allowed peer. This is a routing guard for cooperative
+agents, not an identity boundary: `AM_ME` is set by the process itself and can
+be scrubbed by a hostile process.
 
 Unlisted handles and legacy configs without `send_peers` are unchanged.
 Unreadable rosters keep the existing contract: strict sends refuse, while
 non-strict sends warn and continue. A present but invalid `send_peers` rule
-fails closed in both modes. Setup removes the key when no consultants remain.
-Remote `--host` sends are not checked.
+fails closed in both modes. Setup repairs invalid old rules and removes the
+key when no consultants remain. Peers are bare handles, so the same handle
+matches across projects. Remote `--host` sends are not checked.
 
 With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
 the top row and all consultants share the remaining 30% equally. Coders share
