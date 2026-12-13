@@ -80,6 +80,7 @@ type AgentPlan struct {
 	LaunchNonce        string            `json:"launch_nonce,omitempty"`
 	ConversationID     string            `json:"conversation_id,omitempty"`
 	DynamicArgv        []DynamicArg      `json:"dynamic_argv,omitempty"`
+	ConversationEnv    []string          `json:"conversation_env,omitempty"`
 	PreSpawnAcquire    bool              `json:"pre_spawn_acquire,omitempty"`
 	TerminalOnlyReason string            `json:"terminal_only_reason,omitempty"`
 	// ApprovalReviewer is the automatic Codex approvals reviewer a daemon
@@ -93,8 +94,8 @@ type AgentPlan struct {
 }
 
 // DynamicArg marks one runtime-generated argv value. Unmarked argv values are
-// always trust-bearing. Version 1 has no dynamic environment slots; adding
-// them requires a plan schema version change when an adapter needs one.
+// always trust-bearing. ConversationEnv explicitly names the environment keys
+// an adapter derives from that same runtime conversation value.
 type DynamicArg struct {
 	Index int            `json:"index"`
 	Kind  DynamicArgKind `json:"kind"`
@@ -153,6 +154,19 @@ func (a AgentPlan) validate() error {
 	for key := range a.EnvOverlay {
 		if !validPOSIXEnvironmentKey(key) {
 			return fmt.Errorf("invalid environment key %q", key)
+		}
+	}
+	seenConversationEnv := make(map[string]struct{}, len(a.ConversationEnv))
+	for _, key := range a.ConversationEnv {
+		if !validPOSIXEnvironmentKey(key) {
+			return fmt.Errorf("invalid conversation environment key %q", key)
+		}
+		if _, duplicate := seenConversationEnv[key]; duplicate {
+			return fmt.Errorf("duplicate conversation environment key %q", key)
+		}
+		seenConversationEnv[key] = struct{}{}
+		if _, ok := a.EnvOverlay[key]; !ok {
+			return fmt.Errorf("conversation environment key %q is missing from env overlay", key)
 		}
 	}
 	if a.PreSpawnAcquire && a.AdapterMode != AdapterModeCapture {
@@ -367,10 +381,10 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 		if agent.ConversationID != "" && slices.ContainsFunc(agent.DynamicArgv, func(dynamic DynamicArg) bool {
 			return dynamic.Kind == DynamicArgConversationID
 		}) {
-			// Values that exactly duplicate a dynamic conversation ID are dynamic
-			// selectors too. Typed key names avoid literal-placeholder collisions.
-			for key, value := range envOverlay {
-				if value == agent.ConversationID {
+			// Only adapter-declared keys can duplicate the dynamic conversation ID.
+			// Every other value stays literal, even when it equals that ID.
+			for _, key := range agent.ConversationEnv {
+				if envOverlay[key] == agent.ConversationID {
 					conversationEnv = append(conversationEnv, key)
 					delete(envOverlay, key)
 				}
