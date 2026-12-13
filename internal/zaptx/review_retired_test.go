@@ -57,46 +57,11 @@ func TestReviewReclaimIgnoresRetiredConsumedTransaction(t *testing.T) {
 		if err != nil || !replay.Reclaimed || replay.Tx != current {
 			t.Fatalf("retired ack masks replay: %+v err=%v", replay, err)
 		}
-		return nil
-	}))
-}
-
-// A retired record cannot exceed the generation recorded by its supersession.
-func TestReviewReclaimRejectsRetiredFutureGeneration(t *testing.T) {
-	root := t.TempDir()
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(fsq.EnsureRootDirs(root))
-	must(zapgate.SlotAdd(root, filepath.Join(t.TempDir(), "control"), "demo", "a"))
-	tx := strings.Repeat("2", 32)
-	h := Hello{Proto: 1, Tx: tx, Env: "demo", Role: Destination, SrcSlot: "a", DstSlot: "b", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: tx}
-	must(Start(root, "other", h, func(*fsq.DeliveryRoot) (Slot, History, error) {
-		return Slot{Env: "demo", Local: "a", Remote: "b", Peer: "other", Role: Source}, History{GrantHash: h.Predecessor}, nil
-	}))
-	must(Append(root, tx, Record{Phase: "fenced"}))
-	g, m, err := zapgate.Status(root)
-	must(err)
-	must(FenceSource(m, tx, g))
-	must(WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		evidence, err := InspectReclaimLocked(c, g)
-		if err != nil {
+		if err := rewriteReviewJournal(c, old, func(e *entry) { e.Generation = g.Generation + 1 }); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		_, _, err = ReclaimLocked(c, g, evidence, strings.Repeat("f", 32), now, now)
-		return err
-	}))
-	must(WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		if err := rewriteReviewJournal(c, tx, func(e *entry) { e.Generation += 2 }); err != nil {
-			return err
-		}
-		_, err := InspectReclaimLocked(c, g)
-		if !errors.Is(err, ErrConflict) {
-			t.Fatalf("retired future generation accepted: %v", err)
+		if _, err := InspectReclaimLocked(c, g); !errors.Is(err, ErrJournal) {
+			t.Fatalf("retired ack beyond retirement generation accepted: %v", err)
 		}
 		return nil
 	}))
