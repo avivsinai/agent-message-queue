@@ -85,8 +85,8 @@ func openBridgeState(cfg BridgeConfig) (*bridgeStateStore, map[string]string, ma
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil, nil, false, nil
 	}
-	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("read bridge state: %w", err)
+	if err != nil && !errors.Is(err, fsq.ErrTooLarge) {
+		return nil, nil, nil, false, fmt.Errorf("read bridge state %s; move it away to reset the bridge baseline: %w", store.path, err)
 	}
 	valid := false
 	var state bridgeStateFile

@@ -473,6 +473,9 @@ func TestReviewCrashAfterDeliveryBeforeSaveDoesNotDuplicate(t *testing.T) {
 	if err == nil || resume || reopened != nil {
 		t.Fatalf("unreadable state reopened: store = %v, resume = %v, err = %v; want a fail-closed error", reopened, resume, err)
 	}
+	if !strings.Contains(err.Error(), store.path) || !strings.Contains(err.Error(), "move it away to reset the bridge baseline") {
+		t.Fatalf("unreadable state error lacks the path and reset hint: %v", err)
+	}
 	if after := bridgeMessagesForTest(t, root, "codex"); len(after) != 1 || after[0] != messages[0] {
 		t.Fatalf("crash recovery changed delivered evidence: before = %q, after = %q", messages, after)
 	}
@@ -559,6 +562,34 @@ func TestBridgeFirstRunDoesNotDeliverHistory(t *testing.T) {
 	stopBridgeForTest(t, done, cancel)
 	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 0 {
 		t.Fatalf("first run delivered historical backlog: %q", messages)
+	}
+}
+
+func TestBridgeOversizedStateResetsAndRuns(t *testing.T) {
+	_, tasks := setupTasksDir(t, t.Name())
+	writeTaskFile(t, tasks, "old.json", map[string]any{"id": "old", "title": "old completion", "status": TaskStatusCompleted, "assigned_to": "codex"})
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, UsePoll: true, PollInterval: time.Hour}
+	clearBridgeSessionPinForTest(t)
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.path, make([]byte, 4<<20+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready, done, cancel := startBridgeForTest(t, cfg, nil)
+	waitBridgeReady(t, ready, done)
+	stopBridgeForTest(t, done, cancel)
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != 1 || !strings.Contains(messages[0], "bridge_state_reset") || strings.Contains(messages[0], "task_completed") {
+		t.Fatalf("oversized-state messages = %q, want one reset notice and no historical completion", messages)
+	}
+	if kept, err := filepath.Glob(store.path + ".*.kept"); err != nil || len(kept) != 1 {
+		t.Fatalf("oversized state kept paths = %v, %v", kept, err)
 	}
 }
 
