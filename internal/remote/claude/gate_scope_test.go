@@ -56,6 +56,7 @@ func TestGateScopeRecordsVerifiedQueueTuple(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(scope.Close)
+	lazyScope := scope.factScope()
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,6 @@ func TestGateScopeRecordsVerifiedQueueTuple(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte(baseConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lazyScope := scope.factScope()
 	if lazyScope.ReadBase == nil {
 		t.Fatal("queue scope has no lazy base reader")
 	}

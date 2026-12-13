@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -61,7 +62,7 @@ func ResolveSharedCheckout(ctx context.Context, cwd string, repository gate.Repo
 	}
 	if scope.ReadBase != nil {
 		agents, known, baseErr := scope.ReadBase()
-		scope.Agents = append(scope.Agents, agents...)
+		scope.Agents = append(slices.Clip(scope.Agents), agents...)
 		scope.AgentsKnown = scope.AgentsKnown && known
 		scope.Err = errors.Join(scope.Err, baseErr)
 	}

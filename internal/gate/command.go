@@ -310,13 +310,14 @@ type gitCommand struct {
 	name        string
 	args        []string
 	globalsSafe bool
+	inputWords  int
 }
 
 // parseGit accepts only global options that cannot change repository
 // selection, configuration, or executable routing. Every Git operation
 // consumes the same parsed command instead of guessing where its verb lies.
 func parseGit(words []string) gitCommand {
-	command := gitCommand{globalsSafe: true}
+	command := gitCommand{globalsSafe: true, inputWords: len(words)}
 	for index := 1; index < len(words); index++ {
 		word := words[index]
 		if !strings.HasPrefix(word, "-") {
@@ -327,7 +328,7 @@ func parseGit(words []string) gitCommand {
 		case "-P", "--no-pager":
 			continue
 		case "--help", "--version":
-			return gitCommand{name: "help", globalsSafe: true}
+			return gitCommand{name: "help", globalsSafe: true, inputWords: len(words)}
 		default:
 			command.globalsSafe = false
 			return command
@@ -1554,11 +1555,12 @@ func sharedCheckoutTextSteps(command string) (gitCommand, bool, int) {
 		for end < len(fields) && program(fields[end]) != "git" {
 			end++
 		}
-		steps += end - index
+		segment := fields[index:end]
+		parsed := parseGit(segment)
+		steps += max(len(segment), parsed.inputWords)
 		if steps > stepLimit {
 			return gitCommand{globalsSafe: false}, true, steps
 		}
-		parsed := parseGit(fields[index:end])
 		if !parsed.globalsSafe || sharedCheckoutCommand(parsed) {
 			return parsed, true, steps
 		}
