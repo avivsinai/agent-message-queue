@@ -1,4 +1,9 @@
 {
+  "reviewed_derived_fields": [
+    "Inbox.AwayUntil",
+    "Inbox.DecidedAway",
+    "Snapshot.AwayPeriods"
+  ],
   "paths": {
     "ModelHistory.Report.Models[0].CostPerAccepted.CostKind": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Reason": true,
