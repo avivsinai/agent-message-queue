@@ -28,6 +28,11 @@ func TestGateCheckUncoveredCommandSkipsSharedCheckoutResolver(t *testing.T) {
 	if result.Decision != gate.Allow || calls != 0 {
 		t.Fatalf("uncovered command = %+v, resolver calls = %d", result, calls)
 	}
+	nativeGatePolicy(t, `{"enabled":false}`)
+	result = checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "git restore ."}), "terminal")
+	if result.Decision != gate.Allow || calls != 0 {
+		t.Fatalf("disabled policy = %+v, resolver calls = %d", result, calls)
+	}
 }
 
 func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {

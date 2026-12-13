@@ -35,6 +35,8 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput}
 	// Even when policy reading fails, find the exact reservation so the
 	// receiver can deny it instead of falling through to an ordinary allow.
+	// Only a covered shared-checkout command opens queue scope this early.
+	var scope *gateScope
 	if policyErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -43,17 +45,34 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			return nil, err
 		}
 		facts.Repository = repository
+		needed, err := gate.NeedsSharedCheckoutFacts(policy, facts)
+		if err != nil {
+			return nil, err
+		}
+		if needed {
+			scope, err = openGateScope(home, in.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			facts.Repository = gatefacts.ResolveSharedCheckout(ctx, in.Cwd, repository, scope.factScope())
+		}
 		match, _ := gate.Decide(policy, facts)
 		if match.Decision == gate.Allow {
+			if scope != nil {
+				scope.Close()
+			}
 			return nil, nil
 		}
 	}
-	scope, err := openGateScope(home, in.SessionID)
-	if err != nil {
-		if policyErr != nil {
-			return nil, nil
+	if scope == nil {
+		var err error
+		scope, err = openGateScope(home, in.SessionID)
+		if err != nil {
+			if policyErr != nil {
+				return nil, nil
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	g := &gateApproval{
 		scope: scope, binding: name, dialogID: req.ID, facts: facts,
@@ -158,6 +177,13 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}
 	g.facts.Repository = repository
+	needed, err := gate.NeedsSharedCheckoutFacts(g.scope.policy, g.facts)
+	if err != nil {
+		return g.deny("repository facts changed or became unreadable; retry the tool", now)
+	}
+	if needed {
+		g.facts.Repository = gatefacts.ResolveSharedCheckout(ctx, g.facts.Cwd, repository, g.scope.factScope())
+	}
 	_, fingerprint, err := actiongate.Fingerprint(g.scope.policy, g.identity.Actor, g.scope.membership, g.facts)
 	if err != nil || fingerprint != g.request.Fingerprint {
 		return g.deny("one-way policy or repository changed; retry the tool", now)

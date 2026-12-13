@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
+	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -108,6 +109,13 @@ func (s *gateScope) Close() {
 	if s != nil && s.root != nil {
 		_ = s.root.Close()
 	}
+}
+
+func (s *gateScope) factScope() gatefacts.QueueScope {
+	if s == nil || !s.queue || s.root == nil {
+		return gatefacts.QueueScope{}
+	}
+	return gatefacts.QueueScope{Root: s.root.Base(), BaseRoot: s.membership.BaseRoot}
 }
 
 func (s *gateScope) Store() *actiongate.Store {
