@@ -39,9 +39,27 @@ type PushTarget struct {
 	Branch string `json:"branch,omitempty"`
 }
 
+type CheckoutKind string
+
+const (
+	CheckoutUnknown CheckoutKind = "unknown"
+	CheckoutPrimary CheckoutKind = "primary"
+	CheckoutLinked  CheckoutKind = "linked"
+)
+
+type SeatPresence string
+
+const (
+	SeatsUnknown SeatPresence = "unknown"
+	SeatsPresent SeatPresence = "present"
+	SeatsAbsent  SeatPresence = "absent"
+)
+
 // Repository contains only verified Git facts discovered by the adapter.
 type Repository struct {
 	Worktree        string              `json:"worktree,omitempty"`
+	Checkout        CheckoutKind        `json:"checkout_kind,omitempty"`
+	Seats           SeatPresence        `json:"seat_presence,omitempty"`
 	Remotes         map[string]string   `json:"remotes,omitempty"`
 	PushRemotes     map[string][]string `json:"push_remotes,omitempty"`
 	DefaultBranches map[string]string   `json:"default_branches,omitempty"`

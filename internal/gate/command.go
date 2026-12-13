@@ -102,6 +102,9 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			out = append(out, forge(part)...)
 		case "git":
 			command := parseGit(part)
+			if shared, ok := sharedCheckoutMatch(command, facts.Repository); ok {
+				out = append(out, shared)
+			}
 			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
 				out = append(out, match{"unverified_git_context", "git"})
 			}

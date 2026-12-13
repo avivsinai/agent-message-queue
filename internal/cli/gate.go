@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -14,10 +15,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/gatelog"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const maxGateInput = 1 << 20
+
+var gateSharedCheckoutResolve = gatefacts.ResolveSharedCheckout
 
 // gateInput matches the common PreToolUse/tool_call shape. Owner statements
 // in stdin are not read as approval decisions.
@@ -151,8 +155,21 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		logDecision(result)
 		return writeGateDecision(output, *jsonOutput, result)
 	}
-	channel := *ownerChannel
-	decision, _ := gate.Decide(policy, gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: channel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository})
+	facts := gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: *ownerChannel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository}
+	needed, err := gate.NeedsSharedCheckoutFacts(policy, facts)
+	if err != nil {
+		result := gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()}
+		logDecision(result)
+		return writeGateDecision(output, *jsonOutput, result)
+	}
+	if needed {
+		scope := gatefacts.QueueScope{}
+		if root := resolveRoot(strings.TrimSpace(*rootFlag)); root != "" {
+			scope = gatefacts.QueueScope{Root: root, BaseRoot: (route.Walker{}).ClassifyRoot(root)}
+		}
+		facts.Repository = gateSharedCheckoutResolve(ctx, call.Cwd, repository, scope)
+	}
+	decision, _ := gate.Decide(policy, facts)
 	logDecision(decision)
 	return writeGateDecision(output, *jsonOutput, decision)
 }
