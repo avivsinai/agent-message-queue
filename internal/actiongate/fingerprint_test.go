@@ -70,6 +70,20 @@ func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
 	}
 }
 
+func TestFingerprintBindsResolvedDirectoryIdentity(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	key := "/workspace/seat/a"
+	facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{
+		key: {Logical: key, Physical: key},
+	}
+	inside, _ := checksum(t, policy, seat, facts)
+	facts.ResolvedDirectories[key] = gate.ResolvedDirectory{Logical: key, Physical: "/workspace/other"}
+	outside, _ := checksum(t, policy, seat, facts)
+	if inside == outside {
+		t.Fatal("moving a resolved directory outside did not change the digest")
+	}
+}
+
 func TestDistinctGatedCallsKeepSeparatePendingRequests(t *testing.T) {
 	s := newTestStore(t)
 	first, err := s.Prepare(classified("distinct-tool-1"), testTime)

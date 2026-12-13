@@ -53,6 +53,14 @@ type Repository struct {
 	TagsComplete     bool                `json:"tags_complete,omitempty"`
 }
 
+// ResolvedDirectory preserves both bash's logical path and the filesystem's
+// physical path. Either one can select a different directory when symlinks and
+// .. are combined.
+type ResolvedDirectory struct {
+	Logical  string `json:"logical,omitempty"`
+	Physical string `json:"physical,omitempty"`
+}
+
 // Facts is one call from a harness, independent of callbacks or persistence.
 type Facts struct {
 	Session             string
@@ -62,7 +70,7 @@ type Facts struct {
 	ToolName            string
 	ToolInput           json.RawMessage
 	Repository          Repository
-	ResolvedDirectories map[string]string
+	ResolvedDirectories map[string]ResolvedDirectory
 }
 
 // Result explains why a call is allowed, asked, or denied.

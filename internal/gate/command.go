@@ -14,8 +14,9 @@ func classify(policy Policy, facts Facts) (match, error) {
 		if command, ok, err := bashCommand(facts); err != nil {
 			return match{}, err
 		} else if ok {
+			directoryChanges := 0
 			for _, words := range splitCommands(command) {
-				matches = append(matches, classifyWords(words, policy, facts)...)
+				matches = append(matches, classifyWords(words, policy, facts, &directoryChanges)...)
 			}
 		}
 		if externalWrite(facts.ToolName) {
@@ -69,11 +70,11 @@ func bashCommand(facts Facts) (string, bool, error) {
 	return input.Command, true, nil
 }
 
-func classifyWords(words []string, policy Policy, facts Facts) []match {
-	return classifyWordsAtDepth(words, policy, facts, 0)
+func classifyWords(words []string, policy Policy, facts Facts, directoryChanges *int) []match {
+	return classifyWordsAtDepth(words, policy, facts, 0, directoryChanges)
 }
 
-func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int) []match {
+func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int, directoryChanges *int) []match {
 	if len(words) == 0 {
 		return nil
 	}
@@ -148,7 +149,9 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				}
 			}
 		case "cd", "pushd":
-			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsideDirectory(part[1], facts)) {
+			operand, hasOperand := directoryOperand(part)
+			*directoryChanges++
+			if !hasOperand || operand == "-" || part[0] == "pushd" && strings.HasPrefix(operand, "+") || *directoryChanges > 1 && !filepath.IsAbs(operand) || outsideDirectory(operand, facts) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 		case "eval":
@@ -158,7 +161,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 					break
 				}
 			}
-			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
+			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts, directoryChanges)...)
 		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
 			if parameterExpansion(part[1:]) {
 				out = append(out, match{"unverified_shell", part[0]})
@@ -169,7 +172,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			}
 			var nested []match
 			for _, script := range payloads {
-				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
+				nested = append(nested, classifyInline(script, part[0], depth, policy, facts, directoryChanges)...)
 			}
 			out = append(out, nested...)
 			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
@@ -215,13 +218,13 @@ const maxInlineNesting = 4
 // classifyInline inspects inline code, never a script file. Code it cannot
 // confidently parse asks; deeper nesting asks instead of recursing without
 // a bound.
-func classifyInline(script, tool string, depth int, policy Policy, facts Facts) []match {
+func classifyInline(script, tool string, depth int, policy Policy, facts Facts, directoryChanges *int) []match {
 	if depth >= maxInlineNesting || strings.Contains(script, opaqueArgument) {
 		return []match{{"unverified_shell", tool}}
 	}
 	var out []match
 	for _, words := range splitCommands(script) {
-		out = append(out, classifyWordsAtDepth(words, policy, facts, depth+1)...)
+		out = append(out, classifyWordsAtDepth(words, policy, facts, depth+1, directoryChanges)...)
 	}
 	return out
 }
@@ -375,7 +378,7 @@ func commandArgs(words []string) ([]string, bool) {
 	for len(words) > 0 {
 		if assignment(words[0]) {
 			_, value, _ := strings.Cut(words[0], "=")
-			if strings.HasPrefix(words[0], "GIT_") || containsGatedProgram([]string{value}) {
+			if strings.HasPrefix(words[0], "GIT_") || strings.HasPrefix(words[0], "CDPATH=") || containsGatedProgram([]string{value}) {
 				return nil, false
 			}
 			words = words[1:]
@@ -394,7 +397,7 @@ func commandArgs(words []string) ([]string, bool) {
 				words = rewritten
 				continue
 			}
-		case "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
+		case "sudo", "command", "builtin", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
 		case "xargs":
 			return nil, false
 		default:
@@ -902,10 +905,7 @@ func deletionOutside(facts Facts) (bool, error) {
 }
 
 func deletionPaths(paths []string, facts Facts) (bool, error) {
-	for _, value := range paths {
-		if strings.HasPrefix(value, "-") || value == "--" {
-			continue
-		}
+	for _, value := range deletionOperands(paths) {
 		if outsidePath(value, facts) {
 			return true, nil
 		}
@@ -993,22 +993,33 @@ func containsGatedProgram(words []string) bool {
 	return false
 }
 
-// DirectoryOperands returns cd and pushd operands using the same shell
-// parsing and interpreter unwrapping as classification. The facts layer
+// PathOperands returns directory-change and deletion operands using the same
+// shell parsing and interpreter unwrapping as classification. The facts layer
 // resolves them before Decide; this function performs no filesystem I/O.
-func DirectoryOperands(facts Facts) []string {
+func PathOperands(facts Facts) (directories, deletions []string) {
+	if deletionCall(facts) {
+		var fields map[string]any
+		if json.Unmarshal(facts.ToolInput, &fields) == nil {
+			for _, key := range []string{"path", "file_path", "target"} {
+				if value, ok := fields[key].(string); ok && value != "" {
+					return nil, []string{value}
+				}
+			}
+		}
+		return nil, nil
+	}
 	command, ok, err := bashCommand(facts)
 	if err != nil || !ok {
-		return nil
+		return nil, nil
 	}
-	return directoryOperands(command, 0)
+	directoryChanges := 0
+	return pathOperands(command, 0, &directoryChanges)
 }
 
-func directoryOperands(command string, depth int) []string {
+func pathOperands(command string, depth int, directoryChanges *int) (directories, deletions []string) {
 	if depth >= maxInlineNesting {
-		return nil
+		return nil, nil
 	}
-	var operands []string
 	for _, words := range splitCommands(command) {
 		part, known := commandArgs(words)
 		if !known || len(part) == 0 {
@@ -1017,15 +1028,55 @@ func directoryOperands(command string, depth int) []string {
 		part = append([]string{program(part[0])}, part[1:]...)
 		switch part[0] {
 		case "cd", "pushd":
-			if len(part) > 1 {
-				operands = append(operands, part[1])
+			operand, hasOperand := directoryOperand(part)
+			*directoryChanges++
+			// A later relative cd depends on the earlier directory change.
+			// Leave it unresolved so classification fails closed.
+			if hasOperand && (*directoryChanges == 1 || filepath.IsAbs(operand)) {
+				directories = append(directories, operand)
+			}
+		case "rm", "unlink":
+			deletions = append(deletions, deletionOperands(part[1:])...)
+		case "git":
+			if command := parseGit(part); command.name == "rm" {
+				deletions = append(deletions, deletionOperands(command.args)...)
 			}
 		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
 			payloads, _ := inlineScripts(part)
 			for _, script := range payloads {
-				operands = append(operands, directoryOperands(script, depth+1)...)
+				nestedDirectories, nestedDeletions := pathOperands(script, depth+1, directoryChanges)
+				directories = append(directories, nestedDirectories...)
+				deletions = append(deletions, nestedDeletions...)
 			}
 		}
+	}
+	return directories, deletions
+}
+
+func directoryOperand(part []string) (string, bool) {
+	for index := 1; index < len(part); index++ {
+		switch part[index] {
+		case "-P", "-L":
+			continue
+		case "--":
+			if index+1 < len(part) {
+				return part[index+1], true
+			}
+			return "", false
+		default:
+			return part[index], true
+		}
+	}
+	return "", false
+}
+
+func deletionOperands(paths []string) []string {
+	var operands []string
+	for _, value := range paths {
+		if strings.HasPrefix(value, "-") || value == "--" {
+			continue
+		}
+		operands = append(operands, value)
 	}
 	return operands
 }
@@ -1043,17 +1094,14 @@ func outsideDirectory(path string, facts Facts) bool {
 		path = filepath.Join(cwd, path)
 	}
 	resolved, ok := facts.ResolvedDirectories[filepath.Clean(path)]
-	if !ok || !filepath.IsAbs(resolved) {
+	if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
 		return true
 	}
-	return resolvedPathOutside(root, resolved)
+	return resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical)
 }
 
 func outsidePath(path string, facts Facts) bool {
-	root := facts.Repository.Worktree
-	if root == "" {
-		root = facts.Cwd
-	}
+	root := facts.Repository.ResolvedWorktree
 	cwd := facts.Cwd
 	if cwd == "" {
 		cwd = root
@@ -1062,9 +1110,29 @@ func outsidePath(path string, facts Facts) bool {
 		return true
 	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+		path = cwd + string(filepath.Separator) + path
 	}
-	return resolvedPathOutside(root, path)
+	parent := filepath.Clean(rawParentPath(path))
+	resolved, ok := facts.ResolvedDirectories[parent]
+	if !ok || !filepath.IsAbs(resolved.Physical) {
+		return true
+	}
+	return resolvedPathOutside(root, resolved.Physical)
+}
+
+func rawParentPath(path string) string {
+	path = strings.TrimRight(path, string(filepath.Separator))
+	if path == "" {
+		return string(filepath.Separator)
+	}
+	index := strings.LastIndex(path, string(filepath.Separator))
+	if index < 0 {
+		return "."
+	}
+	if index == 0 {
+		return string(filepath.Separator)
+	}
+	return path[:index]
 }
 
 func resolvedPathOutside(root, path string) bool {

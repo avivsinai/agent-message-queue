@@ -82,6 +82,11 @@ func TestDecisionAllowsOrdinaryAndOwnedWork(t *testing.T) {
 		"rm -rf build", "git branch -D feature",
 	} {
 		facts := actionFacts(command)
+		if command == "rm -rf build" {
+			facts.ResolvedDirectories = map[string]ResolvedDirectory{
+				"/workspace/seat": {Logical: "/workspace/seat", Physical: "/workspace/seat"},
+			}
+		}
 		result, err := Decide(Policy{Enabled: true}, facts)
 		if err != nil || result.Decision != Allow {
 			t.Errorf("%q = %+v, %v; want allow", command, result, err)

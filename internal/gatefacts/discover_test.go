@@ -71,12 +71,60 @@ func TestDirectoryChangeThroughSymlinkAsks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if facts.ResolvedDirectories[operand] != resolved {
-		t.Fatalf("resolved directory = %q, want %q", facts.ResolvedDirectories[operand], resolved)
+	if got := facts.ResolvedDirectories[operand]; got.Logical != resolved || got.Physical != resolved {
+		t.Fatalf("resolved directory = %+v, want logical and physical %q", got, resolved)
 	}
 	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
 	if err != nil || result.Decision != gate.Ask || result.Action != "unverified_shell" {
 		t.Fatalf("symlinked directory change = %+v, %v; want unverified-shell ask", result, err)
+	}
+	if err := os.Mkdir(filepath.Join(linked, "inside"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, command, decision, action string
+	}{
+		{name: "builtin wrapper", command: "builtin cd primary-link && git status", decision: gate.Ask, action: "unverified_shell"},
+		{name: "later relative cd", command: "cd inside && cd .. && git status", decision: gate.Ask, action: "unverified_shell"},
+		{name: "later relative same name", command: "cd inside && cd inside && git status", decision: gate.Ask, action: "unverified_shell"},
+		{name: "bare cd", command: "cd && git status", decision: gate.Ask, action: "unverified_shell"},
+		{name: "CDPATH", command: "CDPATH=/tmp cd inside && git status", decision: gate.Ask, action: "unverified_shell"},
+		{name: "deletion through linked parent", command: "rm -rf primary-link/x", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "git deletion through linked parent", command: "git rm -- primary-link/x", decision: gate.Ask, action: "file_delete_outside_worktree"},
+		{name: "double dash inside", command: "cd -- inside && git status", decision: gate.Allow},
+		{name: "physical flag inside", command: "cd -P inside && git status", decision: gate.Allow},
+		{name: "logical flag inside", command: "cd -L inside && git status", decision: gate.Allow},
+		{name: "double dash outside", command: "cd -- primary-link && git status", decision: gate.Ask, action: "unverified_shell"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": test.command})
+			facts := ResolveDirectories(gate.Facts{Cwd: linked, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: repository})
+			result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+			if err != nil || result.Decision != test.decision || result.Action != test.action {
+				t.Fatalf("%s = %+v, %v; want %s %s", test.command, result, err, test.decision, test.action)
+			}
+		})
+	}
+
+	if err := os.MkdirAll(filepath.Join(primary, "a", "b", "c"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(primary, "a", "b", "c"), filepath.Join(primary, "logical")); err != nil {
+		t.Fatal(err)
+	}
+	primaryRepository, err := Discover(ctx, primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, _ = json.Marshal(map[string]string{"command": "cd logical/../.. && git status"})
+	facts = ResolveDirectories(gate.Facts{Cwd: primary, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: primaryRepository})
+	entry := facts.ResolvedDirectories[base]
+	if entry.Logical != base || entry.Physical != filepath.Join(primary, "a") {
+		t.Fatalf("logical/physical resolution = %+v", entry)
+	}
+	result, err = gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Ask || result.Action != "unverified_shell" {
+		t.Fatalf("logical directory escape = %+v, %v; want ask", result, err)
 	}
 }
 
