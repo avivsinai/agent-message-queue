@@ -532,6 +532,9 @@ func forge(words []string) []match {
 	}
 	target := strings.Join(words[:min(3, len(words))], " ")
 	unit, noun := words[0], words[1]
+	if (unit == "gh" || unit == "glab") && shellOpaque(noun) {
+		return []match{{"unverified_shell", target}}
+	}
 	if unit == "gh" {
 		if !knownGhCommand(noun) {
 			return []match{{"repository_routing_change", target}}
@@ -567,7 +570,7 @@ repoFlags:
 	}
 	verb := words[verbIndex]
 	target = unit + " " + noun + " " + verb
-	if pullRequestGroup(unit, noun) && shellOpaque(verb) {
+	if (noun == "pr" || noun == "mr" || noun == "release" || noun == "issue") && shellOpaque(verb) {
 		return []match{{"unverified_shell", target}}
 	}
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
@@ -626,9 +629,6 @@ func forgeReview(args []string, target string) []match {
 		if word == "--" {
 			break
 		}
-		if shellOpaque(word) {
-			return []match{{"unverified_shell", target}}
-		}
 		switch {
 		case word == "--approve":
 			approve = true
@@ -650,9 +650,16 @@ func forgeReview(args []string, target string) []match {
 				index++
 			}
 			continue
-		case len(word) < 2 || word[0] != '-' || word[1] == '-':
+		case strings.HasPrefix(word, "--repo="):
 			continue
 		}
+		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
+			return []match{{"unverified_shell", target}}
+		}
+		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
+			continue
+		}
+		opaque := shellOpaque(word)
 	short:
 		for offset := 1; offset < len(word); offset++ {
 			switch word[offset] {
@@ -663,17 +670,22 @@ func forgeReview(args []string, target string) []match {
 					break short
 				}
 			case 'b', 'F':
+				opaque = false
 				body = true
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 				}
 				break short
 			case 'R':
+				opaque = false
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 				}
 				break short
 			}
+		}
+		if opaque {
+			return []match{{"unverified_shell", target}}
 		}
 	}
 	if approve {
@@ -740,7 +752,7 @@ func gitLocalDeletes(command gitCommand) []match {
 			return nil
 		}
 		verb := command.args[0]
-		if shellOpaque(verb) || !knownWorktreeVerb(verb) {
+		if !knownWorktreeVerb(verb) {
 			return []match{{"unverified_shell", "git worktree"}}
 		}
 		if verb != "remove" {
@@ -784,9 +796,6 @@ func destructiveClean(args []string) string {
 		if word == "--" {
 			break
 		}
-		if shellOpaque(word) {
-			return "unverified_shell"
-		}
 		if strings.HasPrefix(word, "--no-") {
 			dryRun = false
 			continue
@@ -801,9 +810,16 @@ func destructiveClean(args []string) string {
 			}
 			continue
 		}
+		if strings.HasPrefix(word, "--exclude=") {
+			continue
+		}
+		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
+			return "unverified_shell"
+		}
 		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
 			continue
 		}
+		opaque := shellOpaque(word)
 	short:
 		for offset := 1; offset < len(word); offset++ {
 			switch word[offset] {
@@ -812,11 +828,15 @@ func destructiveClean(args []string) string {
 			case 'd', 'x', 'X':
 				destructive = true
 			case 'e':
+				opaque = false
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 				}
 				break short
 			}
+		}
+		if opaque {
+			return "unverified_shell"
 		}
 	}
 	if destructive && !dryRun {
@@ -1118,7 +1138,7 @@ func resolveConfigTarget(cwd, target string) (string, error) {
 	target = strings.ReplaceAll(target, "\\", "/")
 	cwd = strings.ReplaceAll(cwd, "\\", "/")
 	if drive := windowsDrive(target); drive != "" {
-		if windowsDrive(cwd) != drive || !absoluteConfigPath(cwd) {
+		if windowsDrive(cwd) != drive {
 			return "", errors.New("Edit/Write relative target has an ambiguous drive")
 		}
 		target = target[2:]
