@@ -64,7 +64,7 @@ amq-remote detach --self | --name NAME | --all
 amq-remote bindings
 amq-remote dialogs [--days N | --open] [--json]
 amq-remote channel reset NAME
-amq-remote mirror on|off|people|status --self | --name NAME
+amq-remote mirror on|off|status --self | --name NAME
 amq-remote link add NAME URL --code CODE
 amq-remote link keys add NAME --code CODE
 amq-remote link local-key NAME
@@ -135,8 +135,8 @@ commands that take it are listed under [Common flags](#common). `serve` and
 ## Status line
 
 `amq-remote statusline` prints one status-line segment for a session bound
-to Buzz: `📡 buzz`, `📡 buzz (mirror off)` or `📡 buzz (mirror people)`
-when that mirror mode is selected. It prints nothing for an unknown session,
+to Buzz: `📡 buzz` for the default agent-to-human mode (mirror off) or
+`📡 buzz (mirror on)` for remote control. It prints nothing for an unknown session,
 an ended or detached binding,
 or any error, and always exits 0, so a status line never shows an error. It
 reads only the binding files: no network, no process scan, no lock, no write.
@@ -458,8 +458,8 @@ It has its own key, a grant the owner signs, and connects
 directly to the relay. The owner reads and writes in the Buzz app. No Buzz
 desktop app is needed. For each session that attaches it makes a private
 channel, adds the owner as an admin and mentions them, and posts that
-session's approval dialogs and its mirror. An owner's message in that
-channel reaches the session. Until the session answers, the channel shows
+session's approval dialogs. After `mirror on`, it also posts the session's
+mirror. An owner's message in that channel reaches the session. Until the session answers, the channel shows
 the agent as working (a Buzz typing pulse every 3 seconds, for at most
 30 minutes).
 
@@ -1417,9 +1417,10 @@ sessions or native bindings stay on the AMQ board.
 
 ### Turns in the session's channel
 
-The machine agent's channel of a Claude, Codex or pi session also shows each
-turn of the session, wherever it started: the terminal, the desktop app, a
-Buzz message, a peer session or a background task. One message shows one
+The machine agent's channel of a Claude, Codex or pi session shows approval
+dialogs by default. After `mirror on` it also shows each turn of the session,
+wherever it started: the terminal, the desktop app, a Buzz message, a peer
+session or a background task. One message shows one
 turn. It appears when the model first answers and shows `… running` with the
 tools used so far. While the turn runs it is updated at most every 30 s
 while what it shows changes (new tools or an interrupt; elapsed time alone is
@@ -1469,27 +1470,26 @@ long stop the newest turn is shown with the number of turns left out. Each
 turn is posted at most once, as one signed event; a post whose outcome is
 unknown is sent again only as that same event.
 
-An owner message in the channel that is exactly `mirror off`, `mirror on`
-or `mirror people` (case ignored) switches this for that session and is not
-delivered to it.
+An owner message in the channel that is exactly `mirror off` or `mirror on`
+(case ignored) switches this for that session and is not delivered to it.
 The switch counts only as its signed event, fetched from the relay and
 signed by the owner's key; with no verified event it does not apply, and the
 channel gets one line saying why. A switch signed before the decision that
 set the mirror as it is does not apply.
-`amq-remote mirror on|off|people|status --self` (or `--name NAME`) is the
-same switch from the session's terminal, and always applies. While it is off,
-turns that end are not shown later. A turn that runs when the mirror is turned
-off ends its message with `■ ended (mirror off)`, and that message is not
-updated again. People mode shows only turns a person typed into the session,
-including slash commands, images, pasted text and shell commands. It suppresses
-AMQ doorbells, background tasks, other sessions and teammates, scheduled tasks,
-and Buzz turns. Auto-continuations are skipped because the fold does not carry
-the earlier turn's cause. Turns that ended while suppressed are not posted
-after switching to `on`; a turn still running at that switch can post at its
-end. The default is `on`. The mode belongs to the binding name: when the
-session ends or detaches, its mirror state is removed but its mode is kept,
-so a session that attaches again under the same name (a restart) is in the
-mode it was in.
+`amq-remote mirror on|off|status --self` (or `--name NAME`) is the same
+switch from the session's terminal, and always applies. Agent-to-human is
+the default: the mirror is off, so the owner gets the agent's questions,
+results and blockers, and approval dialogs, without every turn. `mirror on`
+opts into full remote control: every turn is mirrored. While off, turns that
+end are not shown later; a turn still running at that switch can post at its
+end. A turn that runs when the mirror is turned off ends its message with
+`■ ended (mirror off)`, and that message is not updated again.
+
+A binding with no stored mode starts off; an explicit `on` or `off` choice
+is kept. A legacy `people` marker reads as off and is removed at the next
+mode write. The mode belongs to the binding name: when the session ends or
+detaches, its mirror state is removed but its mode is kept, so a session
+that attaches again under the same name (a restart) is in the mode it was in.
 
 Codex needs no hook: Codex approvals reach Buzz only for a session on the
 Codex app-server (`codex app-server daemon start`, then `codex --remote

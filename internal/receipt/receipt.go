@@ -89,7 +89,7 @@ func EmitDeliveryRoot(root *fsq.DeliveryRoot, r Receipt) error {
 // the receipt write, or a failed park (for example a full disk), therefore
 // still leaves that receipt unwritten.
 func pendingDir(consumer string) string {
-	return filepath.Join("agents", consumer, "receipts-pending")
+	return fsq.MailboxRootRelativePath(consumer, fsq.MailboxReceiptsPending)
 }
 
 const quarantineSuffix = ".bad"
