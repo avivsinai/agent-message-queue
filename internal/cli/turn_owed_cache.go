@@ -113,7 +113,16 @@ func validTurnOwedCachePath(path string) bool {
 		return false
 	}
 	parts := strings.Split(path, "/")
-	return len(parts) == 5 && parts[0] == "agents" && fsq.ValidateHandle(parts[1]) == nil && (parts[2] == "inbox" && (parts[3] == "new" || parts[3] == "cur") || parts[2] == "outbox" && parts[3] == "sent") && fsq.ValidateMessageFilename(parts[4]) == nil
+	if len(parts) != 5 || fsq.ValidateHandle(parts[1]) != nil || fsq.ValidateMessageFilename(parts[4]) != nil {
+		return false
+	}
+	dir := strings.Join(parts[:4], "/")
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		if dir == filepath.ToSlash(fsq.MailboxRootRelativePath(parts[1], leaf)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *turnOwedHeaderCache) Header(path string) (thread.CachedHeader, bool) {

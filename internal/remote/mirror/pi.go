@@ -104,7 +104,6 @@ func foldPi(st State, n pi.ActivityNote, carried Carried) (State, []Event) {
 			t.Cause = CauseMail
 		default:
 			t.Cause = promptCause(n.Text)
-			t.Person = !teammatePrompt(n.Text)
 		}
 	case "assistant":
 		if text := strings.TrimSpace(n.Text); text != "" {
