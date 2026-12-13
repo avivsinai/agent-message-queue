@@ -1,8 +1,11 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +50,89 @@ func TestWatchPublishesHistoryDeltas(t *testing.T) {
 		obs, ok := held.watch.observation(key)
 		if !ok || obs != full.Observations[key] || obs.FirstSeen.IsZero() {
 			t.Fatalf("missing or inconsistent observation for %s", key)
+		}
+	}
+}
+
+func TestReadHeldViewReusesGeneration(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	ctx := t.Context()
+	held, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.ReadHeldView(ctx, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.ReadHeldView(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.evidence == nil || second.evidence == nil || second.evidence == first.evidence {
+		t.Fatal("same-generation view retained the earlier call's evidence reader")
+	}
+	if reflect.ValueOf(second.Messages).UnsafePointer() != reflect.ValueOf(first.Messages).UnsafePointer() {
+		t.Fatal("same-generation view decoded a new message map")
+	}
+	verified, err := store.ReadPublication(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.evidence != nil {
+		t.Fatal("verified publication retained an unchecked evidence reader")
+	}
+	e := thread.Entry{ID: "next", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n"}
+	wire, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", e, evidenceDigest(wire))
+	published, err := store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{message}, Evidence: [][]byte{wire}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := store.ReadHeldView(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Generation != published.Generation || third.Generation == second.Generation || third.evidence == second.evidence {
+		t.Fatalf("new generation did not read again: old %d new %d", second.Generation, third.Generation)
+	}
+	ctx1, cancel1 := context.WithCancel(ctx)
+	old, err := store.ReadHeldView(ctx1, third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel1()
+	reused, err := store.ReadHeldView(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := reused.verifiedMessageStatus(message.Key); !ok || got.Body != e.Body {
+		t.Fatalf("reuse after cancel returned body %q, readable %v", got.Body, ok)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			view, err := store.ReadHeldView(ctx, old)
+			if err == nil {
+				got, ok := view.verifiedMessageStatus(message.Key)
+				if !ok || got.Body != e.Body {
+					err = fmt.Errorf("body %q, readable %v", got.Body, ok)
+				}
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent reuse: %v", err)
 		}
 	}
 }

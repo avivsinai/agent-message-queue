@@ -441,13 +441,14 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	}
 	peerRecipientConfigured := false
 	peerConfigPresent := false
+	var recipientQueue endpointQueue
 	if targetProject != "" {
-		peerQueue := endpointQueueFor(deliveryFS, configFS)
-		if err := checkEndpointRegistration(peerQueue, endpointRecipient, common.Strict, true, recipients...); err != nil {
+		recipientQueue = endpointQueueFor(deliveryFS, configFS)
+		if err := checkEndpointRegistration(recipientQueue, endpointRecipient, common.Strict, true, recipients...); err != nil {
 			return err
 		}
-		peerConfigPresent = peerQueue.decls[0].Present
-		peerRecipientConfigured = handleConfigured(withReservedHumanHandle(peerQueue.decls[0].Agents), recipients[0])
+		peerConfigPresent = recipientQueue.decls[0].Present
+		peerRecipientConfigured = handleConfigured(withReservedHumanHandle(recipientQueue.decls[0].Agents), recipients[0])
 		for _, recipient := range recipients {
 			layoutErr := fsq.ValidateExistingMailboxLayout(deliveryFS, recipient)
 			if layoutErr == nil {
@@ -498,8 +499,13 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		return err
 	}
 	if targetProject == "" && targetHost == "" {
-		recipientQueue := endpointQueueFor(deliveryFS, configFS)
+		recipientQueue = endpointQueueFor(deliveryFS, configFS)
 		if err := checkEndpointRegistration(recipientQueue, endpointRecipient, common.Strict, true, recipients...); err != nil {
+			return err
+		}
+	}
+	if targetHost == "" {
+		if err := checkEndpointSendPeers(senderQueue, me, defaultMe(), recipientQueue, targetProject != "", recipients...); err != nil {
 			return err
 		}
 	}
