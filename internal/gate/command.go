@@ -594,7 +594,7 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 	}
 	for _, word := range words[verbIndex+1:] {
 		if strings.HasPrefix(word, "#") || strings.Contains(word, opaqueArgument) || splittingExpansion(word) ||
-			strings.Contains(word, opaqueBacktick) || strings.ContainsAny(word, "{}*?[()") {
+			strings.Contains(word, opaqueBacktick) || strings.ContainsAny(word, "{}*?[()^") {
 			return &PullRequestMerge{}
 		}
 	}
@@ -1749,8 +1749,12 @@ func splitCommands(input string) [][]string {
 			flushCommand()
 			continue
 		}
-		if unicode.IsSpace(char) {
+		if char == ' ' || char == '\t' {
 			flushWord()
+			continue
+		}
+		if unicode.IsSpace(char) {
+			word.WriteString(opaqueArgument)
 			continue
 		}
 		if strings.ContainsRune("{}()", char) {

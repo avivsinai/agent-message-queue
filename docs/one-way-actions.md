@@ -69,8 +69,9 @@ approved does not count as a decision or a channel.
 
 A GitHub pull-request merge must use literal arguments and include
 `--match-head-commit` with exactly one 40-character lowercase commit SHA.
-Unquoted shell expansions, shell comments, brace expansion, and glob patterns
-(including parenthesized groups) after `merge` are denied because they can
+Unquoted shell expansions, shell comments, non-shell whitespace, brace
+expansion, and glob patterns (including parenthesized groups) after `merge`
+are denied because they can
 remove or replace the target or head flag. Only known
 merge flags are accepted, including grouped short flags with values. A merge in
 a compound command is denied when another part is unverified. A missing,

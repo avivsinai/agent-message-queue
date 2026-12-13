@@ -142,6 +142,9 @@ func TestPullRequestMergeRejectsMissingOrInvalidHead(t *testing.T) {
 		{name: "zsh glob group", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " (zz|--match-head-commit=1111111111111111111111111111111111111111)"},
 		{name: "boolean value after head", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " --admin=true --match-head-commit=1111111111111111111111111111111111111111"},
 		{name: "disable auto boolean value", command: "gh pr merge 42 --disable-auto=false"},
+		{name: "nonbreaking space in body", command: "gh pr merge 42 --body x\u00a0--match-head-commit=" + testPullRequestHead},
+		{name: "vertical tab in body", command: "gh pr merge 42 --body x\v--match-head-commit=" + testPullRequestHead},
+		{name: "zsh exclusion glob", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " ^x"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
