@@ -210,6 +210,22 @@ read and write:
 - A missing `~/.amq/wake.settings` always means no machine layer, even when
   `~/.amq` fails the checks.
 
+## Board blocking-question popup
+
+The user file `~/.amq/board.json` owns local popup behavior. Project
+configuration cannot enable it. The running `amq-board sync --watch` reloads
+the setting; a refused edit keeps the last good value.
+
+| Setting | Values | Behavior |
+| --- | --- | --- |
+| `notifications.popup` | `off` (default), `blocking` | On macOS, show one popup at a time for new blocking owner questions; other platforms show none. |
+
+A non-door question with one or two options has `Open board` plus those
+options. Every other question has only `Open board`. `Open board` is always
+the default button and never answers. Dialogs give up after 10 minutes, and
+option picks use the normal guarded board answer path. Turning popups off
+cancels the active dialog and clears pending popups.
+
 ## Usage state
 
 `~/.amq/usage` contains local plan facts, collection coordination, and the

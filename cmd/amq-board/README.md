@@ -1892,6 +1892,27 @@ With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
 
+### Blocking-question popup
+
+On macOS, set `"notifications":{"popup":"blocking"}` in the user file
+`~/.amq/board.json` to show one modal popup at a time for new blocking owner
+questions. The default is `off`. A question gets one popup while the watch
+runs, including when the dialog closes without a pick. The dialog gives up
+after 10 minutes; the question stays open on the board and the phone.
+Turning the setting off cancels the active dialog and clears pending popups.
+
+| Question | Buttons |
+| --- | --- |
+| One or two options, no one-way door | `Open board`, then the exact option labels |
+| More than two options, no options, or a one-way door | `Open board` only |
+
+`Open board` is always the default button, so Return cannot accidentally
+answer a question. It opens the live board for this project and sends no
+reply. An option pick uses the same freshness, owner-environment, route and
+current-option checks as a board answer. The popup does not bypass one-way
+door sign-off or any mailbox guard. Popup failures are logged and do not stop
+source refreshes.
+
 Reads never fork a source pass. An explicit update or a command read whose
 confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's
 added directory watch reacts to it while the root is reachable. This request
