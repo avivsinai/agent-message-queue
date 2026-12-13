@@ -852,7 +852,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					if create.Binding.Placement.Requested == nil {
 						create.Binding.Placement.Requested = clonePlacement(resolvedPlacement.Requested)
 					} else {
-						create.Binding.Placement.Requested.ConsultantNs = request.Config.ConsultantNs()
+						requested := clonePlacement(create.Binding.Placement.Requested)
+						requested.ConsultantNs = request.Config.ConsultantNs()
+						create.Binding.Placement.Requested = requested
 					}
 					create.Binding.Placement.ReasonCode = PlacementFallbackReason
 				}
