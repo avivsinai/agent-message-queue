@@ -304,7 +304,8 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
-	env, err := servicePreflightEnv(dir, loginservice.PATH(exe))
+	pathEnv := loginservice.PATH(exe)
+	env, err := servicePreflightEnv(dir, pathEnv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
@@ -350,6 +351,7 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		return exitActionRequired
 	}
 	configureWatch(&u, dir, exe, session, notify, observer, filepath.Join(store.Dir, "watch.log"))
+	u.PathEnv, u.HasPathEnv = pathEnv, true
 	content, err := u.Content()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -400,6 +402,7 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 			return exitActionRequired
 		}
 		configureServe(&serveUnit, dir, exe, session, filepath.Join(store.Dir, "serve.log"))
+		serveUnit.PathEnv, serveUnit.HasPathEnv = pathEnv, true
 		content, err := serveUnit.Content()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -483,6 +486,7 @@ type serviceState struct {
 	Version              string
 	Notice               string
 	LogPath              string
+	PathEnv              string
 	Session              string
 	Running              bool
 	Notify               string
@@ -494,6 +498,7 @@ type serviceState struct {
 
 type serveServiceState struct {
 	State, Reason, Fix, Dir, Path, Exe, Version string
+	PathEnv                                     string
 	Session, LogPath, Record, StoreDigest, URL  string
 	Running                                     bool
 }
@@ -517,7 +522,7 @@ func runServiceStatus(asJSON bool) int {
 	session, sessionKnown := st.Session, st.Session != ""
 	project := ""
 	if st.State != "missing" {
-		if env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe)); err == nil {
+		if env, err := servicePreflightEnv(st.Dir, st.PathEnv); err == nil {
 			if route, err := readBoardContext(context.Background(), env); err == nil {
 				project = route.Project
 				if !sessionKnown {
@@ -531,6 +536,7 @@ func runServiceStatus(asJSON bool) int {
 		result := map[string]any{
 			"state": st.State, "reason": st.Reason, "fix": st.Fix,
 			"dir": board.ProjectLabel(project, st.Dir), "path": board.ProjectLabel("", st.Path), "executable": board.ProjectLabel("", st.Exe),
+			"service_path":  st.PathEnv,
 			"review_routes": routes,
 			"version":       st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
 		}
@@ -539,7 +545,7 @@ func runServiceStatus(asJSON bool) int {
 				"state": st.Serve.State, "reason": st.Serve.Reason, "fix": st.Serve.Fix,
 				"dir": board.ProjectLabel(project, st.Serve.Dir), "path": board.ProjectLabel("", st.Serve.Path),
 				"executable": board.ProjectLabel("", st.Serve.Exe), "version": st.Serve.Version, "session": st.Serve.Session, "running": st.Serve.Running,
-				"store_digest": st.Serve.StoreDigest,
+				"store_digest": st.Serve.StoreDigest, "service_path": st.Serve.PathEnv,
 			}
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(result)
@@ -570,6 +576,9 @@ func runServiceStatus(asJSON bool) int {
 	}
 	if st.Exe != "" {
 		fmt.Printf("Runs %s (%s).\n", board.ProjectLabel("", st.Exe), st.Version)
+	}
+	if st.PathEnv != "" {
+		fmt.Printf("Service PATH: %s\n", st.PathEnv)
 	}
 	if st.Notice != "" {
 		fmt.Println(st.Notice)
@@ -602,12 +611,15 @@ func printBoardServeStatus(st serveServiceState) {
 	} else {
 		fmt.Printf("Board discovery record: %s\n", board.ProjectLabel("", st.Record))
 	}
+	if st.PathEnv != "" {
+		fmt.Printf("Service PATH: %s\n", st.PathEnv)
+	}
 }
 
 // servicePublisherNotice reads the store that the unit's marker names and
 // never substitutes the installed executable for the publisher's evidence.
 func servicePublisherNotice(st serviceState, marker string) string {
-	env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe))
+	env, err := servicePreflightEnv(st.Dir, st.PathEnv)
 	if err != nil {
 		return "publisher version unavailable"
 	}
@@ -778,7 +790,7 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	}
 	// The log path is launchd's StandardOutPath. It lives under the store, not
 	// necessarily under this directory, so read it back from the unit itself.
-	st.Dir, st.LogPath = inst.Dir, inst.LogPath
+	st.Dir, st.LogPath, st.PathEnv = inst.Dir, inst.LogPath, inst.PathEnv
 
 	st.Exe = inst.Exe
 	st.Version = boardBinaryVersion(runner, inst.Dir, st.Exe)
@@ -803,7 +815,12 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	if err != nil {
 		return st, err
 	}
+	if !inst.HasPathEnv {
+		st.State = "stale"
+		return st, nil
+	}
 	configureWatch(&u, st.Dir, exe, st.Session, st.Notify, st.As, st.LogPath)
+	u.PathEnv, u.HasPathEnv = inst.PathEnv, true
 	content, err := u.Content()
 	if err != nil {
 		return st, err
@@ -858,7 +875,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 	if !inst.Owned {
 		return st, nil
 	}
-	st.Dir, st.LogPath = inst.Dir, inst.LogPath
+	st.Dir, st.LogPath, st.PathEnv = inst.Dir, inst.LogPath, inst.PathEnv
 	st.Exe, st.Version = inst.Exe, boardBinaryVersion(runner, inst.Dir, inst.Exe)
 	st.Running = u.Running() == nil
 	for i, arg := range inst.Args {
@@ -888,7 +905,12 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 	if err != nil {
 		return st, err
 	}
+	if !inst.HasPathEnv {
+		st.State, st.Fix = "stale", "amq-board service install --serve=true"
+		return st, nil
+	}
 	configureServe(&u, st.Dir, exe, st.Session, st.LogPath)
+	u.PathEnv, u.HasPathEnv = inst.PathEnv, true
 	content, err := u.Content()
 	if err != nil {
 		return st, err
