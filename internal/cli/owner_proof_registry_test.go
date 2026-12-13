@@ -127,6 +127,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"wake uninstall-dialog-hook",
 			"watch",
 			"who",
+			"zap",
 		}},
 	} {
 		for _, path := range group.paths {
