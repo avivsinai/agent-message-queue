@@ -19,6 +19,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/jcs"
 )
 
@@ -78,14 +79,7 @@ type Pin struct {
 }
 
 // ConsentKey is one consent public key this machine trusts.
-type ConsentKey struct {
-	CredentialID   string `json:"credential_id"`
-	SPKI           string `json:"spki"`
-	Alg            int    `json:"alg"`
-	RPID           string `json:"rp_id"`
-	Origin         string `json:"origin"`
-	BackupEligible bool   `json:"backup_eligible"`
-}
+type ConsentKey = passkey.Key
 
 // DeviceKey is a link's device key and the names derived from it.
 type DeviceKey struct {

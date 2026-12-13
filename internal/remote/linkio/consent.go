@@ -2,11 +2,7 @@ package linkio
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/jcs"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
@@ -43,13 +40,11 @@ const (
 
 // Time bounds of a consent.
 const (
-	consentClockWindow   = 60 * time.Second
-	passkeyMaxLifetime   = 2 * time.Minute
-	localMaxLifetime     = 10 * time.Minute
-	webauthnFlagUP       = 0x01
-	webauthnFlagUV       = 0x04
-	webauthnFlagBE       = 0x08
-	authenticatorDataMin = 37
+	consentClockWindow = 60 * time.Second
+	passkeyMaxLifetime = 2 * time.Minute
+	localMaxLifetime   = 10 * time.Minute
+	webauthnFlagUP     = 0x01
+	webauthnFlagUV     = 0x04
 )
 
 // ConsentDocument is amq.remote.consent/2: what the user signed.
@@ -273,64 +268,5 @@ func decodeJCS(doc []byte, v any) error {
 // whose challenge must be challenge, made on an origin originOK
 // accepts. There is no counter check: synced passkeys report 0.
 func verifyWebAuthnGet(key ConsentKey, challenge []byte, originOK func(string) bool, authDataB64, clientDataB64, sigB64 string) error {
-	authData, err1 := b64.DecodeString(authDataB64)
-	clientData, err2 := b64.DecodeString(clientDataB64)
-	sig, err3 := b64.DecodeString(sigB64)
-	if err := errors.Join(err1, err2, err3); err != nil {
-		return errors.New("the assertion is not base64url")
-	}
-	var cd struct {
-		Type        string          `json:"type"`
-		Challenge   string          `json:"challenge"`
-		Origin      string          `json:"origin"`
-		CrossOrigin bool            `json:"crossOrigin"`
-		TopOrigin   json.RawMessage `json:"topOrigin"`
-	}
-	if err := json.Unmarshal(clientData, &cd); err != nil {
-		return errors.New("clientDataJSON does not decode")
-	}
-	rpHash := sha256.Sum256([]byte(key.RPID))
-	switch {
-	case cd.Type != "webauthn.get":
-		return errors.New("the assertion is not a webauthn.get")
-	case cd.Challenge != b64.EncodeToString(challenge):
-		return errors.New("the passkey signed other bytes")
-	case !originOK(cd.Origin) || cd.CrossOrigin || len(cd.TopOrigin) != 0:
-		return errors.New("the passkey was used on another origin")
-	case len(authData) < authenticatorDataMin || !bytes.Equal(authData[:32], rpHash[:]):
-		return errors.New("the assertion is for another relying party")
-	}
-	flags := authData[32]
-	if flags&webauthnFlagUP == 0 || flags&webauthnFlagUV == 0 {
-		return errors.New("the passkey did not verify the user")
-	}
-	if (flags&webauthnFlagBE != 0) != key.BackupEligible {
-		return errors.New("the passkey's backup eligibility differs from enrollment")
-	}
-	clientSum := sha256.Sum256(clientData)
-	signed := append(append([]byte{}, authData...), clientSum[:]...)
-	spki, err := b64.DecodeString(key.SPKI)
-	if err != nil {
-		return errors.New("the stored key is not base64url")
-	}
-	pub, err := x509.ParsePKIXPublicKey(spki)
-	if err != nil {
-		return errors.New("the stored key does not parse")
-	}
-	switch key.Alg {
-	case -7:
-		ec, ok := pub.(*ecdsa.PublicKey)
-		sum := sha256.Sum256(signed)
-		if !ok || ec.Curve != elliptic.P256() || !ecdsa.VerifyASN1(ec, sum[:], sig) {
-			return errors.New("the signature does not verify")
-		}
-	case -8:
-		ed, ok := pub.(ed25519.PublicKey)
-		if !ok || !ed25519.Verify(ed, signed, sig) {
-			return errors.New("the signature does not verify")
-		}
-	default:
-		return fmt.Errorf("algorithm %d is not accepted", key.Alg)
-	}
-	return nil
+	return passkey.VerifyAssertion(key, challenge, originOK, authDataB64, clientDataB64, sigB64)
 }
