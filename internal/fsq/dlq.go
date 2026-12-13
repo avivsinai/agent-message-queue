@@ -406,7 +406,7 @@ func ReadDLQEnvelope(root *DeliveryRoot, path string) (*DLQEnvelope, []byte, err
 		return nil, nil, err
 	}
 
-	envelope, body, err := parseDLQMessage(data)
+	envelope, _, body, err := DecodeDLQEnvelope(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -840,17 +840,17 @@ func serializeDLQMessage(env DLQEnvelope, originalContent []byte) ([]byte, error
 	return []byte(buf.String()), nil
 }
 
-// parseDLQMessage parses a DLQ file into envelope and original content.
-func parseDLQMessage(data []byte) (*DLQEnvelope, []byte, error) {
+// DecodeDLQEnvelope returns the envelope, raw header for strict validation, and body.
+func DecodeDLQEnvelope(data []byte) (*DLQEnvelope, []byte, []byte, error) {
 	// Normalize CRLF to LF for cross-platform compatibility
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	if !bytes.HasPrefix(data, []byte("---\n")) {
-		return nil, nil, fmt.Errorf("missing frontmatter start")
+		return nil, nil, nil, fmt.Errorf("missing frontmatter start")
 	}
 	rest := data[4:]
 	endIdx := bytes.Index(rest, []byte("\n---\n"))
 	if endIdx < 0 {
-		return nil, nil, fmt.Errorf("missing frontmatter end")
+		return nil, nil, nil, fmt.Errorf("missing frontmatter end")
 	}
 
 	headerJSON := rest[:endIdx]
@@ -858,11 +858,11 @@ func parseDLQMessage(data []byte) (*DLQEnvelope, []byte, error) {
 
 	var env DLQEnvelope
 	if err := json.Unmarshal(headerJSON, &env); err != nil {
-		return nil, nil, fmt.Errorf("parse envelope: %w", err)
+		return nil, nil, nil, fmt.Errorf("parse envelope: %w", err)
 	}
 	if err := normalizeRetryState(&env); err != nil {
-		return nil, nil, fmt.Errorf("normalize retry state: %w", err)
+		return nil, nil, nil, fmt.Errorf("normalize retry state: %w", err)
 	}
 
-	return &env, body, nil
+	return &env, headerJSON, body, nil
 }

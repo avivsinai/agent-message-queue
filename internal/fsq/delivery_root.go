@@ -811,6 +811,12 @@ func (r *DeliveryRoot) mkdirHeld(dir string) (created bool, err error) {
 // path already exists. Callers that treat existence as idempotence must check
 // os.ErrExist rather than replacing the file.
 func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.FileMode) error {
+	return r.CreateExclusiveStream(relPath, perm, func(w io.Writer) error { return writeAll(w, data) })
+}
+
+// CreateExclusiveStream streams and syncs a new file below the pinned root.
+// As with CreateExclusiveFile, the caller owns parent directory sync.
+func (r *DeliveryRoot) CreateExclusiveStream(relPath string, perm os.FileMode, write func(io.Writer) error) error {
 	release, guardErr := zapfence.Guard(r.queueBase())
 	if guardErr != nil {
 		return guardErr
@@ -825,7 +831,7 @@ func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.
 			return err
 		}
 	}
-	return r.writeAndSync(relPath, data, perm)
+	return r.writeStreamAndSync(relPath, perm, write)
 }
 
 func (r *DeliveryRoot) writeAndSync(name string, data []byte, perm os.FileMode) (err error) {
