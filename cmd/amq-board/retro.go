@@ -116,6 +116,7 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 	}
 	if compare {
 		comparison := state.RetroComparison(now.Add(-period), now, cfg.Board)
+		currentRoutes, previousRoutes := retroAskRoutesForCompare(state, comparison.Current, comparison.Previous)
 		if asJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -133,9 +134,23 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 				GeneratedAt time.Time `json:"generated_at"`
 				PublishedAt time.Time `json:"published_at"`
 				board.RetroComparison
-			}{board.RetroComparisonSchema, now, state.SourceObservedAt(fresh), comparison})
+				CurrentAskRoutes      []retroAskRouteSeat `json:"current_ask_routes"`
+				PreviousAskRoutes     []retroAskRouteSeat `json:"previous_ask_routes"`
+				CurrentAskRouteFacts  retroAskRouteFacts  `json:"current_ask_route_facts"`
+				PreviousAskRouteFacts retroAskRouteFacts  `json:"previous_ask_route_facts"`
+			}{
+				Schema: board.RetroComparisonSchema, GeneratedAt: now, PublishedAt: state.SourceObservedAt(fresh),
+				RetroComparison: comparison, CurrentAskRoutes: currentRoutes.routes, PreviousAskRoutes: previousRoutes.routes,
+				CurrentAskRouteFacts: currentRoutes.facts, PreviousAskRouteFacts: previousRoutes.facts,
+			})
 		} else {
 			err = state.WriteRetroComparison(os.Stdout, comparison, since)
+			if err == nil {
+				err = writeRetroAskRoutes(os.Stdout, currentRoutes, "Current ask routes:")
+			}
+			if err == nil {
+				err = writeRetroAskRoutes(os.Stdout, previousRoutes, "Previous ask routes:")
+			}
 			if reviews && err == nil {
 				current, currentOK := reviewFor(comparison.Current.Since, comparison.Current.Until)
 				previous, previousOK := reviewFor(comparison.Previous.Since, comparison.Previous.Until)
@@ -154,6 +169,7 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 		return 0
 	}
 	view := state.Retro(now.Add(-period), now, cfg.Board)
+	askRoutes := retroAskRoutes(state, view.Since, now)
 	if asJSON {
 		view.OwnerAudits = state.ProjectOwnerAudits()
 		if reviews {
@@ -170,11 +186,19 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 			GeneratedAt time.Time `json:"generated_at"`
 			PublishedAt time.Time `json:"published_at"`
 			board.RetroView
-		}{board.RetroSchema, now, state.SourceObservedAt(fresh), view})
+			AskRoutes     []retroAskRouteSeat `json:"ask_routes"`
+			AskRouteFacts retroAskRouteFacts  `json:"ask_route_facts"`
+		}{
+			Schema: board.RetroSchema, GeneratedAt: now, PublishedAt: state.SourceObservedAt(fresh),
+			RetroView: view, AskRoutes: askRoutes.routes, AskRouteFacts: askRoutes.facts,
+		})
 	} else {
 		err = state.WriteRetroText(os.Stdout, view, since)
 		if err == nil {
 			err = board.WriteRetroFixReports(os.Stdout, state.RetroFixReports(view.Since, now, cfg.Board, now))
+		}
+		if err == nil {
+			err = writeRetroAskRoutes(os.Stdout, askRoutes, "Ask routes:")
 		}
 		if reviews && err == nil {
 			report, ok := reviewFor(view.Since, now)

@@ -37,6 +37,7 @@ const (
 	frameAck
 	frameAbort
 	frameRefuse
+	framePull
 )
 
 // Refusal is a peer's typed protocol refusal. Transport failures are not
@@ -330,4 +331,23 @@ func (c *Conn) Reply(kind byte, value any) error { return c.send(kind, value) }
 
 func (c *Conn) Refuse(code, line string) error {
 	return c.send(frameRefuse, Refusal{Code: code, Line: line})
+}
+
+// Pull asks the pinned peer to reverse roles on this authenticated session:
+// the dialing side becomes the destination and the server becomes the source.
+// A successful answer is the source Hello; the caller then runs the ordinary
+// destination exchange. A refusal keeps the local role unchanged.
+func (c *Conn) Pull(_ context.Context, pull zaptx.Pull) (zaptx.Hello, error) {
+	var hello zaptx.Hello
+	body, err := c.request(framePull, pull, frameHello)
+	if err != nil {
+		return hello, err
+	}
+	if err := decodeJSON(body, &hello); err != nil {
+		return hello, err
+	}
+	if hello.Proto != Protocol {
+		return hello, errors.New("PROTO_MISMATCH: expected zap protocol 1")
+	}
+	return hello, nil
 }

@@ -120,7 +120,7 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		return deny("external approval cannot show the complete action")
 	}
 	req := dialog.Request{
-		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: in.ToolName,
+		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: in.ToolName, Kind: dialog.HistoryKindPermission,
 		Options: []dialog.Option{
 			{N: 1, Label: "Allow once", Value: valueAllow, Scope: dialog.ScopeOnce},
 			{N: 2, Label: "Deny", Value: valueDeny, Deny: true, Scope: dialog.ScopeOnce},
