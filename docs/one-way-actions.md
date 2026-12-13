@@ -362,7 +362,9 @@ directories are denied. Only `Edit` and `Write`
 tool calls are covered: shell writes such as `sed -i`, redirection, `tee`,
 `cp`, `mv`, and `ln -s` are out of scope. The path check does not resolve
 symlinks and is not a general filesystem sandbox; other filesystem
-indirection remains subject to harness and OS permissions.
+indirection remains subject to harness and OS permissions. Hook directories
+selected through `core.hooksPath`, such as `.husky/`, are ordinary project
+files and are not covered; the `.git/config` that sets that option is covered.
 
 ## Default rules
 

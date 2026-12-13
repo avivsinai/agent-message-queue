@@ -683,15 +683,7 @@ func knownForgeVerb(unit, noun, verb string) bool {
 }
 
 func forgeHelp(args []string) bool {
-	for _, word := range args {
-		if word == "--" {
-			break
-		}
-		if word == "-h" || word == "--help" {
-			return true
-		}
-	}
-	return false
+	return len(args) == 1 && (args[0] == "-h" || args[0] == "--help")
 }
 
 func forgeReview(args []string, target string) []match {

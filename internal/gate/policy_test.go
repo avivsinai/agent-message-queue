@@ -141,7 +141,9 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"glab mr -R ex/p update 42 --description-file d.md", "mr_edit"},
 		{"glab mr update 42 --reviewer +a", "mr_edit"},
 		{"glab mr update 42 --lock-discussion", "mr_edit"},
+		{"glab mr update 42 --title -h --ready", "mr_edit"},
 		{"glab mr note 42 -m x", "external_message"},
+		{"glab mr note 42 -m -h", "external_message"},
 		{"glab mr -R ex/p note 42 -m x", "external_message"},
 		{"glab mr comment 42 -m x", "external_message"},
 		{"glab mr -R ex/p comment 42 -m x", "external_message"},
@@ -164,6 +166,7 @@ func TestForgeReviewWithoutBodyKeepsOrdinaryHandling(t *testing.T) {
 		"gh pr review 42 --approve=false",
 		"gh pr review 42 -- --body literal",
 		"glab mr update --help",
+		"glab mr note --help",
 		"glab mr note list 42",
 	} {
 		t.Run(command, func(t *testing.T) {
