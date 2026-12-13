@@ -360,11 +360,11 @@ func (s *linkDialogSource) Outcome(binding, id string) (protocol.Resolution, boo
 		return mapResolved(r), true
 	}
 	// A missing directory is no files: the history fallback decides.
-	entries, err := dialog.History(time.Time{})
+	history, err := dialog.History(time.Time{})
 	if err != nil {
 		return protocol.Resolution{}, false
 	}
-	for _, e := range entries {
+	for _, e := range history.Entries {
 		if e.ID != id || e.Binding != binding {
 			continue
 		}

@@ -474,8 +474,12 @@ func (s *Agent) keepHistory(name, dir, id string) bool {
 			}
 		}
 	}
+	kind := ""
+	if req.ID != "" && (req.Kind == dialog.HistoryKindQuestion || req.Kind == dialog.HistoryKindPermission) {
+		kind = req.Kind
+	}
 	return dialog.AppendHistory(dialog.HistoryEntry{
-		ID: id, Binding: name, Harness: req.Harness, Tool: tool,
+		ID: id, Binding: name, Kind: kind, Harness: req.Harness, Tool: tool,
 		OpenedAt: req.OpenedAt, At: res.At, Outcome: res.Outcome, By: res.By, Label: label,
 	}) == nil
 }
