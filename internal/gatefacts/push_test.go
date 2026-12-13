@@ -3,8 +3,12 @@ package gatefacts
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,18 +156,21 @@ func TestDiscoverClassifiesConfiguredPushDestinations(t *testing.T) {
 			for _, line := range tc.configure {
 				runGit(t, ctx, dir, strings.Fields(line)...)
 			}
-			repository, err := Discover(ctx, dir)
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			policy := gate.Policy{Enabled: true, OwnedPushURLs: tc.owned}
+			facts := gate.Facts{
+				Session: "fixture", Harness: "claude", Cwd: dir, OwnerChannel: "terminal",
+				ToolName: "Bash", ToolInput: input,
+			}
+			repository, err := DiscoverForCall(ctx, policy, facts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.wantRemote != "" && repository.PushTarget.Remote != tc.wantRemote {
 				t.Fatalf("resolved remote = %q, want %q", repository.PushTarget.Remote, tc.wantRemote)
 			}
-			input, _ := json.Marshal(map[string]string{"command": tc.command})
-			result, err := gate.Decide(gate.Policy{Enabled: true, OwnedPushURLs: tc.owned}, gate.Facts{
-				Session: "fixture", Harness: "claude", Cwd: dir, OwnerChannel: "terminal",
-				ToolName: "Bash", ToolInput: input, Repository: repository,
-			})
+			facts.Repository = repository
+			result, err := gate.Decide(policy, facts)
 			if tc.wantAction == "" {
 				if err != nil || result.Decision != gate.Allow {
 					t.Fatalf("Decide() = %+v, %v; want allow", result, err)
@@ -174,5 +181,117 @@ func TestDiscoverClassifiesConfiguredPushDestinations(t *testing.T) {
 				t.Fatalf("Decide() = %+v, %v; want ask containing %q", result, err, tc.wantAction)
 			}
 		})
+	}
+}
+
+func TestDiscoverForCallLazilyChecksPushBranchClaims(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX git shim")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	ctx := context.Background()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, other, detached := filepath.Join(base, "repo"), filepath.Join(base, "other"), filepath.Join(base, "detached")
+	runGit(t, ctx, base, "init", "-b", "feature", repo)
+	runGit(t, ctx, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial")
+	runGit(t, ctx, repo, "remote", "add", "origin", "https://example.invalid/seat/project.git")
+	runGit(t, ctx, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	runGit(t, ctx, repo, "worktree", "add", "-b", "claimed", other)
+	runGit(t, ctx, repo, "worktree", "add", "--detach", detached)
+	runGit(t, ctx, repo, "config", "branch.feature.remote", "origin")
+	runGit(t, ctx, repo, "config", "branch.feature.merge", "refs/heads/claimed")
+	runGit(t, ctx, repo, "config", "push.default", "upstream")
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	logPath := filepath.Join(base, "git-calls.log")
+	shimDir := filepath.Join(base, "shim")
+	if err := os.Mkdir(shimDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %s
+case " $* " in
+*" worktree list "*)
+  if [ "${AMQ_TEST_FAIL_WORKTREE_LIST:-}" = 1 ]; then exit 1; fi
+  if [ "${AMQ_TEST_BAD_WORKTREE_LIST:-}" = 1 ]; then printf 'garbage\000'; exit 0; fi
+  ;;
+esac
+exec %s "$@"
+`, quote(logPath), quote(realGit))
+	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	policy := gate.Policy{Enabled: true}
+	decide := func(command string, repository gate.Repository) gate.Result {
+		t.Helper()
+		input, _ := json.Marshal(map[string]string{"command": command})
+		result, err := gate.Decide(policy, gate.Facts{Session: "fixture", Harness: "claude", Cwd: repo, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: repository})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	call := func(command string) (gate.Repository, gate.Result) {
+		t.Helper()
+		if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		input, _ := json.Marshal(map[string]string{"command": command})
+		facts := gate.Facts{Session: "fixture", Harness: "claude", Cwd: repo, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input}
+		repository, err := DiscoverForCall(ctx, policy, facts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repository, decide(command, repository)
+	}
+	worktreeCalls := func() int {
+		t.Helper()
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), "worktree list")
+	}
+
+	repository, result := call("gh pr merge 42")
+	if worktreeCalls() != 0 || repository.BranchWorktreesComplete || result.Action != "pr_merge" {
+		t.Fatalf("non-push discovery = calls %d, complete %t, result %+v", worktreeCalls(), repository.BranchWorktreesComplete, result)
+	}
+	repository, result = call("git push origin HEAD:refs/heads/claimed")
+	if worktreeCalls() != 1 || !repository.BranchWorktreesComplete || !slices.Equal(repository.BranchWorktrees["claimed"], []string{other}) || len(repository.BranchWorktrees) != 1 {
+		t.Fatalf("push discovery = calls %d, facts %+v", worktreeCalls(), repository)
+	}
+	if result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_checked_out_elsewhere") || !strings.Contains(result.Target, other) {
+		t.Fatalf("explicit-ref push = %+v", result)
+	}
+	result = decide("git push", repository)
+	if worktreeCalls() != 1 || result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_checked_out_elsewhere") {
+		t.Fatalf("configured bare push = %+v", result)
+	}
+	result = decide("git push origin HEAD:refs/heads/feature", repository)
+	if result.Decision != gate.Allow {
+		t.Fatalf("current worktree branch = %+v; want allow", result)
+	}
+	result = decide("git push origin HEAD:refs/heads/free", repository)
+	if result.Decision != gate.Allow {
+		t.Fatalf("unclaimed branch = %+v; want allow", result)
+	}
+	for _, env := range []string{"AMQ_TEST_FAIL_WORKTREE_LIST", "AMQ_TEST_BAD_WORKTREE_LIST"} {
+		t.Setenv(env, "1")
+		repository, result = call("git push origin HEAD:refs/heads/claimed")
+		if worktreeCalls() != 1 || repository.BranchWorktreesComplete || result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_ownership_unverified") {
+			t.Fatalf("%s = calls %d, complete %t, result %+v", env, worktreeCalls(), repository.BranchWorktreesComplete, result)
+		}
+		t.Setenv(env, "")
 	}
 }

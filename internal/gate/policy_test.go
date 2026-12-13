@@ -18,6 +18,7 @@ func actionFacts(command string) Facts {
 			DefaultBranches: map[string]string{"origin": "main"},
 			PushTarget:      PushTarget{Remote: "origin", Branch: "feature"},
 			Tags:            map[string]bool{"v1.2.3": true}, TagsComplete: true,
+			BranchWorktreesComplete: true,
 		},
 	}
 }
@@ -72,6 +73,41 @@ func TestDecisionDefaults(t *testing.T) {
 				t.Fatalf("Decide() = %+v, %v; want ask containing %q", result, err, tc.action)
 			}
 		})
+	}
+}
+
+func TestNeedsBranchWorktreesUsesParsedPushPlan(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{"git push origin feature", true},
+		{"bash -ec 'git push origin feature'", true},
+		{"gh pr merge 42", false},
+		{"echo git push --force", false},
+		{"git push origin v1.2.3", false},
+		{"git push origin :feature", false},
+	} {
+		facts := actionFacts(tc.command)
+		facts.Repository.BranchWorktreesComplete = false
+		got, err := NeedsBranchWorktrees(Policy{Enabled: true}, facts)
+		if err != nil || got != tc.want {
+			t.Errorf("%q = %t, %v; want %t", tc.command, got, err, tc.want)
+		}
+	}
+}
+
+func TestPushAskNamesEveryClaimingWorktree(t *testing.T) {
+	facts := actionFacts("git push origin HEAD:refs/heads/claimed")
+	facts.Repository.BranchWorktrees = map[string][]string{"claimed": {"/worktrees/one", "/worktrees/two"}}
+	result, err := Decide(Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != Ask || result.Action != branchCheckedOutElsewhere {
+		t.Fatalf("claimed push = %+v, %v", result, err)
+	}
+	for _, want := range []string{"claimed", "/worktrees/one", "/worktrees/two"} {
+		if !strings.Contains(result.Target, want) {
+			t.Errorf("target %q omits %q", result.Target, want)
+		}
 	}
 }
 

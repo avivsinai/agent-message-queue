@@ -3,7 +3,9 @@ package gate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -670,11 +672,16 @@ func pushRoutingKey(word string) bool {
 		strings.HasPrefix(word, "push.") || strings.HasPrefix(word, "branch.") && strings.Contains(strings.TrimPrefix(word, "branch."), ".push")
 }
 
+const (
+	branchCheckedOutElsewhere = "branch_checked_out_elsewhere"
+	branchOwnershipUnverified = "branch_ownership_unverified"
+)
+
 func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
 	if !command.globalsSafe || command.name != "push" {
 		return "", ""
 	}
-	var actions, refs []string
+	var actions, refs, claims []string
 	remote := "origin"
 	repositorySet := false
 	for _, word := range command.args {
@@ -767,6 +774,16 @@ func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
 		}
 		branch := strings.TrimPrefix(destination, "refs/heads/")
 		before := len(actions)
+		if !facts.Repository.BranchWorktreesComplete {
+			actions = appendUnique(actions, branchOwnershipUnverified)
+		} else if paths := facts.Repository.BranchWorktrees[branch]; len(paths) > 0 {
+			actions = appendUnique(actions, branchCheckedOutElsewhere)
+			quoted := make([]string, len(paths))
+			for i, path := range paths {
+				quoted[i] = strconv.Quote(path)
+			}
+			claims = appendUnique(claims, fmt.Sprintf("%s checked out at %s", strconv.Quote(branch), strings.Join(quoted, ", ")))
+		}
 		actions = branchPushAction(actions, policy, remote, branch, facts.Repository)
 		if len(actions) > before {
 			continue
@@ -778,7 +795,26 @@ func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
 	if len(actions) == 0 {
 		return "", ""
 	}
-	return strings.Join(actions, ","), "git push " + remote
+	target := "git push " + remote
+	if len(claims) > 0 {
+		target += " (" + strings.Join(claims, ", ") + ")"
+	}
+	return strings.Join(actions, ","), target
+}
+
+// NeedsBranchWorktrees uses the same parsed push plan as Decide. An incomplete
+// claim set is the marker that a branch destination needs lazy discovery.
+func NeedsBranchWorktrees(policy Policy, facts Facts) (bool, error) {
+	match, err := classify(policy, facts)
+	if err != nil {
+		return false, err
+	}
+	for _, action := range strings.Split(match.action, ",") {
+		if action == branchOwnershipUnverified {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func branchPushAction(actions []string, policy Policy, remote, branch string, repository Repository) []string {

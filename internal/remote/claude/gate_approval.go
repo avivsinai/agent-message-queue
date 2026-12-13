@@ -38,7 +38,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	if policyErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		repository, err := gatefacts.Discover(ctx, in.Cwd)
+		repository, err := gatefacts.DiscoverForCall(ctx, policy, facts)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	repository, err := gatefacts.Discover(ctx, g.facts.Cwd)
+	repository, err := gatefacts.DiscoverForCall(ctx, g.scope.policy, g.facts)
 	if err != nil {
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}

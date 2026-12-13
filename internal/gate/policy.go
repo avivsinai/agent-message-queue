@@ -50,6 +50,10 @@ type Repository struct {
 	CurrentBranch   string              `json:"current_branch,omitempty"`
 	Tags            map[string]bool     `json:"tags,omitempty"`
 	TagsComplete    bool                `json:"tags_complete,omitempty"`
+	// BranchWorktrees is empty for non-push calls, keeping unrelated worktree
+	// changes out of those calls' approval fingerprints.
+	BranchWorktrees         map[string][]string `json:"branch_worktrees,omitempty"`
+	BranchWorktreesComplete bool                `json:"branch_worktrees_complete,omitempty"`
 }
 
 // Facts is one call from a harness, independent of callbacks or persistence.
