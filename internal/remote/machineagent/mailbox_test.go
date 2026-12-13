@@ -15,7 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/relay"
-	"github.com/avivsinai/agent-message-queue/internal/relay/relaytest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
@@ -364,7 +363,7 @@ func TestMailboxMissingMailboxIsNotDelivered(t *testing.T) {
 // The first delivery ends when the machine workers stop, which posts
 // nothing, so the redelivery's status is the event's one status post.
 func TestMailboxRedeliveryAfterTheMailboxWentIsUncertain(t *testing.T) {
-	f, b := mailboxRoute(t, func(r *relaytest.Relay) { r.DropOnce.Store(true) })
+	f, b := mailboxRoute(t)
 	s, root := f.s, b.Root
 	in := f.ownerSays(t, machineChanA, "say hi")
 	eventID := in.Event.ID.Hex()
