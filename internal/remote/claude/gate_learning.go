@@ -9,6 +9,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
+func learningProjectRoot(repository gate.Repository, cwd string) string {
+	if repository.GitIdentityResolved {
+		return repository.CommonDir
+	}
+	if repository.NotGitRepository {
+		return cwd
+	}
+	return ""
+}
+
 // recordGateLearning is deliberately separate from the gate result. Learning
 // failures are local diagnostics only and never change permission behavior.
 func recordGateLearning(scope *gateScope, data []byte, result gate.Result, projectRoot string) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,7 +39,7 @@ func recordedEvent(t *testing.T, project string) Event {
 
 func recordedEventAt(t *testing.T, cwd string) Event {
 	t.Helper()
-	event, err := Parse(recordedPayload(t, cwd), time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	event, err := ParseAtRoot(recordedPayload(t, cwd), time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,35 +88,24 @@ func TestProjectIdentityRefusesUncertainSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := recordedPayload(t, root)
-	if _, err := ParseAtRoot(payload, time.Now(), root); err == nil {
+	_, err := ParseAtRoot(payload, time.Now(), root)
+	if err == nil {
 		t.Fatal("uncertain project root produced a learning identity")
+	}
+	if err.Error() != "resolve project root" || strings.Contains(err.Error(), root) {
+		t.Fatalf("project identity error retained a path: %q", err)
 	}
 }
 
-func TestProjectIdentitySeparatesSameBasenameRoots(t *testing.T) {
-	base := t.TempDir()
-	firstRoot := filepath.Join(base, "alice", "shared")
-	secondRoot := filepath.Join(base, "bob", "shared")
-	for _, root := range []string{firstRoot, secondRoot} {
-		if err := os.MkdirAll(root, 0o700); err != nil {
-			t.Fatal(err)
-		}
+func TestRecordEventRefusesMissingProjectIdentity(t *testing.T) {
+	event := recordedEvent(t, "project")
+	event.ProjectID = ""
+	root := openRecordRoot(t)
+	if err := RecordEvent(root, event); err == nil {
+		t.Fatal("record with no project identity was accepted")
 	}
-	first := recordedEventAt(t, firstRoot)
-	second := recordedEventAt(t, secondRoot)
-	if Key(first) == Key(second) {
-		t.Fatalf("same-basename projects share key %q", Key(first))
-	}
-	storeRoot := openRecordRoot(t)
-	if err := RecordEvent(storeRoot, first); err != nil {
-		t.Fatal(err)
-	}
-	if err := RecordEvent(storeRoot, second); err != nil {
-		t.Fatal(err)
-	}
-	state, err := readRecordedState(storeRoot)
-	if err != nil || len(state.Records) != 2 {
-		t.Fatalf("records = %d, %v", len(state.Records), err)
+	if _, err := os.Stat(filepath.Join(root.Base(), recordStateDir, "state.json")); !os.IsNotExist(err) {
+		t.Fatalf("missing identity created state: %v", err)
 	}
 }
 

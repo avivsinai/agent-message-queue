@@ -11,8 +11,9 @@ import (
 )
 
 type sharedCorpus struct {
-	Version int `json:"version"`
-	Cases   []struct {
+	Version         int    `json:"version"`
+	ProjectIdentity string `json:"project_identity"`
+	Cases           []struct {
 		Name        string          `json:"name"`
 		Hook        json.RawMessage `json:"hook"`
 		HookText    string          `json:"hook_text"`
@@ -40,7 +41,7 @@ func TestSharedCorpus(t *testing.T) {
 	if err := json.Unmarshal(data, &corpus); err != nil {
 		t.Fatal(err)
 	}
-	if corpus.Version != 2 || len(corpus.Cases) < 80 {
+	if corpus.Version != 3 || corpus.ProjectIdentity == "" || len(corpus.Cases) < 80 {
 		t.Fatalf("corpus version %d has %d cases", corpus.Version, len(corpus.Cases))
 	}
 	// Parsing is pure. A hostile ambient environment cannot select a
@@ -70,7 +71,11 @@ func TestSharedCorpus(t *testing.T) {
 			if tc.HookText != "" {
 				payload = []byte(tc.HookText)
 			}
-			event, err := Parse(payload, now)
+			root := "/work/project"
+			if tc.Root != "" {
+				root = tc.Root
+			}
+			event, err := ParseAtRoot(payload, now, root)
 			if tc.Error {
 				if err == nil {
 					t.Fatal("Parse succeeded, want keep-blocked error")
@@ -91,10 +96,6 @@ func TestSharedCorpus(t *testing.T) {
 				t.Fatalf("denied = %t, want %t", event.Denied, *tc.Denied)
 			}
 			gotKey := Key(event)
-			root := "/work/project"
-			if tc.Root != "" {
-				root = tc.Root
-			}
 			wantKey := PatternKey(projectDigest(root) + strings.TrimPrefix(string(tc.Key), "project"))
 			if tc.Key != "" && gotKey != wantKey {
 				t.Fatalf("key = %q, want %q (shape %q)", gotKey, wantKey, event.Shape)
