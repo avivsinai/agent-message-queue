@@ -196,10 +196,12 @@ func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T
 	for _, tt := range []struct {
 		name    string
 		oldEnv  map[string]string
+		planEnv map[string]string
 		wantErr bool
 	}{
 		{name: "missing marker after upgrade"},
-		{name: "another environment change", oldEnv: map[string]string{"LANG": "C"}, wantErr: true},
+		{name: "another old environment value", oldEnv: map[string]string{"LANG": "C"}, wantErr: true},
+		{name: "new plan adds another key", planEnv: map[string]string{"LANG": "C", sessionguard.PiSessionEnv: fresh.ConversationID}, wantErr: true},
 		{name: "different existing marker", oldEnv: map[string]string{sessionguard.PiSessionEnv: testConversationID}, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,7 +209,11 @@ func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = validateKeepConversationPreflight(req, ticket, plannedAgent{plan: resume})
+			plan := resume
+			if tt.planEnv != nil {
+				plan.EnvOverlay = cloneEnv(tt.planEnv)
+			}
+			err = validateKeepConversationPreflight(req, ticket, plannedAgent{plan: plan})
 			if tt.wantErr {
 				if err == nil || !strings.Contains(err.Error(), "environment changed") {
 					t.Fatalf("error = %v", err)
