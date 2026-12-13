@@ -245,8 +245,21 @@ func TestGateApprovalRejectsChangedAllowWithPendingReservation(t *testing.T) {
 	if err == nil || approval == nil {
 		t.Fatalf("changed Allow with a pending reservation = approval %p, err %v", approval, err)
 	}
-	_, _, _ = approval.deny("stale approval facts", time.Now())
+	handled, allowed, reason := approval.deny("stale approval facts", time.Now())
+	if !handled || allowed || reason != "stale approval facts" {
+		t.Fatalf("stale approval denial = handled %t, allowed %t, reason %q", handled, allowed, reason)
+	}
+	reservation, err := approval.scope.Store().View(approval.request.ID, time.Now())
+	if err != nil || reservation.Status != actiongate.Denied {
+		t.Fatalf("stale approval reservation = %+v, %v; want denied", reservation, err)
+	}
 	approval.Close()
+	retry, err := openGateApproval(home, in, "gate-native", dialog.Request{ID: dialog.NewID()}, time.Now(), func(dialog.Request) error {
+		return fmt.Errorf("unexpected dialog publish")
+	})
+	if err != nil || retry != nil {
+		t.Fatalf("ordinary dialog after denied stale reservation = approval %p, err %v", retry, err)
+	}
 }
 
 func TestGateBindingFailurePublishesNothing(t *testing.T) {

@@ -12,19 +12,77 @@ func NeedsSharedCheckoutFacts(policy Policy, facts Facts) (bool, error) {
 	if !policy.Enabled || !policy.defaultsEnabled() {
 		return false, nil
 	}
-	probe := facts
-	probe.Repository.Checkout = CheckoutPrimary
-	probe.Repository.Seats = SeatsPresent
-	match, err := classify(policy, probe)
-	if err != nil {
+	command, ok, err := bashCommand(facts)
+	if err != nil || !ok {
 		return false, err
 	}
-	for action := range strings.SplitSeq(match.action, ",") {
-		if action == sharedCheckoutAction {
-			return true, nil
+	return needsSharedCheckoutText(command, 0), nil
+}
+
+// needsSharedCheckoutText is a syntax-only coverage probe. It mirrors command
+// extraction without running policy classification; the real decision runs
+// once after checkout facts resolve.
+func needsSharedCheckoutText(command string, depth int) bool {
+	if depth > maxInlineNesting {
+		return false
+	}
+	for _, words := range splitCommands(command) {
+		if needsSharedCheckoutWords(words, depth) {
+			return true
 		}
 	}
-	return false, nil
+	return false
+}
+
+func needsSharedCheckoutWords(words []string, depth int) bool {
+	var direct func([]string) bool
+	direct = func(words []string) bool {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			return false
+		}
+		part = append([]string{program(part[0])}, part[1:]...)
+		if part[0] == "git" {
+			command := parseGit(part)
+			return command.globalsSafe && sharedCheckoutCommand(command)
+		}
+		switch part[0] {
+		case "eval":
+			return needsSharedCheckoutText(strings.Join(part[1:], " "), depth+1)
+		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
+			payloads, _ := inlineScripts(part)
+			for _, script := range payloads {
+				if needsSharedCheckoutText(script, depth+1) {
+					return true
+				}
+				if command, ok := sharedCheckoutText(script); ok && command.globalsSafe && sharedCheckoutCommand(command) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for index, word := range words {
+		for start := 0; start < len(word); {
+			marker := strings.Index(word[start:], opaqueCommand)
+			if marker < 0 {
+				break
+			}
+			start += marker
+			part := append([]string{word[start+len(opaqueCommand):]}, words[index+1:]...)
+			if len(part) > 0 && strings.ContainsAny(part[0], " \t\r\n") {
+				part = append(strings.Fields(part[0]), part[1:]...)
+			}
+			if len(part) > 0 && part[0] == "" {
+				part = part[1:]
+			}
+			if len(part) > 0 && direct(part) {
+				return true
+			}
+			start += len(opaqueCommand)
+		}
+	}
+	return direct(words)
 }
 
 func sharedCheckoutCommand(command gitCommand) bool {
@@ -74,8 +132,7 @@ func resetSharedCheckout(args []string) bool {
 }
 
 func cleanSharedCheckout(args []string) bool {
-	options := parseCleanOptions(args)
-	return (options.force || options.interactive) && !options.dryRun
+	return !parseCleanOptions(args).dryRun
 }
 
 func symbolicRefSharedCheckout(args []string) bool {
@@ -84,7 +141,7 @@ func symbolicRefSharedCheckout(args []string) bool {
 		if arg == "--" {
 			continue
 		}
-		if longOption(arg, "--delete") {
+		if arg == "-d" || longOption(arg, "--delete") {
 			return true
 		}
 		if !strings.HasPrefix(arg, "-") {

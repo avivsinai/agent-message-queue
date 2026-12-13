@@ -1534,17 +1534,33 @@ func externalWrite(tool string) bool {
 }
 
 func sharedCheckoutText(command string) (gitCommand, bool) {
+	parsed, ok, _ := sharedCheckoutTextSteps(command)
+	return parsed, ok
+}
+
+func sharedCheckoutTextSteps(command string) (gitCommand, bool, int) {
 	fields := commandTextFields(command)
-	for index, field := range fields {
-		if program(field) != "git" {
+	steps, stepLimit := 0, 2*len(fields)+1
+	for index := 0; index < len(fields); index++ {
+		steps++
+		if program(fields[index]) != "git" {
 			continue
 		}
-		parsed := parseGit(fields[index:])
-		if !parsed.globalsSafe || sharedCheckoutCommand(parsed) {
-			return parsed, true
+		end := index + 1
+		for end < len(fields) && program(fields[end]) != "git" {
+			end++
 		}
+		steps += end - index
+		if steps > stepLimit {
+			return gitCommand{globalsSafe: false}, true, steps
+		}
+		parsed := parseGit(fields[index:end])
+		if !parsed.globalsSafe || sharedCheckoutCommand(parsed) {
+			return parsed, true, steps
+		}
+		index = end - 1
 	}
-	return gitCommand{}, false
+	return gitCommand{}, false, steps
 }
 
 func relevantText(command string) bool {

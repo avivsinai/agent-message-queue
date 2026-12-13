@@ -103,11 +103,11 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		}
 		return nil, fmt.Errorf("one-way call has no pending approval reservation")
 	}
+	g.identity.ToolCallID = request.ToolCallID
+	g.request = request
 	if decision == gate.Allow {
 		return g, fmt.Errorf("one-way facts changed after approval; retry the tool")
 	}
-	g.identity.ToolCallID = request.ToolCallID
-	g.request = request
 	if request.Status == actiongate.Expired {
 		return g, fmt.Errorf("one-way approval expired")
 	}

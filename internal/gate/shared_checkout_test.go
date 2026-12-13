@@ -5,17 +5,26 @@ import (
 	"testing"
 )
 
+func TestSharedCheckoutTextHasLinearStepBound(t *testing.T) {
+	command := strings.Repeat(" git status", 1000)
+	_, _, steps := sharedCheckoutTextSteps(command)
+	limit := 2*len(commandTextFields(command)) + 1
+	if steps > limit {
+		t.Fatalf("sharedCheckoutText used %d steps; linear limit is %d", steps, limit)
+	}
+}
+
 func TestSharedCheckoutMutationRule(t *testing.T) {
 	covered := []string{
 		"git checkout feature", "git checkout -- internal/file.go", "git switch feature",
 		"git restore internal/file.go", "git stash", "git stash push -m -h", "git stash -m --help", "git merge -m -h feature",
 		"git reset --hard HEAD", "git rebase main",
 		"git reset --har HEAD", "git reset --ha HEAD", "git reset --h HEAD", "git reset --merge", "git reset --keep", "git reset --future HEAD",
-		"git clean -fd", "git clean -id", "git clean -i", "git clean --interactive -d", "git clean --interact -d",
+		"git clean", "git clean -fd", "git clean -id", "git clean -i", "git clean --interactive -d", "git clean --interact -d",
 		"git clean --force", "git clean --fo -d", "git clean --forc",
 		"git clean -n --no-dry-run -f", "git clean -n --no-d -f", "git clean -n --no-dry -f",
-		"git clean -e -n -f", "git clean --exclude -n -f",
-		"git pull", "git merge feature", "git bisect start", "git symbolic-ref HEAD refs/heads/other",
+		"git clean -e -n", "git clean -e -n -f", "git clean --exclude -n -f",
+		"git pull", "git merge feature", "git bisect start", "git symbolic-ref HEAD refs/heads/other", "git symbolic-ref -d HEAD",
 		"python3 -c 'import os; os.system(\"git reset --hard\")'",
 		"python3 -c 'import os; os.system(\"/usr/bin/git reset --hard\")'",
 		"perl -e 'system(\"git reset --hard\")'",
@@ -50,11 +59,9 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 		{name: "stash list", command: "git stash list", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "stash show", command: "git stash show", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "help", command: "git checkout --help", checkout: CheckoutPrimary, seats: SeatsPresent},
-		{name: "ordinary clean", command: "git clean", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "dry-run forced clean", command: "git clean -n -f", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "bundled dry-run forced clean", command: "git clean -nf", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "reverse bundled dry-run forced clean", command: "git clean -fn", checkout: CheckoutPrimary, seats: SeatsPresent},
-		{name: "exclude without force", command: "git clean -e -n", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "dry-run prefix forced clean", command: "git clean --dry -f", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "bisect log", command: "git bisect log", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "read symbolic ref", command: "git symbolic-ref HEAD", checkout: CheckoutPrimary, seats: SeatsPresent},

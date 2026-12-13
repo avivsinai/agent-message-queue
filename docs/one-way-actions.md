@@ -388,7 +388,6 @@ reusing the tracked push destination. `push.default`, `remote.pushDefault`, and 
 silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
-
 Direct URL or path push targets ask because this discovery verifies configured
 remotes. Unknown pull-request and worktree subcommands ask. Shell expansions
 in those verb positions and in clean or PR-review option positions ask. Quoted
@@ -430,13 +429,13 @@ ask rules.
 With an authenticated AMQ roster that declares at least one non-human seat,
 mutations in the primary checkout ask: `checkout` and `switch`, including
 pathspec form, `restore`, `stash` except `list` and `show`, `rebase`, `pull`,
-`merge`, `reset --hard`, `reset --merge`, `reset --keep`, forced or interactive `clean`,
-`bisect` except `log`, `view` and `visualize`, and the two-operand write form
-of `symbolic-ref`. Declared seats include exited seats. A verified linked
-worktree keeps ordinary handling. Help, read-only forms, and clean dry runs
-stay unchanged. Unknown checkout or roster evidence asks only for these
-covered commands. Routine file edits, commits, non-destructive reset/clean, and
-other commands stay unchanged. Primary-checkout and roster reads are lazy:
+`merge`, `reset --hard`, `reset --merge`, `reset --keep`, every non-dry-run
+`clean`, `bisect` except `log`, `view` and `visualize`, and `symbolic-ref`
+deletion or its two-operand write form. Declared seats include exited seats. A
+verified linked worktree keeps ordinary handling. Help, read-only forms, and
+clean dry runs stay unchanged. Unknown checkout or roster evidence asks only
+for these covered commands. Routine file edits, commits, non-destructive
+reset, and other commands stay unchanged. Primary-checkout and roster reads are lazy:
 an uncovered command causes no additional registry or roster read. With no
 owner channel, the ask is denied as usual.
 
