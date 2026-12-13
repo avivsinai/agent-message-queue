@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -405,7 +406,7 @@ func askDecisionText(label string, h format.Header, body string) (string, *forma
 		return plain, nil
 	}
 	for _, option := range decision.Options {
-		if _, ok := dialog.OptionNumber(option.Label); ok {
+		if dialog.HasOptionNumberForm(option.Label) {
 			return plain, nil
 		}
 		if strings.ContainsFunc(option.Summary, format.IsControl) {
@@ -485,12 +486,19 @@ func askText(label string, h format.Header, body string, decision *format.Decisi
 }
 
 type askReply struct {
-	post  askPost
-	id    string
-	dir   string
-	done  bool
-	text  string
-	event nostr.Event
+	post    askPost
+	id      string
+	dir     string
+	done    bool
+	text    string
+	refusal string
+	event   nostr.Event
+}
+
+func refuseAsk() (decision, bool) {
+	return decision{kind: decidedAsk, ask: askReply{
+		refusal: "Answer not sent: the question state is uncertain. Answer in the terminal.",
+	}}, true
 }
 
 func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
@@ -507,7 +515,7 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	for _, folder := range []string{dir, filepath.Join(dir, "done")} {
 		posts, err := readAskPosts(folder)
 		if err != nil {
-			return decision{}, false
+			return refuseAsk()
 		}
 		for id, post := range posts {
 			if post.Channel != m.channel || post.Event == "" || !slices.Contains(refs, post.Event) {
@@ -516,18 +524,21 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 			// A record can move to done between the two directory reads.
 			if a.id != "" && (a.id != id || a.post.Event != post.Event || a.post.Text != post.Text ||
 				a.post.QuestionDigest != post.QuestionDigest || !notExist(filepath.Join(dir, id+".json"))) {
-				return decision{}, false
+				return refuseAsk()
 			}
 			a = askReply{post: post, id: id, done: folder != dir}
 		}
 	}
-	created, err := time.Parse(time.RFC3339, a.post.Created)
-	if a.id == "" || err != nil || !signedWithin(m.event, created.Add(-ownerSkew), time.Now()) {
+	if a.id == "" {
 		return decision{}, false
 	}
-	text := dropMentions(m.event.Content)
+	created, err := time.Parse(time.RFC3339, a.post.Created)
+	if err != nil || !signedWithin(m.event, created.Add(-ownerSkew), time.Now()) {
+		return refuseAsk()
+	}
+	text := strings.TrimSpace(m.event.Content)
 	if text == "" {
-		return decision{}, false
+		return refuseAsk()
 	}
 	a.text, a.event = unfetchedImages(m.event, text), m.event
 	a.dir = dir
@@ -535,8 +546,11 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 }
 
 func (s *Agent) deliverAsk(a askReply) (string, error) {
-	if a.post.Decision == nil {
-		return s.publishAsk(a, a.text, eventContext(a.event))
+	if a.refusal != "" {
+		return a.refusal, nil
+	}
+	if a.post.Decision == nil && a.post.QuestionDigest == "" {
+		return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
 	}
 	s.asks.mu.Lock()
 	defer s.asks.mu.Unlock()
@@ -547,7 +561,7 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	if !found {
 		return "Already answered. No new answer was sent.", nil
 	}
-	if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest {
+	if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest || fresh.Decision == nil {
 		return "Answer not sent: the question record changed.", nil
 	}
 	if fresh.Closing {
@@ -555,6 +569,21 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	}
 	a.post = fresh
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
+		return "Answer not sent: the question record changed.", nil
+	}
+	opener, open, err := openAskOpener(a.post, a.id, time.Now())
+	if err != nil {
+		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", err
+	}
+	if !open {
+		return "Already answered. No new answer was sent.", nil
+	}
+	if opener.From != a.post.From || opener.Thread != a.post.Thread || opener.Kind != a.post.Kind ||
+		opener.Subject != a.post.Subject || opener.Created != a.post.Created {
+		return "Answer not sent: the question record changed.", nil
+	}
+	sourceDecision, ok, err := format.ParseDecision(opener.Context)
+	if err != nil || !ok || !reflect.DeepEqual(sourceDecision, *a.post.Decision) {
 		return "Answer not sent: the question record changed.", nil
 	}
 	label, ok := askDecisionLabel(*a.post.Decision, a.text)
@@ -590,6 +619,31 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 		return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
 	}
 	return ack, nil
+}
+
+func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
+	roots := []thread.ScanRoot{{Root: record.Root}}
+	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
+	if err != nil {
+		return nil, false, err
+	}
+	if len(reduction.Skipped) != 0 || len(reduction.Ambiguous) != 0 {
+		return nil, false, errors.New("question obligation is ambiguous")
+	}
+	var found *thread.Obligation
+	for _, ob := range reduction.Obligations {
+		if ob.Opener.ID != id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) {
+			continue
+		}
+		if found != nil {
+			return nil, false, errors.New("question obligation is duplicated")
+		}
+		found = ob
+	}
+	if found == nil || !found.Open() {
+		return nil, false, nil
+	}
+	return found.Opener, true, nil
 }
 
 func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, error) {
@@ -641,25 +695,33 @@ func (s *Agent) writeAskPostState(dir, id string, record askPost) error {
 }
 
 func askDecisionLabel(decision format.Decision, reply string) (string, bool) {
-	reply = strings.TrimSpace(reply)
-	if number, ok := dialog.OptionNumber(reply); ok {
+	raw := strings.TrimSpace(reply)
+	if label, matched, ambiguous := matchAskDecisionLabel(decision, raw); matched || ambiguous {
+		return label, matched
+	}
+	words := dropMentions(raw)
+	if number, ok := dialog.OptionNumber(words); ok {
 		if number < 1 || number > len(decision.Options) {
 			return "", false
 		}
 		return decision.Options[number-1].Label, true
 	}
+	label, matched, _ := matchAskDecisionLabel(decision, words)
+	return label, matched
+}
+
+func matchAskDecisionLabel(decision format.Decision, reply string) (label string, matched, ambiguous bool) {
 	folded := foldAskDecisionLabel(reply)
-	label := ""
 	for _, option := range decision.Options {
 		if foldAskDecisionLabel(option.Label) != folded {
 			continue
 		}
 		if label != "" {
-			return "", false
+			return "", false, true
 		}
 		label = option.Label
 	}
-	return label, label != ""
+	return label, label != "", false
 }
 
 func foldAskDecisionLabel(text string) string {

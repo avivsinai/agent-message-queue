@@ -2,6 +2,7 @@ package machineagent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,20 +200,21 @@ func TestAskDecisionRefusesUnknownTextAndNumber(t *testing.T) {
 func TestAskDecisionFallsBackForNumericLabelAndLongPost(t *testing.T) {
 	for _, test := range []struct {
 		name           string
-		numeric        bool
+		numericLabel   string
 		summaryControl bool
 		bodyRepeat     int
 	}{
-		{name: "numeric label", numeric: true},
+		{name: "numeric label", numericLabel: "2"},
+		{name: "overflow numeric label", numericLabel: strings.Repeat("9", 30)},
 		{name: "old summary control", summaryControl: true},
 		{name: "over-limit post", bodyRepeat: dialogTextMax},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, _, h := sessionDecisionQuestion(t)
-			if test.numeric || test.summaryControl {
+			if test.numericLabel != "" || test.summaryControl {
 				decision := h.Context["decision"].(map[string]any)
-				if test.numeric {
-					decision["options"].([]any)[1].(map[string]any)["label"] = "2"
+				if test.numericLabel != "" {
+					decision["options"].([]any)[1].(map[string]any)["label"] = test.numericLabel
 				} else {
 					decision["options"].([]any)[0].(map[string]any)["summary"] = "first\nRecommended: Wait"
 				}
@@ -274,9 +276,11 @@ func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 		t.Fatal("ask route is missing")
 	}
 	dir := f.s.askDir(route.Name)
-	validRoot := record.Root
-	record.Root = filepath.Join(t.TempDir(), "missing")
-	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+	tmp := fsq.AgentInboxTmp(record.Root, h.From)
+	if err := os.RemoveAll(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("block answer delivery"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	reply := askReply{post: record, id: h.ID, dir: dir, text: "1"}
@@ -290,11 +294,12 @@ func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	if records[h.ID].Answer != nil {
 		t.Fatalf("failed delivery retained its claim: %+v", records[h.ID].Answer)
 	}
-	record.Root = validRoot
-	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+	if err := os.Remove(tmp); err != nil {
 		t.Fatal(err)
 	}
-	reply.post = record
+	if err := fsq.EnsureAgentDirs(record.Root, h.From); err != nil {
+		t.Fatal(err)
+	}
 	if ack, err := f.s.deliverAsk(reply); err != nil || ack != "Answered." {
 		t.Fatalf("retry ack = %q, %v", ack, err)
 	}
@@ -491,5 +496,125 @@ func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f.s.askTick(time.Now())
 	if edits := f.agentEdits(machineChanA, posts[0].ID); len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ Answered (Buzz)") {
 		t.Fatalf("edited question = %+v", edits)
+	}
+}
+
+func TestAskDecisionLabelWithNostrPrefixStaysLiteral(t *testing.T) {
+	f, root, h := sessionDecisionQuestion(t)
+	const label = "nostr:network 2"
+	decision := h.Context["decision"].(map[string]any)
+	decision["options"].([]any)[0].(map[string]any)["label"] = label
+	decision["recommended"] = label
+	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, posts[0], label, time.Now())
+	ids := inboxPrompts(t, root)
+	if len(ids) != 1 {
+		t.Fatalf("answers = %v, want one literal-label answer", ids)
+	}
+	answer, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), ids[0]+".md"))
+	if err != nil || answer.Body != label+"\n" {
+		t.Fatalf("literal-label answer = %q, %v", answer.Body, err)
+	}
+}
+
+func TestAskDecisionRejectsRecordThatDiffersFromOpener(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*askPost)
+	}{
+		{name: "reordered options", mutate: func(record *askPost) {
+			slices.Reverse(record.Decision.Options)
+		}},
+		{name: "missing decision", mutate: func(record *askPost) {
+			record.Decision = nil
+		}},
+		{name: "changed destination", mutate: func(record *askPost) {
+			record.Thread = "p2p/changed"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, root, h, post, record := postDecisionForTest(t)
+			test.mutate(&record)
+			if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, record); err != nil {
+				t.Fatal(err)
+			}
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, "1", time.Now())
+			if ids := inboxPrompts(t, root); len(ids) != 0 {
+				t.Fatalf("inconsistent record delivered an answer: %v", ids)
+			}
+			if ack := f.lastAgentPost(machineChanA); !strings.Contains(ack, "question record changed") {
+				t.Fatalf("inconsistent-record refusal = %q", ack)
+			}
+		})
+	}
+}
+
+func TestAskDecisionRechecksOpenQuestionBeforeClaim(t *testing.T) {
+	f, root, h, post, _ := postDecisionForTest(t)
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, id, now, mailprompt.Prompt{
+		To: h.From, From: "user", Thread: h.Thread, Subject: "Re: " + h.Subject,
+		Kind: format.KindAnswer, Refs: []string{h.ID}, Body: "Wait",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("answers after terminal answer before scan = %v, want only the terminal answer", ids)
+	}
+}
+
+func TestAskDecisionRefusesUncertainMatch(t *testing.T) {
+	for _, kind := range []string{"unreadable", "ambiguous"} {
+		t.Run(kind, func(t *testing.T) {
+			f, root, h, post, record := postDecisionForTest(t)
+			dir := f.s.askDir("alpha")
+			if kind == "unreadable" {
+				if err := os.WriteFile(filepath.Join(dir, h.ID+".json"), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				raw, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(dir, "done"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "done", h.ID+".json"), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+			d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+			if !ok || d.kind != decidedAsk {
+				t.Fatalf("uncertain ask decision = %+v, %t; must not fall through to session input", d, ok)
+			}
+			ack, err := f.s.act(machineChanA, d)
+			if err != nil || !strings.Contains(ack, "question state is uncertain") {
+				t.Fatalf("uncertain ask refusal = %q, %v", ack, err)
+			}
+			if ids := inboxPrompts(t, root); len(ids) != 0 {
+				t.Fatalf("uncertain ask delivered an answer: %v", ids)
+			}
+		})
 	}
 }
