@@ -15,6 +15,7 @@ import (
 // groups.
 type pageRequests struct {
 	Partition               string
+	Approvals               *pageToolApprovals
 	Notes                   []string
 	Coverage                pageGaps
 	RecentCount, OlderCount int
@@ -84,6 +85,7 @@ type pageRequest struct {
 func buildRequestsPage(m Model, now time.Time) pageRequests {
 	v := m.Requests
 	p := pageRequests{RecentCount: len(v.Recent), OlderCount: len(v.Older), RequestsComplete: v.Coverage.Complete}
+	p.Approvals = buildToolApprovalsPage(m.ToolApprovals, now)
 	for _, note := range requestBookkeeping(v) {
 		p.Notes = append(p.Notes, clean(note))
 	}

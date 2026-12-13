@@ -16,15 +16,19 @@ func TestPublicRequestCodecsRejectUnknownAndMalformedAuthority(t *testing.T) {
 	prepare := PrepareRequestV1{
 		RequestVersion: 1,
 		Target:         TargetV1{ProjectRoot: root, SessionRoot: filepath.Join(root, ".agent-mail", "collab"), Session: "collab"},
-		Launcher:       "auto",
-		Intent:         intent,
+		Launcher:       "auto", ApprovePi: true,
+		Intent: intent,
 	}
 	raw, err := json.Marshal(prepare)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecodePrepareRequestV1(raw); err != nil {
+	decoded, err := DecodePrepareRequestV1(raw)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !decoded.ApprovePi {
+		t.Fatal("PrepareRequestV1 lost the operator pi approval")
 	}
 	hostile := strings.Replace(string(raw), `"launcher":"auto"`, `"launcher":"auto","binding":{"resource":"foreign"}`, 1)
 	if _, err := DecodePrepareRequestV1([]byte(hostile)); err == nil || !strings.Contains(err.Error(), "unknown field") {

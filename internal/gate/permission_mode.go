@@ -6,6 +6,12 @@ func PermissionModeAsks(mode string) bool {
 	return mode == "default" || mode == "acceptEdits"
 }
 
+// PermissionModeExternal reports modes with no Claude permission prompt where
+// a signed external owner decision can govern a later exact retry.
+func PermissionModeExternal(mode string) bool {
+	return mode == "bypassPermissions" || mode == "dontAsk"
+}
+
 // CanonicalPermissionMode bounds harness mode metadata for audit state.
 // Missing and future modes fail closed instead of becoming terminal evidence.
 func CanonicalPermissionMode(mode string) string {

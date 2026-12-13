@@ -141,6 +141,7 @@ AMQ guarantees:
 
 - Core AMQ does not create files inside these directories, except under the
   reserved `pi-bridge` layer that the `amq wake` pi bridge owns and the
+  board-owned `teams` layer written by the authenticated New team action, and the
   `claude-adoption` layer where a live-bound `amq coop join` writes source proof.
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
@@ -153,6 +154,18 @@ Layer guidance:
 - Use the per-agent directory for launch records, role metadata, restore state,
   and agent-local indexes.
 - Use the root or session directory for layer-wide indexes or manifests.
+
+The board writes the shared Team record through `internal/team.EnsureRecord`
+at `<hub>/extensions/amq-team/teams/<session>.json`. It holds the schema,
+repository, session, state, subject digest, lead, coders, and creation time.
+The same action keeps its generated fleet under
+`<hub>/<session>/extensions/teams/fleet.json`. Neither file stores Mission.
+Mission belongs to the first owner-to-lead message, whose result is retained
+by the owner-action journal. A post-launch refusal that proves the lead is
+absent closes the exact launch generation and removes this action's generated
+fleet and declarations before its terminal `launch undone` result; it does not
+create the shared Team record. The closed session name stays reserved. A
+refused Apply uses the same exact-file cleanup without a close.
 
 The `claude-adoption` layer stores one schema-1 `<native-UUID>.json` source
 record per live-bound source handle, with mode `0600`. It holds source process,

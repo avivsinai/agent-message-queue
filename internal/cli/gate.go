@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
+	"github.com/avivsinai/agent-message-queue/internal/gatelog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -50,12 +50,7 @@ func gateChildren() []CommandInfo {
 	}
 }
 
-type gateStatus struct {
-	Harness string `json:"harness"`
-	Seam    string `json:"pre_tool_seam,omitempty"`
-	Adapter bool   `json:"adapter"`
-	Reason  string `json:"reason,omitempty"`
-}
+type gateStatus = gate.HarnessStatus
 
 func runGateStatus(args []string, output io.Writer) error {
 	jsonOutput := false
@@ -71,23 +66,13 @@ func runGateStatus(args []string, output io.Writer) error {
 	} else if handled {
 		return nil
 	}
-	rows := []gateStatus{
-		{Harness: "claude", Seam: "PreToolUse", Adapter: true},
-		{Harness: "pi", Seam: "tool_call", Adapter: true},
-		{Harness: "codex", Reason: "no pre-tool hook; ungated"},
-		{Harness: "agy", Reason: "no pre-tool hook; ungated"},
-	}
+	rows := gate.HarnessStatuses()
 	if harness != "" {
-		var selected []gateStatus
-		for _, row := range rows {
-			if row.Harness == strings.ToLower(harness) {
-				selected = append(selected, row)
-			}
-		}
-		if len(selected) == 0 {
+		row, ok := gate.StatusForHarness(harness)
+		if !ok {
 			return exitcode.UsageError("unknown harness %q", harness)
 		}
-		rows = selected
+		rows = []gate.HarnessStatus{row}
 	}
 	if jsonOutput {
 		return json.NewEncoder(output).Encode(rows)
@@ -143,19 +128,32 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	home, homeErr := os.UserHomeDir()
+	logDecision := func(result gate.Result) {
+		if homeErr != nil {
+			gatelog.Log("", call.ToolName, result)
+			return
+		}
+		gatelog.Log(home, call.ToolName, result)
+	}
 	policy, err := loadGatePolicy(*rootFlag, flagWasVisited(fs, "root"))
 	if err != nil {
-		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Deny, Reason: err.Error()})
+		result := gate.Result{Decision: gate.Deny, Reason: err.Error()}
+		logDecision(result)
+		return writeGateDecision(output, *jsonOutput, result)
 	}
 	if !policy.Enabled {
 		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Allow})
 	}
 	repository, err := gatefacts.Discover(ctx, call.Cwd)
 	if err != nil {
-		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Deny, Reason: err.Error()})
+		result := gate.Result{Decision: gate.Deny, Reason: err.Error()}
+		logDecision(result)
+		return writeGateDecision(output, *jsonOutput, result)
 	}
 	channel := *ownerChannel
 	decision, _ := gate.Decide(policy, gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: channel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository})
+	logDecision(decision)
 	return writeGateDecision(output, *jsonOutput, decision)
 }
 

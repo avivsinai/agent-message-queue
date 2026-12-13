@@ -601,6 +601,26 @@ func TestTeamSendBindingMatchesSessionAndRecipient(t *testing.T) {
 	}
 }
 
+func TestTeamSendRecordClosedState(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		records teamlayer.ListResult
+		want    bool
+	}{
+		{name: "open record", records: teamlayer.ListResult{Teams: []teamlayer.Record{{Session: "alpha", State: "open"}}}, want: true},
+		{name: "closed record", records: teamlayer.ListResult{Teams: []teamlayer.Record{{Session: "alpha", State: "closed"}}}, want: false},
+		{name: "unreadable record", records: teamlayer.ListResult{Skipped: []teamlayer.SkippedRecord{{Name: "alpha.json"}}}, want: false},
+		{name: "other session closed", records: teamlayer.ListResult{Teams: []teamlayer.Record{{Session: "beta", State: "closed"}}}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := teamSendRecordOpen(test.records, "alpha"); got != test.want {
+				t.Fatalf("record open = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestOwnerSendRefusesClientMetadata(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")

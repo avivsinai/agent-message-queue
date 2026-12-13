@@ -77,6 +77,26 @@ func TestGateCheckUsesTheNativePolicy(t *testing.T) {
 	if result.Decision != gate.Ask {
 		t.Fatalf("agent text was read as a decision: %+v", result)
 	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".amq", "gate-decisions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("gate log lines = %d, want 4: %s", len(lines), data)
+	}
+	for i, want := range []struct{ decision, rule string }{{"ask", "pr_merge"}, {"allow", ""}, {"deny", "pr_merge"}, {"ask", "pr_merge"}} {
+		var record map[string]string
+		if err := json.Unmarshal([]byte(lines[i]), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["decision"] != want.decision || record["rule_id"] != want.rule || record["tool_name"] != "Bash" || record["time"] == "" {
+			t.Errorf("record %d = %+v, want %s/%s", i, record, want.decision, want.rule)
+		}
+	}
+	if strings.Contains(string(data), "gh pr merge 11") || strings.Contains(string(data), cwd) || strings.Contains(string(data), "owner_approval") {
+		t.Fatalf("gate log contains arguments or paths: %s", data)
+	}
 }
 
 func TestGateCheckEmitsRedactedDisplayInput(t *testing.T) {
@@ -84,6 +104,36 @@ func TestGateCheckEmitsRedactedDisplayInput(t *testing.T) {
 	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "GH_TOKEN=fixture-cli-secret gh pr merge 11"}), "terminal")
 	if result.Decision != gate.Ask || strings.Contains(result.DisplayInput, "fixture-cli-secret") || !strings.Contains(result.DisplayInput, "GH_TOKEN=***") {
 		t.Fatalf("display input = %q", result.DisplayInput)
+	}
+}
+
+func TestGateCheckHomeFailureDoesNotChangeDecision(t *testing.T) {
+	t.Setenv("HOME", "")
+	var output bytes.Buffer
+	if err := runGateCheck([]string{"--root", t.TempDir(), "--json"}, strings.NewReader(gateCall(t.TempDir(), "Bash", map[string]string{"command": "make test"})), &output); err != nil {
+		t.Fatalf("home failure changed the decision: %v", err)
+	}
+	if !strings.Contains(output.String(), `"decision":"allow"`) {
+		t.Fatalf("output = %q, want allow", output.String())
+	}
+}
+
+func TestGateCheckLogFailureKeepsDecisions(t *testing.T) {
+	nativeGatePolicy(t, `{"enabled":true}`)
+	if err := os.Mkdir(filepath.Join(os.Getenv("HOME"), ".amq", "gate-decisions.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		command  string
+		decision string
+	}{
+		{command: "make test", decision: gate.Allow},
+		{command: "gh pr merge 11", decision: gate.Ask},
+	} {
+		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": test.command}), "terminal")
+		if result.Decision != test.decision {
+			t.Errorf("%s decision = %q, want %q", test.command, result.Decision, test.decision)
+		}
 	}
 }
 
@@ -95,11 +145,32 @@ func TestGateCheckFailsClosedOnInvalidPolicy(t *testing.T) {
 	}
 }
 
-func TestGateCheckDisabledPolicyLeavesOrdinaryPermissionsAlone(t *testing.T) {
-	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
-	if result.Decision != gate.Allow {
-		t.Fatalf("missing policy = %+v", result)
-	}
+func TestGateCheckDisabledOrMissingPolicyHasNoLoggingEffect(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
+		nativeGatePolicy(t, `{"enabled":false}`)
+		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
+		if result.Decision != gate.Allow {
+			t.Fatalf("disabled policy = %+v", result)
+		}
+		for _, name := range []string{"gate-decisions.jsonl", "gate-decisions.jsonl.lock"} {
+			if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".amq", name)); !os.IsNotExist(err) {
+				t.Fatalf("disabled policy created %s: %v", name, err)
+			}
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "home")
+		t.Setenv("HOME", home)
+		t.Setenv("AM_ROOT", "")
+		clearGatePinForTest(t)
+		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
+		if result.Decision != gate.Allow {
+			t.Fatalf("missing policy = %+v", result)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".amq")); !os.IsNotExist(err) {
+			t.Fatalf("missing policy created an AMQ home: %v", err)
+		}
+	})
 }
 
 func TestGateStatusReportsHarnessAdapters(t *testing.T) {

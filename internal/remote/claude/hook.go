@@ -87,6 +87,27 @@ func MarkedHookCommands(home, event, marker string) ([]string, error) {
 	return hookfile.MarkedHookCommandsAt(SettingsPath(home), event, marker)
 }
 
+// InstalledGateHookBinary returns the executable named by the one installed
+// Claude PreToolUse gate command. A missing, duplicated, or unrecognized
+// command is a doctor finding, never a reason to substitute another binary.
+func InstalledGateHookBinary(home string) (string, error) {
+	commands, err := MarkedHookCommands(home, gateHookType, gateHookMarker)
+	if err != nil {
+		return "", err
+	}
+	if len(commands) == 0 {
+		return "", fmt.Errorf("claude PreToolUse gate hook is not installed")
+	}
+	if len(commands) != 1 {
+		return "", fmt.Errorf("claude PreToolUse gate hook is installed %d times", len(commands))
+	}
+	match := gateHookBinRe.FindStringSubmatch(commands[0])
+	if match == nil {
+		return "", fmt.Errorf("claude PreToolUse gate hook has an unrecognized command")
+	}
+	return shellUnquote(match[1]), nil
+}
+
 // PermissionHookState is StopHookState for the PermissionRequest entry in
 // the settings file settings.
 func PermissionHookState(settings string) (string, error) {

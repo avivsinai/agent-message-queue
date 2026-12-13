@@ -84,6 +84,23 @@ func readOwnerDecisionForRequest(request Request) (ownerDecision, error) {
 	return readOwnerDecisionMode(request.DialogBinding, request.DialogID, request.ID, request.ToolCallID, request.PrivateDecision)
 }
 
+func validateDialogBindingIdentity(request dialog.Request, dialogID, requestID, toolCallID string) error {
+	if request.ID != dialogID || request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
+		return fmt.Errorf("%w: dialog ID, approval request, or tool call", errOwnerEvidenceMismatch)
+	}
+	return nil
+}
+
+func validateOwnerDialogForRequest(dialogRequest dialog.Request, request Request) error {
+	if err := validateDialogBindingIdentity(dialogRequest, request.DialogID, request.ID, request.ToolCallID); err != nil {
+		return err
+	}
+	if dialogRequest.Tool != request.ToolName {
+		return fmt.Errorf("%w: dialog tool changed", errOwnerEvidenceMismatch)
+	}
+	return validateOwnerDecisionForRequest(ownerDecision{Dialog: dialogRequest}, request)
+}
+
 func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (ownerDecision, error) {
 	return readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, false)
 }
@@ -97,8 +114,8 @@ func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID string, 
 	if err != nil {
 		return ownerDecision{}, err
 	}
-	if request.ID != dialogID || request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
-		return ownerDecision{}, fmt.Errorf("%w: dialog ID, approval request, or tool call", errOwnerEvidenceMismatch)
+	if err := validateDialogBindingIdentity(request, dialogID, requestID, toolCallID); err != nil {
+		return ownerDecision{}, err
 	}
 	evidence, found, err := dialog.ReadOwnerDecision(dir, dialogID)
 	if err != nil {
@@ -151,6 +168,14 @@ func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID string, 
 		proof.OwnerKeyDigest = hex.EncodeToString(sum([]byte(owner.PubKey)))
 		proof.OwnerChannel = owner.Channel
 		proof.OwnerProofBy = dialog.ByBuzz
+	case dialog.ByBoard:
+		if resolved.Outcome != dialog.OutcomeDenied {
+			return ownerDecision{}, fmt.Errorf("%w: board approval is not owner evidence", errOwnerEvidenceMismatch)
+		}
+		if err := validateBoardEvidence(bindingName, dialogID, requestID, toolCallID, request, answer, resolved); err != nil {
+			return ownerDecision{}, err
+		}
+		proof.Channel = "board"
 	case dialog.ByLink:
 		owner, err := dialog.ReadOwner(bindingName)
 		if err != nil {

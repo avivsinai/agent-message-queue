@@ -94,6 +94,17 @@ An agent's handle is its harness name (`claude`, `codex`) unless you enter
 `handle=harness`, for example `reviewer=claude`. Only the handle goes into the
 roster and the mailboxes.
 
+For a non-interactive first setup (a script, CI, or a headless box), pass the
+agents, default session, and launcher preference explicitly; otherwise setup
+exits with a usage error asking for them:
+
+```bash
+amq setup --agents claude,codex --default-session main --launcher-preference commands -y
+```
+
+Use `--preview --json` to inspect the plan before applying it. `--fleet <file>`
+replaces `--agents` and `--default-session` with a whole declaration.
+
 ### 4. Start both agents
 
 ```bash
@@ -102,10 +113,13 @@ amq launch
 
 The first launch asks you to trust the launch plan; that interactive trust
 prompt requires a terminal (non-interactive or `--json` `amq launch` reconcile
-runs exit `6` until trusted). With `tmux`, `cmux`, `ghostty`, or `rex` (preview), AMQ starts the agents in that terminal app.
-With the `commands` backend, it prints one command per agent and exits with
-code `6` (action required). Paste each complete command into a separate
-terminal; do not shorten or rebuild it.
+runs exit `6` with reason `untrusted_config_digest` until trusted). With
+`tmux`, `cmux`, `ghostty`, or `rex` (preview), AMQ starts the agents in that
+terminal app. With the `commands` backend, once the plan is trusted it prints
+one command per agent and exits with code `6` (action required); before the
+plan is trusted the
+printed command list is empty, so trust the plan first. Paste each complete
+command into a separate terminal; do not shorten or rebuild it.
 
 By default the wake rings a plain doorbell (text and Enter) on every harness,
 so it always rings; a doorbell that lands on an open dialog can answer it.
@@ -125,9 +139,21 @@ Start both agents before sending the first message. Messages that arrive
 before a recipient's wake starts remain unread but do not trigger that new
 wake. The recipient can still get them with `amq drain --include-body`.
 
+If `amq who` in your new project shows a base root from another project, or
+`amq launch` refuses with `not a direct directory under pinned base`, your
+shell has AMQ identity variables exported from an earlier project. Unset them
+for this project and retry:
+
+```bash
+unset AM_ROOT AM_ROOT_ID AM_BASE_ROOT AM_BASE_ROOT_ID AM_SESSION AM_ME AMQ_GLOBAL_ROOT
+```
+
 <a id="messaging"></a>
 
 ### 5. Exchange a message
+
+The board has flag selectors, not a `view` subcommand. For example, use
+`amq-board --view floor`; `amq-board --help` lists the available view names.
 
 Run the message commands from the two agent shells: the original terminal
 where you ran `amq launch` has no agent identity.
@@ -168,6 +194,12 @@ to one session from changing another by mistake. A wake notification asks an
 agent to check its inbox; it is not evidence that the agent read or completed
 the request. See [routing](docs/session-routing.md) and
 [message tracing](docs/trace.md) for those contracts.
+
+Run `amq doctor` to diagnose the local installation. When Claude settings
+exist, doctor also sends six canned calls through the installed
+[one-way action gate](docs/one-way-actions.md#doctor-self-test) and reports
+missing hooks or decision mismatches. This self-test writes no files or
+approval state.
 
 Optional [priority holds](docs/wake-operations.md#hold-by-priority) and
 [live wake settings](docs/wake-operations.md#live-settings) let you batch

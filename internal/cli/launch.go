@@ -66,6 +66,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend (auto or commands)")
 	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.")
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
+	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
 	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
@@ -106,7 +107,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			flagWasVisited(fs, "rebind") || flagWasVisited(fs, "require-agent") {
 			return UsageError("--plan, --prepare, --apply, and --request do not accept legacy launch decision flags")
 		}
-		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, fs)
+		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, *approvePiFlag, fs)
 	}
 	if *freshFlag && *allowFreshFlag {
 		return UsageError("--fresh and --allow-fresh-fallback are mutually exclusive")
@@ -188,6 +189,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
+	request.ApprovePi = *approvePiFlag
 	request.DryRun = *dryRunFlag
 	// launch writes roster, trust, journal, and backend state: admit before
 	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
@@ -312,6 +314,9 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 }
 
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
+	if cfg.HasConsultants() {
+		return &launch.Placement{Layout: launch.PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
+	}
 	if cfg.Layout.Type != launch.LayoutMain {
 		return nil
 	}
@@ -450,9 +455,10 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Preferences: local.LauncherPreference,
 		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
-		TrustStore:       trust,
-		TrustDeclaration: true,
-		HostIdentity:     host,
+		TrustStore:        trust,
+		TrustDeclaration:  true,
+		GateWarningOutput: os.Stderr,
+		HostIdentity:      host,
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
 			launch.PiProvider:     remoteadoption.NewPi(),

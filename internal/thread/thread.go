@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -93,6 +94,10 @@ type Occurrence struct {
 type ScanRoot struct {
 	Session string
 	Root    string
+	// Agents limits the scan when non-nil. Nil scans every mailbox.
+	Agents []string
+	// CountReads enables the HeaderReads operational count.
+	CountReads bool `json:"-"`
 }
 
 // ScanResult is the result of CollectAll.
@@ -102,6 +107,9 @@ type ScanResult struct {
 	// Pruned counts, per session, the files skipped unread because their
 	// name stamp is older than the cutoff.
 	Pruned map[string]int
+	// HeaderReads counts message files actually opened for a header read
+	// when the scan root enables CountReads.
+	HeaderReads int `json:"-"`
 }
 
 // EntryFromHeader is the entry of one message header, with no copies.
@@ -239,6 +247,7 @@ func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 
 func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry, cache HeaderCache, onError func(path string, err error) error) (ScanResult, error) {
 	result := ScanResult{Entries: []Entry{}, Pruned: map[string]int{}}
+	var headerReads atomic.Int64
 	byID := make(map[string]int)
 	leaves := []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
 	// The walk is serial and deterministic: roots, agents, leaves, files in
@@ -257,6 +266,7 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 		known      KnownEntry
 		knownOK    bool
 		prepared   bool
+		countReads bool
 		cached     CachedHeader
 		cachedOK   bool
 		header     format.Header
@@ -286,6 +296,9 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 			// version by cachedHeader; retain it for persistence.
 			pr.occurrence.Version = pr.cached.Version
 		default:
+			if pr.countReads {
+				headerReads.Add(1)
+			}
 			version, stable, versionErr := fsq.LstatVersion(pr.path, time.Now())
 			if stable && versionErr == nil && pr.isRegular {
 				pr.occurrence.Version = version
@@ -325,12 +338,16 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 		wg.Wait()
 	}
 	for _, scanRoot := range roots {
-		agents, err := fsq.ListAgents(scanRoot.Root)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
+		agents := scanRoot.Agents
+		if agents == nil {
+			var err error
+			agents, err = fsq.ListAgents(scanRoot.Root)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return ScanResult{}, err
 			}
-			return ScanResult{}, err
 		}
 		for _, agent := range agents {
 			for _, leaf := range leaves {
@@ -356,7 +373,7 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 					// Every copy of a message is named <id>.md, so a copy of an
 					// id already read is recorded without opening it again.
 					filenameID := strings.TrimSuffix(name, ".md")
-					pr := &pendingRead{occurrence: occurrence, path: path, isRegular: file.Type().IsRegular()}
+					pr := &pendingRead{occurrence: occurrence, path: path, isRegular: file.Type().IsRegular(), countReads: scanRoot.CountReads}
 					pr.rel, _ = filepath.Rel(scanRoot.Root, path)
 					if idx, ok := byID[filenameID]; ok {
 						if idx >= 0 {
@@ -410,6 +427,7 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 		}
 	}
 	format.SortByTimestamp(result.Entries)
+	result.HeaderReads = int(headerReads.Load())
 	return result, nil
 }
 

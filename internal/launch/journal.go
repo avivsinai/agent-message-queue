@@ -64,9 +64,11 @@ type LaunchJournal struct {
 	JoinDeltas       []JoinDelta            `json:"join_deltas,omitempty"`
 	// JoinKept lists, sorted, the seats a join left untouched; a replay never
 	// rewrites their conversation record or execution ticket.
-	JoinKept      []string          `json:"join_kept,omitempty"`
-	Placement     PlacementPreview  `json:"placement,omitempty"`
-	CallerContext map[string]string `json:"caller_context,omitempty"`
+	JoinKept            []string          `json:"join_kept,omitempty"`
+	Placement           PlacementPreview  `json:"placement,omitempty"`
+	ConsultantHighWater int               `json:"consultant_high_water,omitempty"`
+	CallerContext       map[string]string `json:"caller_context,omitempty"`
+	ApprovePi           bool              `json:"approve_pi,omitempty"`
 	// CandidateBinding is an immutable backend marker for an exact resource
 	// discovered before reconciliation can publish the created phase.
 	CandidateBinding *BindingRecord     `json:"candidate_binding,omitempty"`
@@ -274,6 +276,9 @@ type JoinDelta struct {
 }
 
 func (record LaunchJournal) Validate() error {
+	if record.ConsultantHighWater < 0 {
+		return fmt.Errorf("consultant high-water mark must not be negative")
+	}
 	if record.Version != JournalVersion {
 		return fmt.Errorf("unsupported launch journal version %d", record.Version)
 	}
@@ -484,8 +489,10 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 		InstanceIdentity: detect.InstanceIdentity, RosterDigest: rosterDigest,
 		PlanDigest: planDigest, LaunchNonce: nonce, CreatedAt: now.UTC(), Plan: plan,
 		Agents: slices.Clone(agents), Conversations: slices.Clone(conversations),
-		Placement:     preview,
-		CallerContext: cloneCallerContext(request.CallerContext),
+		Placement:           preview,
+		ConsultantHighWater: request.consultantHighWater,
+		CallerContext:       cloneCallerContext(request.CallerContext),
+		ApprovePi:           request.ApprovePi,
 	}
 	record.ProjectPhysical, err = stableTreeIdentity(projectIdentity)
 	if err != nil {
@@ -534,6 +541,9 @@ func (record LaunchJournal) ValidateRequest(request ReconcileRequest) error {
 	}
 	if !reflect.DeepEqual(record.CallerContext, request.CallerContext) {
 		return fmt.Errorf("launch journal caller context changed")
+	}
+	if record.ApprovePi != request.ApprovePi {
+		return fmt.Errorf("launch journal pi approval changed")
 	}
 	if err := journalPlacementMatches(record, request); err != nil {
 		return err
@@ -710,6 +720,11 @@ func canonicalIdentity(path string) (string, error) {
 
 func projectConfigDigest(config ProjectConfig) (string, error) {
 	if err := config.Validate(); err != nil {
+		return "", err
+	}
+	var err error
+	config, err = config.withConsultantAgents()
+	if err != nil {
 		return "", err
 	}
 	data, err := json.Marshal(config)

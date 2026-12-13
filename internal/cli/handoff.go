@@ -407,7 +407,7 @@ func runHandoff(args []string) error {
 		h.handOff(m1, m2)
 		return nil
 	}
-	err = planSendStep(leg1Args, nil, false, func(m1 outgoingMessage) error {
+	err = planSendStep(leg1Args, nil, false, true, func(m1 outgoingMessage) error {
 		if len(leg2Args) == 0 {
 			return deliver(m1, outgoingMessage{})
 		}

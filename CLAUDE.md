@@ -93,7 +93,7 @@ checks production imports across build targets.
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
 Harness one-way-action policy and fact discovery are part of seat runtime:
-`internal/{gate,gateconfig,gatefacts}`. The policy package stays free of
+`internal/{gate,gateconfig,gatefacts,gatelog}`. The policy package stays free of
 filesystem, process, and remote-session imports. Fact discovery delegates Git
 reads to `internal/workspace`.
 

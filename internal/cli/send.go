@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -37,7 +38,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 }
 
 func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMessage, deliver func(outgoingMessage) error) error {
-	return planSendStep(args, afterBodyRead, deliver == nil, func(m outgoingMessage) error {
+	return planSendStep(args, afterBodyRead, deliver == nil, true, func(m outgoingMessage) error {
 		if outer != nil {
 			if outer.admission == nil || !os.SameFile(outer.deliveryFS.FileInfo(), m.deliveryFS.FileInfo()) || !os.SameFile(outer.sourceFS.FileInfo(), m.sourceFS.FileInfo()) {
 				return ContextMismatchError("dispatch queue changed")
@@ -49,9 +50,17 @@ func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMes
 	})
 }
 
+// runSendStepQuiet retains every send guard for an internal delivery while
+// suppressing notes meant for a person who explicitly typed --root or --me.
+func runSendStepQuiet(args []string, deliver func(outgoingMessage) error) error {
+	return planSendStep(args, nil, false, false, func(m outgoingMessage) error {
+		return withOutgoingAdmission(m, deliver)
+	})
+}
+
 // planSendStep keeps both capabilities open so a multi-leg operation can
 // admit all its routes together before acquiring any domain locks.
-func planSendStep(args []string, afterBodyRead func(), readMessageBody bool, deliver func(outgoingMessage) error) error {
+func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -124,7 +133,9 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody bool, del
 			return err
 		}
 	}
-	common.warnRootOverride()
+	if showContextWarnings {
+		common.warnRootOverride()
+	}
 	root := resolveRoot(common.Root)
 
 	// Host-qualified bridge routing precedes inline project/session parsing:
@@ -326,7 +337,9 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody bool, del
 			return err
 		}
 	}
-	noteActingHandle(sourceRoot, me)
+	if showContextWarnings {
+		noteActingHandle(sourceRoot, me)
+	}
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
 			MirrorPeerSession: true,
@@ -691,6 +704,10 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 	if deliver != nil {
 		defer release()
 		return deliver(m)
+	}
+	// Create the owner cache before the new message can make its scan unsettled.
+	if m.me == thread.HumanHandle && m.thread == board.OrdersThread && m.kind == format.KindDecision {
+		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
 	out, err := sendOutgoing(m)
 	release()

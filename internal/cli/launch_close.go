@@ -20,13 +20,15 @@ func runLaunchClose(args []string) error {
 	root := fs.String("root", "", "Existing named session root under the current project")
 	dry := fs.Bool("dry-run", false, "Inspect without locking or closing terminals")
 	stop := fs.Bool("stop", false, "Retire or recover leftover wakes of exited seats before closing; live seats stay refused")
+	removeWorktrees := fs.Bool("remove-worktrees", false, "Remove merged, clean seat worktrees after closing; never force removal")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-close/v1")
-	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]",
+	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--remove-worktrees] [--dry-run] [--if-generation NONCE] [--json]",
 		"Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.",
 		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).",
-		"With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.")
+		"With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.",
+		"With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.")
 	// FlagSet also calls Usage on parse errors. Only an explicit help request
 	// prints usage to stdout; JSON errors must remain a single document.
 	handled, err := parseFlags(fs, args, func() {})
@@ -52,6 +54,11 @@ func runLaunchClose(args []string) error {
 		}
 	}
 	result := launch.NewLayoutCloseResult(*session, *dry)
+	result.RemoveWorktrees = *removeWorktrees
+	projectRoot := ""
+	if err == nil && *removeWorktrees {
+		projectRoot, err = discoverLaunchCloseProjectRoot()
+	}
 	if err == nil {
 		var pinned *fsq.DeliveryRoot
 		pinned, err = openLaunchCloseSession(*session, *root)
@@ -73,7 +80,7 @@ func runLaunchClose(args []string) error {
 			}
 			result = launch.CloseLayout(launch.LayoutCloseRequest{
 				Root: pinned, Session: *session, Generation: *nonce, DryRun: *dry,
-				Stop: *stop, Wait: *wait,
+				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees, ProjectRoot: projectRoot,
 				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
 			})
 		}
@@ -90,7 +97,21 @@ func runLaunchClose(args []string) error {
 			return err
 		}
 	} else if result.ExitCode == ExitSuccess {
-		return writeStdoutLine(result.Outcome)
+		if err := writeStdoutLine(result.Outcome); err != nil {
+			return err
+		}
+		for _, worktree := range result.Worktrees {
+			line := fmt.Sprintf("worktree %q: %s", worktree.Path, worktree.Outcome)
+			if worktree.Reason != "" {
+				line += ": " + worktree.Reason
+			}
+			if err := writeStdoutLine(line); err != nil {
+				return err
+			}
+		}
+		if result.WorktreeError != "" {
+			return writeStdoutLine("worktrees: " + result.WorktreeError)
+		}
 	}
 	if result.ExitCode != ExitSuccess {
 		why := result.Reason
@@ -100,6 +121,38 @@ func runLaunchClose(args []string) error {
 		return WithExitCode(result.ExitCode, errors.New(why))
 	}
 	return nil
+}
+
+func discoverLaunchCloseProjectRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if path, present, err := findProjectLaunchJSONPath(); err != nil {
+		return "", err
+	} else if present {
+		return canonicalLaunchCloseProjectPath(filepath.Dir(filepath.Dir(path)))
+	}
+	if rc, err := findAndLoadAmqrc(); err == nil && rc.Dir != "" {
+		return canonicalLaunchCloseProjectPath(rc.Dir)
+	} else if err != nil && !errors.Is(err, errAmqrcNotFound) {
+		return "", err
+	}
+	if base := detectAgentMailDir(); base != "" {
+		if !filepath.IsAbs(base) {
+			base = filepath.Join(cwd, base)
+		}
+		return canonicalLaunchCloseProjectPath(filepath.Dir(base))
+	}
+	return canonicalLaunchCloseProjectPath(cwd)
+}
+
+func canonicalLaunchCloseProjectPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(absolute)
 }
 
 func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, error) {

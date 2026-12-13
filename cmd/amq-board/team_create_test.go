@@ -1,0 +1,723 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+type teamCreateTestEnv struct {
+	store     board.Store
+	env       board.Env
+	state     board.Snapshot
+	request   board.TeamCreateRequest
+	answer    board.AnswerRequest
+	plan      teamCreatePlan
+	base      string
+	project   string
+	evidence  string
+	applyCall int
+}
+
+func TestTeamCreateFakeCommand(t *testing.T) {
+	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
+		return
+	}
+	// This is a real CLI child, not a test report. Leave before the testing
+	// package prints PASS and corrupts the command's JSON stdout.
+	defer os.Exit(0)
+	separator := slices.Index(os.Args, "--")
+	if separator < 0 || separator+1 > len(os.Args) {
+		os.Exit(2)
+	}
+	base, project, argv := os.Getenv("AMQ_TEST_TEAM_BASE"), os.Getenv("AMQ_TEST_TEAM_PROJECT"), os.Args[separator+1:]
+	if log, err := os.OpenFile(teamTestEvidence("calls.ndjson"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		_ = json.NewEncoder(log).Encode(map[string]any{"argv": argv, "base_id": os.Getenv("AMQ_TEST_TEAM_BASE_ID"), "root": os.Getenv("AM_ROOT"), "root_id": os.Getenv("AM_ROOT_ID"), "base_root": os.Getenv("AM_BASE_ROOT"), "base_root_id": os.Getenv("AM_BASE_ROOT_ID"), "me": os.Getenv("AM_ME")})
+		_ = log.Close()
+	}
+	fail := func() {
+		fmt.Fprintf(os.Stderr, "unexpected fake command arguments: %q\n", argv)
+		os.Exit(2)
+	}
+	write := func(value any) {
+		if err := json.NewEncoder(os.Stdout).Encode(value); err != nil {
+			panic(err)
+		}
+	}
+	if slices.Equal(argv, []string{"--version"}) {
+		if _, err := fmt.Fprintln(os.Stdout, "test-version"); err != nil {
+			panic(err)
+		}
+		return
+	}
+	if len(argv) == 0 {
+		fail()
+	}
+	child := filepath.Join(base, "alpha")
+	switch argv[0] {
+	case "env":
+		root := teamTestFlag(argv, "--root")
+		if root == "" {
+			root = os.Getenv("AM_ROOT")
+			if root == "" {
+				root = base
+			}
+		}
+		result := boardContext{Root: root, BaseRoot: base, BaseRootID: os.Getenv("AMQ_TEST_TEAM_BASE_ID"), Me: "user"}
+		result.RootID = result.BaseRootID
+		if root == child {
+			result.RootID, result.Session = "child-tree-id", "alpha"
+		} else if root != base {
+			fail()
+		}
+		write(result)
+	case "session":
+		if len(argv) >= 2 && argv[1] == "list" {
+			write(map[string]any{"sessions": []any{}})
+			return
+		}
+		if len(argv) < 4 || argv[1] != "create" || argv[2] != "alpha" || teamTestFlag(argv, "--root") != base {
+			fail()
+		}
+		if _, err := os.Stat(child); err == nil {
+			fail()
+		}
+		if err := fsq.EnsureRootDirs(child); err != nil {
+			panic(err)
+		}
+		write(map[string]any{"name": "alpha", "path": child, "agents": []string{}})
+	case "setup":
+		if teamTestFlag(argv, "--project-root") != project || teamTestFlag(argv, "--root") != child || !filepath.IsAbs(teamTestFlag(argv, "--fleet")) {
+			fail()
+		}
+		fleetData, err := os.ReadFile(teamTestFlag(argv, "--fleet"))
+		if err != nil {
+			panic(err)
+		}
+		fleet, err := internallaunch.ParseProjectConfig(filepath.Join(project, ".amq", "launch.json"), fleetData)
+		if err != nil {
+			panic(err)
+		}
+		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
+			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named,
+			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
+		if slices.Contains(argv, "--preview") {
+			write(teamSetupResult{Status: "preview", Preview: preview, Written: []string{}})
+			return
+		}
+		if teamTestFlag(argv, "--apply") != preview.Digest {
+			fail()
+		}
+		agents := make([]string, 0, len(fleet.Agents))
+		for _, agent := range fleet.Agents {
+			agents = append(agents, agent.Handle)
+		}
+		if err := config.WriteConfig(filepath.Join(child, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: agents}, false); err != nil {
+			panic(err)
+		}
+		write(teamSetupResult{Status: "configured", Preview: preview, Written: []string{".amq/launch.json"}})
+	case "send":
+		count, _ := os.ReadFile(teamTestEvidence("send-count"))
+		if len(count) != 0 {
+			panic("Mission was sent twice")
+		}
+		if err := os.WriteFile(teamTestEvidence("send-count"), []byte("1"), 0o600); err != nil {
+			panic(err)
+		}
+		mission, err := io.ReadAll(os.Stdin)
+		if err != nil || len(mission) == 0 {
+			panic(err)
+		}
+		if err := os.WriteFile(teamTestEvidence("mission"), mission, 0o600); err != nil {
+			panic(err)
+		}
+		if teamTestFlag(argv, "--root") != "" || teamTestFlag(argv, "--session") != "" || teamTestFlag(argv, "--to") != "alpha-lead" || os.Getenv("AM_ROOT") != child || os.Getenv("AM_ME") != "user" {
+			fail()
+		}
+		if os.Getenv("AMQ_TEST_TEAM_SEND_FAILURE") == "1" {
+			os.Exit(1)
+		}
+		write(map[string]any{"id": "message-one", "thread": "p2p/alpha-lead__user", "to": []string{"alpha-lead"}, "outbox": map[string]bool{"written": true}})
+	default:
+		fail()
+	}
+}
+
+func teamTestFlag(argv []string, name string) string {
+	for i, arg := range argv {
+		if arg == name && i+1 < len(argv) {
+			return argv[i+1]
+		}
+	}
+	return ""
+}
+
+func teamTestEvidence(name string) string {
+	return filepath.Join(os.Getenv("AMQ_TEST_TEAM_EVIDENCE"), name)
+}
+
+func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
+	t.Helper()
+	clearTeamOwnerEnvironment(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX process fixture")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	baseParent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(baseParent, ".agent-mail")
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := t.TempDir()
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(base, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: []string{"user"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	store.BaseRootID = identity
+	t.Setenv("AMQ_TEST_TEAM_CONTROL", "1")
+	t.Setenv("AMQ_TEST_TEAM_BASE", base)
+	t.Setenv("AMQ_TEST_TEAM_PROJECT", project)
+	t.Setenv("AMQ_TEST_TEAM_EVIDENCE", evidence)
+	t.Setenv("AMQ_TEST_TEAM_BASE_ID", store.BaseRootID)
+	sendFailure := ""
+	if mode == "send-failure" {
+		sendFailure = "1"
+	}
+	t.Setenv("AMQ_TEST_TEAM_SEND_FAILURE", sendFailure)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	runner := filepath.Join(bin, "amq")
+	script := "#!/bin/sh\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
+	if err := os.WriteFile(runner, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: project, Base: "HEAD", Harness: "claude",
+		Models: map[string]string{"standard": "model-coder"}, LauncherPreference: []string{"tmux", "commands"}}
+	rawConfig, err := json.Marshal(map[string]any{"team": map[string]any{"roots": []board.TeamRepository{repository}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), rawConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 16, 45, 0, 0, time.UTC)
+	env := board.Env{Dir: project, Now: func() time.Time { return now }, Run: execRunner{amqExe: runner, amqValidate: func(context.Context) error { return nil }}}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK}}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}
+	state.Input.Results[0].Result.AMQ = &board.AMQContext{Sessions: []board.SessionInfo{{Name: "operations"}}}
+	state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}
+	request := board.TeamCreateRequest{SchemaVersion: 1, Name: "alpha", Repository: "demo", Mission: "Do the work.\nReport the evidence.", Coders: []board.TeamCreateCoder{{Model: "standard"}}}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: fmt.Sprintf("A-%08x-0123456789ab", now.Unix()/60), Payload: string(body)}
+	plan, err := makeTeamCreatePlan(request, repository, store, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := env.Run.Run(t.Context(), base, []string{"amq", "--version"}); err != nil || string(output) != "test-version\n" {
+		t.Fatalf("fake AMQ fixture: output=%q, err=%v", output, err)
+	}
+	return teamCreateTestEnv{store: store, env: env, state: state, request: request, answer: answer, plan: plan, base: base, project: project, evidence: evidence}
+}
+
+func shellTestQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func provisionTeamTestRoster(sessionRoot string, handles []string) ([]string, error) {
+	cfg, err := config.LoadConfig(filepath.Join(sessionRoot, "meta", "config.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		cfg = config.Config{Version: 1, CreatedUTC: time.Now().UTC().Format(time.RFC3339)}
+	} else if err != nil {
+		return nil, err
+	}
+	if cfg.Version == 0 {
+		cfg.Version = 1
+	}
+	cfg.Agents = append(cfg.Agents, handles...)
+	slices.Sort(cfg.Agents)
+	cfg.Agents = slices.Compact(cfg.Agents)
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		return nil, err
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	for _, handle := range handles {
+		if err := root.EnsureAgentDirs(handle); err != nil {
+			return nil, err
+		}
+	}
+	if err := config.WriteConfigOn(root, cfg, true); err != nil {
+		return nil, err
+	}
+	return cfg.Agents, nil
+}
+
+func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
+	t.Helper()
+	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+		ReasonCode: "trust_confirmation_required", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject}}
+	if capability {
+		action.ActionID = "sha256:" + strings.Repeat("2", 64)
+		action.Kind, action.ReasonCode = launchapi.RequiredActionUnsupportedCapability, "provider_capability_missing"
+		action.AllowedDecisions = []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}
+	}
+	return teamCreateOperations{
+		prepare: func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+			if err := request.Validate(); err != nil {
+				t.Fatalf("invalid fake prepare request: %v, request = %+v", err, request)
+				return launchapi.PrepareResultV1{}, err
+			}
+			if request.Target.SessionRoot != filepath.Join(base, request.Target.Session) || request.Target.BaseRoot != base || request.Launcher != "tmux" {
+				return launchapi.PrepareResultV1{}, errors.New("wrong authenticated team target")
+			}
+			actions := []launchapi.RequiredActionV1{action}
+			return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+				Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
+				Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: actions}, nil
+		},
+		apply: func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+			*applyCall++
+			if err := request.Validate(); err != nil {
+				t.Fatalf("invalid fake apply request: %v", err)
+				return launchapi.ApplyResultV1{}, err
+			}
+			if request.SubjectDigest != "sha256:"+strings.Repeat("4", 64) || len(request.Decisions) != 1 || request.Decisions[0].ActionID != action.ActionID {
+				return launchapi.ApplyResultV1{}, errors.New("wrong subject or decision")
+			}
+			if request.Decisions[0].Choice != launchapi.DecisionTrustExactSubject && request.Decisions[0].Choice != launchapi.DecisionAcceptDegraded {
+				return launchapi.ApplyResultV1{}, errors.New("unauthorized launch choice")
+			}
+			var roster []string
+			for _, participant := range request.Prepare.Intent.Participants {
+				if participant.Runnable {
+					roster = append(roster, participant.Handle)
+				}
+			}
+			slices.Sort(roster)
+			present, err := provisionTeamTestRoster(request.Prepare.Target.SessionRoot, roster)
+			if err != nil {
+				return launchapi.ApplyResultV1{}, err
+			}
+			return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+				SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
+				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}}, nil
+		},
+	}
+}
+
+func TestTeamCreateOneStartAndReplay(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	before, err := os.ReadFile(filepath.Join(f.base, "meta", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := newTeamTestOperations(t, f.base, false, &f.applyCall)
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if result.Indeterminate || result.Reason != "" || result.ID != "message-one" || f.applyCall != 1 {
+		calls, _ := os.ReadFile(filepath.Join(f.evidence, "calls.ndjson"))
+		t.Fatalf("first Start result = %+v, apply calls = %d, fake calls = %s", result, f.applyCall, calls)
+	}
+	after, _ := os.ReadFile(filepath.Join(f.base, "meta", "config.json"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("the hub roster changed")
+	}
+	record, found, err := f.store.LookupOwnerAction(f.answer)
+	if err != nil || !found || record.State != teamComplete || !record.Terminal {
+		t.Fatalf("completed action record = %+v, %v, %v", record, found, err)
+	}
+	if bytes.Contains(record.Payload, []byte(f.request.Mission)) {
+		t.Fatal("Mission was copied into the action payload")
+	}
+	stored, err := team.List(f.base)
+	storedJSON, _ := json.Marshal(stored)
+	if err != nil || len(stored) != 1 || stored[0].Name != "alpha" || len(stored[0].Coders) != 1 || stored[0].Coders[0].Handle != "alpha-1" ||
+		bytes.Contains(storedJSON, []byte(f.request.Mission)) || bytes.Contains(storedJSON, []byte("repo_key")) {
+		t.Fatalf("Team record = %s, %v", storedJSON, err)
+	}
+	replayed := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if !replayed.Replayed || replayed.ID != "message-one" || f.applyCall != 1 {
+		t.Fatalf("terminal replay = %+v, apply calls = %d", replayed, f.applyCall)
+	}
+	mission, _ := os.ReadFile(teamTestEvidence("mission"))
+	if !strings.HasPrefix(string(mission), f.request.Mission+"\n\nTeam operating rule:\n") {
+		t.Fatalf("Mission brief did not preserve the owner's exact words: %q", mission)
+	}
+	for _, required := range []string{
+		"OWNER SAID:", "--to dispatch --session operations", "--kind event --notify passive", "Do not forward questions, status checks or chat",
+		"When unsure, forward", "Wake the coordinator only for an act-now request.", teamLeadQualityBar,
+	} {
+		if !strings.Contains(string(mission), required) {
+			t.Fatalf("Mission brief lacks %q: %q", required, mission)
+		}
+	}
+}
+
+func TestTeamLeadTagRuleMatchesCanonicalReference(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "skills", "amq-lead", "references", "task-tags.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const heading = "# Task tags\n"
+	if !strings.HasPrefix(string(data), heading) {
+		t.Fatal("canonical task tag heading changed")
+	}
+	want := strings.TrimSpace(strings.TrimPrefix(string(data), heading))
+	if teamLeadTagRule != want {
+		t.Fatalf("lead brief task tags differ from the canonical AMQ reference")
+	}
+}
+
+func TestTeamLeadRelayUsesLiteralStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the relay example is a POSIX shell command")
+	}
+	coordinator := board.TeamCoordinator{Handle: "dispatch", Session: "operations"}
+	brief := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	start := strings.Index(brief, "amq send --to dispatch")
+	if start < 0 {
+		t.Fatalf("relay command is missing: %s", brief)
+	}
+	relay := brief[start:]
+	end := strings.Index(relay, "AMQ_OWNER_WORDS\n")
+	if end < 0 {
+		t.Fatalf("literal heredoc is missing: %s", relay)
+	}
+	relay = relay[:end+len("AMQ_OWNER_WORDS\n")]
+	ownerWords := "Keep $HOME, \"double quotes\", 'single quotes', and `printf shell-expanded` literal"
+	relay = strings.Replace(relay, "<the owner's exact words>", ownerWords, 1)
+	bin := t.TempDir()
+	bodyPath := filepath.Join(t.TempDir(), "body")
+	argvPath := filepath.Join(t.TempDir(), "argv")
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_FILE\"\ncat > \"$BODY_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "amq"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", relay)
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "BODY_FILE="+bodyPath, "ARGV_FILE="+argvPath)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("literal relay failed: %v\n%s\ncommand:\n%s", err, output, relay)
+	}
+	body, err := os.ReadFile(bodyPath)
+	if err != nil || string(body) != "OWNER SAID: "+ownerWords+"\n" {
+		t.Fatalf("relay body = %q, error=%v", body, err)
+	}
+	argv, err := os.ReadFile(argvPath)
+	if err != nil || !strings.Contains(string(argv), "--body\n-\n") {
+		t.Fatalf("relay argv = %q, error=%v", argv, err)
+	}
+}
+
+func TestTeamCreateCoordinatorRouting(t *testing.T) {
+	roster := []board.RosterSession{{Session: "operations", Agents: []board.RosterAgent{
+		{RosterEntry: board.RosterEntry{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}},
+		{RosterEntry: board.RosterEntry{Session: "", Handle: "user", Role: "coordinator", Human: true, ValidHandle: true}},
+		{RosterEntry: board.RosterEntry{Session: "operations", Handle: "worker", Role: "coder", ValidHandle: true}},
+	}}}
+	coordinator, count := board.TeamCoordinatorFromRoster(roster)
+	if count != 1 || coordinator.Handle != "dispatch" || coordinator.Session != "operations" {
+		t.Fatalf("published coordinator = %+v, count %d", coordinator, count)
+	}
+	brief := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	if !strings.Contains(brief, "amq send --to dispatch --session operations --kind event --notify passive") || !strings.Contains(brief, teamLeadQualityBar) || !strings.Contains(brief, teamLeadTagRule) {
+		t.Fatalf("coordinator brief = %q", brief)
+	}
+	without := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, board.TeamCoordinator{})
+	if strings.Contains(without, "Run: amq send") || !strings.Contains(without, "No upward relay command was included.") {
+		t.Fatalf("brief without a coordinator = %q", without)
+	}
+}
+
+func TestTeamCreateRefusesAmbiguousCoordinatorBeforeReservation(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	f.state.Input.Results[0].Result.Roster = append(f.state.Input.Results[0].Result.Roster, board.RosterEntry{Session: "other", Handle: "another", Role: "coordinator", ValidHandle: true})
+	f.state.Input.Results[0].Result.AMQ.Sessions = append(f.state.Input.Results[0].Result.AMQ.Sessions, board.SessionInfo{Name: "other"})
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+	if result.Reason == "" || result.ActionID != f.answer.ActionID || result.Indeterminate || f.applyCall != 0 {
+		t.Fatalf("ambiguous coordinator result = %+v", result)
+	}
+	if _, found, err := f.store.LookupOwnerAction(f.answer); err != nil || found {
+		t.Fatalf("ambiguous Start reserved an action: found=%t, err=%v", found, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
+		t.Fatalf("ambiguous Start created a session: %v", err)
+	}
+}
+
+// The page and staged controller run through Live.Submit. The test replaces
+// only external commands and launch operations; production dispatch is unchanged.
+func TestTeamCreateStartsAndReplaysThroughHTTPAction(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	invalid := f.answer
+	invalid.Payload = `{}`
+	if got := submitAnswer(t.Context(), f.store, f.env, f.state, invalid, func(context.Context) bool { return true }); got.Reason != "invalid team request" {
+		t.Fatalf("team.create dispatch did not reach its request validator: %+v", got)
+	}
+	f.state.Input.Dir = f.project
+	f.state.Input.Known = map[string]string{}
+	f.state.Input.Now = f.env.Now()
+	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.state.ProjectID, Input: f.state.Input}); err != nil {
+		t.Fatal(err)
+	}
+	startVersion, err := f.env.Run.Run(t.Context(), f.env.Dir, []string{"amq", "--version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionMatches := func(ctx context.Context) bool {
+		installed, err := f.env.Run.Run(ctx, f.env.Dir, []string{"amq", "--version"})
+		return err == nil && len(installed) > 0 && bytes.Equal(startVersion, installed)
+	}
+	live := board.Live{
+		WriteToken: "fixture-write-authority",
+		Submit: func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+			var result board.AnswerResult
+			err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
+				result = submitTeamCreate(ctx, f.store, f.env, state, q, newTeamTestOperations(t, f.base, false, &f.applyCall), versionMatches)
+			})
+			if err != nil {
+				return board.AnswerResult{Reason: "the published board or action lock is unavailable"}
+			}
+			return result
+		},
+		Load: func() (board.FileConfig, []string) {
+			return loadConfig(f.project)
+		},
+		Build: func(ctx context.Context, cfg board.FileConfig, _ bool) board.Model {
+			state, err := f.store.ReadContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return state.Project(cfg.Board, f.env.Now(), f.store.ProjectID)
+		},
+		Now:  f.env.Now,
+		Logf: func(string, ...any) {},
+	}
+	live.Refresh(t.Context(), false)
+	const readToken = "fixture-read-authority"
+	handler := live.Handler(readToken, actionHost)
+	page := httptest.NewRecorder()
+	handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/"+readToken+"/", nil))
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="view-newteam"`) || !strings.Contains(page.Body.String(), `data-new-team-start`) {
+		t.Fatalf("New team page status = %d, body has Start = %t", page.Code, strings.Contains(page.Body.String(), `data-new-team-start`))
+	}
+	requestBody, err := json.Marshal(map[string]string{
+		"action": f.answer.Action, "action_id": f.answer.ActionID, "payload": f.answer.Payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first board.AnswerResult
+	for attempt := range 2 {
+		request := httptest.NewRequest(http.MethodPost, "http://"+actionHost+"/"+readToken+"/actions", bytes.NewReader(requestBody))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "http://"+actionHost)
+		request.Header.Set("X-AMQ-Write-Token", live.WriteToken)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		var result board.AnswerResult
+		if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != http.StatusOK || err != nil {
+			t.Fatalf("Start attempt %d: status=%d, decode=%v, body=%s", attempt+1, response.Code, err, response.Body.String())
+		}
+		if result.ID != "message-one" || result.Reason != "" || result.Indeterminate {
+			t.Fatalf("Start attempt %d: %+v", attempt+1, result)
+		}
+		if attempt == 0 {
+			first = result
+		}
+		if attempt == 1 && (!result.Replayed || result.ID != first.ID || result.ActionID != first.ActionID || result.Thread != first.Thread || result.Recipient != first.Recipient) {
+			t.Fatalf("terminal HTTP replay = %+v, first = %+v", result, first)
+		}
+	}
+	record, found, err := f.store.LookupOwnerAction(f.answer)
+	if err != nil || !found || !record.Terminal || record.State != teamComplete || f.applyCall != 1 {
+		t.Fatalf("HTTP terminal record = %+v, found=%t, err=%v, applies=%d", record, found, err, f.applyCall)
+	}
+}
+
+func TestTeamCreateChoiceAndAbort(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	if _, found, err := f.store.ReserveOwnerAction(f.answer, teamSetupApplied); err != nil || found {
+		t.Fatalf("reserve = %v, %t", err, found)
+	}
+	f.plan.Launcher = "tmux"
+	record, _, _ := f.store.LookupOwnerAction(f.answer)
+	ops := newTeamTestOperations(t, f.base, true, &f.applyCall)
+	result := runTeamLaunch(t.Context(), f.store, f.env, record, f.answer, f.plan, ops)
+	if result.Indeterminate || len(result.Choices) != 1 || result.Choices[0].Kind != string(launchapi.RequiredActionUnsupportedCapability) || f.applyCall != 0 {
+		t.Fatalf("required choice = %+v, apply calls = %d", result, f.applyCall)
+	}
+	saved, found, err := f.store.LookupOwnerAction(f.answer)
+	if err != nil || !found || saved.State != teamLaunchPrepared || saved.Terminal {
+		t.Fatalf("saved choice = %+v, %v, %v", saved, found, err)
+	}
+	answer := f.answer
+	answer.Item = result.Choices[0].ActionID
+	answer.Option = string(launchapi.DecisionAbort)
+	record, _, _ = f.store.LookupOwnerAction(answer)
+	plan, err := decodeTeamCreatePlan(record.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result = runTeamLaunch(t.Context(), f.store, f.env, record, answer, plan, ops)
+	if !strings.Contains(result.Reason, "Launch aborted") || strings.Contains(result.Reason, "launch close") || f.applyCall != 0 {
+		t.Fatalf("abort = %+v, apply calls = %d", result, f.applyCall)
+	}
+	saved, _, _ = f.store.LookupOwnerAction(answer)
+	if saved.State != teamRefused || !saved.Terminal {
+		t.Fatalf("abort state = %+v", saved)
+	}
+}
+
+func TestTeamCreateSessionBindsChildRootAndFleet(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	plan, _, err := createTeamSession(t.Context(), f.store, f.env, f.plan, teamCreateOperations{})
+	if err != nil {
+		t.Fatalf("createTeamSession: %v", err)
+	}
+	if plan.SessionRootID == "" {
+		t.Fatal("the child session identity was not recorded")
+	}
+	fleet, err := os.ReadFile(plan.FleetPath)
+	if err != nil || !bytes.Equal(fleet, plan.FleetData) {
+		t.Fatalf("board-owned fleet = %v", err)
+	}
+}
+
+func TestTeamCreateKeepsActionSnapshotWithinJournalLimit(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	repository := f.plan.Repository
+	repository.Models = map[string]string{f.request.Coders[0].Model: "model-coder"}
+	for i := 0; i < 2048; i++ {
+		suffix := fmt.Sprintf("%04d", i)
+		repository.Models["model-"+suffix] = "full-model-" + suffix
+	}
+	plan, err := makeTeamCreatePlan(f.request, repository, f.store, f.env.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Repository.Models) != 1 || plan.Repository.Models["standard"] != "model-coder" {
+		t.Fatalf("snapshot retained unused model choices: %+v", plan.Repository.Models)
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil || len(raw) > 16<<10 {
+		t.Fatalf("snapshot exceeds the action journal limit: %d, %v", len(raw), err)
+	}
+}
+
+func TestTeamCreateRejectsMalformedRequiredActions(t *testing.T) {
+	action := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
+		ReasonCode: "provider_capability_missing", AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAbort}}
+	for _, prepared := range []launchapi.PrepareResultV1{
+		{RequiredActions: []launchapi.RequiredActionV1{action, action}},
+		{RequiredActions: []launchapi.RequiredActionV1{{ActionID: "sha256:abcd", Kind: launchapi.RequiredActionUnsupportedCapability}}},
+	} {
+		if _, _, err := teamLaunchChoices(prepared); err == nil {
+			t.Fatalf("accepted malformed required actions: %+v", prepared.RequiredActions)
+		}
+	}
+}
+
+func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	path := filepath.Join(f.project, ".amq", "launch.json")
+	raw := []byte("{\n  \"schema\": 1,\n  \"default_session\": \"another-team\",\n  \"agents\": [{\"handle\": \"another-lead\", \"command\": [\"claude\"]}]\n}\n")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+	if !strings.Contains(result.Reason, "already declares team another-team") || result.Indeterminate {
+		t.Fatalf("declaration refusal = %+v", result)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
+		t.Fatalf("declaration changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
+		t.Fatalf("session was created: %v", err)
+	}
+	if _, _, err := f.store.LookupOwnerAction(f.answer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTeamCreateUncertainMissionDoesNotRetry(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "send-failure")
+	ops := newTeamTestOperations(t, f.base, false, &f.applyCall)
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if !result.Indeterminate || f.applyCall != 1 {
+		t.Fatalf("uncertain Mission = %+v", result)
+	}
+	first, err := os.ReadFile(teamTestEvidence("send-count"))
+	if err != nil || string(first) != "1" {
+		t.Fatalf("send count = %q, %v", first, err)
+	}
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
+	if !result.Indeterminate {
+		t.Fatalf("retry was not held: %+v", result)
+	}
+	second, _ := os.ReadFile(teamTestEvidence("send-count"))
+	if !bytes.Equal(first, second) {
+		t.Fatalf("Mission was retried: %q -> %q", first, second)
+	}
+}
