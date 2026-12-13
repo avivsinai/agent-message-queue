@@ -130,6 +130,9 @@ func preparePlanParents(root string, plan *zaptx.Plan) error {
 		if entry.Op != "keep" {
 			parents[filepath.Dir(entry.Target)] = true
 		}
+		if entry.Displaced != "" {
+			parents[filepath.Dir(entry.Displaced)] = true
+		}
 	}
 	for _, worktree := range plan.Worktrees {
 		if worktree.PriorContentDigest == planAbsentEntry {

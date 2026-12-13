@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -24,7 +25,10 @@ import (
 // detached worktree at the staged path with the exported HEAD and a restored
 // index, and no branch may be created.
 func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)
@@ -188,9 +192,23 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeAdmin := workspace.ZapWorktreeAdminDir(target)
+	slotRootPlaceholder := filepath.Join(parked, "queue")
 	beforeBranch, err := workspace.ZapWorktreeBranchOld(context.Background(), target, incoming.Branch)
 	if err != nil {
 		t.Fatal(err)
+	}
+	replacePath := "agents/alice/outbox/sent/replace.md"
+	deletePath := "agents/alice/inbox/cur/delete.md"
+	message := func(id, body string) []byte {
+		raw, err := (format.Message{Header: format.Header{ID: id, From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: body}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	retainedRootBytes := map[string][]byte{replacePath: message("replace", "old"), deletePath: message("delete", "remove")}
+	for path, raw := range retainedRootBytes {
+		put(t, filepath.Join(slotRootPlaceholder, path), raw)
 	}
 	retainedWorktree := filepath.Join(base, "retained-worktree.tar")
 	if code := run([]string{"worktree", "export", "--repo", parked, "--worktree", target, retainedWorktree}); code != 0 {
@@ -200,16 +218,6 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	if err != nil || len(retainedEntries) != 1 {
 		t.Fatalf("retained entries: %d, %v", len(retainedEntries), err)
 	}
-	retainedRoot := buildRootArchive(t, slotEnvForReturn, "fedcba9876543210fedcba9876543210", nil)
-	retainedDescriptors := []zaptx.Artifact{
-		{Name: "root", Size: int64(len(retainedRoot)), SHA256: digestBytes(retainedRoot)},
-		{Name: "repo-0", Size: fileSize(t, retainedWorktree), SHA256: fileDigest(t, retainedWorktree), RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: retainedEntries[0].ID, Path: "delta"}}},
-	}
-	retainedManifest, err := json.Marshal(retainedDescriptors)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retainedDigest := digestBytes(retainedManifest)
 	slot := destinationSlot(t)
 	slot.Root = filepath.Join(parked, "queue")
 	slot.Control = filepath.Join(parked, "control")
@@ -235,6 +243,16 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	if err := zapslot.Add(slot); err != nil {
 		t.Fatal(err)
 	}
+	retainedRoot := buildRootArchiveNamespace(t, slotEnvForReturn, slot.Incarnation, slot.Root, retainedRootBytes)
+	retainedDescriptors := []zaptx.Artifact{
+		{Name: "root", Size: int64(len(retainedRoot)), SHA256: digestBytes(retainedRoot)},
+		{Name: "repo-0", Size: fileSize(t, retainedWorktree), SHA256: fileDigest(t, retainedWorktree), RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: retainedEntries[0].ID, Path: "delta"}}},
+	}
+	retainedManifest, err := json.Marshal(retainedDescriptors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retainedDigest := digestBytes(retainedManifest)
 	d := newDestination(context.Background(), slot)
 	d.withPreparer(newRealPreparer(slot))
 	returnTx := "00112233445566778899aabbccddeeff"
@@ -253,7 +271,7 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	_ = d.Close()
 	tx := returnTx
 	hello := returnHello
-	archive := buildRootArchive(t, slot.Env, remoteSlot, nil)
+	archive := buildRootArchive(t, slot.Env, remoteSlot, map[string][]byte{replacePath: message("replace", "new")})
 	staging := filepath.Join(slot.Control, "receive-"+tx)
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		t.Fatal(err)
@@ -288,6 +306,14 @@ func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
 	}
 	if replacement.Target != target || replacement.Displaced == "" || replacement.CommonDir != beforeCommon || replacement.AdminDir != beforeAdmin || replacement.PriorContentDigest != beforeContent || replacement.PriorIndexDigest != beforeIndex || replacement.BranchOld != beforeBranch {
 		t.Fatalf("replacement parked evidence differs\nwant target=%s common=%s admin=%s content=%s index=%s branch=%s\ngot %+v", target, beforeCommon, beforeAdmin, beforeContent, beforeIndex, beforeBranch, *replacement)
+	}
+	for _, entry := range plan.Entries {
+		if entry.Displaced == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(slot.Root, filepath.Dir(entry.Displaced))); err != nil || !info.IsDir() {
+			t.Fatalf("root displacement parent for %q absent: %v", entry.Target, err)
+		}
 	}
 }
 

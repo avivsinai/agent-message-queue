@@ -140,6 +140,13 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err := preparePlanParents(p.slot.Root, plan); err != nil {
 			return err
 		}
+		for _, entry := range plan.Entries {
+			if entry.Displaced != "" {
+				if err := requireSameDevice(filepath.Join(b.Base(), entry.Target), filepath.Join(b.Base(), entry.Displaced)); err != nil {
+					return err
+				}
+			}
+		}
 		if err := requireFreeSpace(b.Base(), beforeFree); err != nil {
 			return err
 		}

@@ -24,6 +24,10 @@ import (
 // buildRootArchive writes a real root archive holding the given portable
 // entries, returning the archive bytes.
 func buildRootArchive(t *testing.T, env, incarnation string, entries map[string][]byte) []byte {
+	return buildRootArchiveNamespace(t, env, incarnation, "source", entries)
+}
+
+func buildRootArchiveNamespace(t *testing.T, env, incarnation, namespace string, entries map[string][]byte) []byte {
 	t.Helper()
 	mailboxes := map[string]bool{}
 	for path := range entries {
@@ -40,7 +44,7 @@ func buildRootArchive(t *testing.T, env, incarnation string, entries map[string]
 		seats = append(seats, seat)
 	}
 	sort.Strings(seats)
-	root := zapstate.Root{Key: "base", Namespace: "source", Mailboxes: seats}
+	root := zapstate.Root{Key: "base", Namespace: namespace, Mailboxes: seats}
 	m := &zapstate.Manifest{Schema: zapstate.Schema, Env: env, Incarnation: incarnation,
 		Roots: []zapstate.Root{root}}
 	for path, data := range entries {
