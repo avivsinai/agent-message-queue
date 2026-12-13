@@ -134,6 +134,11 @@ var removeDLQSource = func(root *DeliveryRoot, path string) error {
 
 // MoveToDLQ moves a failed message from inbox/new to dlq/new with envelope.
 func MoveToDLQ(root *DeliveryRoot, agent, filename, originalID, failureReason, failureDetail string) (string, error) {
+	release, guardErr := zapfence.Guard(root.queueBase())
+	if guardErr != nil {
+		return "", guardErr
+	}
+	defer release()
 	claimErr := MoveNewToCur(root, agent, filename)
 	var committedClaim *CommittedDurabilityError
 	if claimErr != nil && !errors.As(claimErr, &committedClaim) {
