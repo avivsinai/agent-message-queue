@@ -102,6 +102,56 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 	}
 }
 
+func TestInstructionListProjectsAllOwnerRecords(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		id, words string
+		kind      string
+	}{
+		{id: "2026-01-02T03-04-05.006Z_pid123_abcd1234", words: "Use the safe option.\n", kind: format.KindDecision},
+		{id: "2026-01-02T03-04-06.006Z_pid123_abcd1235", words: "Review the queue before merging.\n", kind: format.KindTodo},
+	} {
+		msg := format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: tc.id, From: thread.HumanHandle,
+			To: []string{thread.HumanHandle}, Thread: "owner-instructions", Kind: tc.kind,
+			Created: time.Date(2026, 1, 2, 3, 4, 5+i, 6000, time.UTC).Format(time.RFC3339Nano),
+		}, Body: tc.words}
+		data, err := msg.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), tc.id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--json"})
+	})
+	var projections []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &projections); err != nil {
+		t.Fatalf("stdout: %q\nstderr: %q\n%v", stdout, stderr, err)
+	}
+	if len(projections) != 2 {
+		t.Fatalf("projections = %#v", projections)
+	}
+	if projections[0].Record.Words != "Use the safe option.\n" || projections[0].Lifecycle.Type != instruction.TypeDecision ||
+		projections[1].Record.Words != "Review the queue before merging.\n" || projections[1].Lifecycle.Type != instruction.TypeInstruction {
+		t.Fatalf("projections = %#v", projections)
+	}
+	for _, projection := range projections {
+		if projection.Lifecycle.State != instruction.StateOpen || projection.ErrorCode != "" {
+			t.Fatalf("projection = %#v", projection)
+		}
+	}
+}
+
 // The owner's base-root sender copy carries a bare handle. Only the queue
 // holding the direct delivery can bind that handle to the intended recipient.
 func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {

@@ -53,6 +53,8 @@ func runInstruction(args []string) error {
 		return printGroupUsage(findCommand("instruction"))
 	}
 	switch args[0] {
+	case "list":
+		return runInstructionList(args[1:])
 	case "answer":
 		return runInstructionAnswer(args[1:])
 	case "show":
@@ -114,6 +116,45 @@ func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFla
 		return positionals[0], false, nil
 	}
 	return *idFlag, false, nil
+}
+
+func runInstructionList(args []string) error {
+	fs := flag.NewFlagSet("instruction list", flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
+	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	usage := usageWithFlags(fs, "amq instruction list --json [options]",
+		"List every original owner instruction or terminal capture and its lifecycle.",
+		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.")
+	handled, err := parseFlagsAllowPositionals(fs, args, usage)
+	if err != nil || handled {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return UsageError("instruction list takes no positional arguments")
+	}
+	if !common.JSON {
+		return UsageError("instruction list requires --json")
+	}
+	if err := ownerInstructionFlags(common); err != nil {
+		return err
+	}
+	_, deliveryRoot, err := openInstructionRoot(common, "instruction list", *sessionFlag, *ignoreSessionPinFlag)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	if err := validateKnownHandlesDeliveryRoot(deliveryRoot, common.Strict, common.Me); err != nil {
+		return err
+	}
+	projections, err := instruction.ProjectAll(deliveryRoot)
+	if err != nil {
+		return err
+	}
+	if projections == nil {
+		projections = []instruction.Projection{}
+	}
+	return writeJSON(os.Stdout, projections)
 }
 
 func runInstructionShow(args []string) error {
