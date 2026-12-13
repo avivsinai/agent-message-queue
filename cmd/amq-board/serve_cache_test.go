@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -194,70 +193,6 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	}
 	if m := get(); hasDegradedBoardSource(m) {
 		t.Fatal("degraded bytes remained cached after the publication recovered")
-	}
-}
-
-func TestServeModelHistoryMemoReturnsIndependentModels(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(base, identity, "host-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if err = store.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := store.ReadContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := initial.PublishedAt.Add(time.Minute).UTC()
-	_, err = store.CommitState(ctx, board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Results: []board.NamedResult{
-		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: now}},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache := &serveSnapshot{store: &store, now: func() time.Time { return now }}
-	const readers = 16
-	models := make([]board.Model, readers)
-	var wg sync.WaitGroup
-	for i := range readers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cfg := board.DefaultFileConfig()
-			cfg.Board.StaleAfter = time.Duration(i+1) * time.Hour
-			models[i] = cache.load(ctx, cfg, t.Logf, func() { t.Error("unexpected stop") })
-		}()
-	}
-	wg.Wait()
-	for i := range models {
-		if models[i].Models == nil {
-			t.Fatalf("reader %d lost model history", i)
-		}
-	}
-	baseline, err := json.Marshal(models[0].Models)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 1; i < readers; i++ {
-		models[i].Models.Window.UnknownCode = "caller-mutation"
-		models[i].Models.Notes = append(models[i].Models.Notes, "caller-mutation")
-		got, err := json.Marshal(models[0].Models)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != string(baseline) {
-			t.Fatalf("reader %d mutated reader 0", i)
-		}
 	}
 }
 

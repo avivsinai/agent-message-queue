@@ -1,7 +1,6 @@
 package board
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -38,15 +37,6 @@ func (s Snapshot) newModelAttributionContext() modelAttributionContext {
 		ctx.listing, ctx.readErr = team.ReadAll(s.BaseRoot)
 	}
 	return ctx
-}
-
-func (ctx modelAttributionContext) cacheKey() (string, error) {
-	readError := ""
-	if ctx.readErr != nil {
-		readError = ctx.readErr.Error()
-	}
-	raw, err := json.Marshal(ctx.listing)
-	return string(raw) + "\x00" + readError, err
 }
 
 func modelSeatDeclarationAt(listing team.ListResult, seat usage.RosterKey, at time.Time) (team.Record, team.Seat, bool, bool) {

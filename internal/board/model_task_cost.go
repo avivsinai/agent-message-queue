@@ -555,7 +555,7 @@ func ModelCostHistoryFilter(s Snapshot) (usage.HistoryResponseFilter, error) {
 	if err != nil {
 		return empty, err
 	}
-	history.Tasks, history.Findings, history.reviewCycles = s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered, nil)
+	history.Tasks, history.Findings, history.reviewCycles = s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered)
 	mapping := UsageMapping(s.nativeConversations())
 	index := newModelCostEventIndex(s.Messages)
 	return modelCostHistoryFilter(mapping, index, history.Tasks, history.Report.Window, modelCostIntervalCache{}), nil
