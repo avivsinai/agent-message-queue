@@ -115,7 +115,9 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	if _, err := zaptx.NextHistory(root); err != nil {
 		t.Fatalf("new incarnation history: %v", err)
 	}
-	replayed, err := zapslot.Reclaim("demo", strings.Repeat("f", 32), time.Now().UTC(), time.Now().UTC())
+	replayEvidence, err := zapslot.InspectReclaim("demo")
+	mustOK(t, err)
+	replayed, err := zapslot.Reclaim("demo", replayEvidence, strings.Repeat("f", 32), time.Now().UTC(), time.Now().UTC())
 	mustOK(t, err)
 	if replayed.Incarnation != after.Incarnation {
 		t.Fatalf("replay minted %s, want %s", replayed.Incarnation, after.Incarnation)
@@ -125,15 +127,20 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	oldSlot := reclaimJSON(t, before)
 	oldMarker := reclaimJSON(t, zapgate.Marker{Env: before.Env, Incarnation: before.Incarnation, Control: control, RootPath: root, RootToken: before.RootIdentity})
 	oldGate := reclaimJSON(t, retiredGate)
-	for _, step := range []string{"slot", "marker"} {
+	for _, step := range []string{"slot", "marker", "marker-only"} {
 		t.Run("replay after "+step, func(t *testing.T) {
 			mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), oldSlot, 0600))
 			mustOK(t, os.WriteFile(zapgate.BindingPath(root), oldMarker, 0600))
 			mustOK(t, os.WriteFile(filepath.Join(control, zapgate.GateName), oldGate, 0600))
-			if step == "marker" {
+			if step == "marker" || step == "marker-only" {
 				mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), reclaimJSON(t, after), 0600))
 			}
-			got, err := zapslot.Reclaim("demo", strings.Repeat("e", 32), time.Now().UTC(), time.Now().UTC())
+			if step == "marker-only" {
+				mustOK(t, os.WriteFile(zapgate.BindingPath(root), reclaimJSON(t, m), 0600))
+			}
+			replayEvidence, inspectErr := zapslot.InspectReclaim("demo")
+			mustOK(t, inspectErr)
+			got, err := zapslot.Reclaim("demo", replayEvidence, strings.Repeat("e", 32), time.Now().UTC(), time.Now().UTC())
 			mustOK(t, err)
 			if got.Incarnation != after.Incarnation {
 				t.Fatalf("replay incarnation = %s, want %s", got.Incarnation, after.Incarnation)
@@ -145,11 +152,5 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	if strings.Count(string(journal), `"phase":"superseded"`) != 1 || !strings.Contains(string(journal), `"reason":"reclaim"`) {
 		t.Fatalf("superseding journal: %s", journal)
 	}
-	raw, err := os.ReadFile(filepath.Join(control, zaptx.ReclaimFilename))
-	mustOK(t, err)
-	var attestation zaptx.Reclamation
-	mustOK(t, json.Unmarshal(raw, &attestation))
-	if attestation.FirstAt.IsZero() || attestation.SecondAt.IsZero() || attestation.FirstAt.Location() != time.UTC || attestation.SecondAt.Location() != time.UTC {
-		t.Fatalf("confirmation times: %+v", attestation)
-	}
+
 }

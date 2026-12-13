@@ -15,7 +15,7 @@ import (
 // ReclaimLocked changes the local binding after zaptx has durably recorded
 // the attestation and superseding journal record. It never opens admission.
 func ReclaimLocked(m Marker, g Gate, incarnation string) (Gate, error) {
-	if m.Env != g.Env || m.Incarnation != g.Incarnation || incarnation == "" || g.Generation == ^uint64(0) {
+	if m.Env != g.Env || (m.Incarnation != g.Incarnation && m.Incarnation != incarnation) || incarnation == "" || g.Generation == ^uint64(0) {
 		return Gate{}, ErrClosed
 	}
 	want := Gate{State: StateClosed, Reason: ReasonRecovery, Generation: g.Generation + 1, Env: g.Env, Incarnation: incarnation}
@@ -63,7 +63,7 @@ func ReadReclaimGate(root string) (Marker, Gate, error) {
 		return Marker{}, Gate{}, errors.New("SLOT_INVALID: malformed gate")
 	}
 	var g Gate
-	if json.Unmarshal(raw, &g) != nil || !bytes.Equal(bytes.TrimSpace(raw), mustJSON(g)) || g.Env != m.Env || g.Incarnation != m.Incarnation {
+	if json.Unmarshal(raw, &g) != nil || !bytes.Equal(bytes.TrimSpace(raw), mustJSON(g)) || g.Env != m.Env || (g.Incarnation != m.Incarnation && g.State != StateClosed) {
 		return Marker{}, Gate{}, fmt.Errorf("SLOT_INVALID: malformed gate")
 	}
 	return m, g, nil

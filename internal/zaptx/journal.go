@@ -101,12 +101,6 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	if err != nil || len(raw) == 0 || len(raw) > maxJournalBytes || raw[len(raw)-1] != '\n' {
 		return state{}, ErrJournal
 	}
-	reclaimed, err := readReclaim(c)
-	if err != nil {
-		return state{}, err
-	}
-	retired := reclaimed != nil && g == reclaimed.Retired
-	historical := reclaimed != nil && g.Env == reclaimed.Env && g.Incarnation == reclaimed.Incarnation && g.Generation == reclaimed.Retired.Generation+1 && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonRecovery
 	for line := range bytes.Lines(raw) {
 		var e entry
 		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.Generation > g.Generation || s.advance(e.Record) != nil {
@@ -127,14 +121,16 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 			return state{}, ErrJournal
 		}
 	}
-	if retired {
-		// Reclaim's replay reads the retired evidence directly. Public Read and
-		// every mutation path add the ErrSuperseded refusal above this loader.
-	} else if historical && s.begin.Env == reclaimed.Env && s.begin.local() == reclaimed.Retired.Incarnation {
-		if tx != reclaimed.Tx || s.phase != "superseded" {
-			return state{}, ErrSuperseded
+	if s.phase == "superseded" {
+		if g.Incarnation == s.begin.local() {
+			return s, ErrSuperseded
 		}
-	} else if s.begin.Env != g.Env || s.begin.local() != g.Incarnation {
+		if g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonRecovery && g.Incarnation == s.records[len(s.records)-1].ReclaimIncarnation && g.Generation == s.generation+1 {
+			return s, nil
+		}
+		return state{}, ErrJournal
+	}
+	if s.begin.Env != g.Env || s.begin.local() != g.Incarnation {
 		return state{}, ErrConflict
 	}
 	return s, nil
@@ -174,11 +170,6 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	current, idx, err := scan(control, gate, h.Tx)
 	if err != nil {
 		return History{}, err
-	}
-	if reclaimed, err := readReclaim(control); err != nil {
-		return History{}, err
-	} else if reclaimed != nil && reclaimed.Tx == h.Tx {
-		return History{}, ErrSuperseded
 	}
 	history := History{Epoch: idx.epoch, GrantHash: idx.grant}
 	if idx.epoch == 0 {
@@ -238,10 +229,6 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		return state{}, idx, err
 	}
 
-	reclaimed, err := readReclaim(c)
-	if err != nil {
-		return state{}, idx, err
-	}
 	consumed := make(map[uint64]bool)
 	for _, file := range entries {
 		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
@@ -249,10 +236,10 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 			return state{}, idx, ErrJournal
 		}
 		item, err := load(c, g, id)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrSuperseded) {
 			return state{}, idx, err
 		}
-		if reclaimed != nil && item.begin.local() == reclaimed.Retired.Incarnation {
+		if item.phase == "superseded" {
 			if id == tx {
 				s = item
 			}
@@ -341,6 +328,11 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		}
 		if s.phase == "superseded" {
 			return ErrSuperseded
+		}
+		if r.Phase == "begin" {
+			if previous, loadErr := load(c, g, tx); loadErr == nil && previous.phase == "superseded" {
+				return ErrSuperseded
+			}
 		}
 		if authorize != nil {
 			if err := authorize(c, s); err != nil {

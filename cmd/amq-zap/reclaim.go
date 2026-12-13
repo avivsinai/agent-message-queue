@@ -49,7 +49,7 @@ func zapRunReclaim(args []string) int {
 	if err != nil {
 		return rootError(err, false)
 	}
-	s, err := zapslot.Reclaim(env, incarnation, first, second)
+	s, err := zapslot.Reclaim(env, evidence, incarnation, first, second)
 	if err != nil {
 		return rootError(err, false)
 	}

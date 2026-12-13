@@ -47,7 +47,9 @@ type Record struct {
 	Nonce     string        `json:"nonce,omitempty"`
 	GrantHash string        `json:"grant_hash,omitempty"`
 	Epoch     uint64        `json:"epoch,omitempty"`
-	Reason    string        `json:"reason,omitempty"`
+	Reason             string        `json:"reason,omitempty"`
+	ReclaimFirst       time.Time     `json:"reclaim_first_at,omitzero"`
+	ReclaimIncarnation string        `json:"reclaim_incarnation,omitempty"`
 }
 
 func hexID(s string, n int) bool {
@@ -167,10 +169,10 @@ func (s *state) advance(r Record) error {
 		}
 		expected.Reason = r.Reason
 	case "superseded":
-		if s.phase == "" || (s.phase != "granted" && s.terminal()) || r.Reason != "reclaim" || r.At.IsZero() || r.At.Location() != time.UTC {
+		if s.phase == "" || s.phase == "superseded" || r.Reason != "reclaim" || r.At.IsZero() || r.At.Location() != time.UTC || r.ReclaimFirst.IsZero() || r.ReclaimFirst.Location() != time.UTC || !hexID(r.ReclaimIncarnation, 32) || r.ReclaimIncarnation == s.begin.local() {
 			return ErrConflict
 		}
-		expected.Reason, expected.At = r.Reason, r.At
+		expected.Reason, expected.At, expected.ReclaimFirst, expected.ReclaimIncarnation = r.Reason, r.At, r.ReclaimFirst, r.ReclaimIncarnation
 	default:
 		return ErrConflict
 	}
