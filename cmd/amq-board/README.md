@@ -338,25 +338,30 @@ window passes.
 ### Away periods
 
 The owner-only **Away until** control records a pause in the published
-snapshot. It requires `start <= now < until <= now + 14 days`, refuses
-overlapping or second active periods, and retains at most 64 ordered periods.
+snapshot. Every period has a required `Until`, lasts at most 14 days, and
+requires `start <= now < until <= now + 14 days`. It refuses overlapping or
+second active periods and retains at most 64 ordered periods.
 There is no agent or CLI route. Start and return use the same fresh-login and
 owner-proof checks as answers; every marked agent session gets the fixed 403
 before a lock or write. A failed write leaves the old period unchanged.
 
-A paused deadline is the original deadline plus the overlap of merged,
-back-to-back away periods with `[created, original deadline]`. An open period
-is capped at 14 days and resumes automatically at that cap. Already-overdue
-items stay overdue. Agent work, notifications, and delivery do not pause.
-Message `reply_by` values and Buzz text stay unchanged, so the phone keeps the
-original deadline and every owner question keeps its phone mention.
+For each away overlap, the time left at its start resumes at its `Until`.
+Overlapping and back-to-back periods extend the moving deadline without
+double-counting. A backdated start before the original deadline can take an
+already-overdue owner question out of overdue; a period that starts after the
+original deadline cannot revive it. Agent work, notifications, and delivery
+do not pause. Rulings keep their default time because the agent still acts at
+the message deadline. Message `reply_by` values and Buzz text stay unchanged,
+so the phone keeps the original deadline and every owner question keeps its
+phone mention.
 
 **I am back** ends the active period immediately. `Decided while you were
 away` then lists lead and standing-order agent decisions created inside a
 period. A row leaves when its paused overrule window expires; an owner reply
 stays marked as answered. Restart and offline reads use the same snapshot.
 Retention drops an ended period only when it precedes both the oldest open
-owner `reply_by` and the oldest decision still inside the paused window.
+owner question's creation and the oldest decision still inside the paused
+window.
 
 `older_obligations` folds unresolved obligations from before
 `obligation_max_age` without adding them to the current items or headline.

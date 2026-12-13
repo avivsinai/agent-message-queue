@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -50,18 +51,23 @@ func TestAwayOwnerDeadlinePausesAndResumes(t *testing.T) {
 	if replyOverdue(model, requestNow) {
 		t.Fatal("away owner question became overdue")
 	}
+	paused := requestNow.Add(4 * time.Hour)
 	for _, ask := range model.Asks {
-		if ask.Human && !ask.ReplyBy.Equal(requestNow) {
-			t.Fatalf("paused owner deadline = %s, want %s", ask.ReplyBy, requestNow)
+		if ask.Human && !ask.ReplyBy.Equal(paused) {
+			t.Fatalf("paused owner deadline = %s, want %s", ask.ReplyBy, paused)
 		}
 		if !ask.Human && !ask.ReplyBy.Equal(originalDeadline) {
 			t.Fatalf("agent deadline changed: %s", ask.ReplyBy)
 		}
 	}
+	stillAway := requestNow.Add(time.Hour)
+	if replyOverdue(state.Project(DefaultConfig(), stillAway, "test"), stillAway) {
+		t.Fatal("remaining owner time expired during away")
+	}
 	if got := state.Messages[question.Key].ReplyBy; got != originalDeadline.Format(time.RFC3339Nano) {
 		t.Fatalf("stored reply_by changed: %s", got)
 	}
-	later := requestNow.Add(3 * time.Hour)
+	later := requestNow.Add(5 * time.Hour)
 	if !replyOverdue(state.Project(DefaultConfig(), later, "test"), later) {
 		t.Fatal("remaining owner time did not resume after until")
 	}
@@ -86,8 +92,19 @@ func TestAwayOverruleWindowAndReturnGroup(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DecidedWindow = time.Hour
 	model := state.Project(cfg, requestNow, "test")
-	if len(model.Inbox.DecidedAway) != 1 || len(model.Inbox.DecidedAway[0].Overrule) != 1 {
-		t.Fatalf("return group or overrule missing: %+v", model.Inbox.DecidedAway)
+	if len(model.Inbox.Decided) != 1 || !model.Inbox.Decided[0].Away || len(model.Inbox.Decided[0].Overrule) != 1 {
+		t.Fatalf("return group or overrule missing: %+v", model.Inbox.Decided)
+	}
+	record := model.Inbox.Decided[0]
+	if _, _, err := (AnswerRequest{Action: "overrule", Item: record.ID, Option: record.NotTaken[0]}).Select(model.Inbox); err != nil {
+		t.Fatalf("away row could not be overruled: %v", err)
+	}
+	raw, err := json.Marshal(model.Inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "/base#") {
+		t.Fatalf("away row exposed a private root: %s", raw)
 	}
 	var html strings.Builder
 	if err := WriteHTML(&html, model, ""); err != nil {
@@ -96,10 +113,83 @@ func TestAwayOverruleWindowAndReturnGroup(t *testing.T) {
 	if !strings.Contains(html.String(), "Decided while you were away") {
 		t.Fatal("return group missing from HTML")
 	}
+	if strings.Contains(html.String(), "/base#") {
+		t.Fatal("away HTML exposed a private root")
+	}
 	later := requestNow.Add(30 * time.Minute)
 	model = state.Project(cfg, later, "test")
-	if len(model.Inbox.DecidedAway) != 0 || len(model.Inbox.Decided) != 0 {
+	if len(model.Inbox.Decided) != 0 {
 		t.Fatal("decision remained after its paused overrule window")
+	}
+}
+
+func TestAwayLongDecisionReachesReturnGroup(t *testing.T) {
+	start := requestNow.Add(-72 * time.Hour)
+	decision := awayDecision("long-away-decision", start.Add(time.Hour))
+	state := requestSnapshot(decision)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: start, Until: requestNow.Add(-time.Minute)}}
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	if len(model.Inbox.Decided) != 1 || !model.Inbox.Decided[0].Away {
+		t.Fatalf("long-away decision missing from return group: %+v", model.Inbox.Decided)
+	}
+}
+
+func TestAwayRetentionKeepsOpenQuestionPeriod(t *testing.T) {
+	created := requestNow.Add(-3 * time.Hour)
+	question := awayOwnerQuestion("retained-question", created, requestNow.Add(7*time.Hour), true)
+	state := requestSnapshot(question)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: created.Add(time.Hour), Until: created.Add(2 * time.Hour)}}
+	before := state.Project(DefaultConfig(), requestNow, "test")
+	if err := state.retainAwayPeriods(requestNow); err != nil {
+		t.Fatal(err)
+	}
+	after := state.Project(DefaultConfig(), requestNow, "test")
+	if len(state.AwayPeriods) != 1 || before.Asks[0].ReplyBy != after.Asks[0].ReplyBy {
+		t.Fatal("retention changed a live owner deadline")
+	}
+}
+
+func TestAwayRetentionDoesNotAliasHeldSnapshot(t *testing.T) {
+	old := AwayPeriod{StartedAt: requestNow.Add(-10 * time.Hour), Until: requestNow.Add(-9 * time.Hour)}
+	live := AwayPeriod{StartedAt: requestNow.Add(-time.Hour), Until: requestNow.Add(time.Hour)}
+	held := requestSnapshot()
+	held.AwayPeriods = []AwayPeriod{old, live}
+	copyState := held.acquisitionCopy()
+	if err := copyState.retainAwayPeriods(requestNow); err != nil {
+		t.Fatal(err)
+	}
+	if !held.AwayPeriods[0].StartedAt.Equal(old.StartedAt) || held.validateAwayPeriods() != nil {
+		t.Fatalf("held snapshot was rewritten: %+v", held.AwayPeriods)
+	}
+}
+
+func TestAwayLeavesRulingAndRequestsDeadlinesConsistent(t *testing.T) {
+	created := requestNow.Add(-4 * time.Hour)
+	original := requestNow.Add(-time.Hour)
+	ruling := awayOwnerQuestion("ruling", created, original, true)
+	ruling.Labels = []string{"ruling"}
+	question := awayOwnerQuestion("request-question", created, original, true)
+	state := requestSnapshot(ruling, question)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: requestNow.Add(2 * time.Hour)}}
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	for _, item := range model.Inbox.Items {
+		if item.Title == "subject ruling" && item.ReplyBy != nil && !item.ReplyBy.Equal(original) {
+			t.Fatalf("ruling default moved to %s", item.ReplyBy)
+		}
+	}
+	found := false
+	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
+		for _, request := range list {
+			if request.Message.ID == "request-question" {
+				found = true
+				if request.ReplyBy.Before(requestNow) {
+					t.Fatalf("Requests shows paused question overdue at %s", request.ReplyBy)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("owner question missing from Requests")
 	}
 }
 
@@ -110,7 +200,7 @@ func TestAwayActiveBandAndRetention(t *testing.T) {
 	state := requestSnapshot(decision, question)
 	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: requestNow.Add(time.Hour)}}
 	model := state.Project(DefaultConfig(), requestNow, "test")
-	if model.Inbox.AwayUntil == nil || len(model.Inbox.DecidedAway) != 0 || len(model.Inbox.Decided) != 1 {
+	if model.Inbox.AwayUntil == nil || len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].Away {
 		t.Fatalf("active away projection = %+v", model.Inbox)
 	}
 	var html strings.Builder

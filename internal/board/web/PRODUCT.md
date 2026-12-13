@@ -61,7 +61,8 @@ structured identity controls how source records are grouped.
   command per option; a closed group shows answers of the last 12 hours and
   the asker's exact receipt evidence; then the
   owner's unread mail per session, which is never counted as a decision.
-  Away periods pause only owner question and overrule clocks. An active band
+  Away periods pause only non-ruling owner question and overrule clocks;
+  rulings keep their default time. An active band
   says **Away until**; after return, **Decided while you were away** groups
   lead and standing-order agent decisions from the period until each paused
   overrule window closes. Phone mentions and the original phone deadline stay.

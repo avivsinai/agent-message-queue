@@ -241,14 +241,19 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.AwayUntil = clockWords(*inbox.AwayUntil)
 		p.AwayUntilAt = inbox.AwayUntil.Format(time.RFC3339)
 	}
-	for _, rec := range inbox.DecidedAway {
-		p.DecidedAway = append(p.DecidedAway, buildDecidedPage(rec, now))
+	regularDecided := make([]DecidedRecord, 0, len(inbox.Decided))
+	for _, rec := range inbox.Decided {
+		if rec.Away {
+			p.DecidedAway = append(p.DecidedAway, buildDecidedPage(rec, now))
+		} else {
+			regularDecided = append(regularDecided, rec)
+		}
 	}
-	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+	shownDecided := regularDecided[:min(len(regularDecided), decidedViewLimit)]
 	for _, rec := range shownDecided {
 		p.Decided = append(p.Decided, buildDecidedPage(rec, now))
 	}
-	for _, rec := range inbox.Decided[len(p.Decided):] {
+	for _, rec := range regularDecided[len(p.Decided):] {
 		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
 	if n := len(inbox.Items); n > 0 {

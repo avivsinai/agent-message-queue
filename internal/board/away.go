@@ -15,23 +15,17 @@ const (
 	maxAwayPeriods = 64
 )
 
-// AwayPeriod is one owner-declared pause. A missing Until is capped at 14 days
-// for defensive reads; StartAway always records an explicit end.
+// AwayPeriod is one owner-declared pause with a required end.
 type AwayPeriod struct {
 	StartedAt time.Time `json:"started_at"`
 	Until     time.Time `json:"until,omitzero"`
 }
 
-func (p AwayPeriod) end() time.Time {
-	if p.Until.IsZero() {
-		return p.StartedAt.Add(maxAwayPeriod)
-	}
-	return p.Until
-}
+func (p AwayPeriod) end() time.Time { return p.Until }
 
-// pausedDeadline adds only away overlap with [created, deadline]. Merging
-// overlapping and back-to-back periods prevents double-counting. An already
-// expired deadline has no later overlap and is never revived.
+// pausedDeadline moves a deadline forward by each away overlap. The time
+// left when away starts resumes at its end. A period that starts after the
+// original deadline cannot revive an already-overdue row.
 func pausedDeadline(created, deadline time.Time, periods []AwayPeriod) time.Time {
 	if !created.Before(deadline) || len(periods) == 0 {
 		return deadline
@@ -40,43 +34,18 @@ func pausedDeadline(created, deadline time.Time, periods []AwayPeriod) time.Time
 	slices.SortStableFunc(ordered, func(a, b AwayPeriod) int {
 		return a.StartedAt.Compare(b.StartedAt)
 	})
-	var paused time.Duration
-	var current AwayPeriod
-	haveCurrent := false
+	covered := created
 	for _, period := range ordered {
-		if !haveCurrent {
-			current, haveCurrent = period, true
-			continue
+		start := maxTime(period.StartedAt, covered)
+		if !start.Before(deadline) {
+			break
 		}
-		if period.StartedAt.After(current.end()) {
-			paused += awayOverlap(created, deadline, current)
-			current = period
-			continue
-		}
-		if period.end().After(current.Until) {
-			current.Until = period.end()
+		if start.Before(period.end()) {
+			deadline = deadline.Add(period.end().Sub(start))
+			covered = period.end()
 		}
 	}
-	if haveCurrent {
-		paused += awayOverlap(created, deadline, current)
-	}
-	return deadline.Add(paused)
-}
-
-func awayOverlap(created, deadline time.Time, period AwayPeriod) time.Duration {
-	start := maxTime(created, period.StartedAt)
-	end := minTime(deadline, period.end())
-	if !start.Before(end) {
-		return 0
-	}
-	return end.Sub(start)
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
+	return deadline
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -179,11 +148,11 @@ func (s *Snapshot) retainAwayPeriods(now time.Time) error {
 	_, asks, _, _, _, _, _ := s.projectAsksAndDoorsAt(DefaultConfig(), time.Time{}, time.Time{})
 	var oldestAsk time.Time
 	for _, ask := range asks {
-		if ask.Human && !ask.ReplyBy.IsZero() && (oldestAsk.IsZero() || ask.ReplyBy.Before(oldestAsk)) {
-			oldestAsk = ask.ReplyBy
+		if ask.Human && !ask.Ruling && !ask.Opened.IsZero() && (oldestAsk.IsZero() || ask.Opened.Before(oldestAsk)) {
+			oldestAsk = ask.Opened
 		}
 	}
-	window := s.Input.Config.DecidedWindow
+	window := decidedWindow(s.Input.Config)
 	var oldestDecision time.Time
 	if window > 0 {
 		for key, message := range s.Messages {
@@ -206,7 +175,7 @@ func (s *Snapshot) retainAwayPeriods(now time.Time) error {
 			}
 		}
 	}
-	kept := s.AwayPeriods[:0]
+	kept := make([]AwayPeriod, 0, len(s.AwayPeriods))
 	for _, period := range s.AwayPeriods {
 		end := period.end()
 		beforeAsk := oldestAsk.IsZero() || end.Before(oldestAsk)

@@ -72,6 +72,7 @@ type DecidedRecord struct {
 	Summary    string    `json:"summary,omitempty"`
 	From       string    `json:"from,omitempty"`
 	Since      time.Time `json:"since"`
+	Away       bool      `json:"away,omitempty"`
 
 	Options []OwnerOption `json:"options,omitempty"`
 	// Decided is the option taken; NotTaken holds the options the owner can
@@ -178,7 +179,6 @@ type Inbox struct {
 	// label it without reading the configuration.
 	DecidedWindow time.Duration     `json:"-"`
 	AwayUntil     *time.Time        `json:"away_until,omitzero"`
-	DecidedAway   []DecidedRecord   `json:"decided_away,omitempty"`
 	Mail          []OwnerMail       `json:"mail,omitempty"`
 	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
 	Older         *OlderObligations `json:"older_obligations,omitempty"`
@@ -330,11 +330,8 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		inbox.AwayUntil = &until
 	}
 	for _, record := range decided {
-		if !away && decisionDuringAway(record.Since, s.AwayPeriods) {
-			inbox.DecidedAway = append(inbox.DecidedAway, record)
-		} else {
-			inbox.Decided = append(inbox.Decided, record)
-		}
+		record.Away = !away && decisionDuringAway(record.Since, s.AwayPeriods)
+		inbox.Decided = append(inbox.Decided, record)
 	}
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox

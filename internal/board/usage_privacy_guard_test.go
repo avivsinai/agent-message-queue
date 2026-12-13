@@ -535,6 +535,30 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
+	awayCreated := snapshot.PublishedAt.Add(-time.Hour)
+	snapshot.AwayPeriods = []AwayPeriod{{StartedAt: awayCreated, Until: snapshot.PublishedAt.Add(-30 * time.Minute)}}
+	validSnapshot := snapshot.acquisitionCopy()
+	awayDecision := awayDecision("privacy-away-decision", awayCreated)
+	validSnapshot.Messages[awayDecision.Key] = awayDecision
+	validSnapshot.evidence = nil
+	validAway := validSnapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(validAway.Inbox.Decided) != 1 || !validAway.Inbox.Decided[0].Away {
+		t.Fatalf("away privacy fixture did not project its decision: %+v", validAway.Inbox.Decided)
+	}
+	if err := validSnapshot.FillModel(t.Context(), &validAway, false); err != nil {
+		t.Fatal(err)
+	}
+	awayJSON, err := json.Marshal(validAway.Inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var awayHTML strings.Builder
+	if err := WriteHTML(&awayHTML, validAway, ""); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(awayJSON, []byte("/base#privacy-away-decision")) || strings.Contains(awayHTML.String(), "/base#privacy-away-decision") {
+		t.Fatal("away decision exposed its private message key")
+	}
 	addNativeMarkerTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	retroFaces := nativeRetroReviewFaces(t, &snapshot, marked)
@@ -628,7 +652,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		if golden.Version != 1 {
 			t.Fatalf("unsupported reviewed marker schema %d", golden.Version)
 		}
-		for _, path := range []string{"Inbox.AwayUntil", "Inbox.DecidedAway", "Snapshot.AwayPeriods"} {
+		for _, path := range []string{"DecidedRecord.Away", "Inbox.AwayUntil", "Snapshot.AwayPeriods"} {
 			if !slices.Contains(golden.ReviewedDerivedFields, path) {
 				t.Errorf("unclassified derived away field: %s", path)
 			}

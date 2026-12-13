@@ -1,7 +1,7 @@
 {
   "reviewed_derived_fields": [
     "Inbox.AwayUntil",
-    "Inbox.DecidedAway",
+    "DecidedRecord.Away",
     "Snapshot.AwayPeriods"
   ],
   "paths": {

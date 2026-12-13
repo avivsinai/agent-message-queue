@@ -24,7 +24,8 @@ func TestPausedDeadline(t *testing.T) {
 		{name: "repeated", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(2*time.Hour)), period(start.Add(3*time.Hour), start.Add(4*time.Hour))}, want: start.Add(7 * time.Hour)},
 		{name: "back to back", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(2*time.Hour)), period(start.Add(2*time.Hour), start.Add(4*time.Hour))}, want: start.Add(8 * time.Hour)},
 		{name: "overlap merged", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(time.Hour), start.Add(3*time.Hour)), period(start.Add(2*time.Hour), start.Add(4*time.Hour))}, want: start.Add(8 * time.Hour)},
-		{name: "open capped", created: start, deadline: start.Add(20 * 24 * time.Hour), periods: []AwayPeriod{{StartedAt: start}}, want: start.Add(34 * 24 * time.Hour)},
+		{name: "remaining time resumes at until", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(4*time.Hour), start.Add(10*time.Hour))}, want: start.Add(11 * time.Hour)},
+		{name: "moving deadline overlap", created: start, deadline: start.Add(5 * time.Hour), periods: []AwayPeriod{period(start.Add(4*time.Hour), start.Add(6*time.Hour)), period(start.Add(5*time.Hour), start.Add(10*time.Hour))}, want: start.Add(11 * time.Hour)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := pausedDeadline(test.created, test.deadline, test.periods); !got.Equal(test.want) {
@@ -72,6 +73,13 @@ func TestAwayHistoryIsBounded(t *testing.T) {
 	}
 }
 
+func TestAwayRequiresUntil(t *testing.T) {
+	state := Snapshot{AwayPeriods: []AwayPeriod{{StartedAt: time.Now().UTC()}}}
+	if err := state.validateAwayPeriods(); err == nil {
+		t.Fatal("away period without Until passed")
+	}
+}
+
 func TestAwayRejectsInvalidStoredPeriods(t *testing.T) {
 	store := newLockTestStore(t)
 	now := time.Now().UTC()
@@ -105,7 +113,7 @@ func TestAwayRejectsInvalidWrites(t *testing.T) {
 		name         string
 		start, until time.Time
 	}{
-		{name: "future", start: now.Add(time.Hour), until: now.Add(2 * time.Hour)},
+		{name: "future", start: now.Add(5 * time.Hour), until: now.Add(6 * time.Hour)},
 		{name: "end before start", start: now.Add(-2 * time.Hour), until: now.Add(-time.Hour)},
 		{name: "over fourteen days", start: now.Add(-time.Hour), until: now.Add(15 * 24 * time.Hour)},
 		{name: "overlap", start: now.Add(-30 * time.Minute), until: now.Add(time.Hour)},

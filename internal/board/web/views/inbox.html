@@ -2,7 +2,7 @@
 <section class="view view-inbox" id="view-{{$.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
   <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-headline">{{.Headline}}</p></div></div>
   {{if .GateWarning}}<p class="request-note tool-approval-warning">{{.GateWarning}}</p>{{end}}
-  {{if or .AwayUntil $.WriteToken}}<section class="away-period" aria-label="Away periods">
+  {{- if or .AwayUntil $.WriteToken}}<section class="away-period" aria-label="Away periods">
     {{if .AwayUntil}}<p class="request-note"><strong>Away until <time datetime="{{.AwayUntilAt}}">{{.AwayUntil}}</time></strong>. Owner question and overrule clocks are paused. Phone questions still mention you.</p>{{if $.WriteToken}}<div class="answer-controls away-controls"><button type="button" data-away-return hidden>I am back</button><p class="answer-result" data-away-result role="status"></p></div>{{end}}
     {{else if $.WriteToken}}<details class="item-details away-settings"><summary>Away until</summary><div class="detail-content"><p class="request-note">Pause owner question and overrule clocks for up to 14 days. Agent work and phone mentions continue.</p><label>Start <input type="datetime-local" data-away-start-at required></label> <label>Until <input type="datetime-local" data-away-until required></label> <div class="answer-controls away-controls"><button type="button" data-away-start hidden>Set away</button><p class="answer-result" data-away-result role="status"></p></div></div></details>{{end}}
   </section>{{end}}
@@ -30,7 +30,7 @@
     </article>{{end}}
     </div>
   </details>{{end}}
-  {{if .DecidedAway}}<section class="inbox-decided inbox-decided-away" aria-labelledby="inbox-decided-away">
+  {{- if .DecidedAway}}<section class="inbox-decided inbox-decided-away" aria-labelledby="inbox-decided-away">
     <h2 class="request-group-head" id="inbox-decided-away">Decided while you were away</h2>
     <p class="request-note">Lead and standing-order agent decisions recorded during an away period stay here until each paused overrule window closes. Replies remain marked as answered.</p>
     <div class="work-list">{{range .DecidedAway}}

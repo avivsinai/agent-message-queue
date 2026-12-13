@@ -101,8 +101,9 @@ in CLI errors, never in the page response.
 
 Away periods are board-only owner writes. Start and **I am back** have no agent
 or CLI route and use the same fresh-login and owner-proof checks. Away pauses
-only owner question and overrule clocks. Phone mentions, message deadlines,
-agent work, notifications, and delivery stay unchanged.
+only non-ruling owner question and overrule clocks. Rulings keep their default
+time. Phone mentions, message deadlines, agent work, notifications, and
+delivery stay unchanged.
 
 ## Verify an answer delivered to your seat
 
