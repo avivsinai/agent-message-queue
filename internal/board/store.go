@@ -428,6 +428,17 @@ func (s Store) ReadView(ctx context.Context) (Snapshot, error) {
 	return s.readPublication(ctx, Snapshot{}, false)
 }
 
+// ReadHeldView reuses a full verified publication when it is still current.
+// A bodyless watch snapshot needs one full read to hydrate its messages; the
+// caller must compare generations before using that read and can retain the
+// returned full view for the next pass.
+func (s Store) ReadHeldView(ctx context.Context, held Snapshot) (Snapshot, error) {
+	if held.bodyless {
+		return s.readPublication(ctx, Snapshot{}, false)
+	}
+	return s.readPublication(ctx, held, false)
+}
+
 func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (state Snapshot, err error) {
 	defer func() { state = publicErrorSnapshot(state) }()
 	if err := s.validateIdentity(ctx); err != nil {
@@ -446,7 +457,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
-		if held.Generation != 0 && held.evidence == nil {
+		if held.Generation != 0 && (held.evidence == nil || !verify) {
 			current, err := s.pendingContent()
 			if err != nil {
 				return err
@@ -474,9 +485,16 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 		return Snapshot{}, err
 	}
 	if reused {
-		if held.bodyless && !verify {
+		if !verify && (held.bodyless || held.evidence != nil) {
+			var publicKeys map[string]string
+			if held.evidence != nil {
+				publicKeys = held.evidence.publicKeys
+			}
+			if publicKeys == nil {
+				publicKeys = publicMessageKeyIndex(held.Messages)
+			}
 			held.evidence = newMessageSource(ctx, s)
-			held.evidence.publicKeys = publicMessageKeyIndex(held.Messages)
+			held.evidence.publicKeys = publicKeys
 		}
 		return held, nil
 	}

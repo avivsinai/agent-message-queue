@@ -717,9 +717,7 @@ func zapNonSampleHooks(repoRoot string) (int, error) {
 func zapIgnoredPaths(ctx context.Context, worktree string) ([]string, error) {
 	ignored, err := runZapGit(ctx, worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
 	if err != nil {
-		// An unreadable ignore list is a report gap, not a refusal: the
-		// sidecar population above already excludes ignored paths.
-		return nil, nil
+		return nil, zapRefuse("STATUS_FAILED", "cannot inspect ignored paths for %s: %v", worktree, err)
 	}
 	var paths []string
 	for _, field := range strings.Split(ignored.String(), "\x00") {

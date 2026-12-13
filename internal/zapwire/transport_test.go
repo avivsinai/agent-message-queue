@@ -77,7 +77,7 @@ func TestPinnedPipeOfferAndPrepared(t *testing.T) {
 		t.Fatalf("hello = %+v, %v", hello, err)
 	}
 	data := bytes.Repeat([]byte("x"), 1<<20)
-	offer := zaptx.Offer{Tx: "0123456789abcdef0123456789abcdef", ManifestDigest: strings.Repeat("a", 64), Artifacts: []zaptx.Artifact{{Name: "manifest.json", Size: int64(len(data)), SHA256: strings.Repeat("b", 64)}}}
+	offer := zaptx.Offer{Tx: "0123456789abcdef0123456789abcdef", ManifestDigest: strings.Repeat("a", 64), Artifacts: []zaptx.Artifact{{Name: "root", Size: int64(len(data)), SHA256: strings.Repeat("b", 64)}}}
 	if err := peer.Offer(context.Background(), offer, bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestServeRefusesOfferBeforeChunks(t *testing.T) {
 	if _, err := conn.Hello(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
-	err = conn.Offer(context.Background(), zaptx.Offer{Tx: request.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "payload", Size: 1, SHA256: strings.Repeat("e", 64)}}}, strings.NewReader("x"))
+	err = conn.Offer(context.Background(), zaptx.Offer{Tx: request.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "root", Size: 1, SHA256: strings.Repeat("e", 64)}}}, strings.NewReader("x"))
 	if err == nil || err.Error() != "NOT_SUPPORTED: this amq-zap does not accept transfers yet" {
 		t.Fatalf("Offer error = %v", err)
 	}
@@ -236,7 +236,7 @@ func TestOfferReceiverFailureRefusesPrepared(t *testing.T) {
 	if _, err := conn.Hello(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
-	err = conn.Offer(context.Background(), zaptx.Offer{Tx: request.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "payload", Size: 1, SHA256: strings.Repeat("e", 64)}}}, strings.NewReader("x"))
+	err = conn.Offer(context.Background(), zaptx.Offer{Tx: request.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "root", Size: 1, SHA256: strings.Repeat("e", 64)}}}, strings.NewReader("x"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,9 @@ import (
 func Discover(ctx context.Context, cwd string) (gate.Repository, error) {
 	facts, err := workspace.DiscoverRepository(ctx, cwd)
 	return gate.Repository{
-		Worktree: facts.Worktree, Remotes: facts.Remotes,
+		Worktree: facts.Worktree, CommonDir: facts.CommonDir,
+		GitIdentityResolved: facts.GitIdentityResolved, NotGitRepository: facts.NotGitRepository,
+		Remotes:     facts.Remotes,
 		PushRemotes: facts.PushRemotes, DefaultBranches: facts.DefaultBranches,
 		RemotePushRefs: facts.RemotePushRefs,
 		PushTarget:     gate.PushTarget{Remote: facts.PushTarget.Remote, Branch: facts.PushTarget.Branch},

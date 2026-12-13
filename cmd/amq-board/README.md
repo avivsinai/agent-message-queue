@@ -1317,6 +1317,34 @@ root contains identical IDs from two sessions. A matching reviewed event and
 task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
 
+### Ask routes
+
+`ask_routes` counts owner questions sent through AMQ and retained, resolved
+question dialogs left in chat, per session and seat. `amq_questions` uses the question's
+creation time and the sender's routing evidence, not a recipient copy's session;
+`dialog_questions` uses the dialog's resolution time. New history records have a
+typed `question` or `permission` kind. Pi Buzz action-gate dialogs and the trust
+prompt declare permission. Terminal prompts mirrored to Buzz, including terminal
+action-gate and granted-task approvals, stay untyped. Permissions are excluded. Older records
+without a kind, including pre-upgrade free-text-only evidence, add to
+`unknown_kind_dialogs`, never questions. History readers replace unrecognized kinds
+with unknown.
+Exact bindings and ready conversation records join a dialog to its seat. Pi uses
+its seat root before endpoint filtering. An ambiguous, reused, or proven on-board
+retired binding keeps its count with `seat_unresolved: true`, even when its old
+seat is live again. AMQ never guesses from display text. Dialogs outside the
+board roots are skipped. Invalid names and names without usable root evidence
+are reported only as `invalid binding` or `binding unavailable`.
+Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`
+with a fixed, path-free `dialog_unavailable_cause`.
+`ask_route_facts` reports unavailable counts, dialog retention lower bounds,
+`amq_lower_bound` for incomplete, pruned, or absent AMQ history, malformed lines,
+and undated or unattributed AMQ questions. Any rotated dialog history makes dialog
+counts lower bounds. Text prints `at least` on each lower-bound count and cleans
+terminal control characters from seat labels. The report contains counts and typed identities
+only, never message bodies or dialog prompts. Comparison JSON names the rows
+`current_ask_routes` and `previous_ask_routes` and reads history once.
+
 ### Delivery outcomes
 
 Retro JSON includes a versioned `delivery` report. Its `since` and `until`
@@ -1914,6 +1942,27 @@ event can appear up to ten minutes older until its Refresh control is used.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
+
+### Blocking-question popup
+
+On macOS, set `"notifications":{"popup":"blocking"}` in the user file
+`~/.amq/board.json` to show one modal popup at a time for new blocking owner
+questions. The default is `off`. A question gets one popup while the watch
+runs, including when the dialog closes without a pick. The dialog gives up
+after 10 minutes; the question stays open on the board and the phone.
+Turning the setting off cancels the active dialog and clears pending popups.
+
+| Question | Buttons |
+| --- | --- |
+| One or two options, no one-way door | `Open board`, then the exact option labels |
+| More than two options, no options, or a one-way door | `Open board` only |
+
+`Open board` is always the default button, so Return cannot accidentally
+answer a question. It opens the live board for this project and sends no
+reply. An option pick uses the same freshness, owner-environment, route and
+current-option checks as a board answer. The popup does not bypass one-way
+door sign-off or any mailbox guard. Popup failures are logged and do not stop
+source refreshes.
 
 Reads never fork a source pass. An explicit update or a command read whose
 confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's

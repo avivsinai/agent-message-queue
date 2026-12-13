@@ -1349,8 +1349,11 @@ always and deny accepts only a number as an approval, and a dialog that asks
 for text takes any reply. The first answer
 wins, in Buzz or in the terminal, and
 the message is edited with the outcome. A Claude Code question with one
-single-select question shows its choices; a reply with the number, or with
-other text, is the answer. A question with more than one part, a multi-select
+single-select question shows its choices; a reply with ASCII digits and an
+optional trailing dot picks that number. Other text is the answer only when
+the dialog accepts free text. An unreadable unrelated owner-question record
+does not intercept a dialog thread reply. Expired unreadable question records
+are pruned by file time. A question with more than one part, a multi-select
 question and a plan approval show their text and are answered in the terminal.
 
 Once the Claude hook is installed, every Claude Code session on the machine
@@ -1405,6 +1408,23 @@ request to `user`, its Buzz channel mentions the owner and shows the request
 and its default or reply time, if set. Reply in the thread of that post to
 send the agent an AMQ reply from `user`. The agent can keep working while
 the request is open.
+
+A question with a valid `context.decision` also shows its numbered options,
+any summaries, the recommended option, and its reason. Reply with a number or
+an option label. Label matching ignores case and Unicode normalization
+differences when the match is unique. The AMQ answer carries the exact canonical
+label and a digest of the question text shown in the post. Unknown text,
+an invalid number, a changed post, or a second pick is refused without an AMQ
+answer. Before accepting a pick, the agent rechecks that the original question
+is still open and that the saved ordered options and reply destination match
+it. Unreadable or ambiguous question state is refused, not treated as session
+input. An exact retry of the same signed event writes nothing new. A question
+without a valid decision keeps free-text replies. A numeric-looking label,
+a summary with a control character, or a decision post over the text bound
+uses the plain-question form instead. New sends and replies reject summary
+control characters; older messages remain readable. A terminal answer marks
+the record `closing` before the post edit, so a later phone reply cannot add
+a second answer while the edit is retried.
 
 The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 `→ Answered` for another AMQ answer from the owner, `→ Closed by <handle>`

@@ -69,6 +69,7 @@ func zapServe(ctx context.Context, root string, input io.Reader, output io.Write
 		Versions: zapwire.LocalVersions(version), Root: slot.Root,
 		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: slot.PeerHostID, Peer: slot.PeerHostID, Role: zaptx.Destination},
 		Peer: slot.PeerHostID, Incarnation: slot.Incarnation,
+		TrackerReachable: trackerReachable(slot.Workspace),
 		AuthorizeHello: func(peer string, request zaptx.Hello) error {
 			current, err := zapslot.Load(request.Env)
 			if err != nil || current != slot {
