@@ -1100,7 +1100,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		if err := detect.Validate(); err != nil {
 			return journal.Backend, backend, detect, CreateResult{}, false, err
 		}
-		if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
+		if !detect.Available || detect.Profile.Identity() != journal.Profile || (hostIdentityValue{identity: detect.HostIdentity, hostname: detect.hostname}).foreign(journal.HostIdentity) || detect.InstanceIdentity != journal.InstanceIdentity {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
 			return journal.Backend, backend, detect, CreateResult{}, false, nil
 		}
@@ -1120,11 +1120,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 	if err := detect.Validate(); err != nil {
 		return journal.Backend, backend, detect, CreateResult{}, false, err
 	}
-	if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
-		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
-		return journal.Backend, backend, detect, CreateResult{}, false, nil
-	}
-	if request.HostIdentity != "" && request.HostIdentity != journal.HostIdentity {
+	if !detect.Available || detect.Profile.Identity() != journal.Profile || (hostIdentityValue{identity: detect.HostIdentity, hostname: detect.hostname}).foreign(journal.HostIdentity) || detect.InstanceIdentity != journal.InstanceIdentity {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
@@ -1900,11 +1896,11 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	if err := boundDetect.Validate(); err != nil {
 		return selected, backend, detect, false, err
 	}
-	currentHost := request.HostIdentity
-	if currentHost == "" {
-		currentHost = boundDetect.HostIdentity
+	currentHost := hostIdentityValue{identity: boundDetect.HostIdentity, hostname: boundDetect.hostname}
+	if currentHost.identity == "" {
+		currentHost = currentHostIdentity(request.HostIdentity)
 	}
-	foreign := currentHost != "" && binding.HostIdentity != currentHost
+	foreign := currentHost.identity != "" && currentHost.foreign(binding.HostIdentity)
 	if request.RebootGeneration != "" && (foreign || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
 		result.Outcome, result.Reason = OutcomeActionRequired, "backend_identity_changed"
 		return selected, backend, detect, false, nil
@@ -1925,6 +1921,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	if foreign {
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+			result.Evidence = withHostIdentityEvidence(result.Evidence, binding.HostIdentity, currentHost.identity)
 			return selected, backend, detect, false, nil
 		}
 		disposition, confirmed, err := request.ConfirmRebind(binding, true)

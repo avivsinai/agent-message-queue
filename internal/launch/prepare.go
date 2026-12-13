@@ -1475,7 +1475,7 @@ func prepareBindingForeign(binding BindingRecord, detect DetectResult, hostIdent
 	if hostIdentity == "" || detect.InstanceIdentity == "" {
 		return true
 	}
-	if binding.HostIdentity != hostIdentity {
+	if (hostIdentityValue{identity: detect.HostIdentity, hostname: detect.hostname}).foreign(binding.HostIdentity) {
 		return true
 	}
 	return binding.InstanceIdentity != detect.InstanceIdentity

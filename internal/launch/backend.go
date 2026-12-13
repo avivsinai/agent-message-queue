@@ -137,6 +137,10 @@ type DetectResult struct {
 	InstanceIdentity string        `json:"instance_identity,omitempty"`
 	Effective        []Capability  `json:"effective"`
 	Degradations     []Degradation `json:"degradations,omitempty"`
+	// hostname is the raw network-derived host name behind HostIdentity. It
+	// is kept only so a legacy binding recorded before machine identities can
+	// still reconcile; it is never serialized.
+	hostname string
 }
 
 func (d DetectResult) Validate() error {

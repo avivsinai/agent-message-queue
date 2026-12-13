@@ -101,6 +101,11 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	// Bindings default to host-name identity in tests so the existing
+	// host.test fixtures are deterministic regardless of the real machine id.
+	// Tests that exercise machine-keyed identity override this seam locally.
+	currentMachineIdentity = func() string { return "" }
+
 	exitCode := m.Run()
 	if err := os.Chdir(workingDir); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "restore test working directory: %v\n", err)

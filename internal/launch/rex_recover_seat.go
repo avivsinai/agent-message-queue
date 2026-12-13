@@ -329,8 +329,13 @@ func clearPublishedRexIntent(r ReconcileRequest, j LaunchJournal) (returned erro
 
 func (b *RexBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (DetectResult, error) {
 	d := b.Detect()
-	if !d.Available || d.HostIdentity != binding.HostIdentity || d.InstanceIdentity != binding.InstanceIdentity ||
-		d.Profile.Identity() != binding.Profile || r.HostIdentity != "" && r.HostIdentity != d.HostIdentity ||
+	current := hostIdentityValue{identity: d.HostIdentity, hostname: d.hostname}
+	// The request host must refer to the same machine as the binding. A
+	// machine-keyed binding is decisive; a legacy host-name request compares
+	// against the detect host name.
+	requestForeign := r.HostIdentity != "" && current.foreign(r.HostIdentity) && current.foreign(binding.HostIdentity)
+	if !d.Available || current.foreign(binding.HostIdentity) || d.InstanceIdentity != binding.InstanceIdentity ||
+		d.Profile.Identity() != binding.Profile || requestForeign ||
 		binding.Backend != LauncherRex || r.Launcher != "" && r.Launcher != LauncherAuto && r.Launcher != LauncherRex ||
 		!reflect.DeepEqual(binding.CallerContext, r.CallerContext) {
 		return d, errors.New("rex binding identity changed")
