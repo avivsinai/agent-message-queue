@@ -657,19 +657,6 @@ func TestMirrorResumeToOlderSessionPostsNoOldTurn(t *testing.T) {
 	}
 }
 
-func (f *mirrorFixture) watermarkState(dir string, sec float64) mirrorFile {
-	f.t.Helper()
-	st, _, _ := readMirrorFile(dir)
-	last, err := time.Parse(time.RFC3339Nano, f.ts(sec))
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if st.Watermark != last.UnixMilli() {
-		f.t.Fatalf("watermark = %d; want %d", st.Watermark, last.UnixMilli())
-	}
-	return st
-}
-
 func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	fi, err := os.Stat(path)

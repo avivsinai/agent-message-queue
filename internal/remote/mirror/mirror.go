@@ -493,12 +493,6 @@ var markupCauses = []struct{ prefix, cause string }{
 	{teammatePrefix, causeTeammate},
 }
 
-// teammatePrompt checks raw harness markup, not the label shown in a post,
-// with the same leading-space rule as promptCause.
-func teammatePrompt(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), teammatePrefix)
-}
-
 // promptCause is a typed prompt as the post shows it: a slash command's
 // name; a name for an image, pasted text or a teammate's message; else the
 // first line of its text outside leading tags, at most causeMax characters,
