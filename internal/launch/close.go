@@ -334,7 +334,7 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		return
 	}
 	if !req.DryRun {
-		record, err := writeLastClose(dir, binding.EffectiveGeneration())
+		record, err := writeLastClose(dir, binding.EffectiveGeneration(), binding)
 		if err != nil {
 			r.refuse("close_record_write_failed", err.Error())
 			return

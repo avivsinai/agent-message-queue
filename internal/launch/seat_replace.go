@@ -2013,10 +2013,38 @@ func unlinkBindingUnderLease(root *fsq.DeliveryRoot, lease *Lease) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	// Unlike CloseLayout, this unlink represents no close. Drop older close
-	// evidence first, so an absent binding cannot inherit its timestamp.
-	if err := dir.Remove(lastCloseFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// Unlike CloseLayout, this unlink represents no close. Retain only
+	// consultant allocation history, without a timestamp or resumable identities.
+	var binding *BindingRecord
+	if current, present, err := loadOptionalBinding(root); err != nil {
 		return err
+	} else if present {
+		binding = &current
+	}
+	var journal *LaunchJournal
+	if current, present, err := loadOptionalJournal(root); err != nil {
+		return err
+	} else if present {
+		journal = &current
+	}
+	history := readConsultantHistory(binding, journal, nil)
+	if history.highWater == 0 {
+		// No consultant history: keep the old unlink behavior, including
+		// deletion of unreadable close evidence.
+		if err := dir.Remove(lastCloseFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
+		var closed *closeRecord
+		if current, err := readLastClose(dir); err == nil {
+			closed = &current
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		history = readConsultantHistory(binding, journal, closed)
+		if _, err := writeMarkOnlyClose(dir, history); err != nil {
+			return err
+		}
 	}
 	if err := dir.Remove(bindingFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
