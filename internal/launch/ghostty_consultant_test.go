@@ -503,6 +503,58 @@ func TestGhosttyValidSmallWindowUsesLargerProbe(t *testing.T) {
 	}
 }
 
+// Regression: the final resize must wait for delayed PTY visibility instead
+// of accepting two stale readings and reverting a valid layout.
+func TestGhosttyFinalResizeWaitsForVisibleColumns(t *testing.T) {
+	ids := []string{"lead", "consultant-1"}
+	fake := newFakeGhosttyGeometry(ids, 1200, 30)
+	backend := NewGhosttyBackend()
+	columns := fake.columns
+	staleColumns, staleReads := 0, 0
+	run := fake.run
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "resize-split" {
+			var err error
+			staleColumns, err = columns("lead.tty")
+			if err != nil {
+				return "", err
+			}
+			out, err := run(ctx, args...)
+			staleReads = 2
+			return out, err
+		}
+		return run(ctx, args...)
+	}
+	backend.ttyColumns = func(tty string) (int, error) {
+		if tty == "lead.tty" && staleReads > 0 {
+			staleReads--
+			return staleColumns, nil
+		}
+		return columns(tty)
+	}
+	backend.sleep = func(context.Context, time.Duration) error { return nil }
+	backend.logf = func(string, ...any) {}
+	if err := backend.layoutCreatedTerminals("window-1", Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}}, ids); err != nil {
+		t.Fatal(err)
+	}
+	lead, err := columns("lead.tty")
+	if err != nil || lead != 28 {
+		t.Fatalf("delayed final resize lead = %d, %v; want 28", lead, err)
+	}
+	moves, equalizes := 0, 0
+	for _, call := range fake.calls {
+		if call[0] == "resize-split" {
+			moves++
+		}
+		if call[0] == "main-layout" {
+			equalizes++
+		}
+	}
+	if moves != 3 || equalizes != 1 {
+		t.Fatalf("delayed final resize reverted the layout: moves=%d equalizes=%d calls=%v", moves, equalizes, fake.calls)
+	}
+}
+
 // F3: a refused equalize must not be reported as an accepted layout.
 func TestGhosttyEqualizeScriptChecksRefusal(t *testing.T) {
 	script, err := ghosttyScript("main-layout")

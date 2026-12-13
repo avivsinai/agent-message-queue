@@ -130,6 +130,7 @@ func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id
 	}
 	state.moves++
 	previous, action := initial, probe
+	stalled := false
 	for corrections := 0; corrections < 2; corrections++ {
 		cols, err := b.settledGhosttyColumns(ctx, tty, previous)
 		if err != nil {
@@ -148,6 +149,7 @@ func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id
 				return state, fmt.Errorf("resize did not change terminal columns")
 			}
 			if state.moves > 1 {
+				stalled = true
 				break
 			}
 			// A small probe can quantize to zero columns. Try the larger probe
@@ -181,7 +183,11 @@ func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id
 		state.moves++
 		previous, action = cols, step
 	}
-	cols, err := b.settledGhosttyColumns(ctx, tty, 0)
+	unlike := previous
+	if stalled {
+		unlike = 0 // the stall was already awaited; preserve the one-column boundary
+	}
+	cols, err := b.settledGhosttyColumns(ctx, tty, unlike)
 	if err != nil {
 		state.changed = true // the last accepted resize may already be visible
 		return state, err
