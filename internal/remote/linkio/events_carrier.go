@@ -24,12 +24,12 @@ func (c *Carrier) eventsSubscribe(ctx context.Context) {
 // EventsUnsubscribe sends events_unsubscribe/1 on the live session. Sink
 // state handling (clearing stopped flags) belongs to the caller.
 func (c *Carrier) EventsUnsubscribe(ctx context.Context) error {
-	body := UnsubscribeBody()
+	body := unsubscribeBody()
 	_, err := c.Request(ctx, body)
 	return err
 }
 
-// UnsubscribeBody returns amq.remote.link.events_unsubscribe/1.
-func UnsubscribeBody() map[string]string {
+// unsubscribeBody returns amq.remote.link.events_unsubscribe/1.
+func unsubscribeBody() map[string]string {
 	return map[string]string{"schema": SchemaEventsUnsubscribe}
 }

@@ -180,7 +180,11 @@ func collectDLQListItemsWithPrecedence(root *fsq.DeliveryRoot, me string, boxes 
 	var items []dlqListItem
 	seen := make(map[string]struct{})
 	for _, box := range boxes {
-		dir := filepath.Join("agents", me, "dlq", box)
+		leaf := fsq.MailboxDLQNew
+		if box == fsq.BoxCur {
+			leaf = fsq.MailboxDLQCur
+		}
+		dir := fsq.MailboxRootRelativePath(me, leaf)
 		entries, err := root.ReadDir(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -504,8 +508,8 @@ func retryAllDLQ(root *fsq.DeliveryRoot, me string, force, jsonOutput bool) erro
 	// cur is authoritative if a crash left an old same-name envelope in new.
 	// Scanning it first keeps both retry selection and any diagnostic path tied
 	// to the state that RetryFromDLQ will actually operate on.
-	for _, box := range []string{fsq.BoxCur, fsq.BoxNew} {
-		dir := filepath.Join("agents", me, "dlq", box)
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxDLQCur, fsq.MailboxDLQNew} {
+		dir := fsq.MailboxRootRelativePath(me, leaf)
 		entries, err := readDLQRetryDir(root, dir)
 		if err != nil {
 			if !os.IsNotExist(err) {
@@ -585,7 +589,7 @@ func committedDLQRetry(root *fsq.DeliveryRoot, me string, err error) bool {
 	if !errors.As(err, &committed) || committed.Recipient != me {
 		return false
 	}
-	wantDir := root.DisplayPath(filepath.Join("agents", me, "inbox", "new"))
+	wantDir := root.DisplayPath(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew))
 	return filepath.Clean(filepath.Dir(committed.FinalPath)) == filepath.Clean(wantDir)
 }
 
@@ -662,9 +666,9 @@ func runDLQPurge(args []string) error {
 	for _, box := range []string{"new", "cur"} {
 		var dir string
 		if box == "new" {
-			dir = filepath.Join("agents", me, "dlq", "new")
+			dir = fsq.MailboxRootRelativePath(me, fsq.MailboxDLQNew)
 		} else {
-			dir = filepath.Join("agents", me, "dlq", "cur")
+			dir = fsq.MailboxRootRelativePath(me, fsq.MailboxDLQCur)
 		}
 		entries, err := deliveryRoot.ReadDir(dir)
 		if err != nil {
@@ -751,7 +755,7 @@ func runDLQPurge(args []string) error {
 		}
 	}
 	var syncErr error
-	for _, dir := range []string{filepath.Join("agents", me, "dlq", "new"), filepath.Join("agents", me, "dlq", "cur")} {
+	for _, dir := range []string{fsq.MailboxRootRelativePath(me, fsq.MailboxDLQNew), fsq.MailboxRootRelativePath(me, fsq.MailboxDLQCur)} {
 		if err := syncDLQPurgeDir(deliveryRoot, dir); err != nil && !os.IsNotExist(err) {
 			syncErr = errors.Join(syncErr, fmt.Errorf("sync purged DLQ directory %s: %w", deliveryRoot.DisplayPath(dir), err))
 		}

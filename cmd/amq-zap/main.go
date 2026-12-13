@@ -11,7 +11,9 @@
 //		amq-zap slot add --root R --control C
 //		amq-zap pause --root R
 //		amq-zap resume --root R
-//		amq-zap status --root R
+//		amq-zap status --root R [--tx TX]
+//		amq-zap abort --root R TX
+//		amq-zap recover --root R TX
 //
 //	   amq-zap root export --root B FILE
 //	   amq-zap root import --root B FILE
@@ -62,7 +64,7 @@ func run(args []string) int {
 		return runRoot(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
-	case "slot", "pause", "resume", "status":
+	case "slot", "pause", "resume", "status", "abort", "recover":
 		return runSlot(args)
 	default:
 		zapUsage()
@@ -128,8 +130,8 @@ func runSlot(args []string) int {
 		return zapRunPause(args[1:], jsonOut)
 	case "resume":
 		return zapRunResume(args[1:], jsonOut)
-	case "status":
-		return zapRunStatus(args[1:], jsonOut)
+	case "status", "abort", "recover":
+		return zapRunInspection(args[0], args[1:], jsonOut)
 	default:
 		zapUsage()
 		return 2
@@ -143,7 +145,9 @@ func zapUsageText() string {
   amq-zap slot add --root R --control C
   amq-zap pause --root R
   amq-zap resume --root R
-  amq-zap status --root R
+  amq-zap status --root R [--tx TX]
+  amq-zap abort --root R TX       (read-only advice)
+  amq-zap recover --root R TX     (read-only advice)
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE
   amq-zap root discard --root B --digest HASH
@@ -261,10 +265,10 @@ func zapParseAt(at []string) (map[string]string, error) {
 	return placements, nil
 }
 
-func zapPrintJSON(manifest *workspace.ZapWorktreeManifest) int {
+func zapPrintJSON(value any) int {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(manifest); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -375,7 +379,7 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 	}
 	res := slotResult{Root: *root, Control: *control, Env: env, Incarnation: incarnation, Gate: g, Marker: &m}
 	if jsonOut {
-		return zapPrintSlotJSON(res)
+		return zapPrintJSON(res)
 	}
 	fmt.Printf("slot added: root %s control %s env %s incarnation %s state %s\n", *root, *control, env, incarnation, g.State)
 	return 0
@@ -401,7 +405,7 @@ func zapRunPause(args []string, jsonOut bool) int {
 	}
 	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
 	if jsonOut {
-		return zapPrintSlotJSON(res)
+		return zapPrintJSON(res)
 	}
 	fmt.Printf("paused: root %s state %s reason %s\n", *root, g.State, g.Reason)
 	return 0
@@ -427,28 +431,18 @@ func zapRunResume(args []string, jsonOut bool) int {
 	}
 	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
 	if jsonOut {
-		return zapPrintSlotJSON(res)
+		return zapPrintJSON(res)
 	}
 	fmt.Printf("resumed: root %s state %s\n", *root, g.State)
 	return 0
 }
 
-func zapRunStatus(args []string, jsonOut bool) int {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	root := zapRootFlag(fs)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 0 || *root == "" {
-		zapUsage()
-		return 2
-	}
-	g, m, err := zapgate.Status(*root)
+func zapRunStatus(root string, jsonOut bool) int {
+	g, m, err := zapgate.Status(root)
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
-	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
+	res := slotResult{Root: root, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
 	res.Stage, err = zapgate.ReadStage(m, g)
 	if err != nil {
 		return rootError(err, jsonOut)
@@ -457,18 +451,8 @@ func zapRunStatus(args []string, jsonOut bool) int {
 		fmt.Printf("offline %s digest %s\n", res.Stage.State, res.Stage.Digest)
 	}
 	if jsonOut {
-		return zapPrintSlotJSON(res)
+		return zapPrintJSON(res)
 	}
-	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", *root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
-	return 0
-}
-
-func zapPrintSlotJSON(res slotResult) int {
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(res); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
+	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
 	return 0
 }
