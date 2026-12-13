@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -23,7 +24,7 @@ func TestTransferJournal(t *testing.T) {
 	prepared := Record{Phase: "prepared", Digest: p.Digest, Nonce: p.Nonce}
 	granted := Record{Phase: "granted", GrantHash: GrantDigest(tx, b, p)}
 	aborted := Record{Phase: "aborted", Reason: "operator"}
-	active := Record{Phase: "active", Epoch: 1}
+	active := Record{Phase: "active", Epoch: 1, At: time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)}
 	acked := Record{Phase: "acked"}
 	// Check every transition without consulting the filesystem. Replaying
 	// a persisted step is handled separately by Append.
@@ -142,6 +143,11 @@ func TestTransferJournal(t *testing.T) {
 				if tc.final == "active" && (opened.GrantHash != granted.GrantHash || v.Plan != strings.Repeat("e", 64)) {
 					t.Fatal(opened, v)
 				}
+			}
+			start, ok, err := TenureStart(root)
+			must(err)
+			if ok != (tc.final == "active") || ok && !start.Equal(active.At) {
+				t.Fatalf("tenure after %s: %v, %v", tc.final, start, ok)
 			}
 			if tc.role == Source {
 				must(FinishSource(root, tx))
