@@ -406,7 +406,7 @@ func ReadDLQEnvelope(root *DeliveryRoot, path string) (*DLQEnvelope, []byte, err
 		return nil, nil, err
 	}
 
-	envelope, body, err := parseDLQMessage(data)
+	envelope, body, err := DecodeDLQEnvelope(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -840,8 +840,8 @@ func serializeDLQMessage(env DLQEnvelope, originalContent []byte) ([]byte, error
 	return []byte(buf.String()), nil
 }
 
-// parseDLQMessage parses a DLQ file into envelope and original content.
-func parseDLQMessage(data []byte) (*DLQEnvelope, []byte, error) {
+// DecodeDLQEnvelope parses a DLQ file into envelope and original content.
+func DecodeDLQEnvelope(data []byte) (*DLQEnvelope, []byte, error) {
 	// Normalize CRLF to LF for cross-platform compatibility
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	if !bytes.HasPrefix(data, []byte("---\n")) {
