@@ -76,6 +76,43 @@ vocabulary before they prepare a request, for example `current-window` to
 `current_window`, `vertical` to `columns`, and `horizontal` to `rows`. These
 are client mappings, not decoder aliases.
 
+## Optional consultant seats
+
+A project declaration can add numbered consultants beside the lead. They are
+off by default. `program` selects a built-in launch provider and `model` is
+checked by that provider's committed launch rule; an unknown program or
+invalid model is refused before launch side effects. Optional `effort` is
+stored exactly as declared and checked by the same adapter rules. Claude, agy,
+and grok receive `--effort`; Codex receives
+`-c model_reasoning_effort=<effort>`. Providers without an effort argument
+refuse the field clearly.
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [{"handle": "collab-lead", "command": ["claude"]}],
+  "layout": {"type": "main"},
+  "consultants": [
+    {"n": 2, "program": "codex", "model": "gpt-5", "effort": "xhigh"}
+  ]
+}
+```
+
+Each entry requires a positive `n`, and its derived launch handle is
+`<default_session>-consultant-<n>`. Supported programs are `claude`, `codex`,
+`agy`, `pi`, `cursor-agent`, and `grok`. Consultants join the ordinary launch
+roster and trust plan, but the serialized declaration retains only the
+`consultants` list, not duplicate agent entries. The numbered handle namespace
+is reserved against ordinary agent declarations.
+
+On tmux, consultants share 30% of the lead's row and the lead retains 70%. The
+first coder split spans the full width below that row. The coder row stays
+flat and evenly sized, as in the existing tmux main layout. Ghostty uses the
+same lead-row ratio. Cmux, Rex, and commands use their ordinary columns layout
+and report `layout_fallback`. Omitting `consultants` or declaring an empty
+list preserves the existing declaration, placement, and split plan.
+
 ## Providers
 
 `PreviewV1.capabilities` reports the static adapter grammar of the selected
@@ -682,6 +719,36 @@ For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a pr
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 
+## Pi process-local project approval
+
+Pi can require project-folder trust before loading project extensions, MCP
+servers, packages, or skills. An operator can pass `--approve-pi` to `amq
+launch` to add Pi's process-local `--approve` flag to fresh and resumed Pi
+seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
+caller input only; committed `.amq/launch.json` and role arguments cannot set
+it.
+
+The resulting argv is part of the trusted plan digest. Prepare and Apply must
+use the same opt-in, so the person or program approving the plan sees the
+change. A nearest saved Pi trust entry of `false` wins: AMQ omits `--approve`
+and logs the skip with the checked file and matching key. An unreadable or
+invalid trust store fails closed. AMQ only reads this state and never creates
+or changes `trust.json`.
+
+AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
+way as Pi. A relative result is refused because AMQ and the seat can have
+different working directories. AMQ pins the absolute directory in the seat
+environment, so Pi reads the same `trust.json` that AMQ checked. Launch
+journals record the opt-in. A replay refuses a changed opt-in and checks the
+saved denial again before starting the seat. Decision logs name the file and
+matching entry only when argv is built for an actual start, not for Prepare or
+dry-run.
+
+Approval lets project code run before a model turn. Use it only for a folder
+the owner chose, never for an unknown clone. It does not change tool
+permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
+Claude Code and Codex retain their read-only startup checks and doorbell hold.
+
 ## Claude launch plan trust and preview placeholder
 
 When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
@@ -840,6 +907,8 @@ even when reconciliation is uncertain and the current observations differ. A
 pre-prepare refusal such as `subject_changed`, `launch_binding_unreadable`,
 or `launch_journal_unreadable` returns `action_required` with `not_applied`, empty
 identity strings and empty roster arrays: no prepared identity exists to copy.
+`gate_adapter_unavailable` is also a pre-prepare refusal; its stderr failure
+detail names the ungated seat and the enabled policy.
 The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
 nonempty backend; partially empty identity is invalid.

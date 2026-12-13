@@ -52,9 +52,21 @@ Creation does not fetch missing promised objects. Require a local object set bef
 The journal is a private, mode-0600 recovery transaction. It binds the canonical
 project and session-root paths, session name, backend profile, host and backend
 instance identities, roster digest, semantic plan digest, launch nonce, and
-creation time. It can also retain the validated candidate binding and final
-conversation records needed to finish an interrupted commit. It contains no
-message data and is never a launcher binding.
+creation time. For numbered consultants, it also carries the highest consultant
+number ever issued. The persistent binding owns that high-water mark after the
+journal clears. A committed close transfers that mark and the closed numbered
+identities to the mode-0600 last-close record before removing the binding.
+Retained consultant mailboxes are also allocation evidence; deleting the close
+record cannot lower the mark. Mailboxes do not make a dropped number active.
+They supply resume identities only when the binding, journal, and close record
+are all absent, and AMQ logs that total-loss recovery when they add earlier
+consultants. A seat-operation unlink writes a mark-only close record with no
+timestamp or resumable identities; it never deletes the last allocation mark. An interrupted commit takes the maximum of the
+binding and journal, so a crash cannot lower the mark or issue the same number
+twice. The journal can also
+retain the validated candidate binding and final conversation records needed to
+finish an interrupted commit. It contains no message data and is never a
+launcher binding.
 
 For a managed tmux join, the journal also records the authorized session
 binding and one identity-checked delta per added window. Each delta carries
@@ -87,6 +99,21 @@ code. A `Focus` error on an existing binding or a `Close` error during rebind
 likewise returns `action_required` and preserves the binding. A Ghostty crash
 between window creation and binding persistence leaves that window for manual close; AMQ never treats the gap as
 proven absence and never creates a duplicate.
+
+Consultant tmux creation has a narrower cleanup rule. After `new-session` or
+`new-window` returns a valid resource ID, a later create-stage failure makes a
+best-effort kill of that exact session or window ID. This intentionally stops
+the lead and consultant processes that already started. Any native
+conversations they created remain on disk and are not adopted or deleted
+automatically. If the create command returns an error or its output has no valid resource
+ID, AMQ does not attempt cleanup by name. The launch journal remains the
+recovery record in both cases.
+
+A sole-seat unlink with no consultant history removes `last-close.json`, as
+before consultant support. With consultant history it retains only the
+high-water mark and current consultant numbers, without a close timestamp or
+resumable identities. The same declaration can therefore launch again after
+all consultant seats were removed.
 
 Cmux Create uses `--focus false` and restores the previously selected workspace
 after Create, including on failure cleanup. Focus then Close can leave a
@@ -168,6 +195,30 @@ native conditional stop seam. `--wait` is one absolute deadline for wake
 retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
+
+Add `--remove-worktrees` to audit the exact working directories in the closed
+seats' execution tickets after the close and lease release succeed. A linked
+worktree is considered only when the audit proves it merged into origin's
+default branch, clean of modified and untracked files, unlocked, present, and
+error-free. The ticket's project must match the close project. A path named by
+another registered session, or containing another session's working directory,
+stays. The primary checkout and unmerged,
+unpushed, dirty, locked, or unrelated worktrees stay too.
+
+Immediately before each removal, AMQ uses its hardened Git runner to reject
+ignored files and directories (including an ignored nested repository),
+assume-unchanged or skip-worktree entries, ordinary dirt, and a HEAD commit
+that moved after the audit. The runner ignores inherited Git overrides and
+disables repository hooks, filesystem-monitor hooks, and conversion filters.
+Removal uses non-force `git worktree remove` with an exact argument vector,
+including for paths with spaces. A commit held only in a detached worktree's
+own reflog is not detected.
+
+A preview reports `would_remove` from the audit without removing anything.
+Apply reports `removed` or `kept` with a reason for each seat worktree. An
+audit, final-check, or individual removal failure is reported and does not
+change the successful layout close; one failure does not prevent other
+eligible removals.
 
 The `amq/launch-close/v1` result gives the session, backend, generation,
 binding state, per-target outcomes and exit code. A feasible preview reports

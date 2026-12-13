@@ -62,7 +62,7 @@ amq-remote machine enroll --grant FILE
 amq-remote attach --self [--native | --link NAME]
 amq-remote detach --self | --name NAME | --all
 amq-remote bindings
-amq-remote dialogs [--days N] [--json]
+amq-remote dialogs [--days N | --open] [--json]
 amq-remote channel reset NAME
 amq-remote mirror on|off|people|status --self | --name NAME
 amq-remote link add NAME URL --code CODE
@@ -1055,8 +1055,11 @@ replaces the binding of that name.
 `amq-remote dialogs` shows the last 14 days of resolved approval dialogs,
 grouped by session and ranked by time held. Each row shows the count, total,
 median and longest wait, where the dialogs were answered, and the three
-tools with the most time held. Use `--days N` to change the window or
-`--json` to see every tool and the durations in seconds.
+tools with the most time held. Use `--days N` to change the window or `--json` to see every tool and the
+durations in seconds. Use `--open` (read-only, mutually exclusive with `--days`)
+to list currently open, unanswered, posted mailbox dialogs ready for an owner
+answer (`schema: "amq/remote-open-dialogs/v1"` when combined with `--json`),
+without pruning bindings or exposing prompt text.
 
 Each history line holds the dialog ID, binding, harness, tool name, opening
 and resolution times, outcome and answer source, and the chosen option's

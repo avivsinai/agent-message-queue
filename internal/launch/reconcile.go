@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,6 +84,8 @@ type ReconcileRequest struct {
 	AllowFreshFallback          bool
 	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
 	ResumeOnly                  bool
+	// ApprovePi is an operator-only request for pi's per-process --approve flag.
+	ApprovePi bool
 	// DryRun performs planning and read-only validation without leases,
 	// trust writes, journals, tickets, or backend creation.
 	DryRun       bool
@@ -115,9 +118,14 @@ type ReconcileRequest struct {
 	ValidatePlan func(Plan) error
 	// Placement is the caller-requested tuple. Nil preserves v0.61 Create.
 	Placement *Placement
+	// consultantHighWater is derived from binding+journal+config for this apply.
+	consultantHighWater int
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive        map[string]string
 	CallerContext map[string]string
+	// GateWarningOutput receives launch warnings for ungated seats when the
+	// session policy does not require the gate. Nil discards the warnings.
+	GateWarningOutput io.Writer
 }
 
 type AuthorizedParticipantIdentity struct {
@@ -221,8 +229,37 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if strings.TrimSpace(request.ProjectRoot) == "" || strings.TrimSpace(request.Session) == "" {
 		return result, fmt.Errorf("project root and session are required")
 	}
+	var err error
+	request.Config, err = request.Config.withConsultantAgents()
+	if err != nil {
+		return result, err
+	}
 	if err := request.Config.Validate(); err != nil {
 		return result, err
+	}
+	if err := admitLaunchGates(request.Root, configuredGateSeats(request.Config, request.Adapters), request.GateWarningOutput); err != nil {
+		var admissionErr *gateAdmissionError
+		if !errors.As(err, &admissionErr) {
+			return result, err
+		}
+		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, gateAdapterUnavailableReason
+		result.Detail = admissionErr.Error()
+		result.Remedy = gateAdmissionRemedy
+		for _, seat := range admissionErr.seats {
+			result.Agents = append(result.Agents, AgentReconcileResult{
+				Handle: seat.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: result.Reason,
+			})
+		}
+		return result, nil
+	}
+	if request.Config.HasConsultants() {
+		placement := clonePlacement(request.Placement)
+		if placement == nil {
+			placement = &Placement{}
+		}
+		placement.Layout = PlacementLayoutMain
+		placement.ConsultantNs = request.Config.ConsultantNs()
+		request.Placement = placement
 	}
 	for _, agent := range request.Config.Agents {
 		if agent.AdoptConversation == "" {
@@ -346,7 +383,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	plan := journal.Plan
-	if !hasJournal {
+	if hasJournal {
+		plan.Agents = slices.Clone(plan.Agents)
+		for i, agent := range planned {
+			plan.Agents[i] = agent.plan
+		}
+	} else {
 		plan = Plan{RecoverExitedSeats: request.Config.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0, len(planned))}
 		for _, agent := range planned {
 			plan.Agents = append(plan.Agents, agent.plan)
@@ -466,6 +508,41 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		return result, nil
 	}
+	var historyBinding *BindingRecord
+	if hasBinding {
+		historyBinding = &binding
+	}
+	var historyJournal *LaunchJournal
+	if hasJournal {
+		historyJournal = &journal
+	}
+	if request.Config.HasConsultants() {
+		closed, closeErr := readConsultantClose(request.Root)
+		if closeErr != nil {
+			markPlannedAgents(&result, planned, 6, "consultant_close_record_unreadable")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "consultant_close_record_unreadable"
+			result.Detail, result.Remedy = closeErr.Error(), "repair the session's last-close.json, then retry"
+			return result, nil
+		}
+		mailbox, mailboxErr := consultantMailboxHistory(request.Root, request.Config)
+		if mailboxErr != nil {
+			markPlannedAgents(&result, planned, 6, "consultant_mailbox_history_unreadable")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "consultant_mailbox_history_unreadable"
+			result.Detail, result.Remedy = mailboxErr.Error(), "make the session agents directory readable, then retry"
+			return result, nil
+		}
+		request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal, closed, mailbox)
+		var issuedErr *consultantAlreadyIssuedError
+		if errors.As(err, &issuedErr) {
+			markPlannedAgents(&result, planned, 6, "consultant_n_already_issued")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "consultant_n_already_issued"
+			result.Remedy = issuedErr.Error()
+			return result, nil
+		}
+		if err != nil {
+			return result, err
+		}
+	}
 	if hasBinding && binding.Backend == LauncherTMux {
 		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
 			markPlannedAgents(&result, planned, 6, "ticket_unverified")
@@ -497,6 +574,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var backend Backend
 	var detect DetectResult
 	var create CreateResult
+	resolvedPlacement := journal.Placement
 	var joinBinding *BindingRecord
 	var joinKept []string
 	recoveredCreate := false
@@ -740,9 +818,18 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			candidateHook = nil
 		}
 		outcomeReported = true
+		createPlacement := request.Placement
+		resolvedPlacement = journal.Placement
+		if backendName == LauncherCommands && request.Config.HasConsultants() {
+			createPlacement = nil
+			resolvedPlacement, err = ResolvePlacement(backendName, request.Placement)
+			if err != nil {
+				return result, err
+			}
+		}
 		create, err = backend.Create(CreateRequest{
 			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
-			AMQPath: amqExecutable, Root: request.Root, Placement: request.Placement,
+			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
@@ -777,6 +864,29 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := callCrashHook(request.CrashHook, "backend_created"); err != nil {
 			return result, err
 		}
+	}
+	if request.Config.HasConsultants() {
+		if create.Outcome == OutcomeCreated {
+			create.Binding.ConsultantHighWater = request.consultantHighWater
+			create.Binding.Placement = resolvedPlacement
+			if joinBinding != nil {
+				create.Binding.Placement = joinBinding.Placement
+				if create.Binding.Placement.Effective.Layout == PlacementLayoutMain {
+					create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
+				} else {
+					create.Binding.Placement.Effective.ConsultantNs = nil
+					if create.Binding.Placement.Requested == nil {
+						create.Binding.Placement.Requested = clonePlacement(resolvedPlacement.Requested)
+					} else {
+						requested := clonePlacement(create.Binding.Placement.Requested)
+						requested.ConsultantNs = request.Config.ConsultantNs()
+						create.Binding.Placement.Requested = requested
+					}
+					create.Binding.Placement.ReasonCode = PlacementFallbackReason
+				}
+			}
+		}
+		result.Placement = resolvedPlacement
 	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
 	if create.Outcome == OutcomeUnsupported {
@@ -944,6 +1054,17 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		}
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
+		}
+		if journal.ApprovePi && adapter.Name() == PiProvider {
+			pi, ok := adapter.(*PiAdapter)
+			if !ok {
+				return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
+			}
+			revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+			if err != nil {
+				return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+			}
+			plan = revalidated
 		}
 		adopted := cfg.AdoptConversation != "" && plan.ConversationID == cfg.AdoptConversation &&
 			journal.Conversations[i].State == CapturePending
@@ -1462,7 +1583,8 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
-			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
+			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi, logDecisions: !request.DryRun,
+			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)

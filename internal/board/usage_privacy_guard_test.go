@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
@@ -62,11 +64,41 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 		if view.ID == "models" {
 			faces["models/html"] = func() ([]byte, error) {
 				var out strings.Builder
-				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate)
+				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate())
 				return []byte(out.String()), err
 			}
 		}
 	}
+	faces["overview/text"] = func() ([]byte, error) {
+		var out strings.Builder
+		err := WriteTextWithNotice(&out, model, "")
+		return []byte(out.String()), err
+	}
+	live := &Live{
+		WriteToken: "fixture-write-authority", Ctx: context.Background(),
+		Now:  func() time.Time { return model.GeneratedAt },
+		Logf: func(string, ...any) {},
+		Load: func() (FileConfig, []string) { return FileConfig{Board: DefaultConfig()}, nil },
+		Build: func(context.Context, FileConfig, bool) Model {
+			return model
+		},
+	}
+	if !live.Refresh(context.Background(), false) {
+		panic("native-face fixture refresh did not run")
+	}
+	handler := live.Handler("fixture-read-token", "board.example")
+	for route, name := range map[string]string{"": "served/html", "model.json": "served/model-json", "pane.json": "served/pane-json"} {
+		faces[name] = func() ([]byte, error) {
+			req := httptest.NewRequest(http.MethodGet, "http://board.example/fixture-read-token/"+route, nil)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			if response.Code != http.StatusOK {
+				return nil, fmt.Errorf("%s: HTTP %d", route, response.Code)
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+
 	// The Usage view is registered as cost. Render each selector window in
 	// both CLI faces; HTML already includes the complete Cost face above.
 	for _, window := range []string{"5h", "7d", "30d", "all"} {
@@ -86,6 +118,54 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 		}
 	}
 	return faces
+}
+
+// fixtureToolApprovalSet includes every state and both queue and native
+// pending requests. The native session is also planted in stored/private
+// bindings; only allowed public facts may survive the board projection.
+func fixtureToolApprovalSet() *ToolApprovals {
+	at := time.Date(2026, time.December, 10, 2, 0, 0, 0, time.UTC)
+	states := []actiongate.Status{actiongate.Pending, actiongate.Approved, actiongate.Denied, actiongate.Expired, actiongate.Spent, actiongate.Pending}
+	records := make([]actiongate.Request, 0, len(states))
+	for i, state := range states {
+		native := i%2 == 1
+		record := actiongate.Request{
+			ID: fmt.Sprintf("g-%032x", i+1), Status: state,
+			Actor: "fixture-seat", HarnessSession: fixtureNativeSessionID, Harness: "claude",
+			Action: "merge", Target: "fixture-target", RequestedAt: at, ExpiresAt: at.Add(time.Hour),
+			ToolCallID: fixtureNativeSessionID + "-tool-call", ToolDigest: fixtureNativeSessionID + "-digest",
+			DialogBinding: fixtureNativeSessionID,
+		}
+		if native {
+			record.Actor = actiongate.NativeActor
+			record.HarnessSession = fixtureNativeSessionID
+		} else {
+			record.BaseRoot = "/fixture/queue"
+			record.QueueSession = "fixture-coop"
+		}
+		if state == actiongate.Approved || state == actiongate.Denied {
+			decided := at.Add(time.Minute)
+			record.DecidedAt = &decided
+			record.EvidenceChannel = "board"
+		}
+		if state == actiongate.Spent {
+			spent := at.Add(2 * time.Minute)
+			record.SpentAt = &spent
+		}
+		records = append(records, record)
+	}
+	projected := toolApprovalsFromState(records)
+	for i := range projected {
+		if projected[i].Actor == actiongate.NativeActor {
+			projected[i].Route = &ToolApprovalRoute{Path: "/fixture/native/" + fixtureNativeSessionID + ".root", RootID: "fixture-native-root"}
+		} else {
+			projected[i].Route = &ToolApprovalRoute{Path: "/fixture/queue", RootID: "fixture-queue-root",
+				Scope: actiongate.RootScope{BaseRoot: "/fixture/queue", QueueSession: "fixture-coop"}}
+		}
+	}
+	set := ReadToolApprovals(func(time.Time) ([]ToolApproval, error) { return projected, nil }, at)
+	set.OutsideBoard = 2
+	return set
 }
 
 func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
@@ -394,11 +474,14 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 	if len(status.Teams) != 1 || len(status.Teams[0].Agents) != 2 || status.Teams[0].Agents[0].Activity == nil || status.Teams[0].Agents[1].Activity == nil || len(status.Seats) == 0 || len(status.LeadTurns) == 0 {
 		t.Fatalf("Status fixture is not populated: %+v", status)
 	}
-	// Status exposes a projection, not the marked Snapshot structure. Mark
-	// that projection and exercise text separately with valid join fields.
-	value := markNativeStrings(reflect.ValueOf(status), "Snapshot.Status", marked, true)
-	activity := markNativeStrings(reflect.ValueOf(valid.Stations[0].HookActivity).Elem(), "Snapshot.Input.Results[0].Result.Roster[0].HookActivity", marked, true).Interface().(presence.HookActivity)
-	valid.Stations[0].HookActivity = &activity
+	// Status exposes a projection, not the marked Snapshot structure. Golden
+	// coverage marks that projection; the direct gate check keeps real values.
+	var statusJSON any = status
+	if marked != nil {
+		statusJSON = markNativeStrings(reflect.ValueOf(status), "Snapshot.Status", marked, true).Interface()
+		activity := markNativeStrings(reflect.ValueOf(valid.Stations[0].HookActivity).Elem(), "Snapshot.Input.Results[0].Result.Roster[0].HookActivity", marked, true).Interface().(presence.HookActivity)
+		valid.Stations[0].HookActivity = &activity
+	}
 	var html strings.Builder
 	if err := WriteHTML(&html, valid, "fixture"); err != nil {
 		t.Fatalf("render Status privacy HTML: %v", err)
@@ -411,7 +494,7 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 		t.Fatalf("render Status privacy pane: %v", err)
 	}
 	faces := map[string]func() ([]byte, error){
-		"status/json": func() ([]byte, error) { return json.Marshal(value.Interface()) },
+		"status/json": func() ([]byte, error) { return json.Marshal(statusJSON) },
 		"status/text": func() ([]byte, error) {
 			var out strings.Builder
 			writeStatus(&out, valid)
@@ -474,6 +557,10 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
+	approvals := fixtureToolApprovalSet()
+	markedApprovals := markNativeStrings(reflect.ValueOf(approvals).Elem(), "Snapshot.ToolApprovals", marked, true).Interface().(ToolApprovals)
+	attachToolApprovals(&model, &markedApprovals)
+	attachToolApprovals(&teamModel, &markedApprovals)
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}

@@ -107,7 +107,10 @@ type Request struct {
 	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
 	OpenedAt time.Time `json:"opened_at"`
-	PID      int       `json:"pid"` // the waiting seam process
+	// ExpiresAt bounds external dialogs whose opening hook has already exited.
+	// Zero retains the receiver's existing seam-liveness behavior.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	PID       int       `json:"pid"` // the waiting seam process
 	// Turn is the native turn the dialog belongs to, when the seam has it
 	// in hand (Codex). Empty where no harness reports one.
 	Turn string `json:"turn,omitempty"`
@@ -120,6 +123,10 @@ type Request struct {
 	// request and original harness call. Ordinary permission dialogs leave them empty.
 	ApprovalRequest string `json:"approval_request,omitempty"`
 	ToolCallID      string `json:"tool_call_id,omitempty"`
+	// PromptID is an opaque deterministic correlation ID ("p-" + 32 hex chars)
+	// shared between parallel hooks for the same prompt event (e.g. Claude
+	// PermissionRequest). It carries no command text or secrets.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // Answer is the owner's answer from Buzz.
@@ -139,6 +146,18 @@ type Answer struct {
 	// typed this answer; "" for a reaction. One event answers at most one
 	// dialog (BindEvent).
 	Event string `json:"event,omitempty"`
+	// SignedEvent and ReceivedAt retain external owner proof for independent
+	// verification on retry. Agent identifies the enrolled machine credential;
+	// Channel and PostEvent bind the signed reply to the published dialog.
+	SignedEvent json.RawMessage `json:"signed_event,omitempty"`
+	ReceivedAt  time.Time       `json:"received_at,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Channel     string          `json:"channel,omitempty"`
+	PostEvent   string          `json:"post_event,omitempty"`
+	// NoticePending and NoticeAttempts are machine-agent delivery metadata,
+	// not owner proof. External answers commit with a pending retry notice.
+	NoticePending  bool `json:"notice_pending,omitempty"`
+	NoticeAttempts int  `json:"notice_attempts,omitempty"`
 }
 
 // Resolution outcomes and closers.
@@ -156,9 +175,9 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
-	// ByBoard marks a decision made through an authenticated board handler.
-	// The gate receiver rejects board-originated decisions; this string alone
-	// is not evidence.
+	// ByBoard marks a denial made through an authenticated board handler.
+	// The gate receiver requires exact private denial proof and rejects board
+	// approval; this string alone is not evidence.
 	ByBoard = "board"
 )
 
@@ -424,6 +443,14 @@ func Requests(dir string) ([]Request, error) {
 
 // WriteAnswer writes answers/<id>.json; false when an answer exists already.
 func WriteAnswer(dir string, a Answer) (bool, error) {
+	var req Request
+	found, err := readID(dir, "requests", a.ID, &req)
+	if err != nil {
+		return false, err
+	}
+	if found && External(req) {
+		a.NoticePending = true
+	}
 	return createExclusive(filepath.Join(dir, "answers"), a.ID, a)
 }
 
@@ -769,6 +796,111 @@ func FindBinding(root, handle, session string) (string, error) {
 		}
 	}
 	return nativeName, nil
+}
+
+// OpenRequestsBounded scans at most maxScan entries in dir/requests and reads
+// at most maxRead open, unanswered, posted request files that satisfy keep
+// without reading resolved, answered, or unposted request bodies. It returns
+// truncated=true when the directory exceeds maxScan entries or more than
+// maxRead matching open requests exist. A missing requests directory returns
+// nil, false, nil.
+func OpenRequestsBounded(dir string, posted func(id string) bool, keep func(Request) bool, maxRead, maxScan int) ([]Request, bool, error) {
+	if maxRead <= 0 || maxScan <= 0 {
+		return nil, false, nil
+	}
+	reqDir := filepath.Join(dir, "requests")
+	f, err := os.Open(reqDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	names, err := f.Readdirnames(maxScan + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	truncated := false
+	if len(names) > maxScan {
+		truncated = true
+		names = names[:maxScan]
+	}
+	sort.Strings(names)
+	var out []Request
+	for _, name := range names {
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if !idRe.MatchString(id) {
+			continue
+		}
+		// Skip resolved or answered dialogs before reading requests/<id>.json.
+		if _, err := os.Lstat(filepath.Join(dir, "resolved", name)); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "answers", name)); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if posted != nil && !posted(id) {
+			continue
+		}
+		phase, req, _, _, err := Lookup(dir, id)
+		if err != nil || phase != PhaseOpen {
+			continue
+		}
+		if keep != nil && !keep(req) {
+			continue
+		}
+		if len(out) >= maxRead {
+			truncated = true
+			break
+		}
+		out = append(out, req)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].OpenedAt.Equal(out[j].OpenedAt) {
+			return out[i].OpenedAt.Before(out[j].OpenedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, truncated, nil
+}
+
+// AnswerHint describes the exact Buzz reply/reaction forms ParseAnswer accepts
+// for r (without a trailing period), or "" when r is terminal-only (no options
+// and not FreeText). It advertises denial only when a real Deny option exists.
+func AnswerHint(r Request) string {
+	var how []string
+	approve, canApprove := ApproveOption(r)
+	deny := false
+	for _, o := range r.Options {
+		if o.Deny {
+			deny = true
+			break
+		}
+	}
+	if len(r.Options) > 0 {
+		if canApprove {
+			how = append(how, fmt.Sprintf("React ✅ = %d", approve.N))
+		}
+		if deny {
+			how = append(how, "❌ = Deny")
+		}
+		tail := "or reply a number"
+		if canApprove {
+			tail += " / yes"
+		}
+		if deny {
+			tail += " / no"
+		}
+		how = append(how, tail)
+	}
+	if r.FreeText {
+		how = append(how, "or reply with your answer")
+	}
+	return strings.Join(how, ", ")
 }
 
 // ParseAnswer maps a Buzz reply to an answer: "N" picks option N;

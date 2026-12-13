@@ -28,8 +28,11 @@ type OwnerAuditSettings struct {
 	MaxFindings int
 }
 
-// Config holds the board's display settings.
+// Config holds the board's display settings and trusted team choices.
 type Config struct {
+	// TeamRoots comes only from the user board file. Its paths and provider
+	// choices are server-side authority, not fields the browser can submit.
+	TeamRoots []TeamRepository `json:"-"`
 	// Pages is the ordered set of HTML views. Empty keeps every registered view.
 	Pages []string
 	// LandingView is the initial HTML view. Empty selects the first primary view.
@@ -64,7 +67,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
+	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.
@@ -152,9 +155,12 @@ type Model struct {
 	Requests RequestView     `json:"requests"`
 	// Projects is optional companion data attached by a bound store after
 	// the pure snapshot projection. It is never inferred from queue messages.
-	Projects    *ProjectSet `json:"projects,omitempty"`
-	GeneratedAt time.Time   `json:"generated_at"`
-	Version     string      `json:"version"`
+	Projects *ProjectSet `json:"projects,omitempty"`
+	// ToolApprovals is optional companion data from an authorized gate
+	// reader. It is never inferred from message text.
+	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
+	GeneratedAt   time.Time      `json:"generated_at"`
+	Version       string         `json:"version"`
 	// Dir is private routing evidence. Public faces use projectLabel instead.
 	Dir      string   `json:"-"`
 	Project  string   `json:"project,omitempty"`
@@ -207,6 +213,9 @@ type Model struct {
 	// Conversations are the harness sessions AMQ records tie to agents; they
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`
+	// queueMembership is read from the verified AMQ source during Build.
+	// It stays in memory so tool approval roots never come from a browser.
+	queueMembership *AMQContext
 }
 
 // What the usage read's configuration is. UsageOff is the board
@@ -454,10 +463,14 @@ func Build(in Input) Model {
 		}
 		for _, it := range r.Items {
 			it.Source = nr.Name
+			if nr.Name == "beads" {
+				it.Namespace = r.Namespace
+			}
 			items = append(items, it)
 		}
 	}
 
+	m.queueMembership = amqCtx
 	sessionPaths, peers := amqRoutes(amqCtx)
 	if amqCtx != nil {
 		readTime := observed["amq"]
@@ -645,7 +658,12 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 		}
 	}
 	c.Summary = cardSummary(g.items)
-	c.Actions = cardActions(g.items, col, in.Known, sessionPaths, peers)
+	database, databaseOK := projectBeadDatabase(in.Results)
+	actions, actionProblem := cardActions(g.items, col, in.Known, sessionPaths, peers, database, databaseOK)
+	c.Actions = actions
+	if actionProblem != "" {
+		c.Marks = append(c.Marks, actionProblem)
+	}
 	return c
 }
 
@@ -674,8 +692,9 @@ func cardSummary(items []Item) string {
 // maxActions is the most copy commands a card offers.
 const maxActions = 3
 
-func cardActions(items []Item, col Column, known map[string]string, sessionPaths map[string]string, peers map[string]bool) []Action {
+func cardActions(items []Item, col Column, known map[string]string, sessionPaths map[string]string, peers map[string]bool, database string, databaseOK bool) ([]Action, string) {
 	out := []Action{}
+	actionProblem := ""
 	add := func(a Action, ok bool) {
 		if ok && len(out) < maxActions {
 			out = append(out, a)
@@ -706,12 +725,16 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		if it.Ref.Kind != RefBead {
 			continue
 		}
-		add(ShowBead(it.Ref.ID, known))
+		if !databaseOK || !validBeadDatabase(it, database) {
+			actionProblem = beadDatabaseActionRefused
+			continue
+		}
+		add(ShowBeadProject(sessionPaths[""], "", it, database, known))
 		if col == ColumnUnclaimed && it.State == StateOpenUnowned && (it.Owner.Kind == OwnerNone || it.Owner.Kind == "") {
-			add(ClaimBeadDB(it.Ref.ID, it.Namespace, known))
+			add(ClaimBeadProject(sessionPaths[""], "", it, database, known))
 		}
 	}
-	return out
+	return out, actionProblem
 }
 
 func sortCards(col Column, cards []Card) {

@@ -25,6 +25,7 @@ func actionButtonLabel(action Action, label string) string {
 // grow with history; --json keeps every item.
 type pageInbox struct {
 	Headline, More string
+	GateWarning    string
 	Count          int
 	Items          []inboxTemplateItem
 	Older          *pageOlderObligations
@@ -107,7 +108,8 @@ type pageOldMailRow struct {
 }
 
 type pageInboxItem struct {
-	QuestionKey, CheckThread                   string
+	QuestionKey, GateKey, CheckThread          string
+	GateExternal                               bool
 	ID, Prefix, Title, Summary                 string
 	Kind, From                                 string
 	Age, AgeAt                                 string
@@ -203,6 +205,9 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
+	if inbox.ToolApprovalsUnavailable {
+		p.GateWarning = toolApprovalsUnavailableNotice()
+	}
 	blocking := 0
 	for i, it := range inbox.Items {
 		if it.Blocking {
@@ -338,6 +343,11 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Title = clean(it.ID)
 	}
 	pi.Kind = kindWord(clean(it.Kind), false)
+	if it.toolApprovalID != "" {
+		pi.GateKey = it.toolApprovalID
+		pi.Kind = "tool approval"
+		pi.GateExternal = it.ToolApproval != nil && it.ToolApproval.External
+	}
 	if it.Bead != "" {
 		pi.Kind = "bead " + clean(it.Bead)
 	}

@@ -16,6 +16,62 @@ root: a root on shared storage meets each host's own user scope.
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
 
+## Consultant launch seats
+
+`.amq/launch.json` accepts a `consultants` list. Each entry declares `program`,
+`model`, and optional `effort`. An explicit positive `n` gives the seat the
+stable handle `<default_session>-consultant-<n>`:
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [
+    {"handle": "collab-lead", "command": ["claude"]}
+  ],
+  "layout": {"type": "main"},
+  "consultants": [
+    {"n": 2, "program": "codex", "model": "gpt-5"},
+    {"n": 3, "program": "agy", "model": "gemini", "effort": "xhigh"}
+  ]
+}
+```
+
+Every entry requires `n` from `1` through `9999`. Duplicate or out-of-range
+numbers are refused. Ordinary agents cannot use the reserved
+`<default_session>-consultant-*` handle namespace. An empty list has no
+consultant and keeps the ordinary layout.
+
+A declaration that adds a consultant chooses an unissued number explicitly. The persistent
+launch binding records the highest number ever issued, and the recovery journal
+carries that mark during an interrupted launch. The last-close record retains
+the mark and the closed identities after the binding is removed. Retained
+consultant mailboxes provide allocation evidence if the close record is
+removed. Outside total loss of the binding, journal, and close record, mailbox
+names do not affect allocation. Total loss permits mailbox-based resume and
+AMQ logs it when retained mailboxes add earlier consultants. Removing a seat does not lower an existing mark or permit reuse while that history exists.
+Setup retains
+every declaration and provisions every consultant mailbox on each idempotent
+rerun. Numbers are protected only while a binding, journal, or close record
+with consultant history exists. After an ordinary launch without consultants
+closes, its close record has no consultant history; a later declaration can
+issue `n: 1` again even if an old mailbox remains.
+
+With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
+the top row and all consultants share the remaining 30% equally. Coders share
+the row below. A detached consultant tmux session uses the caller's terminal
+size. Before creating a pane, tmux refuses a width that gives each consultant
+fewer than 10 columns after accounting for pane dividers. Allocation at the
+`9999` high-water mark refuses another identity.
+
+Ghostty equalizes the fresh window once, measures terminal columns, and then
+adjusts only the lead divider. After a failure that follows observed divider
+movement, it equalizes once more to restore the even split and logs the cause.
+The same 10-column minimum applies. Unavailable, stalled, or undersized
+geometry leaves the valid split tree in place and logs the reason without
+failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
+columns layout and report `layout_fallback`.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:

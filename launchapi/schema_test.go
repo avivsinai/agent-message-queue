@@ -32,7 +32,7 @@ func TestPublishedSchemaCompiles(t *testing.T) {
 	}
 }
 
-func validateApplyResultSchema(t *testing.T, result ApplyResultV1) {
+func validateLaunchAPISchema(t *testing.T, definition string, value any) {
 	t.Helper()
 	rawSchema, err := os.ReadFile("../schemas/launch-api-v1.schema.json")
 	if err != nil {
@@ -46,11 +46,11 @@ func validateApplyResultSchema(t *testing.T, result ApplyResultV1) {
 	if err := compiler.AddResource("launch-api-v1.schema.json", schemaDocument); err != nil {
 		t.Fatal(err)
 	}
-	schema, err := compiler.Compile("launch-api-v1.schema.json#/$defs/ApplyResultV1")
+	schema, err := compiler.Compile("launch-api-v1.schema.json#/$defs/" + definition)
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := json.Marshal(result)
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +59,29 @@ func validateApplyResultSchema(t *testing.T, result ApplyResultV1) {
 		t.Fatal(err)
 	}
 	if err := schema.Validate(instance); err != nil {
-		t.Fatalf("ApplyResultV1 does not satisfy the published schema: %v\nJSON: %s", err, encoded)
+		t.Fatalf("%s does not satisfy the published schema: %v\nJSON: %s", definition, err, encoded)
 	}
+}
+
+func validateApplyResultSchema(t *testing.T, result ApplyResultV1) {
+	t.Helper()
+	validateLaunchAPISchema(t, "ApplyResultV1", result)
+}
+
+func TestPrepareRequestSchemaAcceptsPiApproval(t *testing.T) {
+	intent, err := DecodeLaunchIntentV1([]byte(validIntentJSON(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	request := PrepareRequestV1{
+		RequestVersion: RequestVersionV1,
+		Target: TargetV1{
+			ProjectRoot: root, SessionRoot: root, Session: "collab",
+		},
+		Launcher: "commands", Intent: intent, ApprovePi: true,
+	}
+	validateLaunchAPISchema(t, "PrepareRequestV1", request)
 }
 
 // Round-seven case A: the public post-mutation refusal uses valid prepared

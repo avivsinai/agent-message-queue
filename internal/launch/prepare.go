@@ -295,8 +295,10 @@ type PrepareInitialInput struct {
 }
 
 type PrepareRequest struct {
-	Target        PrepareTarget
-	Launcher      string
+	Target   PrepareTarget
+	Launcher string
+	// ApprovePi is an operator-only request for pi's per-process --approve flag.
+	ApprovePi     bool
 	IntentDigest  string
 	Participants  []PrepareParticipant
 	SubjectSchema int
@@ -683,7 +685,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 
 	plan := Plan{Version: PlanVersion, Agents: []AgentPlan{}}
 	for _, participant := range request.Participants {
-		prepared, observation, agentPlan, actions, participantErr := prepareOneParticipant(ctx, participant, state, dependencies, mailboxStates[participant.Handle], subjectSchema)
+		prepared, observation, agentPlan, actions, participantErr := prepareOneParticipant(ctx, participant, state, dependencies, mailboxStates[participant.Handle], subjectSchema, request.ApprovePi)
 		if participantErr != nil {
 			return PrepareResult{}, participantErr
 		}
@@ -1127,7 +1129,7 @@ func inspectPrepareRoster(root *fsq.DeliveryRoot, authorization *fsq.MailboxConf
 	return roster, states, nil
 }
 
-func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, state *prepareTargetState, dependencies PrepareDependencies, mailbox string, subjectSchema int) (PreparedParticipant, PrepareObservation, *AgentPlan, []PrepareRequiredAction, error) {
+func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, state *prepareTargetState, dependencies PrepareDependencies, mailbox string, subjectSchema int, approvePi bool) (PreparedParticipant, PrepareObservation, *AgentPlan, []PrepareRequiredAction, error) {
 	preparedExecution := participant.Execution
 	if subjectSchema == SubjectSchemaV1 {
 		preparedExecution.Named = false
@@ -1234,7 +1236,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	base := PlanRequest{
 		Handle: participant.Handle, Session: state.target.Session, ProjectRoot: state.target.ProjectRoot, SessionRoot: state.target.SessionRoot,
 		AMQExecutable: dependencies.AMQPath, Cwd: cwd, AllowExternalCwd: true, Worktree: cloneWorktreePlan(worktree),
-		LaunchNonce: preparePlaceholderUUID, Named: execution.Named, ResumePolicy: participant.ResumePolicy,
+		LaunchNonce: preparePlaceholderUUID, Named: execution.Named, ResumePolicy: participant.ResumePolicy, ApprovePi: approvePi,
 		CommittedArgs: slices.Clone(participant.Args), BypassArgs: slices.Clone(participant.BypassArgs), EnvOverlay: cloneEnv(participant.EnvOverlay),
 		Wrapper: cloneWrapper(participant.Wrapper),
 	}

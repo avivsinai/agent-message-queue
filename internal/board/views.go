@@ -19,7 +19,8 @@ const (
 )
 
 // ViewSpec binds a board selection to its three faces. Web views use the
-// partial named after their ID. The first primary view is the landing page.
+// partial named after their ID. The first primary work view is the landing page;
+// New team leads navigation without becoming the landing page.
 type ViewSpec struct {
 	ID, Title       string
 	nav             navPlacement
@@ -35,6 +36,10 @@ type ViewSpec struct {
 type viewRegistry []ViewSpec
 
 var boardViews = viewRegistry{
+	{
+		ID: "newteam", Title: "New team", nav: primaryNav,
+		page: newTeamViewPage, text: writeNewTeam, fields: newTeamFields,
+	},
 	{
 		ID: "inbox", Title: "Inbox", nav: primaryNav,
 		prepare: func(_ context.Context, s Snapshot, m *Model, bounded bool) error {
@@ -83,7 +88,7 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.prepareCoders(m); return nil },
 	},
 	{
-		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		ID: "floor", Title: "Floor", nav: secondaryNav, page: floorViewPage,
 		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
 			s.AttachRemovableWorktrees(ctx, m)
 			return nil
@@ -123,9 +128,15 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
-		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
-		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
-		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
+		page: func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
+		text: func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
+		fields: func(m Model) map[string]any {
+			out := map[string]any{"requests": requestSummary(m.Requests)}
+			if m.ToolApprovals != nil {
+				out["tool_approvals"] = m.ToolApprovals
+			}
+			return out
+		},
 	},
 	{
 		ID: "orders", Title: "Standing orders", nav: secondaryNav,
@@ -292,7 +303,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		case "teams":
 			p.TeamsHook = true
 		}
-		if v.nav == primaryNav && p.DefaultView == "" {
+		if v.nav == primaryNav && v.ID != "newteam" && p.DefaultView == "" {
 			p.DefaultView = v.ID
 		}
 		if v.navHook != "" {

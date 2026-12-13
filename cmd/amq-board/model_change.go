@@ -102,7 +102,9 @@ func ownerModelChangeSpec() ownerActionSpec {
 			if err != nil || !applied {
 				return ownerActionPlan{}, false
 			}
-			plan.resume, plan.teamUsable = true, teamSendBinding(&projection, q.Session, plan.recipient)
+			records, recordErr := team.ReadAll(store.BaseRoot)
+			plan.resume = true
+			plan.teamUsable = recordErr == nil && teamSendRecordOpen(records, q.Session) && teamSendBinding(&projection, q.Session, plan.recipient)
 			return plan, true
 		},
 		plan: func(store board.Store, q board.AnswerRequest, projection board.Model) (ownerActionPlan, string) {
@@ -111,7 +113,8 @@ func ownerModelChangeSpec() ownerActionSpec {
 				return ownerActionPlan{}, "coder, team lead, current model or declared model choices changed; refresh first"
 			}
 			plan := ownerActionPlan{root: delivery.root, session: delivery.session, recipient: delivery.recipient, thread: delivery.thread, argv: delivery.argv, stdin: delivery.body}
-			plan.teamUsable = teamSendBinding(&projection, q.Session, plan.recipient)
+			records, recordErr := team.ReadAll(store.BaseRoot)
+			plan.teamUsable = recordErr == nil && teamSendRecordOpen(records, q.Session) && teamSendBinding(&projection, q.Session, plan.recipient)
 			return plan, ""
 		},
 		preReserve: func(_ context.Context, store board.Store, _ board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {

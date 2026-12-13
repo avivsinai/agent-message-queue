@@ -91,7 +91,24 @@ func gateResponse(t *testing.T, output string) (event, decision, reason string) 
 	return raw.HookSpecificOutput.Event, raw.HookSpecificOutput.Decision, raw.HookSpecificOutput.Reason
 }
 
-func TestGateHookCreatesNoOwnerDecisionBeforeApproval(t *testing.T) {
+func gateDecisionsForTest(t *testing.T, home string) []map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ".amq", "gate-decisions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []map[string]string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var record map[string]string
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("invalid gate log line %q: %v", line, err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func TestGateHookUsesClaudePromptWithoutOwnerDecision(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
 	var output bytes.Buffer
@@ -101,6 +118,17 @@ func TestGateHookCreatesNoOwnerDecisionBeforeApproval(t *testing.T) {
 	event, decision, reason := gateResponse(t, output.String())
 	if event != "PreToolUse" || decision != "ask" || !strings.Contains(reason, "gh pr merge 42") {
 		t.Fatalf("response = %q, %q, %q", event, decision, reason)
+	}
+	records := gateDecisionsForTest(t, home)
+	if len(records) != 1 || records[0]["decision"] != "ask" || records[0]["rule_id"] != "pr_merge" || records[0]["tool_name"] != "Bash" {
+		t.Fatalf("decision log = %+v", records)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".amq", "gate-decisions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "gh pr merge 42") || strings.Contains(string(data), cwd) {
+		t.Fatalf("decision log contains arguments or paths: %s", data)
 	}
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 1 || requests[0].EvidenceChannel != "" || requests[0].DecidedAt != nil {
@@ -120,6 +148,10 @@ func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
 	}
 	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 || output.Len() != 0 {
 		t.Fatalf("missing policy: exit = %d, output = %q", code, output.String())
+	}
+	records := gateDecisionsForTest(t, home)
+	if len(records) != 1 || records[0]["decision"] != "allow" {
+		t.Fatalf("ordinary enabled decision with no missing-policy record = %+v", records)
 	}
 }
 

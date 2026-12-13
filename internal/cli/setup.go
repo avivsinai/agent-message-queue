@@ -353,9 +353,17 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		if err := validateSetupCommittedConfig(existingProject, options.projectRoot, adapters); err != nil {
 			return setupState{}, err
 		}
+		existingProject.Agents, err = existingProject.DeclaredAgents()
+		if err != nil {
+			return setupState{}, err
+		}
 	}
 	if options.fleetExplicit {
 		if err := validateSetupCommittedConfig(fleet, options.projectRoot, adapters); err != nil {
+			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
+		}
+		fleet.Agents, err = fleet.DeclaredAgents()
+		if err != nil {
 			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
 		}
 	}
@@ -399,11 +407,17 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if options.fleetExplicit {
 		projectConfig.Named = fleet.Named
 		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
+		projectConfig.Consultants = fleet.Consultants
 	} else if projectExists {
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
+		projectConfig.Consultants = existingProject.Consultants
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)
+	if err != nil {
+		return setupState{}, err
+	}
+	projectConfig, err = launch.ParseProjectConfig(filepath.Join(options.projectRoot, setupConfigPath), projectData)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -442,7 +456,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		amqrcData = append(value, '\n')
 	}
 
-	handles := projectAgentHandles(agents)
+	handles := projectAgentHandles(projectConfig.Agents)
 	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, handles)
 	if err != nil {
 		return setupState{}, err
