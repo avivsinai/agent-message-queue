@@ -157,9 +157,15 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	if err := testHTTP.store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
 	}
-	staleOverlay := readPublishedMachineHistory(t, testHTTP)
-	if !slices.Equal(staleOverlay.ErrorCodes, view.ErrorCodes) || !staleOverlay.SourceTime.Equal(view.SourceTime) {
-		t.Fatalf("unbound journal changed document metadata: %+v", staleOverlay)
+	for rebuild := 0; rebuild < 2; rebuild++ {
+		staleOverlay := readPublishedMachineHistory(t, testHTTP)
+		if !slices.Equal(staleOverlay.ErrorCodes, view.ErrorCodes) || !staleOverlay.SourceTime.Equal(view.SourceTime) {
+			t.Fatalf("unbound journal changed document metadata on rebuild %d: %+v", rebuild+1, staleOverlay)
+		}
+		if staleOverlay.Pass.State != view.Pass.State || !slices.Equal(staleOverlay.Pass.ErrorCodes, view.Pass.ErrorCodes) {
+			t.Fatalf("unbound journal changed document pass on rebuild %d: %+v", rebuild+1, staleOverlay.Pass)
+		}
+		testHTTP.advance(2 * board.ServeEvery)
 	}
 
 	// A fresh reader must bind persisted recovery to the document it just read.

@@ -246,7 +246,6 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		store, stamp, historyErr := c.currentHistoryView()
 		var snapshot *boardusage.HistoryViewSnapshot
 		viewHash := c.historyViewHash
-		viewChanged := !c.historyChecked || stamp != c.historyStamp
 		if historyErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
 			snapshot = c.historySnapshot
 		} else if historyErr == nil {
@@ -280,7 +279,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if publication != nil && snapshot != nil {
 			overlaid := *snapshot
 			bound := publication.HistoryPublish.ViewErrorCodes != nil && viewHash != "" && viewHash == publication.HistoryPublish.ViewSHA256
-			if bound || !viewChanged {
+			if bound {
 				overlaid.Pass = cloneHistoryPass(publication.History)
 			}
 			if bound {
