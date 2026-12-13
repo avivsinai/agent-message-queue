@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -86,6 +88,45 @@ func TestReplaceSeatGateSkipsAbandonAndSettlement(t *testing.T) {
 		}
 		if warning.Len() != 0 {
 			t.Fatalf("settlement emitted gate warning %q", warning.String())
+		}
+	})
+
+	t.Run("mutated journal abandonment", func(t *testing.T) {
+		fixture := newRexSeatFixture(t, []string{"lead", "codex"}, "codex", false)
+		crash := fixture.replace
+		crash.CrashHook = func(stage string) error {
+			if stage == "seat_rex_mutated" {
+				return errors.New("stop after mutation")
+			}
+			return nil
+		}
+		if result := ReplaceSeat(crash); result.ExitCode != 6 || result.Reason != "crash_injected" {
+			t.Fatalf("interrupted replacement = %#v", result)
+		}
+		journal, present, err := loadOptionalJournal(fixture.replace.Root)
+		if err != nil || !present || journal.SeatOp == nil || journal.SeatOp.Phase != SeatOpPhaseMutated {
+			t.Fatalf("mutated journal = %#v, present = %t, err = %v", journal, present, err)
+		}
+		newBlock := "block:" + strings.TrimPrefix(journal.SeatOp.NewResource, rexBlockPrefix)
+		tab := fixture.base.fake.launched()
+		tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == newBlock })
+
+		fixture.replace.Config.Agents[1].Adapter = CodexProvider
+		fixture.replace.Config.Agents[1].Command = []string{CodexProvider}
+		fixture.replace.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+		config := []byte(`{"version":1,"agents":["lead","codex"],"one_way_actions":{"enabled":true}}`)
+		if err := os.WriteFile(filepath.Join(fixture.replace.Root.Base(), "meta", "config.json"), config, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var warning bytes.Buffer
+		abandon := fixture.replace
+		abandon.AbandonFailed = true
+		abandon.GateWarningOutput = &warning
+		if result := ReplaceSeat(abandon); result.ExitCode != 0 || result.Outcome != "abandoned_failed" {
+			t.Fatalf("mutated journal abandonment = %#v", result)
+		}
+		if warning.Len() != 0 {
+			t.Fatalf("mutated journal abandonment emitted gate warning %q", warning.String())
 		}
 	})
 }

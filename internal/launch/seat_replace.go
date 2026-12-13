@@ -346,7 +346,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			}
 			return resumeSettlingAbsentSeatOp(req, journal, r)
 		case SeatOpPhaseIntent, SeatOpPhaseMutated:
-			if !admitSeatGate() {
+			if !req.AbandonFailed && !admitSeatGate() {
 				return r
 			}
 			switch journal.SeatOp.Baseline.Backend {
