@@ -57,14 +57,16 @@ func validateLegacyInspectableHandle(agent string) error {
 type MailboxLeaf string
 
 const (
-	MailboxInboxTmp   MailboxLeaf = "inbox/tmp"
-	MailboxInboxNew   MailboxLeaf = "inbox/new"
-	MailboxInboxCur   MailboxLeaf = "inbox/cur"
-	MailboxOutboxSent MailboxLeaf = "outbox/sent"
-	MailboxDLQTmp     MailboxLeaf = "dlq/tmp"
-	MailboxDLQNew     MailboxLeaf = "dlq/new"
-	MailboxDLQCur     MailboxLeaf = "dlq/cur"
-	MailboxReceipts   MailboxLeaf = "receipts"
+	MailboxInboxTmp    MailboxLeaf = "inbox/tmp"
+	MailboxInboxNew    MailboxLeaf = "inbox/new"
+	MailboxInboxCur    MailboxLeaf = "inbox/cur"
+	MailboxOutboxSent  MailboxLeaf = "outbox/sent"
+	MailboxDLQTmp      MailboxLeaf = "dlq/tmp"
+	MailboxDLQNew      MailboxLeaf = "dlq/new"
+	MailboxDLQCur      MailboxLeaf = "dlq/cur"
+	MailboxReceipts    MailboxLeaf = "receipts"
+	MailboxAckSent     MailboxLeaf = "acks/sent"
+	MailboxAckReceived MailboxLeaf = "acks/received"
 	// MailboxDLQLocks holds advisory-lock files. Purge removes one lock only
 	// after its envelope is gone; routine delivery never creates this leaf.
 	MailboxDLQLocks MailboxLeaf = "dlq/locks"
