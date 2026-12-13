@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ type BridgeConfig struct {
 	StateDir      string        // Per-process hand-off and bounded attempt record
 	Version       string        // Embedded running release supplied by the CLI
 	NoSelfUpgrade bool          // One-shot process opt-out; shared file remains live
+	state         *bridgeStateStore
 }
 
 // BridgeEvent represents a task change detected by the bridge.
@@ -85,6 +87,9 @@ func RunBridge(ctx context.Context, cfg BridgeConfig) error {
 }
 
 func runBridge(ctx context.Context, cfg BridgeConfig, refresh bridgeRefresher) error {
+	if cfg.StateDir == "" {
+		cfg.StateDir = cfg.AMQRoot
+	}
 	if refresh == nil {
 		refresh = noopBridgeRefresh{}
 	}
@@ -95,9 +100,19 @@ func runBridge(ctx context.Context, cfg BridgeConfig, refresh bridgeRefresher) e
 	if err := fsq.EnsureAgentDirs(cfg.AMQRoot, cfg.AgentHandle); err != nil {
 		return fmt.Errorf("ensure agent dirs: %w", err)
 	}
-	lastStates, lastDepsSatisfied, err := initialScan(cfg)
+	store, lastStates, lastDepsSatisfied, resume, err := openBridgeState(cfg)
 	if err != nil {
 		return err
+	}
+	cfg.state = store
+	if resume {
+		processPollEvents(cfg, lastStates, lastDepsSatisfied)
+	} else {
+		lastStates, lastDepsSatisfied, err = initialScan(cfg)
+		if err != nil {
+			return err
+		}
+		store.save(lastStates, lastDepsSatisfied)
 	}
 	if err := refresh.settle(); err != nil {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: settle self-refresh: %v\n", err)
@@ -327,6 +342,7 @@ func refreshTaskHandoff(cfg BridgeConfig, lastStates map[string]string, lastDeps
 }
 
 func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) {
+	beforeStates, beforeDeps := maps.Clone(lastStates), maps.Clone(lastDepsSatisfied)
 	events, err := pollForChanges(cfg, lastStates, lastDepsSatisfied)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "bridge: poll error: %v\n", err)
@@ -337,6 +353,8 @@ func processPollEvents(cfg BridgeConfig, lastStates map[string]string, lastDepsS
 			_, _ = fmt.Fprintf(os.Stderr, "bridge: delivery error: %v\n", err)
 		}
 	}
+	changed := !maps.Equal(beforeStates, lastStates) || !maps.Equal(beforeDeps, lastDepsSatisfied)
+	cfg.state.saveAfterPoll(changed, lastStates, lastDepsSatisfied)
 }
 
 func pollForChanges(cfg BridgeConfig, lastStates map[string]string, lastDepsSatisfied map[string]bool) ([]BridgeEvent, error) {
