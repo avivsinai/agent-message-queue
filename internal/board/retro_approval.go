@@ -10,10 +10,11 @@ import (
 // exact pre-merge head. It carries the verdict so a later changes_requested on
 // the same head conflicts with an earlier GO instead of being discarded.
 type retroApprovalEvidence struct {
-	reviewer string
-	verdict  string
-	created  time.Time
-	response string
+	requestID string
+	reviewer  string
+	verdict   string
+	created   time.Time
+	response  string
 }
 
 // retroApprovalKey joins a delivery to its typed verdicts by task ref,
@@ -84,10 +85,11 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 			}
 			k := retroApprovalKey{namespace: m.Namespace, taskRef: taskRef, head: openerCommit}
 			idx.byKey[k] = append(idx.byKey[k], retroApprovalEvidence{
-				reviewer: v.Seat.Handle,
-				verdict:  v.Verdict,
-				created:  v.Created,
-				response: v.ResponseID,
+				requestID: m.ID,
+				reviewer:  v.Seat.Handle,
+				verdict:   v.Verdict,
+				created:   v.Created,
+				response:  v.ResponseID,
 			})
 		}
 	}
@@ -120,7 +122,7 @@ func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string, after
 	if idx == nil || taskRef == "" {
 		return 0
 	}
-	count := 0
+	requests := map[string]bool{}
 	for key, evidence := range idx.byKey {
 		if key.namespace != namespace || key.taskRef != taskRef {
 			continue
@@ -128,11 +130,11 @@ func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string, after
 		for _, response := range evidence {
 			if response.verdict == format.ReviewVerdictChangesRequested && !response.created.IsZero() &&
 				(after.IsZero() || response.created.After(after)) && !response.created.After(through) {
-				count++
+				requests[response.requestID] = true
 			}
 		}
 	}
-	return count
+	return len(requests)
 }
 
 // approvalFor returns the actual final-GO approval time for a delivery, or nil

@@ -175,10 +175,11 @@ func TestRetroDeliveryCountsChangeRequestsPerReviewedDelivery(t *testing.T) {
 
 func TestRetroDeliveryChangeRequestsStayInTheirDeliveryWindow(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		review int
-		sha    bool
-	}{{"legacy", 31, false}, {"exact_sha", 31, true}, {"exact_sha_before_delivery", 19, true}} {
+		name           string
+		review         int
+		sha            bool
+		multiRecipient bool
+	}{{"legacy", 31, false, false}, {"exact_sha", 31, true, false}, {"exact_sha_before_delivery", 19, true, false}, {"multi_recipient", 31, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			d1 := modelHistoryDelivery("t-window", strings.Repeat("a", 40), "S")
@@ -199,17 +200,22 @@ func TestRetroDeliveryChangeRequestsStayInTheirDeliveryWindow(t *testing.T) {
 			state.Tasks["t-window"] = Task{ID: "t-window", Title: "two deliveries", Aliases: []string{"t-window"}, Fact: Item{State: StateDone, UpdatedAt: created}}
 			state.Messages["models#req-window"] = Message{
 				Namespace: "models", Key: "models#req-window", Root: state.BaseRoot, ID: "req-window",
-				Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Kind: "review_request",
-				Thread: "p2p/alpha-1__alpha-lead", Created: created.Add(10 * time.Minute).Format(time.RFC3339Nano),
-				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+				Session: "alpha", From: "alpha-1", To: []string{"alpha-lead", "beta-lead"}, Kind: "review_request",
+				Thread: "review/window", Created: created.Add(10 * time.Minute).Format(time.RFC3339Nano),
+				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead", "beta-lead"}}},
 				Context: map[string]any{"handoff": map[string]any{"commit": strings.Repeat("b", 40), "reviewer": "alpha-lead"}, "task_ref": "t-window"},
 			}
 			state.Messages["models#resp-window"] = Message{
 				Namespace: "models", Key: "models#resp-window", Root: state.BaseRoot, ID: "resp-window",
 				Session: "alpha", From: "alpha-lead", To: []string{"alpha-1"}, Kind: "review_response",
-				Thread: "p2p/alpha-1__alpha-lead", Refs: []string{"req-window"}, Created: created.Add(12 * time.Minute).Format(time.RFC3339Nano),
-				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead"}}},
+				Thread: "review/window", Refs: []string{"req-window"}, Created: created.Add(12 * time.Minute).Format(time.RFC3339Nano),
+				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-lead", "beta-lead"}}},
 				Context: map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": strings.Repeat("b", 40)}},
+			}
+			if tc.multiRecipient {
+				second := state.Messages["models#resp-window"]
+				second.From, second.ID, second.Key = "beta-lead", "resp-second", "models#resp-second"
+				state.Messages[second.Key] = second
 			}
 			until := created.Add(90 * time.Minute)
 			report := state.deliveryHistory(created.Add(time.Minute), until, until)
