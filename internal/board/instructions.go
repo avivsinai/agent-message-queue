@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,20 +34,16 @@ func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Dura
 }
 
 // ownerInstructionClock starts at promotion. A newer scoped status from the
-// assignee on the current request resets it. Other seats and other requests do not.
+// assignee on a dispatch request referencing the instruction resets it.
 func ownerInstructionClock(m Model, instruction OwnerInstruction) (time.Time, string) {
 	clock, err := time.Parse(time.RFC3339Nano, instruction.PromotedAt)
 	if err != nil {
 		return time.Time{}, "promotion time unavailable"
 	}
-	basis := "promotion time (no newer assignee progress in the request index)"
-	currentID := instruction.CurrentID
-	if currentID == "" {
-		currentID = instruction.PromotionID
-	}
+	basis := "promotion time (no newer assignee progress in referenced requests)"
 	for _, requests := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, request := range requests {
-			if request.Message.ID != currentID {
+			if !slices.Contains(request.Message.Refs, instruction.ID) && !slices.Contains(request.Message.Refs, instruction.PromotionID) {
 				continue
 			}
 			for _, recipient := range request.Recipients {
@@ -119,7 +116,7 @@ func buildInstructionPage(m Model) instructionViewPage {
 		} else {
 			row.Age = "creation time unknown"
 		}
-		if instruction.State == "open" && instruction.PromotionID != "" {
+		if instruction.State == "open" && instruction.Type != "standing_order" && instruction.PromotionID != "" {
 			_, basis := ownerInstructionClock(m, instruction)
 			row.Clock = "Overdue clock: " + basis
 		}
@@ -146,7 +143,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, " created=%s", clean(instruction.Created))
 		}
 		b.WriteString("\n")
-		if instruction.State == "open" && instruction.PromotionID != "" {
+		if instruction.State == "open" && instruction.Type != "standing_order" && instruction.PromotionID != "" {
 			_, basis := ownerInstructionClock(m, instruction)
 			fmt.Fprintf(b, "  overdue clock: %s\n", basis)
 		}

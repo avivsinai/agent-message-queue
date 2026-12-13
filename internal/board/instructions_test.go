@@ -149,23 +149,25 @@ func TestCheckFlagsOnlyPromotedInstructionsOverdue(t *testing.T) {
 	}
 }
 
-func TestInstructionOverdueUsesCurrentRequestAssigneeProgress(t *testing.T) {
+func TestInstructionOverdueUsesReferencedRequestAssigneeProgress(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
-	instruction := func(id, current string) OwnerInstruction {
-		return OwnerInstruction{ID: id, Type: "instruction", State: "open", Created: now.Add(-30 * time.Hour).Format(time.RFC3339), PromotionID: "original-" + id,
-			CurrentID: current, PromotedAt: now.Add(-30 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: id}
+	instruction := func(id string) OwnerInstruction {
+		return OwnerInstruction{ID: id, Type: "instruction", State: "open", Created: now.Add(-30 * time.Hour).Format(time.RFC3339),
+			PromotionID: "promote-" + id, CurrentID: "promote-" + id, PromotedAt: now.Add(-30 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: id}
 	}
 	m := Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true,
-		Instructions: []OwnerInstruction{instruction("progress-reset", "successor-action"), instruction("other-seat", "other-current")},
+		Instructions: []OwnerInstruction{instruction("progress-reset"), instruction("other-seat"), instruction("without-ref")},
 		Requests: RequestView{Recent: []Request{
-			{Message: Message{ID: "successor-action"}, Recipients: []RequestRecipient{{Handle: "worker-a", Scoped: true,
+			{Message: Message{ID: "dispatch-todo", Refs: []string{"promote-progress-reset"}}, Recipients: []RequestRecipient{{Handle: "worker-a", Scoped: true,
 				LatestProgress: &RequestProgress{Deviation: true, Created: now.Add(-10 * time.Hour)}}}},
-			{Message: Message{ID: "other-current"}, Recipients: []RequestRecipient{{Handle: "worker-b", Scoped: true,
+			{Message: Message{ID: "other-todo", Refs: []string{"other-seat"}}, Recipients: []RequestRecipient{{Handle: "worker-b", Scoped: true,
+				LatestProgress: &RequestProgress{Created: now.Add(-time.Hour)}}}},
+			{Message: Message{ID: "unlinked-todo"}, Recipients: []RequestRecipient{{Handle: "worker-a", Scoped: true,
 				LatestProgress: &RequestProgress{Created: now.Add(-time.Hour)}}}},
 		}},
 	}
 	overdue := instructionOverdueForTest(t, m, now)
-	if len(overdue) != 1 || overdue[0].Request != "other-seat" {
-		t.Fatalf("overdue problems = %#v, want only the instruction without assignee progress", overdue)
+	if len(overdue) != 2 || overdue[0].Request != "other-seat" || overdue[1].Request != "without-ref" {
+		t.Fatalf("overdue problems = %#v, want other-seat and without-ref only", overdue)
 	}
 }

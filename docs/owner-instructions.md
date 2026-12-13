@@ -121,6 +121,18 @@ An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
 instruction.
 
+For the board's overdue clock, dispatch the order with a direct reference:
+
+```sh
+amq send --me lead --to coder --kind todo --refs <event-id> --body "Implement the order"
+amq send --me coder --to lead --kind status --refs <todo-id> --body "Progress"
+```
+
+Only newer scoped status progress from the assignee on a request referencing
+the instruction ID or promotion ID resets that clock. A todo without the ref,
+or a status from another seat, does not. This progress does not resolve the
+instruction.
+
 Only the unpinned owner terminal can supersede. Promote the successor first,
 then bind the exact current ID and words and link both records in one immutable
 owner action:
@@ -150,9 +162,10 @@ Run `amq instruction list --json` from the owner terminal to read every record
 and its lifecycle in one command. It uses the same owner-routing and pinned-root
 checks as `instruction show`, does not claim messages, and returns `[]` when no
 records exist. Add `--state open` to read only explicitly promoted open records.
-That mode first checks owner inbox history for lifecycle actions. With no such
-actions it returns `[]` without reading the legacy owner outbox; otherwise it
-uses the same fail-closed lifecycle projection.
+That mode scans owner inbox and outbox headers once and stops early at the
+first lifecycle action. With no such actions it returns `[]` without per-record
+lifecycle lookup. Otherwise it completes the same cached-header scan and uses
+the fail-closed lifecycle projection.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

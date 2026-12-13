@@ -124,46 +124,15 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	return projectAll(root)
 }
 
-func hasInstructionLifecycle(root *fsq.DeliveryRoot) (bool, error) {
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
-		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
-		entries, err := root.ReadDir(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
-				continue
-			}
-			header, err := format.ReadHeaderFileRoot(root, filepath.Join(dir, name))
-			if err != nil {
-				return false, fmt.Errorf("read owner instruction history %s: %w", name, err)
-			}
-			if _, lifecycle := header.Context[LifecycleContext]; lifecycle {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}
-
 // ProjectOpen projects explicitly promoted records whose lifecycle is open.
 // Only records with lifecycle actions need the per-record lookup.
 func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
-	lifecycle, err := hasInstructionLifecycle(root)
+	history, lifecycle, err := scanInstructionHistoryForOpen(root)
 	if err != nil {
 		return nil, err
 	}
 	if !lifecycle {
 		return []Projection{}, nil
-	}
-	history, err := scanInstructionHistory(root)
-	if err != nil {
-		return nil, err
 	}
 	candidates := map[string]bool{}
 	for _, stored := range history.messages {
@@ -220,7 +189,7 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 			if projection.ErrorCode == "" && (projection.Lifecycle.State != StateOpen || projection.Lifecycle.PromotionID == "") {
 				continue
 			}
-			if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" && projection.Record.Capture == nil {
+			if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
 				continue
 			}
 		}
@@ -392,7 +361,14 @@ type instructionHistory struct {
 	messageErrors map[string]error
 	byID          map[string]ownerMessage
 	files         map[string]bool
+	headers       map[string]format.Header
 	dirtyMessages bool
+}
+
+func newInstructionHistory() instructionHistory {
+	return instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{},
+		recordErrors: map[string]error{}, messageErrors: map[string]error{}, byID: map[string]ownerMessage{},
+		files: map[string]bool{}, headers: map[string]format.Header{}}
 }
 
 func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
@@ -401,12 +377,56 @@ func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
 }
 
 func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) {
-	history := instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{},
-		recordErrors: map[string]error{}, messageErrors: map[string]error{}, byID: map[string]ownerMessage{}, files: map[string]bool{}}
+	history := newInstructionHistory()
 	if err := refreshInstructionHistory(root, &history); err != nil {
 		return instructionHistory{}, err
 	}
 	return history, nil
+}
+
+// scanInstructionHistoryForOpen stops at the first lifecycle action. If one
+// exists, refresh finishes the scan without re-reading any cached header.
+func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
+	history := newInstructionHistory()
+	found := false
+scan:
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		entries, err := root.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return instructionHistory{}, false, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			if history.files[path] {
+				continue
+			}
+			history.files[path] = true
+			if err := history.readUserFile(root, leaf, name); err != nil {
+				return instructionHistory{}, false, err
+			}
+			if _, lifecycle := history.headers[path].Context[LifecycleContext]; lifecycle {
+				found = true
+				break scan
+			}
+		}
+	}
+	if !found {
+		rebuildInstructionMessages(&history)
+		rebuildInstructionErrors(&history)
+		return history, false, nil
+	}
+	if err := refreshInstructionHistory(root, &history); err != nil {
+		return instructionHistory{}, false, err
+	}
+	return history, true, nil
 }
 
 func refreshInstructionHistory(root *fsq.DeliveryRoot, history *instructionHistory) error {
@@ -506,9 +526,14 @@ func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHist
 
 func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq.MailboxLeaf, name string) error {
 	path := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, leaf), name)
-	header, err := format.ReadHeaderFileRoot(root, path)
-	if err != nil {
-		return fmt.Errorf("read owner instruction history %s: %w", name, err)
+	header, cached := history.headers[path]
+	if !cached {
+		var err error
+		header, err = format.ReadHeaderFileRoot(root, path)
+		if err != nil {
+			return fmt.Errorf("read owner instruction history %s: %w", name, err)
+		}
+		history.headers[path] = header
 	}
 	_, lifecycle := header.Context[LifecycleContext]
 	_, capture := header.Context[CaptureContext]

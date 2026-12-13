@@ -193,23 +193,69 @@ func TestInstructionListStateOpenReturnsOnlyExplicitlyPromotedRecords(t *testing
 	}
 }
 
-func TestInstructionListStateOpenDoesNotReadLegacyOutboxWithoutLifecycle(t *testing.T) {
+func TestInstructionListStateOpenReadsOwnerTerminalPromotion(t *testing.T) {
+	t.Setenv(envClaudeSession, "")
+	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
 	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+	input := writeInstructionCLICapture(t, root, "owner-terminal-open", "owner terminal order\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	_, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--me", "user", "--root", root, input.EventID, "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("owner promote stderr = %q", stderr)
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
+	})
+	var projections []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &projections); err != nil {
+		t.Fatalf("stdout = %q, stderr = %q, err = %v", stdout, stderr, err)
+	}
+	if len(projections) != 1 || projections[0].Record.MessageID != input.EventID || projections[0].Lifecycle.PromotionID == "" {
+		t.Fatalf("owner-terminal open projections = %#v", projections)
+	}
+}
+
+func TestInstructionListStateOpenRejectsActionOnUnpromotedCapture(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), "broken.md"), []byte("not a message"), 0o600); err != nil {
+	input := writeInstructionCLICapture(t, root, "unpromoted-capture", "capture words must stay hidden\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if err := fsq.EnsureAgentDirs(root, "lead"); err != nil {
 		t.Fatal(err)
+	}
+	action := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "bad-action",
+		From: "lead", To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
+		Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
+		Created: "2026-01-02T03:05:05Z", Refs: []string{input.EventID},
+		Context: map[string]any{instruction.LifecycleContext: map[string]any{
+			"schema": instruction.LifecycleSchema, "operation": instruction.ActionResolve, "actor": "lead",
+			"channel": instruction.ChannelAgentSession, "instruction_id": input.EventID, "state": instruction.StateDone,
+		}}}, Body: ""}
+	data, err := action.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), action.Header.ID+".md"),
+		filepath.Join(fsq.AgentOutboxSent(root, "lead"), action.Header.ID+".md"),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	stdout, stderr := captureOutput(t, func() error {
 		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
 	})
 	if strings.TrimSpace(stdout) != "[]" || stderr != "" {
-		t.Fatalf("stdout = %q, stderr = %q, want an empty open list without reading legacy outbox", stdout, stderr)
+		t.Fatalf("unpromoted capture became visible: stdout = %q, stderr = %q", stdout, stderr)
 	}
 }
 

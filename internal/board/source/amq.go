@@ -333,20 +333,9 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		return res
 	}
 	res.Items, res.Coverage, res.Version = items, cov, version
-	instructionUnread := func() {
-		res.Coverage.Skipped++
-		if res.Coverage.Detail != "" {
-			res.Coverage.Detail += "; "
-		}
-		res.Coverage.Detail += "owner instructions not read"
-	}
-	if c.InstructionErr != nil {
-		instructionUnread()
-	} else if c.InstructionList != nil {
+	if c.InstructionErr == nil && c.InstructionList != nil {
 		res.Instructions, err = readInstructionList(c.InstructionList)
-		if err != nil {
-			instructionUnread()
-		} else {
+		if err == nil {
 			res.InstructionsRead = true
 		}
 	}
@@ -374,7 +363,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 		if projection.ErrorCode == "" && (projection.Lifecycle.State != instruction.StateOpen || projection.Lifecycle.PromotionID == "") {
 			continue
 		}
-		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" && projection.Record.Capture == nil {
+		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
 			continue
 		}
 		row := board.OwnerInstruction{

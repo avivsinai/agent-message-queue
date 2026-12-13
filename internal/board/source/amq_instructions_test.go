@@ -58,8 +58,8 @@ func TestAMQInstructionListFailureIsOptional(t *testing.T) {
 			if result.Status != board.StatusOK || result.ReadFailed {
 				t.Fatalf("optional instruction read degraded AMQ: %#v", result)
 			}
-			if result.InstructionsRead || !strings.Contains(result.Coverage.Detail, "owner instructions not read") {
-				t.Fatalf("coverage = %#v, read = %v", result.Coverage, result.InstructionsRead)
+			if result.InstructionsRead || result.Coverage.Partial() || result.Coverage.Detail != "" {
+				t.Fatalf("optional read changed AMQ coverage: %#v, read = %v", result.Coverage, result.InstructionsRead)
 			}
 		})
 	}
