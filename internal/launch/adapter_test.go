@@ -465,6 +465,38 @@ func TestGrokPlansUseExactMintAndResumeShapes(t *testing.T) {
 	}
 }
 
+func TestPiSessionMarkerUsesDynamicTrustDigestValue(t *testing.T) {
+	project, executable := testExecutable(t, PiProvider)
+	adapter := NewPiAdapter(executable)
+	adapter.probe = fakeCommandProbe{path: executable, outputs: map[string]string{
+		"--version": "1.2.0\n", "--help": "--session-id <id>",
+	}}
+	request := planRequest(project, PiProvider)
+	first, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.LaunchNonce = "00000000-0000-4000-8000-000000000002"
+	second, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ConversationID == second.ConversationID {
+		t.Fatal("fixture reused a conversation ID")
+	}
+	firstDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{first}}).TrustSemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{second}}).TrustSemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstDigest != secondDigest {
+		t.Fatalf("dynamic Pi environment changed trust digest: %s != %s", firstDigest, secondDigest)
+	}
+}
+
 // #1153: a pi seat mints its session ID from the launch nonce and resumes the
 // exact ID; pi below the 1.2.0 floor is refused.
 func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
