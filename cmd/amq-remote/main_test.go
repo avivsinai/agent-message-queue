@@ -30,6 +30,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/remote/sender"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // The amq-remote CLI shipped with no tests at all, while documenting a precise
@@ -98,25 +99,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_TEST_HELPER_UP611132") == "1" {
 		os.Exit(m.Run())
 	}
-	home, err := os.MkdirTemp("", "amqr-home")
-	if err == nil {
-		home, err = filepath.EvalSymlinks(home)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	_ = os.Setenv("HOME", home)
 	// No claude on PATH: doctor asks the installed Claude Code for its
 	// version once per process, and the developer's must not decide a test.
 	_ = os.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-	for _, name := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", binding.EnvPath,
-		"AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_ME"} {
-		_ = os.Unsetenv(name)
-	}
-	code := m.Run()
-	_ = os.RemoveAll(home)
-	os.Exit(code)
+	testenv.RunWithPrivateHome(m)
 }
 
 // synchronizedTestWriter protects an in-process endpoint's streams when its

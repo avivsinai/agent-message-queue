@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
@@ -164,35 +165,14 @@ func TestMain(m *testing.M) {
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
-	// Parallel tests cannot call t.Setenv, so the package isolates the homes
-	// once here: in-process sources read HOME, CLAUDE_CONFIG_DIR, and CODEX_HOME
-	// from the environment, and an un-isolated run would touch the caller's real
-	// files or flake on a live session. Child modes above re-exec before this
-	// point and keep the parent's environment. Tests that need a different home
-	// set their own with t.Setenv and stay serial.
-	scratchHome, err := os.MkdirTemp("", "amq-board-test-home")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "amq-board test scratch home: %v\n", err)
-		os.Exit(1)
-	}
+	// Child modes above re-exec before this point and keep the parent's
+	// environment. Tests that need a different home set their own serially.
 	amqTestBuildEnv = os.Environ()
-	for _, home := range []struct{ name, value string }{
-		{"HOME", scratchHome},
-		{"USERPROFILE", scratchHome},
-		{"CLAUDE_CONFIG_DIR", filepath.Join(scratchHome, "claude")},
-		{"CODEX_HOME", filepath.Join(scratchHome, "codex")},
-	} {
-		if err := os.Setenv(home.name, home.value); err != nil {
-			fmt.Fprintf(os.Stderr, "amq-board test home %s: %v\n", home.name, err)
-			os.Exit(1)
+	testenv.RunWithPrivateHome(m, func() {
+		if amqTestDir != "" {
+			_ = os.RemoveAll(amqTestDir)
 		}
-	}
-	code := m.Run()
-	if amqTestDir != "" {
-		_ = os.RemoveAll(amqTestDir)
-	}
-	_ = os.RemoveAll(scratchHome)
-	os.Exit(code)
+	})
 }
 
 // Codex review of PR #1200: provider stdout was buffered in full before the
