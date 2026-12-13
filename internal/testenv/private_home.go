@@ -41,11 +41,14 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		}
 		buildCache = filepath.Join(cacheHome, "go-build")
 	}
-	tempBase := os.TempDir()
-	if runtime.GOOS != "windows" {
-		tempBase = "/tmp"
+	base, err := filepath.Abs(os.TempDir())
+	if err == nil {
+		base, err = filepath.EvalSymlinks(base)
 	}
-	base, err := filepath.Abs(tempBase)
+	if err == nil {
+		base = privateRootBase(base)
+		base, err = filepath.Abs(base)
+	}
 	if err == nil {
 		base, err = filepath.EvalSymlinks(base)
 	}
@@ -109,11 +112,31 @@ func removePrivateTree(root string) error {
 	return err
 }
 
+const privateRootPattern = ".amq-t-"
+
+// privateRootBase respects the caller's temp directory while the longest
+// socket path used by the remote tests fits. That path adds 73 bytes below
+// the private root. Reserve it plus MkdirTemp's worst ten-digit suffix and
+// fall back to /tmp only when the platform limit would otherwise be reached.
+func privateRootBase(tempDir string) string {
+	if runtime.GOOS == "windows" {
+		return tempDir
+	}
+	limit := 108
+	if runtime.GOOS == "darwin" {
+		limit = 104
+	}
+	if len(tempDir)+1+len(privateRootPattern)+10+73 >= limit {
+		return "/tmp"
+	}
+	return tempDir
+}
+
 // makePrivateRoot creates one private tree and removes it if setup fails. A
 // test binary killed with SIGKILL cannot run TestMain cleanup and leaves one
-// .amq-th-N folder for the operating system's temporary-directory cleaner.
+// .amq-t-N folder for the operating system's temporary-directory cleaner.
 func makePrivateRoot(base string) (string, error) {
-	root, err := os.MkdirTemp(base, ".amq-th-")
+	root, err := os.MkdirTemp(base, privateRootPattern)
 	if err != nil {
 		return "", err
 	}
