@@ -95,6 +95,11 @@ func (s Snapshot) RetroComparison(since, now time.Time, cfg Config) RetroCompari
 	return comparison
 }
 
+// AMQHistoryLowerBound reports whether the window lacks complete AMQ history.
+func (s Snapshot) AMQHistoryLowerBound(since time.Time) bool {
+	return s.retroWindowCoverage(since) != ""
+}
+
 func (s Snapshot) retroWindowCoverage(since time.Time) string {
 	present := false
 	for _, nr := range s.Input.Results {

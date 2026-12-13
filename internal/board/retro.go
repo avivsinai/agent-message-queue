@@ -59,6 +59,18 @@ type RetroAskRouteSeat struct {
 	DialogUnavailable  bool   `json:"dialog_unavailable,omitempty"`
 }
 
+// RetroAskRouteLabel returns a terminal-safe seat or binding label.
+func RetroAskRouteLabel(row RetroAskRouteSeat) string {
+	label := row.Handle
+	if row.Session != "" {
+		label = row.Session + "/" + row.Handle
+	}
+	if row.SeatUnresolved {
+		label = row.Binding + " (seat unresolved)"
+	}
+	return clean(label)
+}
+
 // RetroView is the measured request history since a time.
 type RetroView struct {
 	Since       time.Time          `json:"since"`

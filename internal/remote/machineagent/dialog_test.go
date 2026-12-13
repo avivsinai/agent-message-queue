@@ -368,7 +368,7 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	at := now.Add(-dialogKeep - time.Minute)
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-10 * time.Minute),
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-10 * time.Minute),
 		Options: []dialog.Option{{N: 1, Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
@@ -516,21 +516,25 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	}
 
 	// A chosen option label survives.
-	req := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-10 * time.Minute),
+	req := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-10 * time.Minute),
 		Options: []dialog.Option{{N: 1, Label: "Allow once"}}})
 	resolve(req.ID, dialog.OutcomeAllowed, "Allow once", dialog.ByBuzz)
 
-	// A pre-upgrade free-text request without a typed Question stays unknown.
+	// A pre-upgrade free-text request without a typed kind stays unknown.
 	// Its typed answer does not survive.
 	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, OpenedAt: at.Add(-9 * time.Minute)})
 	resolve(q.ID, dialog.OutcomeAnswered, "the owner's own words", dialog.ByBuzz)
 
-	// A multi-question dialog is a question even without a free-text answer.
-	multi := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", Question: true, OpenedAt: at.Add(-8 * time.Minute)})
+	// A new multi-question dialog declares question without a free-text answer.
+	multi := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", Kind: dialog.HistoryKindQuestion, OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(multi.ID, dialog.OutcomeAnswered, "", dialog.ByTerminal)
 
+	// The same pre-upgrade shape with no kind stays unknown, not permission.
+	legacyMulti := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", OpenedAt: at.Add(-8 * time.Minute)})
+	resolve(legacyMulti.ID, dialog.OutcomeAnswered, "", dialog.ByTerminal)
+
 	// An expiry reason does not.
-	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-8 * time.Minute)})
+	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", Kind: dialog.HistoryKindPermission, OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(e2.ID, dialog.OutcomeExpired, "the asking agent ended", dialog.ByTimeout)
 
 	missingID := dialog.NewID()
@@ -542,7 +546,7 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 		t.Fatal("missing-request history was not retained")
 	}
 	history, err := dialog.History(req.OpenedAt)
-	if err != nil || len(history.Entries) != 5 {
+	if err != nil || len(history.Entries) != 6 {
 		t.Fatalf("history = %+v, %v", history.Entries, err)
 	}
 	byID := map[string]dialog.HistoryEntry{}
@@ -550,7 +554,7 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 		byID[e.ID] = e
 	}
 	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != "" ||
-		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[missingID].Kind != "" {
+		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[legacyMulti.ID].Kind != "" || byID[missingID].Kind != "" {
 		t.Fatalf("history kinds = %q, %q, multi=%q, missing=%q", byID[req.ID].Kind, byID[q.ID].Kind, byID[multi.ID].Kind, byID[missingID].Kind)
 	}
 	if e := byID[req.ID]; e.Label != "Allow once" {

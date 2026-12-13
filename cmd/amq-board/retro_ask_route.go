@@ -31,6 +31,7 @@ type retroAskRouteFacts struct {
 	OldestRetained         time.Time `json:"oldest_retained,omitzero"`
 	SkippedLines           int       `json:"skipped_lines,omitempty"`
 	UndatedQuestions       int       `json:"undated_questions,omitempty"`
+	UnattributedQuestions  int       `json:"unattributed_questions,omitempty"`
 }
 
 type retroAskRouteResult struct {
@@ -84,7 +85,7 @@ func retroAskRoutesFromHistory(state board.Snapshot, since, until time.Time, his
 	result := retroAskRouteResult{routes: []retroAskRouteSeat{}}
 	result.facts = retroAskRouteFacts{
 		HistoryRotated: history.Rotated, OldestRetained: history.OldestRetained, SkippedLines: history.SkippedLines,
-		AMQLowerBound: state.AMQHistoryPartial(),
+		AMQLowerBound: state.AMQHistoryLowerBound(since),
 		LowerBound:    historyErr != nil || history.SkippedLines > 0 || history.Rotated,
 	}
 	if historyErr != nil {
@@ -107,7 +108,11 @@ func retroAskRoutesFromHistory(state board.Snapshot, since, until time.Time, his
 			continue
 		}
 		sender, ok := state.MessageSender(message)
-		if !ok || sender.Project != "" {
+		if !ok {
+			result.facts.UnattributedQuestions++
+			continue
+		}
+		if sender.Project != "" {
 			continue
 		}
 		key := retroAskSeatKey{session: sender.Session, handle: sender.Handle}
@@ -363,23 +368,29 @@ func writeRetroAskRoutes(w io.Writer, result retroAskRouteResult, heading string
 			return err
 		}
 	}
+	if result.facts.UnattributedQuestions > 0 {
+		if _, err := fmt.Fprintf(w, "Unattributed owner questions: %d\n", result.facts.UnattributedQuestions); err != nil {
+			return err
+		}
+	}
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	if _, err := fmt.Fprintln(table, "SEAT\tAMQ QUESTIONS\tCHAT DIALOGS\tUNKNOWN KIND"); err != nil {
 		return err
 	}
 	for _, row := range result.routes {
-		seat := row.Handle
-		if row.Session != "" {
-			seat = row.Session + "/" + row.Handle
-		}
-		if row.SeatUnresolved {
-			seat = row.Binding + " (seat unresolved)"
+		seat := board.RetroAskRouteLabel(row)
+		amq := strconv.Itoa(row.AMQQuestions)
+		if result.facts.AMQLowerBound {
+			amq = "at least " + amq
 		}
 		dialogs := strconv.Itoa(row.DialogQuestions)
+		unknown := strconv.Itoa(row.UnknownKindDialogs)
 		if row.DialogUnavailable {
-			dialogs = "unavailable"
+			dialogs, unknown = "unavailable", "unavailable"
+		} else if result.facts.LowerBound {
+			dialogs, unknown = "at least "+dialogs, "at least "+unknown
 		}
-		if _, err := fmt.Fprintf(table, "%s\t%d\t%s\t%d\n", seat, row.AMQQuestions, dialogs, row.UnknownKindDialogs); err != nil {
+		if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", seat, amq, dialogs, unknown); err != nil {
 			return err
 		}
 	}

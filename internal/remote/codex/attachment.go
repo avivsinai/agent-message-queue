@@ -1743,7 +1743,7 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 		return nil
 	}
 	d := &openDialog{reqID: req.ID, turnID: p.TurnID, done: make(chan struct{}),
-		req: dialog.Request{ID: dialog.NewID(), Harness: "codex", Session: a.threadID, Turn: p.TurnID, PID: os.Getpid()}}
+		req: dialog.Request{ID: dialog.NewID(), Harness: "codex", Session: a.threadID, Turn: p.TurnID, PID: os.Getpid(), Kind: dialog.HistoryKindPermission}}
 	var completeText string
 	var b strings.Builder
 	line := func(format string, args ...any) {
@@ -1849,7 +1849,9 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 	default:
 		return nil
 	}
-	d.req.Question = d.req.FreeText
+	if d.req.FreeText {
+		d.req.Kind = dialog.HistoryKindQuestion
+	}
 	text := b.String()
 	if t, cut := protocol.TruncateText(text, maxDialogText); cut {
 		text = t + "\n… full text in the terminal"

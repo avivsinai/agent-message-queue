@@ -476,12 +476,7 @@ func (s *Agent) keepHistory(name, dir, id string) bool {
 	}
 	kind := ""
 	if req.ID != "" {
-		kind = dialog.HistoryKindPermission
-		if req.Question {
-			kind = dialog.HistoryKindQuestion
-		} else if req.FreeText {
-			kind = ""
-		}
+		kind = req.Kind
 	}
 	return dialog.AppendHistory(dialog.HistoryEntry{
 		ID: id, Binding: name, Kind: kind, Harness: req.Harness, Tool: tool,

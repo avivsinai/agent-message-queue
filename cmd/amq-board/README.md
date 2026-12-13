@@ -1299,8 +1299,10 @@ are reported only as `invalid binding` or `binding unavailable`.
 Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`
 with a fixed, path-free `dialog_unavailable_cause`.
 `ask_route_facts` reports unavailable counts, dialog retention lower bounds,
-`amq_lower_bound` for partial AMQ history, malformed lines, and undated AMQ questions.
-Any rotated dialog history makes dialog counts lower bounds. The report contains counts and typed identities
+`amq_lower_bound` for incomplete, pruned, or absent AMQ history, malformed lines,
+and undated or unattributed AMQ questions. Any rotated dialog history makes dialog
+counts lower bounds. Text prints `at least` on each lower-bound count and cleans
+terminal control characters from seat labels. The report contains counts and typed identities
 only, never message bodies or dialog prompts. Comparison JSON names the rows
 `current_ask_routes` and `previous_ask_routes` and reads history once.
 

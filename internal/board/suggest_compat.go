@@ -154,16 +154,6 @@ func digestValue(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// AMQHistoryPartial reports whether a present AMQ history input is incomplete.
-func (s Snapshot) AMQHistoryPartial() bool {
-	for _, nr := range s.Input.Results {
-		if nr.Name == "amq-history" {
-			return !historyComplete(s)
-		}
-	}
-	return false
-}
-
 // historyComplete reports whether the amq-history input has no partial
 // coverage. The journal uses it to mark the bootstrap baseline.
 func historyComplete(s Snapshot) bool {
