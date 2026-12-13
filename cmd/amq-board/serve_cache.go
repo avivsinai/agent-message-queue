@@ -39,7 +39,7 @@ type serveSnapshot struct {
 	historyStamp         historyViewStamp
 	historyJournalStamp  historyViewStamp
 	historyDocumentValid bool
-	historyPublication   *edge.HistoryPublishAttempt
+	historyPublication   *edge.Journal
 	historySnapshot      *boardusage.HistoryViewSnapshot
 	historyUnavailable   bool
 	historyProblem       string
@@ -89,7 +89,7 @@ func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStam
 	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
 }
 
-func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.HistoryPublishAttempt, error) {
+func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.Journal, error) {
 	if store == nil {
 		return nil, nil
 	}
@@ -101,7 +101,9 @@ func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.HistoryPub
 		return nil, nil
 	}
 	status := *journal.HistoryPublish
-	return &status, nil
+	journal.HistoryPublish = &status
+	journal.History = cloneHistoryPass(journal.History)
+	return &journal, nil
 }
 
 func (c *serveSnapshot) historyMatches() bool {
@@ -254,9 +256,20 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		}
 		historyErr = errors.Join(historyErr, publicationErr)
 		c.historyUnavailable = historyErr != nil
+		if publication != nil && snapshot != nil {
+			overlaid := *snapshot
+			overlaid.Pass = cloneHistoryPass(publication.History)
+			if publication.HistoryPublish.SourceTime != nil {
+				overlaid.SourceTime = publication.HistoryPublish.SourceTime.UTC()
+				if publication.HistoryPublish.ViewErrorCodes != nil {
+					overlaid.ErrorCodes = append([]string(nil), publication.HistoryPublish.ViewErrorCodes...)
+				}
+			}
+			snapshot = &overlaid
+		}
 		model = applyHistoryView(model, snapshot, historyErr)
 		if publication != nil {
-			model = board.WithMachineHistoryPublication(model, publication.At, publication.ErrorCode)
+			model = board.WithMachineHistoryPublication(model, publication.HistoryPublish.At, publication.HistoryPublish.ErrorCode)
 		} else {
 			model = board.WithMachineHistoryPublication(model, time.Time{}, "")
 		}

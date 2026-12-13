@@ -288,6 +288,11 @@ remote snapshot. Transcript history lives under `history-v1/`:
   write and empty after a successful attempt. A failed document write retains
   the last good document and last-pass summary. Journal validation admits only
   those outcomes; an unreadable or unwritable journal is not replaced.
+  When the verified bucket index is unchanged, watch does not decode or rewrite
+  `view.json`: the journal's current pass, source time and normalized view
+  codes overlay the retained buckets. The document's `source_time` therefore
+  means its last bucket-publication time. Older journals without these optional
+  fields retain the document's pass, source time and codes.
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
   stamp is unchanged is reused, not decoded again. The rendered view carries

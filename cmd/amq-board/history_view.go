@@ -21,13 +21,14 @@ import (
 // last verified view.json bytes so watch does not retain full HistoryBucket
 // slices between periodic publishes.
 type historyPublisher struct {
-	hasLast       bool
-	lastRawHash   [32]byte
-	lastPriceHash string
-	lastSchema    int
-	lastStats     boardusage.HistoryMergeStats
-	lastPass      *edge.HistoryPass
-	lastCodes     []string
+	hasLast        bool
+	lastRawHash    [32]byte
+	lastPriceHash  string
+	lastSchema     int
+	lastStats      boardusage.HistoryMergeStats
+	lastPass       *edge.HistoryPass
+	lastSourceTime time.Time
+	lastCodes      []string
 }
 
 func cloneHistoryPass(pass *edge.HistoryPass) *edge.HistoryPass {
@@ -48,6 +49,7 @@ func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boar
 	p.lastSchema = snap.Schema
 	p.lastStats = snap.Merge.Stats
 	p.lastPass = cloneHistoryPass(snap.Pass)
+	p.lastSourceTime = snap.SourceTime
 	p.lastCodes = append([]string(nil), snap.ErrorCodes...)
 }
 
@@ -103,7 +105,7 @@ func loadHistoryView(store edge.HistoryViewPersistence) (*boardusage.HistoryView
 
 func historyPublicationCodes(pass *edge.HistoryPass, mergeErr, journalErr, viewErr error) []string {
 	seen := map[string]bool{}
-	if pass != nil && pass.State == "failed" {
+	if pass != nil {
 		for _, code := range pass.ErrorCodes {
 			seen[code] = true
 		}
@@ -136,9 +138,10 @@ func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardus
 		slices.Equal(previous.ErrorCodes, next.ErrorCodes)
 }
 
-// publishHistoryView runs one history-only collection and one merge, then
-// atomically publishes their bounded derived view. It preserves the readable
-// previous merge while the index is pending or a new merge cannot be built.
+// publishHistoryView runs one history-only collection and, when the bucket
+// index changed, one merge and atomic view publication. The history journal
+// overlays collection metadata without decoding or rewriting unchanged
+// buckets. SourceTime in view.json is the last bucket-publication time.
 func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusage.Config, fx edge.Effects, store edge.HistoryViewPersistence) error {
 	if len(cfg.Homes) == 0 {
 		return nil
@@ -193,28 +196,21 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	verifiedOnDisk := viewReadErr == nil && viewFound && p.hasLast && existingRawHash == p.lastRawHash
 	journal, journalErr := store.LoadJournal()
 	priceHash, priceErr := boardusage.HistoryPriceHash(cfg.Prices)
-	var indexUnchanged bool
-	{
-		var index edge.HistoryIndex
-		var indexErr error
-		if metaLoader, ok := store.(interface {
-			LoadIndexMeta() (edge.HistoryIndex, error)
-		}); ok {
-			index, indexErr = metaLoader.LoadIndexMeta()
-		} else {
-			index, indexErr = store.LoadIndex()
-		}
-		// Verify on-disk view.json bytes against our last published digest before
-		// reusing any cached merge metadata so missing, corrupt, or externally
-		// replaced views are always detected and repaired.
-		indexUnchanged = indexErr == nil && priceErr == nil && p.indexMatchesLast(index, priceHash)
-	}
+	index, indexErr := loadHistoryIndex(store)
+	// Verify on-disk view.json bytes against our last published digest before
+	// reusing any cached merge metadata so missing, corrupt, or externally
+	// replaced views are always detected and repaired.
+	indexUnchanged := indexErr == nil && priceErr == nil && p.indexMatchesLast(index, priceHash)
 	if verifiedOnDisk && indexUnchanged && journalErr == nil {
-		pass := journal.History
-		codes := historyPublicationCodes(pass, nil, nil, nil)
-		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
-			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
+		// Only collection/publication metadata changed. The current journal is
+		// the authority readers overlay on the unchanged, hash-verified buckets.
+		p.lastPass = cloneHistoryPass(journal.History)
+		p.lastCodes = historyPublicationCodes(journal.History, nil, nil, nil)
+		journal.HistoryPublish = historyPublishAttempt(journal.History, p.lastCodes, at, p.lastSourceTime, "")
+		if err := store.SaveJournal(journal); err != nil {
+			return fmt.Errorf("history publication journal: %w", err)
 		}
+		return nil
 	}
 
 	var previous *boardusage.HistoryViewSnapshot
@@ -341,6 +337,28 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	return errors.Join(writeErr, attemptErr, previousErr)
 }
 
+func historyPublishAttempt(pass *edge.HistoryPass, codes []string, at, sourceTime time.Time, writeCode string) *edge.HistoryPublishAttempt {
+	attempt := &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: writeCode}
+	if !sourceTime.IsZero() {
+		sourceTime = sourceTime.UTC()
+		attempt.SourceTime = &sourceTime
+		attempt.ViewErrorCodes = historyPublicationCodes(pass, nil, nil, nil)
+		if writeCode != "" {
+			attempt.ViewErrorCodes = append([]string(nil), codes...)
+		}
+	}
+	return attempt
+}
+
+func loadHistoryIndex(store edge.HistoryViewPersistence) (edge.HistoryIndex, error) {
+	if metaLoader, ok := store.(interface {
+		LoadIndexMeta() (edge.HistoryIndex, error)
+	}); ok {
+		return metaLoader.LoadIndexMeta()
+	}
+	return store.LoadIndex()
+}
+
 func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge.Journal, journalErr error, at time.Time, writeErr error) error {
 	if journalErr != nil {
 		return journalErr
@@ -349,7 +367,7 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 	if writeErr != nil {
 		code = "history_write"
 	}
-	journal.HistoryPublish = &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: code}
+	journal.HistoryPublish = historyPublishAttempt(journal.History, nil, at, time.Time{}, code)
 	if err := store.SaveJournal(journal); err != nil {
 		return fmt.Errorf("history publication journal: %w", err)
 	}

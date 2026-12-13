@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -39,7 +40,7 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 	if m.Usage != nil {
 		view.PricesAsOf = m.Usage.PricesAsOf
 	}
-	view.Pass.ErrorCodes = append(view.Pass.ErrorCodes, m.MachineHistoryData.ErrorCodes...)
+	view.Pass.ErrorCodes = slices.Compact(append(view.Pass.ErrorCodes, m.MachineHistoryData.ErrorCodes...))
 	view.ErrorCodes = machineHistoryErrorCodes(view.Pass.ErrorCodes)
 	for _, code := range m.MachineHistoryData.ErrorCodes {
 		if code == "cache_read" || code == "collection_error" || code == "merge_error" {

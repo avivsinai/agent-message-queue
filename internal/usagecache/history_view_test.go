@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,13 +88,19 @@ func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, ErrorCode: "history_write"}}
+	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{
+		At: at, ErrorCode: "history_write", SourceTime: &at,
+		ViewErrorCodes: []string{"cache_read"},
+	}}
 	if err := store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.LoadJournal()
 	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.ErrorCode != "history_write" {
 		t.Fatalf("publication metadata = %+v, %v", got.HistoryPublish, err)
+	}
+	if got.HistoryPublish.SourceTime == nil || !got.HistoryPublish.SourceTime.Equal(at) || !slices.Equal(got.HistoryPublish.ViewErrorCodes, []string{"cache_read"}) {
+		t.Fatalf("publication overlay metadata = %+v", got.HistoryPublish)
 	}
 	for _, attempt := range []edge.HistoryPublishAttempt{{}, {At: time.Now(), ErrorCode: "raw filesystem error"}} {
 		if err := store.SaveJournal(edge.Journal{HistoryPublish: &attempt}); err == nil {

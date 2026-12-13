@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -212,8 +215,8 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	if store.recordLoads != 0 {
-		t.Fatalf("unchanged publish rescanned %d history records; expected 0", store.recordLoads)
+	if store.recordLoads != 0 || store.viewSaves != 0 {
+		t.Fatalf("unchanged publish loaded %d records and wrote %d views; expected zero", store.recordLoads, store.viewSaves)
 	}
 
 	// 3. Externally replaced valid view.json with same revision but wrong buckets
@@ -281,6 +284,76 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	repaired, err = loadHistoryView(base)
 	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
 		t.Fatalf("missing view was not rebuilt accurately: %+v, %v", repaired, err)
+	}
+}
+
+// Regression for agent-message-queue-2677: an unchanged bucket index with a
+// new pass code must not decode or rewrite view.json. The journal overlays the
+// new metadata while the document retains its bucket-publication SourceTime.
+func TestHistoryPublicationMetadataOnlyDoesNotRewriteView(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &metadataOnlyHistoryStore{HistoryStore: history.(*usagecache.HistoryStore)}
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	source := filepath.Join(home, "transcripts")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fx := edge.Effects{
+		Clock: func() time.Time { return at },
+		Command: func(context.Context, edge.Command) edge.CommandReply {
+			t.Fatal("history publication started a provider command")
+			return edge.CommandReply{}
+		},
+		Store: root, History: boardusage.NewHistoryDecoder(),
+	}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	publisher := &historyPublisher{}
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	before, found, err := store.LoadHistoryView()
+	if err != nil || !found {
+		t.Fatalf("initial view: found=%v err=%v", found, err)
+	}
+	journal, err := store.LoadJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.History.ErrorCodes = []string{"cache_read"}
+	if err := store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+
+	store.viewWrites.Store(0)
+	store.viewLoads.Store(0)
+	at = at.Add(time.Minute)
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.viewWrites.Load() != 0 {
+		t.Fatalf("metadata-only publication wrote view.json %d times", store.viewWrites.Load())
+	}
+	if store.viewLoads.Load() != 0 {
+		t.Fatalf("metadata-only publication loaded view.json %d times", store.viewLoads.Load())
+	}
+	after, found, err := store.LoadHistoryView()
+	if err != nil || !found {
+		t.Fatalf("metadata-only view: found=%v err=%v", found, err)
+	}
+	if sha256.Sum256(after) != sha256.Sum256(before) {
+		t.Fatal("metadata-only publication changed view.json bytes")
 	}
 }
 
@@ -366,6 +439,27 @@ func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
 			t.Fatalf("%s busy publish modified journal: got=%+v want=%+v", tc.name, afterJournal.HistoryPublish, beforeJournal.HistoryPublish)
 		}
 	}
+}
+
+type metadataOnlyHistoryStore struct {
+	*usagecache.HistoryStore
+	viewWrites atomic.Int64
+	viewLoads  atomic.Int64
+}
+
+func (s *metadataOnlyHistoryStore) SaveHistoryView(data []byte) error {
+	s.viewWrites.Add(1)
+	return s.HistoryStore.SaveHistoryView(data)
+}
+
+func (s *metadataOnlyHistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
+	s.viewWrites.Add(1)
+	return s.HistoryStore.SaveHistoryViewStream(write)
+}
+
+func (s *metadataOnlyHistoryStore) LoadHistoryView() ([]byte, bool, error) {
+	s.viewLoads.Add(1)
+	return s.HistoryStore.LoadHistoryView()
 }
 
 type journalFailStreamingStore struct {

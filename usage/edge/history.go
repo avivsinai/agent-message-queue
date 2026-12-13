@@ -154,6 +154,12 @@ type HistoryPersistence interface {
 type HistoryPublishAttempt struct {
 	At        time.Time `json:"at"`
 	ErrorCode string    `json:"error_code,omitempty"`
+	// SourceTime is the bucket publication time, not this attempt's time.
+	// Nil preserves compatibility with journals written before the overlay.
+	SourceTime *time.Time `json:"source_time,omitempty"`
+	// ViewErrorCodes replaces the derived document's collection/publication
+	// codes when the bucket index is unchanged. Nil means retain document codes.
+	ViewErrorCodes []string `json:"view_error_codes,omitempty"`
 }
 
 func (p HistoryPublishAttempt) Validate() error {
@@ -162,6 +168,16 @@ func (p HistoryPublishAttempt) Validate() error {
 	}
 	if p.ErrorCode != "" && p.ErrorCode != "history_write" {
 		return errors.New("history publish attempt: invalid error code")
+	}
+	if p.SourceTime != nil && p.SourceTime.IsZero() {
+		return errors.New("history publish attempt: missing source time")
+	}
+	for _, code := range p.ViewErrorCodes {
+		switch code {
+		case "cache_read", "cache_write", "collection_error", "unsupported_version", "malformed", "history_recovered", "history_pending", "history_full", "merge_error":
+		default:
+			return errors.New("history publish attempt: invalid view error code")
+		}
 	}
 	return nil
 }

@@ -22,11 +22,13 @@ const (
 // Cwd and Session stay inside the private history store; board projections
 // replace them with project labels, seat labels, and opaque IDs.
 type HistoryViewSnapshot struct {
-	Schema     int               `json:"schema"`
-	Merge      HistoryMerge      `json:"merge"`
-	Pass       *edge.HistoryPass `json:"pass,omitempty"`
-	SourceTime time.Time         `json:"source_time"`
-	ErrorCodes []string          `json:"error_codes"`
+	Schema int               `json:"schema"`
+	Merge  HistoryMerge      `json:"merge"`
+	Pass   *edge.HistoryPass `json:"pass,omitempty"`
+	// SourceTime is the last bucket-publication time. Current collection and
+	// publication metadata can advance independently in the history journal.
+	SourceTime time.Time `json:"source_time"`
+	ErrorCodes []string  `json:"error_codes"`
 }
 
 // ValidateHistoryView rejects a partial or invalid view before it replaces a
