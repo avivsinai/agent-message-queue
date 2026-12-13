@@ -68,7 +68,8 @@ function node(label) {
 }
 function makeRow(door) {
   controls = node(); result = node(); note = node(); own = node();
-  own.querySelector = () => ({focus(){activeElement = this;}});
+  const ownText = {value:"wait for CI", focus(){activeElement = this;}};
+  own.querySelector = () => ownText;
   row = {dataset:{question:"q-1", door:door}, isConnected:true, tabIndex:-1,
     focus(){activeElement = this;},
     querySelector(selector){
@@ -77,23 +78,29 @@ function makeRow(door) {
       if (selector === ".answer-note") return note;
       if (selector === ".recommended-choice[data-option]") return optionButtons[0];
       if (selector === ".own-words") return own;
+      if (selector === ".own-words textarea") return ownText;
       return null;
     },
     querySelectorAll(selector){return selector === "[data-option]" ? optionButtons : [];},
     closest(selector){return selector === "[data-question]" ? this : null;}};
-  inbox.row = row;
+  inbox.row = row; inbox.rows = [row];
   optionButtons = ["Allow deploy", "Deny deploy"].map(function(label){
     return {dataset:{option:label}, textContent:label, disabled:false,
       classList:{toggle(name, on){this[name] = on;}}, setAttribute(){}, removeAttribute(){},
-      hasAttribute(name){return name === "data-option";},
+      hasAttribute(name){return name === "data-option" || (name === "data-deny" && label === "Deny deploy");},
       closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-option]")) return this; return null;},
       click(){answerClick({target:this});}};
   });
+  row.answerButton = {dataset:{}, textContent:"Send answer", disabled:false,
+    classList:{toggle(){}}, setAttribute(){}, removeAttribute(){},
+    hasAttribute(name){return name === "data-answer";},
+    closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-answer]")) return this; return null;},
+    click(){answerClick({target:this});}};
 }
 let inbox = {dataset:{writeToken:"token"},
-  querySelectorAll(){return [this.row];}, contains(candidate){return candidate === this.row;},
+  querySelectorAll(){return this.rows;}, contains(candidate){return this.rows.includes(candidate);},
   addEventListener(name, fn){if (name === "keydown") keydown = fn;}};
-const content = {querySelectorAll(){return [row];},
+const content = {querySelectorAll(){return inbox.rows;},
   addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn;}};
 const document = {body:{dataset:{answerHoldMs:"15000"}},
   getElementById(id){if (id === "view-inbox") return inbox; if (id === "content") return content; return null;},
@@ -108,16 +115,22 @@ const context = {document, window, Map, WeakMap, Number, console, writeToken:"to
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
   fetch(url, request){
     const payload = JSON.parse(request.body);
-    sends.push({label:payload.option, keepalive:request.keepalive === true});
+    const sent = {label:payload.option, keepalive:request.keepalive === true};
+    if (payload.text !== undefined) sent.text = payload.text;
+    sends.push(sent);
     return Promise.resolve({ok:true, status:200, json(){return Promise.resolve({id:"reply-1", recipient:"agent"});}});
   }};
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
 answerClick = clicks.find(fn => fn.toString().includes("payload.option"));
-function key(value, target) {
-  keydown({key:value, target:target || row, preventDefault(){this.defaultPrevented = true;}});
+function key(value, target, extra) {
+  const event = Object.assign({key:value, target:target || row, preventDefault(){this.defaultPrevented = true;}}, extra || {});
+  keydown(event);
+  return event;
 }
 function newRow(door) { makeRow(door); }
+function scenario(name, fn) { if (!process.env.LP2_CASE || process.env.LP2_CASE === name) fn(); }
+function click(target) { clicks.forEach(fn => fn({target:target, preventDefault(){}})); }
 
 newRow("");
 key("2");
@@ -159,17 +172,68 @@ tick(15000);
 assert.strictEqual(sends.length, 4, "pagehide and the timer both sent");
 
 // Replacing the view keeps the persistent content listener alive.
-inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return [this.row];},
-  contains(candidate){return candidate === this.row;},
+inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return this.rows;},
+  contains(candidate){return this.rows.includes(candidate);},
   addEventListener(){throw new Error("replacement view was rebound");}};
 newRow("");
 key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener");
 
+scenario("F1", function(){
+  newRow("");
+  const focused = key("Enter", optionButtons[1]);
+  assert.strictEqual(focused.defaultPrevented, undefined, "focused button Enter was swallowed");
+  optionButtons[1].click(); tick(15000);
+  assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "focused control did not act");
+  newRow("");
+  const typed = key("Enter", row.answerButton);
+  assert.strictEqual(typed.defaultPrevented, undefined, "free-text Send was swallowed");
+  row.answerButton.click(); tick(15000);
+  assert.strictEqual(sends[sends.length - 1].text, "wait for CI", "typed answer was dropped");
+});
+
+scenario("F2", function(){
+  newRow("");
+  const modified = key("1", row, {metaKey:true});
+  assert.strictEqual(row.dataset.armedOption, undefined, "Meta+digit armed an option");
+  assert.strictEqual(modified.defaultPrevented, undefined, "Meta+digit swallowed a browser shortcut");
+  const count = sends.length;
+  key("Enter", row, {altKey:true}); tick(15000);
+  assert.strictEqual(sends.length, count, "Alt+Enter sent an answer");
+  const ce = {isContentEditable:true, closest(selector){return selector === "[data-question]" ? row : null;}};
+  key("2", ce); key("Enter", ce); tick(15000);
+  assert.strictEqual(sends.length, count, "contenteditable triggered an answer");
+});
+
+scenario("F4", function(){
+  newRow(""); const a = row;
+  key("Enter");
+  makeRow(""); const b = row; inbox.rows = [a, b];
+  key("j", a);
+  assert.strictEqual(activeElement, b, "j did not move focus during a hold");
+  key("z", b); tick(15000);
+});
+
+scenario("P2", function(){
+  newRow(""); optionButtons.reverse();
+  key("Enter");
+  assert.strictEqual(row.dataset.delivery, undefined, "recommended denial started a hold");
+  assert.ok(result.textContent.includes("pick 1-9 first"), "recommended denial hint is missing");
+});
+
+scenario("UNDO", function(){
+  newRow(""); key("Enter");
+  const undo = controls.children[0].children[1];
+  undo.closest = function(selector){if (selector === "[data-undo-answer]") return this; if (selector === "[data-question]") return row; return null;};
+  click(undo); tick(15000);
+  assert.ok(result.textContent.includes("cancelled"), "Undo button did not cancel");
+});
+
 newRow("");
-const editable = {closest(selector){return selector.includes("input") ? this : null;}};
+const editable = {closest(selector){if (selector === "[data-question]") return row; return selector.includes("input") ? this : null;}};
+const beforeEditable = sends.length;
 key("2", editable); key("Enter", editable); tick(15000);
-assert.strictEqual(sends.length, 5, "editable text triggered a keyboard answer");
+assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyboard answer");
 console.log("Inbox keyboard answer flow passed");
 `
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)

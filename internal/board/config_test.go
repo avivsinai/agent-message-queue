@@ -46,6 +46,11 @@ func TestLoadConfigRefusals(t *testing.T) {
 				t.Fatalf("answer_hold = %v, warnings = %v; want the 15s default and one refusal", cfg.Board.AnswerHold, warnings)
 			}
 		}},
+		{"answer hold above ten minutes keeps the default", `{"answer_hold":"25d"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.AnswerHold != 15*time.Second || len(warnings) != 1 || !strings.Contains(warnings[0], "answer_hold") {
+				t.Fatalf("answer_hold = %v, warnings = %v; want the 15s default and one refusal", cfg.Board.AnswerHold, warnings)
+			}
+		}},
 		{"invalid json uses defaults", `not json`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if cfg.Board.LivenessWindow == 5*time.Minute {
 				t.Fatal("invalid JSON should keep the default LivenessWindow")

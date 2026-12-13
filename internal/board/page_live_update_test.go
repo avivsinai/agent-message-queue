@@ -15,7 +15,7 @@ func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let stored = "", activeElement, modelElement, currentTime;
-let reloads = 0, poll;
+let reloads = 0, poll, holdPending = false;
 const scrolls = [], statuses = [], fetches = [];
 const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
 function element(properties = {}) {
@@ -168,7 +168,8 @@ const window = {
   scrollTo(x, y){scrolls.push([x, y]); this.scrollX = x; this.scrollY = y;},
   setTimeout(){return 0;}, setInterval(fn, ms){if (ms === 15000) poll = fn; return 0;},
   addEventListener(){},
-  matchMedia(){return {matches:false, addEventListener(){}};}
+  matchMedia(){return {matches:false, addEventListener(){}};},
+  amqInboxKeys:{pending(){return holdPending;}}
 };
 const context = {
   document, window, console, Map, WeakMap, JSON, Date, Promise, Error, history:{},
@@ -226,6 +227,10 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(thirdView.send.text.value, "Third card default", "changed target inherited an old draft");
   assert.strictEqual(currentViews[0].dataset.writeToken, "new-token", "write token was not refreshed");
   assert.deepStrictEqual(fetches, ["pane.json", "", "pane.json", "", "pane.json", ""], "the updates did not fetch the rendered generations");
+  holdPending = true;
+  await poll();
+  assert.strictEqual(fetches.length, 6, "a pending answer hold allowed a snapshot replacement");
+  holdPending = false;
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

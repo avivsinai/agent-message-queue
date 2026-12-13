@@ -91,13 +91,14 @@
     return controller;
   }
 
-  window.amqInboxKeys = {holdThenSend: holdThenSend};
+  window.amqInboxKeys = {holdThenSend: holdThenSend, pending: function () { return holds.size > 0; }};
   var inbox = document.getElementById("view-inbox");
   var content = document.getElementById("content");
   if (!inbox || !inbox.dataset.writeToken || !content) { return; }
   rows(inbox).forEach(function (row, i) { row.tabIndex = i === 0 ? 0 : -1; });
 
   function onInboxKey(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.target.isContentEditable) { return; }
     if (event.target.closest("input, textarea, select, [contenteditable=true]")) { return; }
     var row = event.target.closest("[data-question]");
     var currentInbox = document.getElementById("view-inbox");
@@ -107,21 +108,24 @@
     if ((key === "z" || key === "Escape") && hold) {
       event.preventDefault(); hold.cancel(); return;
     }
-    if (row.dataset.delivery) { return; }
     if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
       event.preventDefault();
       var delta = key === "j" || key === "ArrowDown" ? 1 : -1;
       focusItem(currentInbox, rows(currentInbox).indexOf(row) + delta);
-    } else if (/^[1-9]$/.test(key)) {
+      return;
+    }
+    if (row.dataset.delivery) { return; }
+    if (/^[1-9]$/.test(key)) {
       if (armOption(row, Number(key))) { event.preventDefault(); }
-    } else if (key === "Enter") {
+    } else if (key === "Enter" && event.target === row) {
       var button = armedOption(row);
       if (!button && row.dataset.door !== "one-way") {
         button = row.querySelector(".recommended-choice[data-option]");
+        if (button && button.hasAttribute("data-deny")) { button = null; }
       }
       if (!button) {
         event.preventDefault();
-        status(row, row.dataset.door === "one-way" ? "One-way door: pick 1-9 first." : "Pick 1-9 first.");
+        status(row, row.dataset.door === "one-way" ? "One-way door: pick 1-9 first." : "pick 1-9 first.");
         return;
       }
       event.preventDefault(); button.click();

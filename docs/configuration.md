@@ -126,9 +126,10 @@ per-key overlay. See [Session routing and safety](session-routing.md).
 
 `answer_hold` in `~/.amq/board.json` or `.amq/board.json` sets how long the
 live Inbox holds an answer before posting it. The default is `15s`; `0s`
-sends at once. A negative or malformed value is refused and keeps the last
-good value. The hold is local: `z`, `Esc`, or Undo cancels before any request.
-Hiding the page sends a held answer once with `keepalive`. Board sync and
+sends at once. A negative, malformed, or above-`10m` value is refused and
+keeps the last good value. The hold is local: `z`, `Esc`, or Undo cancels
+before any request. Snapshot polling waits while a hold is pending. Hiding
+the page sends a held answer once with `keepalive`. Board sync and
 serve reload this setting with the rest of the board configuration.
 
 ## Hot reload

@@ -1704,7 +1704,7 @@
   }
   var checking = false;
   function check() {
-    if (checking) { return Promise.resolve(); }
+    if (checking || (window.amqInboxKeys && window.amqInboxKeys.pending())) { return Promise.resolve(); }
     checking = true;
     return fetch("pane.json", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("read failed"); }
