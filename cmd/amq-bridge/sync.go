@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"strings"
@@ -17,7 +18,7 @@ import (
 func runSync(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge sync", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peerName := fs.String("peer", "", "peer host")
 	all := fs.Bool("all", false, "sync every pinned peer")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
@@ -88,7 +89,7 @@ func runSync(args []string) error {
 func runListen(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge listen", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peerName := fs.String("peer", "", "expected peer host")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
 	timeout := fs.Duration("timeout", 0, "idle input timeout (0 disables it)")

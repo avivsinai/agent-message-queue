@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,7 +139,7 @@ type common struct {
 // the run's probe, which records the parsed --json value so the result and
 // the error are printed in one mode, and whether the parse stopped at -h.
 func addCommon(fs *flag.FlagSet, probe ...*jsonProbe) *common {
-	c := &common{root: os.Getenv("AM_ROOT")}
+	c := &common{root: os.Getenv(sessionpin.EnvRoot)}
 	fs.Var(&rootValue{c: c}, "root", "AMQ root directory (default AM_ROOT)")
 	addJSONFlag(fs, c, probe...)
 	return c
