@@ -58,7 +58,12 @@ func ask(ctx context.Context, title, body string, buttons []string, giveUpAfter 
 		}
 		return 0, false, fmt.Errorf("osascript: %w", err)
 	}
-	label := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "button returned:"))
+	result := strings.TrimSpace(string(out))
+	label, ok := strings.CutPrefix(result, "button returned:")
+	if !ok {
+		return 0, false, fmt.Errorf("osascript returned an invalid result %q", result)
+	}
+	label = strings.TrimSpace(label)
 	if label == "" {
 		return 0, false, nil
 	}
