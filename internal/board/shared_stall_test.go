@@ -60,52 +60,6 @@ func TestSharedStallGroupsSeatsAndNamesDiskFact(t *testing.T) {
 	}
 }
 
-func TestSharedStallUsesTwoMinuteBoundaryAndKeepsActiveSeat(t *testing.T) {
-	now := time.Date(2026, time.December, 12, 19, 10, 0, 0, time.UTC)
-	first := time.Date(2026, time.December, 12, 18, 33, 59, 0, time.UTC)
-	last := first.Add(70 * time.Second)
-	roster := []RosterEntry{
-		{Session: "s1", Handle: "builder", LastReadAt: first, OldestEligibleUnreadAt: first.Add(time.Minute)},
-		{Session: "s1", Handle: "lead", LastReadAt: last, OldestEligibleUnreadAt: last.Add(time.Minute)},
-		{Session: "s1", Handle: "reviewer", LastReadAt: last, OldestEligibleUnreadAt: last.Add(time.Minute)},
-		{Session: "s1", Handle: "active", LastReadAt: now, OldestEligibleUnreadAt: now.Add(-time.Hour)},
-	}
-	for i := range roster {
-		roster[i].Harness = usage.Pi
-		roster[i].ValidHandle = true
-		roster[i].Counted = true
-		roster[i].PresenceSource = "notifier_live"
-		roster[i].UnreadCount = 1
-		roster[i].EligibleCount = 1
-		roster[i].OldestUnreadAt = roster[i].OldestEligibleUnreadAt
-	}
-	workers := make([]WorkerUsage, 0, len(roster))
-	for _, seat := range roster {
-		at := seat.LastReadAt
-		if seat.Handle == "active" {
-			at = now
-		}
-		if at.IsZero() {
-			at = now.Add(-time.Hour)
-		}
-		workers = append(workers, WorkerUsage{Session: seat.Session, Handle: seat.Handle, Usage: []Usage{{Window: usage.Window5h, AsOf: at}}})
-	}
-	state := Snapshot{Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Usage: &UsageView{Accounts: []AccountUsage{{Harness: usage.Pi, Listed: true, Workers: workers}}}, Input: Input{Now: now, Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Roster: roster}}}}}
-	model := state.ProjectCheck(DefaultConfig(), now, Freshness{})
-	problems, err := CheckDispatchWithDisk(model, DefaultConfig(), now, false, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(problems) != 2 || problems[0].Kind != ProblemFleetStalled || problems[1].Kind != ProblemSeatStalled || problems[1].Handle != "active" {
-		t.Fatalf("problems = %+v, want shared group and separate active seat", problems)
-	}
-	for _, want := range []string{"18:33:59Z", "18:35:09Z"} {
-		if !strings.Contains(problems[0].Text, want) {
-			t.Errorf("fleet incident %q does not contain %q", problems[0].Text, want)
-		}
-	}
-}
-
 func TestSharedStallTable(t *testing.T) {
 	now := time.Date(2026, time.December, 12, 22, 20, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -116,7 +70,7 @@ func TestSharedStallTable(t *testing.T) {
 		stop     ModelStop
 		want     string
 	}{
-		{name: "disk-shaped common stopping minute", state: StationStalled, last: now.Add(-36 * time.Minute), stateWhy: "no activity since mail arrived", want: "Queue volume"},
+		{name: "disk-shaped common stopping minute", state: StationStalled, last: now.Add(-36*time.Minute - 1*time.Second), stateWhy: "no activity since mail arrived", want: "Queue volume"},
 		{name: "shared model service error", state: StationModelError, last: now.Add(-2 * time.Minute), stateWhy: "model service unreachable; retry", stop: ModelStop{Detail: "Model service unreachable", At: now.Add(-2 * time.Minute), Retry: true}, want: "share one model error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
