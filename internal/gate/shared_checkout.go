@@ -176,5 +176,5 @@ func sharedCheckoutMatch(command gitCommand, repository Repository) (match, bool
 	}
 	// Empty or unrecognized states fail closed. Unknown evidence never
 	// becomes an allow for a covered shared-checkout mutation.
-	return match{sharedCheckoutAction, "git " + command.name + " (checkout=" + string(checkout) + ", seats=" + string(seats) + ")"}, true
+	return match{action: sharedCheckoutAction, target: "git " + command.name + " (checkout=" + string(checkout) + ", seats=" + string(seats) + ")"}, true
 }

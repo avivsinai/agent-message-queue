@@ -147,13 +147,14 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 	if !policy.Enabled {
 		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Allow})
 	}
-	repository, err := gatefacts.Discover(ctx, call.Cwd)
+	facts := gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: *ownerChannel, ToolName: call.ToolName, ToolInput: call.ToolInput}
+	repository, err := gatefacts.DiscoverForCall(ctx, policy, facts)
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Reason: err.Error()}
 		logDecision(result)
 		return writeGateDecision(output, *jsonOutput, result)
 	}
-	facts := gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: *ownerChannel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository}
+	facts.Repository = repository
 	facts, err = gatefacts.PrepareSharedCheckout(ctx, call.Cwd, policy, facts, queueScope)
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()}

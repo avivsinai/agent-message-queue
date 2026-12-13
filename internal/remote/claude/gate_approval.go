@@ -33,6 +33,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	facts := gate.Facts{Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput}
+	var match gate.Result
 	// Even when policy reading fails, find the exact reservation so the
 	// receiver can deny it instead of falling through to an ordinary allow.
 	// Only a covered shared-checkout command opens queue scope this early.
@@ -41,7 +42,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	if policyErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		repository, err := gatefacts.Discover(ctx, in.Cwd)
+		repository, err := gatefacts.DiscoverForCall(ctx, policy, facts)
 		if err != nil {
 			return nil, err
 		}
@@ -61,7 +62,10 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 				return nil, err
 			}
 		}
-		match, _ := gate.Decide(policy, facts)
+		match, _ = gate.Decide(policy, facts)
+		if !needed && match.Decision == gate.Allow {
+			return nil, nil
+		}
 		decision = match.Decision
 	}
 	if scope == nil {
@@ -121,6 +125,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, fmt.Errorf("gate root has no authenticated queue scope")
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+	req.Text = withGateDetail(req.Text, match.Detail)
 	if name != "" && request.Status != actiongate.Expired {
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
 			return g, err
@@ -138,6 +143,13 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, err
 	}
 	return g, nil
+}
+
+func withGateDetail(text, detail string) string {
+	if detail == "" {
+		return text
+	}
+	return text + "\n\n" + detail
 }
 
 func (g *gateApproval) Close() { g.scope.Close() }
@@ -178,7 +190,7 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	repository, err := gatefacts.Discover(ctx, g.facts.Cwd)
+	repository, err := gatefacts.DiscoverForCall(ctx, g.scope.policy, g.facts)
 	if err != nil {
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}
