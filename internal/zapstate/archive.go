@@ -52,9 +52,13 @@ func Write(out io.Writer, m *Manifest, read func(Entry) ([]byte, error)) (string
 
 var ErrInvalid = errors.New("INVALID_ARCHIVE: use a complete, unmodified offline export")
 
-// Verify never uses a member name as a filesystem path. Comparing the full
-// canonical stream also rejects hidden extended headers and trailing payloads.
-func Verify(input io.Reader) (string, error) {
+// Read walks one canonical archive and hands each entry's verified bytes to
+// visit. It returns the parsed manifest and the archive digest only after the
+// final end marker and full-stream hash check pass. Bytes given to visit are
+// provisional: on any later refusal Read returns ErrInvalid (or the wrapped
+// cause) and the caller must discard whatever visit staged. Read never uses a
+// member name as a filesystem path and never buffers the whole archive.
+func Read(input io.Reader, visit func(Entry, []byte) error) (*Manifest, string, error) {
 	actual, expected := sha256.New(), sha256.New()
 	stream := io.TeeReader(input, actual)
 	r := tar.NewReader(stream)
@@ -67,26 +71,52 @@ func Verify(input io.Reader) (string, error) {
 	}
 	meta, err := next("manifest.json")
 	if err != nil {
-		return "", ErrInvalid
+		return nil, "", ErrInvalid
 	}
 	var m Manifest
 	if json.Unmarshal(meta, &m) != nil {
-		return "", ErrInvalid
+		return nil, "", ErrInvalid
 	}
 	canonical, err := json.Marshal(m)
 	if err != nil || !bytes.Equal(meta, canonical) {
-		return "", ErrInvalid
+		return nil, "", ErrInvalid
 	}
-	hash, err := Write(expected, &m, func(e Entry) ([]byte, error) { return next("blobs/" + e.SHA256) })
+	// Group entries by blob so each entry sharing a blob is visited once with
+	// the same verified bytes. index() performs the same validation Write does.
+	blobs, _, err := m.index()
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalid, err)
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	hash, err := Write(expected, &m, func(e Entry) ([]byte, error) {
+		data, err := next("blobs/" + e.SHA256)
+		if err != nil {
+			return nil, err
+		}
+		if visit != nil {
+			for _, shared := range blobs[e.SHA256] {
+				if err := visit(shared, data); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return data, nil
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if _, err = r.Next(); err != io.EOF {
-		return "", ErrInvalid
+		return nil, "", ErrInvalid
 	}
 	var end [1]byte
 	if n, err := stream.Read(end[:]); n != 0 || err != io.EOF || !bytes.Equal(expected.Sum(nil), actual.Sum(nil)) {
-		return "", ErrInvalid
+		return nil, "", ErrInvalid
 	}
-	return hash, nil
+	return &m, hash, nil
+}
+
+// Verify never uses a member name as a filesystem path. Comparing the full
+// canonical stream also rejects hidden extended headers and trailing payloads.
+func Verify(input io.Reader) (string, error) {
+	_, hash, err := Read(input, nil)
+	return hash, err
 }
