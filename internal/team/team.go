@@ -77,6 +77,35 @@ func List(rootPath string) ([]Record, error) {
 	return listing.Teams, err
 }
 
+// RecordEntryExists reports whether any filesystem entry uses the record name.
+// Corrupt files, directories, and symlinks count as present so callers fail closed.
+func RecordEntryExists(rootPath, name string) (bool, error) {
+	if err := validName(name); err != nil {
+		return false, err
+	}
+	root, err := openBaseRoot(rootPath)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	layer, teams, err := openTeamDirs(root, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = layer.Close() }()
+	defer func() { _ = teams.Close() }()
+	if _, err := teams.Lstat(name + ".json"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // ReadAll separates invalid records from valid ones. It never repairs records.
 func ReadAll(rootPath string) (ListResult, error) {
 	listing := ListResult{Teams: []Record{}, Skipped: []SkippedRecord{}}

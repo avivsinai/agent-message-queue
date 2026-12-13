@@ -108,7 +108,7 @@ function inboxView(rows) {
 const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]), thirdInbox = inboxView([inboxRow()]);
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
-const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s === "[data-question], [data-overrule]") return currentViews[1].rows; return [];}});
+const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
 const nextModel = {generation:2, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};

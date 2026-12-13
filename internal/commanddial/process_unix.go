@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package commanddial
 
 import (
 	"errors"
@@ -14,7 +14,7 @@ import (
 	"golang.org/x/term"
 )
 
-func killDialProcessGroup(cmd *exec.Cmd) error {
+func KillGroup(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}
@@ -25,7 +25,7 @@ func killDialProcessGroup(cmd *exec.Cmd) error {
 	return err
 }
 
-func setDialProcessGroup(cmd *exec.Cmd) {
+func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -136,7 +136,7 @@ func signalIgnore(sig syscall.Signal) func() {
 	}
 }
 
-func killDialProcess(cmd *exec.Cmd) error {
+func killProcess(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}

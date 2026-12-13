@@ -2,6 +2,7 @@ package launchapi
 
 import (
 	"context"
+	"os"
 	"slices"
 
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
@@ -28,7 +29,9 @@ func Apply(ctx context.Context, request ApplyRequestV1) (ApplyResultV1, error) {
 	}
 	result, err := internallaunch.Apply(ctx, internallaunch.ApplyRequest{
 		Prepare: prepared, SubjectDigest: request.SubjectDigest, Decisions: decisions,
-	}, internallaunch.ApplyDependencies{PrepareDependencies: dependencies, AMQPath: dependencies.AMQPath})
+	}, internallaunch.ApplyDependencies{
+		PrepareDependencies: dependencies, AMQPath: dependencies.AMQPath, GateWarningOutput: os.Stderr,
+	})
 	if err != nil {
 		return ApplyResultV1{}, err
 	}

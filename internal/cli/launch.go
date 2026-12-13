@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )
 
@@ -65,6 +66,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend (auto or commands)")
 	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.")
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
+	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	requireAgentFlag := fs.Bool("require-agent", false, "Require at least one agent to launch or attach")
 	dryRunFlag := fs.Bool("dry-run", false, "Validate and print the plan without leases, trust writes, journals, tickets, or backend creation")
@@ -105,7 +107,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			flagWasVisited(fs, "rebind") || flagWasVisited(fs, "require-agent") {
 			return UsageError("--plan, --prepare, --apply, and --request do not accept legacy launch decision flags")
 		}
-		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, fs)
+		return runPublicLaunch(common, *sessionFlag, *launcherFlag, *planFlag, *prepareFlag, *applyFlag, *placementFlag, *requestFlag, *approvePiFlag, fs)
 	}
 	if *freshFlag && *allowFreshFlag {
 		return UsageError("--fresh and --allow-fresh-fallback are mutually exclusive")
@@ -187,11 +189,32 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
 	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
+	request.ApprovePi = *approvePiFlag
 	request.DryRun = *dryRunFlag
+	// launch writes roster, trust, journal, and backend state: admit before
+	// any mutation. --dry-run and --prepare mutate nothing and skip admission.
+	var admission *zapgate.Handle
+	if !*dryRunFlag && !*prepareFlag {
+		var err error
+		admission, err = admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer func() { admission.Release() }()
+	}
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
 		reader := launchInput()
+		// A person can leave a prompt open indefinitely. Recheck the gate
+		// before reconciliation continues, even after a declined prompt.
+		confirm := func(question string) (bool, error) {
+			ok, err := setupConfirm(reader, question)
+			if err == nil && admission != nil {
+				admission, err = admitZapGate(root)
+			}
+			return ok, err
+		}
 		request.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
 			data, err := json.MarshalIndent(trustPlanWithRoles(plan, cfg), "", "  ")
 			if err != nil {
@@ -200,19 +223,21 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 			if err := writeStdout("Launch plan (%s):\n%s\n", digest, data); err != nil {
 				return false, err
 			}
-			return setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
+			admission.Release()
+			return confirm("Trust this declaration and its fresh and resume commands for this session?")
 		}
 		request.ConfirmRebind = func(binding launch.BindingRecord, foreign bool) (launch.RebindDisposition, bool, error) {
 			defaultDisposition := string(launch.RebindClose)
 			if foreign {
 				defaultDisposition = string(launch.RebindLeave)
 			}
+			admission.Release()
 			value, err := setupPromptLine(reader, "Old resource disposition (close or leave)", defaultDisposition)
 			if err != nil {
 				return "", false, err
 			}
 			disposition := launch.RebindDisposition(value)
-			confirmed, err := setupConfirm(reader, fmt.Sprintf("Rebind from %s with disposition %s?", binding.Backend, disposition))
+			confirmed, err := confirm(fmt.Sprintf("Rebind from %s with disposition %s?", binding.Backend, disposition))
 			return disposition, confirmed, err
 		}
 	}
@@ -289,6 +314,9 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 }
 
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
+	if cfg.HasConsultants() {
+		return &launch.Placement{Layout: launch.PlacementLayoutMain, ConsultantNs: cfg.ConsultantNs()}
+	}
 	if cfg.Layout.Type != launch.LayoutMain {
 		return nil
 	}
@@ -427,9 +455,10 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Preferences: local.LauncherPreference,
 		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
-		TrustStore:       trust,
-		TrustDeclaration: true,
-		HostIdentity:     host,
+		TrustStore:        trust,
+		TrustDeclaration:  true,
+		GateWarningOutput: os.Stderr,
+		HostIdentity:      host,
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
 			launch.PiProvider:     remoteadoption.NewPi(),

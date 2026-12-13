@@ -1106,7 +1106,7 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 			t.Fatalf("closed live bead epic count = %+v, want Of=1 Done=1", card.Epic)
 		}
 	}
-	problems, err := CheckDispatch(model, DefaultConfig(), now, false)
+	problems, err := checkDispatch(model, DefaultConfig(), now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1143,5 +1143,23 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 	}
 	if quiet.Generation != reconciled.Generation {
 		t.Fatalf("second unchanged PublishPass published generation %d, want quiet %d", quiet.Generation, reconciled.Generation)
+	}
+}
+
+func TestBoardReadOfUninitializedStoreNamesSyncInit(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Read(); err == nil || !strings.Contains(err.Error(), "amq-board sync --init") {
+		t.Fatalf("read of a never-initialized store = %v, want remedy naming sync --init", err)
 	}
 }

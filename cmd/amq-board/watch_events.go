@@ -89,7 +89,7 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			return fmt.Errorf("watch root %s is outside the publication base", session)
 		}
 		answer.Agents[resolved] = true
-		if err := addExisting(filepath.Join(resolved, "agents")); err != nil {
+		if err := addExisting(fsq.AgentsRoot(resolved)); err != nil {
 			return err
 		}
 		return nil
@@ -156,15 +156,20 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				}
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
-			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			mailbox := fsq.AgentBase(sessionRoot, seat.Handle)
 			answer.Mailboxes[mailbox] = true
 			// Presence and a prompt marker are direct children of the mailbox.
 			// Directory watches do not observe those files from their parent.
 			if err := addExisting(mailbox); err != nil {
 				return answer, err
 			}
-			for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
-				if err := addExisting(filepath.Join(mailbox, dir)); err != nil {
+			for _, dir := range []string{
+				fsq.AgentInboxNew(sessionRoot, seat.Handle),
+				fsq.AgentInboxCur(sessionRoot, seat.Handle),
+				fsq.AgentOutboxSent(sessionRoot, seat.Handle),
+				fsq.AgentReceipts(sessionRoot, seat.Handle),
+			} {
+				if err := addExisting(dir); err != nil {
 					return answer, err
 				}
 			}

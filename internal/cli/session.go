@@ -90,6 +90,14 @@ func runSessionCreate(args []string) error {
 		return err
 	}
 
+	// session create publishes a new child root and roster mailboxes: admit
+	// before any mutation.
+	admission, err := admitZapGate(base)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+
 	agents, fromLaunch, err := loadSessionCreateAgents(base)
 	if err != nil {
 		return err

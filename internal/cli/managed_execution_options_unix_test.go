@@ -18,7 +18,7 @@ import (
 func TestManagedCoopExecDoesNotForwardPrivateLaunchNonce(t *testing.T) {
 	for _, provider := range []string{launch.ClaudeProvider, launch.CodexProvider} {
 		t.Run(provider, func(t *testing.T) {
-			project := t.TempDir()
+			project := secureTempDirForTest(t)
 			session := filepath.Join(project, "session")
 			if err := fsq.EnsureRootDirs(session); err != nil {
 				t.Fatal(err)
@@ -55,7 +55,7 @@ func TestManagedCoopExecDoesNotForwardPrivateLaunchNonce(t *testing.T) {
 			preSpawn := provider == launch.CodexProvider
 			version, conversation, backend, profile := "", nonce, "", ""
 			if preSpawn {
-				executable = filepath.Join(t.TempDir(), "codex")
+				executable = filepath.Join(secureTempDirForTest(t), "codex")
 				if err := os.WriteFile(executable, []byte("executable"), 0o700); err != nil {
 					t.Fatal(err)
 				}

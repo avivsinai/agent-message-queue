@@ -26,6 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // SnapshotSchema v3 is v2 published as a base snapshot plus a journal; a
@@ -112,6 +113,10 @@ type Snapshot struct {
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
+	// modelCostHistory is private exact-row evidence supplied by the local
+	// history reader. Native IDs must never cross a publication or face seam.
+	modelCostHistory        map[usage.SessionRef][]edge.HistoryLine
+	modelCostHistoryPartial bool
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
@@ -273,15 +278,22 @@ type Acquisition struct {
 	Evidence       [][]byte
 }
 
+func canonicalRootPath(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty root path")
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(real)
+}
+
 func NewStore(base, identity, hostID string) (Store, error) {
 	if base == "" || identity == "" || hostID == "" {
 		return Store{}, errors.New("AMQ canonical base_root and base_root_id are required")
 	}
-	real, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		return Store{}, err
-	}
-	real, err = filepath.Abs(real)
+	real, err := canonicalRootPath(base)
 	if err != nil {
 		return Store{}, err
 	}
@@ -369,6 +381,9 @@ func readBounded(path string, limit int64) ([]byte, error) {
 func (s Store) safeDirectory() error {
 	for _, dir := range []string{filepath.Dir(s.Dir), s.Dir} {
 		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("board directory missing; recovery required (if this project never had a board, run `amq-board sync --init`)")
+		}
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return errors.New("board directory missing or unsafe; recovery required")
 		}
@@ -1172,9 +1187,10 @@ func namedEvidence(state *Snapshot, prev document) (map[string]bool, error) {
 	if state.watch != nil {
 		// Compaction makes the previously held generation the recovery copy.
 		for i := range len(state.watch.byKey) {
-			row := state.watch.row(uint32(i))
-			if row.hash != "" {
-				named[row.hash] = true
+			n := uint32(i)
+			row := state.watch.row(n)
+			if row.hasHash {
+				named[state.watch.rowHash(n, row)] = true
 			}
 		}
 	}
@@ -2217,6 +2233,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	for i := range input.Results {
 		input.Results[i] = publicClaudeResult(s, input.Results[i])
 	}
+	beadDatabase, beadDatabaseOK := projectBeadDatabase(input.Results)
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
@@ -2361,14 +2378,17 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
-				if action, ok := ShowBead(fact.Ref.ID, input.Known); ok {
-					if fact.Namespace != "" && !hasControl(fact.Namespace) {
-						action = newAction("show bead", "bd", "--readonly", "--sandbox", "--db", fact.Namespace, "show", fact.Ref.ID)
+				if !beadDatabaseOK || !validBeadDatabase(fact, beadDatabase) {
+					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
+						card.Marks = append(card.Marks, beadDatabaseActionRefused)
 					}
+					continue
+				}
+				if action, ok := ShowBeadProject(s.BaseRoot, "", fact, beadDatabase, input.Known); ok {
 					card.Actions = append(card.Actions, action)
 				}
 				if alias == task.Authority && col == ColumnUnclaimed && fact.State == StateOpenUnowned && (fact.Owner.Kind == OwnerNone || fact.Owner.Kind == "") {
-					if action, ok := ClaimBeadDB(fact.Ref.ID, fact.Namespace, input.Known); ok {
+					if action, ok := ClaimBeadProject(s.BaseRoot, "", fact, beadDatabase, input.Known); ok {
 						card.Actions = append(card.Actions, action)
 					}
 				}

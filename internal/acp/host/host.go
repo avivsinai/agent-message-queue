@@ -152,7 +152,7 @@ func Open(cfg Config) (*Host, error) {
 	if err := root.EnsureAgentDirs(cfg.Me); err != nil {
 		return nil, err
 	}
-	extDir := filepath.Join("agents", cfg.Me, "extensions", extensionLayer)
+	extDir := filepath.Join(fsq.AgentBase("", cfg.Me), "extensions", extensionLayer)
 	// The lock file is created through the authenticated root; the lock
 	// itself is held on its path for the life of the process.
 	lockFile, err := root.OpenLockFile(extDir, "host.lock", 0o600)
@@ -284,7 +284,7 @@ func (h *Host) recordSession() error {
 		if err != nil {
 			return err
 		}
-		_, err = root.WriteFileAtomic(filepath.Join("agents", h.cfg.Me, "extensions", extensionLayer), "session.json", append(data, '\n'), 0o600)
+		_, err = root.WriteFileAtomic(filepath.Join(fsq.AgentBase("", h.cfg.Me), "extensions", extensionLayer), "session.json", append(data, '\n'), 0o600)
 		return err
 	})
 }
@@ -369,7 +369,7 @@ func (h *Host) recordedSession() *sessionRecord {
 func (h *Host) readSessionRecord() (*sessionRecord, error) {
 	var saved *sessionRecord
 	err := h.withRoot(func(root *fsq.DeliveryRoot) error {
-		data, err := root.ReadFile(filepath.Join("agents", h.cfg.Me, "extensions", extensionLayer, "session.json"))
+		data, err := root.ReadFile(filepath.Join(fsq.AgentBase("", h.cfg.Me), "extensions", extensionLayer, "session.json"))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -553,7 +553,7 @@ func (h *Host) recover(ctx context.Context, root *fsq.DeliveryRoot) error {
 // scan runs every message in inbox/new, oldest first by file name (message
 // ids begin with their creation time).
 func (h *Host) scan(ctx context.Context, root *fsq.DeliveryRoot) error {
-	entries, err := root.ReadDir(filepath.Join("agents", h.cfg.Me, "inbox", "new"))
+	entries, err := root.ReadDir(fsq.MailboxRootRelativePath(h.cfg.Me, fsq.MailboxInboxNew))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -580,7 +580,7 @@ func (h *Host) scan(ctx context.Context, root *fsq.DeliveryRoot) error {
 
 // take claims one inbox message and drives its turn to the end.
 func (h *Host) take(ctx context.Context, root *fsq.DeliveryRoot, name string) error {
-	msg, err := format.ReadMessageFileRoot(root, filepath.Join("agents", h.cfg.Me, "inbox", "new", name))
+	msg, err := format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(h.cfg.Me, fsq.MailboxInboxNew), name))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -726,7 +726,7 @@ func (h *Host) takeMessage(root *fsq.DeliveryRoot, rec *turnRecord) (format.Mess
 			return format.Message{}, false, err
 		}
 	}
-	msg, err := format.ReadMessageFileRoot(root, filepath.Join("agents", h.cfg.Me, "inbox", "cur", rec.File))
+	msg, err := format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(h.cfg.Me, fsq.MailboxInboxCur), rec.File))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return format.Message{}, false, nil
@@ -1007,7 +1007,7 @@ func (h *Host) deliverReply(root *fsq.DeliveryRoot, rec *turnRecord) error {
 	if _, err := acp.DeliverPrepared(root, rec.From, rec.Thread, rec.ReplyID, created, data); err != nil {
 		return fmt.Errorf("reply to %s: %w", rec.MessageID, err)
 	}
-	_, _ = root.WriteFileAtomic(filepath.Join("agents", h.cfg.Me, "outbox", "sent"), rec.ReplyID+".md", data, 0o600)
+	_, _ = root.WriteFileAtomic(fsq.MailboxRootRelativePath(h.cfg.Me, fsq.MailboxOutboxSent), rec.ReplyID+".md", data, 0o600)
 	return nil
 }
 
@@ -1042,7 +1042,7 @@ func (h *Host) deadLetter(root *fsq.DeliveryRoot, name string, parseErr error) {
 // start of each turn. A missing file means the default; a refused edit keeps
 // the last good value.
 func (h *Host) reloadSettings(root *fsq.DeliveryRoot) {
-	data, err := root.ReadFile(filepath.Join("agents", h.cfg.Me, "extensions", extensionLayer, "settings.json"))
+	data, err := root.ReadFile(filepath.Join(fsq.AgentBase("", h.cfg.Me), "extensions", extensionLayer, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		h.timeout = defaultTurnTimeout
 		return

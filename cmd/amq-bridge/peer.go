@@ -5,11 +5,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runPeer(args []string) error {
@@ -37,7 +39,7 @@ func runPeer(args []string) error {
 func runPeerAdd(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	allowIn := fs.String("allow-in", "", "comma-separated local handles that this peer may deliver to")
 	x25519 := fs.String("x25519", "", "peer's 64-character lowercase X25519 public hex")
 	from := fs.String("from", "", "file holding the peer's identity public output (default: stdin)")
@@ -122,6 +124,11 @@ func runPeerAdd(args []string) error {
 	if err != nil {
 		return err
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	trustPath := bridge.TrustedPath(*root, recordHost)
 	oldTrust, _ := os.ReadFile(trustPath)
 	wroteTrust := false
@@ -149,7 +156,7 @@ func runPeerAdd(args []string) error {
 func runPeerList(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer list", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -192,7 +199,7 @@ func runPeerList(args []string) error {
 func runPeerShow(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer show", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	hostFlag := fs.String("host", "", "peer host to inspect")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -231,7 +238,7 @@ func runPeerShow(args []string) error {
 func runPeerRemove(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer remove", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	hostFlag := fs.String("host", "", "peer host to remove")
 	confirmHost := fs.String("confirm-host", "", "must match --host before the pin is deleted")
 	if err := fs.Parse(args); err != nil {
@@ -250,6 +257,11 @@ func runPeerRemove(args []string) error {
 	if strings.TrimSpace(*confirmHost) == "" || *confirmHost != host.String() {
 		return fmt.Errorf("pin is not removed until --confirm-host matches --host")
 	}
+	admission, gateErr := zapgate.Admit(*root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
 	if err := xferv3.RemovePeer(*root, host); err != nil && !errors.Is(err, xferv3.ErrNoPeer) {
 		return err
 	}
@@ -263,7 +275,7 @@ func runPeerRemove(args []string) error {
 func runPeerLine(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer line", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	ticket := fs.String("ticket", "", "reachability ticket")
 	fingerprint := fs.Bool("fingerprint", false, "print only the 26-character fingerprint")
 	if err := fs.Parse(args); err != nil {

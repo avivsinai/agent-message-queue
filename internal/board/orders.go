@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
@@ -50,6 +51,25 @@ type StandingOrder struct {
 
 func ownerDecision(m Message) bool {
 	return m.From == reservedHuman && m.FromProject == "" && m.Kind == format.KindDecision
+}
+
+// StandingOrdersForSeat projects the owner's records for one coop seat.
+// Entries must come from the owner's mailbox in the authenticated base root.
+func StandingOrdersForSeat(entries []thread.Entry, session, role string) []StandingOrder {
+	s := Snapshot{Messages: make(map[string]Message, len(entries))}
+	for _, entry := range entries {
+		key := "seat#" + entry.ID
+		s.Messages[key] = Message{
+			Key: key, Namespace: "seat", ID: entry.ID, From: entry.From, FromProject: entry.FromProject,
+			Kind: entry.Kind, Created: entry.Created, Body: entry.Body, Labels: entry.Labels,
+			Refs: entry.Refs, Context: entry.Context,
+		}
+	}
+	orders := s.standingOrders()
+	return slices.DeleteFunc(orders, func(order StandingOrder) bool {
+		return order.AudienceSession != "" && order.AudienceSession != session ||
+			order.AudienceRole != "" && order.AudienceRole != role
+	})
 }
 
 // Resolve refs in the namespace of the owner's decision. Copies of a

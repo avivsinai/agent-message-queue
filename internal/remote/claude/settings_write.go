@@ -331,7 +331,7 @@ func OptOutHook(settings, kind string) error {
 	})
 }
 
-// RestoreHook puts the missing entries of kind back into settings when the
+// restoreHook puts the missing entries of kind back into settings when the
 // owner's opt-in for that file exists. It never
 // creates the file: one the owner deleted stays deleted. The hook runs bin,
 // the amq-remote installed now, which must exist: a recorded path that an
@@ -340,7 +340,7 @@ func OptOutHook(settings, kind string) error {
 // at most hookfile.LockTry (ErrSettingsBusy). It reports whether it wrote the
 // hook; false with no error means no opt-in, no file or a hook already
 // there.
-func RestoreHook(home, settings, kind, bin string) (bool, error) {
+func restoreHook(home, settings, kind, bin string) (bool, error) {
 	if !filepath.IsAbs(bin) || !installedFile(bin) {
 		return false, fmt.Errorf("the hook binary %q is not an installed file", bin)
 	}
@@ -404,11 +404,11 @@ func EnsurePromptHook(home, settings, bin string) (bool, error) {
 	return ensureHook(home, settings, HookPrompt, bin, optInEnsure, hookfile.LockWait)
 }
 
-// UpgradeHook is the Ensure function of kind for the machine agent's tick:
+// upgradeHook is the Ensure function of kind for the machine agent's tick:
 // it acts only while the owner's opt-in of that kind exists (ErrNoOptIn),
 // never creates one, and waits for the file's lock at most
 // hookfile.LockTry (ErrSettingsBusy).
-func UpgradeHook(home, settings, kind, bin string) (bool, error) {
+func upgradeHook(home, settings, kind, bin string) (bool, error) {
 	return ensureHook(home, settings, kind, bin, optInUpgrade, hookfile.LockTry)
 }
 

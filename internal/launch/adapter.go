@@ -210,6 +210,12 @@ type PlanRequest struct {
 	LaunchNonce  string
 	Named        bool
 	ResumePolicy ResumePolicy
+	// ApprovePi is an operator-only request to pass pi's per-process --approve
+	// flag. Committed project configuration cannot set it.
+	ApprovePi bool
+	// logDecisions is true only while building argv for an actual start.
+	// Prepare and dry-run planning must not claim that approval was added.
+	logDecisions bool
 	// Command is the committed command, executable first. An adapter that
 	// is not selected by its executable (acp) plans from it.
 	Command       []string
@@ -844,7 +850,9 @@ func validSessionLabel(value string) bool {
 }
 
 func supportsManagedPlanNaming(provider string) bool {
-	return provider == ClaudeProvider
+	// Claude names through --name at plan time; codex names through the
+	// existing TUI naming sidecar when the managed wrapper execs the provider.
+	return provider == ClaudeProvider || provider == CodexProvider
 }
 
 func validUUID(value string) bool {

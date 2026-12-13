@@ -19,7 +19,7 @@ import (
 // stopped admitting tasks as soon as the adapter read that receipt.
 func TestPiGrantSurvivesFirstReceipt(t *testing.T) {
 	view, key := goldenView(t)
-	doc, err := DecodeGrant(readLinkFixture(t, "grant/document.json"))
+	doc, err := decodeGrant(readLinkFixture(t, "grant/document.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

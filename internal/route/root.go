@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 const (
 	// EnvBaseRoot names the base root of the participating session.
-	EnvBaseRoot = "AM_BASE_ROOT"
+	EnvBaseRoot = sessionpin.EnvBaseRoot
 	// DefaultRootName is the default queue root directory name.
 	DefaultRootName = ".agent-mail"
 )

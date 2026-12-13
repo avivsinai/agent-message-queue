@@ -9,10 +9,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const envMe = "AM_ME"
+const envMe = sessionpin.EnvMe
 
 // GuardWrite binds an owner-proof writer to the shell's exact identity and
 // root. A flag may narrow those pins, never replace or widen them. An unset
@@ -36,14 +37,14 @@ func GuardWrite(root, me string) error {
 			return exitcode.ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", me, seat)
 		}
 	}
-	managedPins := strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRoot)) != "" || strings.TrimSpace(os.Getenv(sessionguard.EnvRootID)) != "" || strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRootID)) != ""
+	managedPins := strings.TrimSpace(os.Getenv(sessionpin.EnvBaseRoot)) != "" || strings.TrimSpace(os.Getenv(sessionpin.EnvRootID)) != "" || strings.TrimSpace(os.Getenv(sessionpin.EnvBaseRootID)) != ""
 	if !pinned && managedPins {
 		return exitcode.ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
 	if sessionguard.InAgentSession() && (!pinned || actor == thread.HumanHandle) {
 		return exitcode.ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
 	}
-	if rawRoot, rootPinned := os.LookupEnv(sessionguard.EnvRoot); rootPinned {
+	if rawRoot, rootPinned := os.LookupEnv(sessionpin.EnvRoot); rootPinned {
 		if strings.TrimSpace(rawRoot) == "" || strings.TrimSpace(root) == "" {
 			return exitcode.ContextMismatchError("owner-proof writes require nonempty AM_ROOT and --root values")
 		}

@@ -12,9 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"fiatjaf.com/nostr"
+
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
 
 func pendingGateRequests(t *testing.T, home string) []actiongate.Request {
@@ -576,21 +581,78 @@ func TestGateSecondHookLeavesFirstReservationPending(t *testing.T) {
 func TestGateNoPromptPermissionModeDeniesWithoutDialog(t *testing.T) {
 	home, dir := externalGateFixture(t)
 	cwd := t.TempDir()
-	payload := gatePayloadWithPermissionMode(cwd, "gh pr merge 42", "bypassPermissions")
+	payload := gatePayloadWithPermissionMode(cwd, "gh pr merge 42", "plan")
 	var output bytes.Buffer
 	if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 {
 		t.Fatalf("pre-tool exit = %d", code)
 	}
 	_, decision, reason := gateResponse(t, output.String())
 	if decision != "deny" || !strings.Contains(reason, "no owner prompt") {
-		t.Fatalf("bypass mode returned %q with reason %q", decision, reason)
+		t.Fatalf("no-prompt mode returned %q with reason %q", decision, reason)
 	}
 	requests := pendingGateRequests(t, home)
-	if len(requests) != 1 || requests[0].Status != actiongate.Denied || requests[0].DialogID != "" || requests[0].PermissionMode != "bypassPermissions" {
-		t.Fatalf("bypass request did not close without a dialog: %+v", requests)
+	if len(requests) != 1 || requests[0].Status != actiongate.Denied || requests[0].DialogID != "" || requests[0].PermissionMode != "plan" {
+		t.Fatalf("no-prompt request did not close without a dialog: %+v", requests)
 	}
 	if open, err := dialog.Requests(dir); err != nil || len(open) != 0 {
 		t.Fatalf("no-prompt mode left a dangling dialog: %+v, %v", open, err)
+	}
+	failure := strings.Replace(payload, `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PostToolUseFailure"`, 1)
+	output.Reset()
+	if code := RunGateHook(home, strings.NewReader(failure), &output); code != 0 || output.Len() != 0 {
+		t.Fatalf("failure exit = %d, output = %q", code, output.String())
+	}
+	for _, request := range pendingGateRequests(t, home) {
+		if request.Status == actiongate.Approved {
+			t.Fatalf("bypass mode inferred approval from a started tool: %+v", request)
+		}
+	}
+	for _, retry := range []string{payload, strings.Replace(payload, "toolu_fixture", "toolu_next", 1)} {
+		output.Reset()
+		if code := RunGateHook(home, strings.NewReader(retry), &output); code != 0 {
+			t.Fatalf("retry exit = %d", code)
+		}
+		if _, decision, _ := gateResponse(t, output.String()); decision != "deny" {
+			t.Fatalf("no-prompt denial was reused: %q", output.String())
+		}
+	}
+}
+
+func TestGateBypassPermissionModeRequestsExternalApproval(t *testing.T) {
+	home, dir := externalGateFixture(t)
+	root := amqhome.Under(home)
+	agent, err := machinecred.Mint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := bodykey.SignAuthTag(nostr.SecretKey{9}, agent, bodykey.MachineConditions(time.Now().Add(2*time.Hour).Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := machinecred.EncodeGrant(agent, "wss://relay.example", *grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machinecred.Enroll(root, raw); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	payload := gatePayloadWithPermissionMode(cwd, "gh pr merge 42", "bypassPermissions")
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 {
+		t.Fatalf("pre-tool exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "deny" || !strings.Contains(reason, "after owner approval") {
+		t.Fatalf("bypass mode returned %q with reason %q", decision, reason)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Pending || requests[0].RequestedChannel != "external" ||
+		requests[0].DialogID == "" || requests[0].PermissionMode != "bypassPermissions" {
+		t.Fatalf("bypass request did not open external approval: %+v", requests)
+	}
+	if open, err := dialog.Requests(dir); err != nil || len(open) != 1 || open[0].PID != 0 {
+		t.Fatalf("external approval dialog = %+v, %v", open, err)
 	}
 	failure := strings.Replace(payload, `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PostToolUseFailure"`, 1)
 	output.Reset()

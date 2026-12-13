@@ -5,18 +5,20 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runSync(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge sync", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peerName := fs.String("peer", "", "peer host")
 	all := fs.Bool("all", false, "sync every pinned peer")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
@@ -31,6 +33,12 @@ func runSync(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
+	lease, err := zapgate.AcquireWriterLease(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	defer lease.Release()
 	if *all && *peerName != "" {
 		return usageError("--peer and --all cannot be combined")
 	}
@@ -81,7 +89,7 @@ func runSync(args []string) error {
 func runListen(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge listen", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peerName := fs.String("peer", "", "expected peer host")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
 	timeout := fs.Duration("timeout", 0, "idle input timeout (0 disables it)")
@@ -94,6 +102,12 @@ func runListen(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
+	lease, err := zapgate.AcquireWriterLease(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	defer lease.Release()
 	if strings.TrimSpace(*peerName) == "" {
 		return usageError("--peer is required")
 	}

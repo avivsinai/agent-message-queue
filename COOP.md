@@ -55,8 +55,9 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
 - **SessionStart.** On startup, resume, `/clear`, and compaction it gives the
   agent a short preamble: its handle, session and peers, its unread count, the
   command that lists the requests it still owes an answer
-  (`amq thread open --owed-by <handle>`), any active claimed bead from the local
-  Beads tracker (`bd --actor <handle> heartbeat <id>`), and whether a wake rings the
+  (`amq thread open --owed-by <handle>`), active standing orders for its role
+  and session, any active claimed bead from the local Beads tracker
+  (`bd --actor <handle> heartbeat <id>`), and whether a wake rings the
   terminal (so it must not run `watch`, `monitor`, or a polling loop).
 - **Stop.** It blocks a stop once for unread mail it has not reported yet, so
   the agent drains before it ends its turn. Under a live wake it counts only
@@ -68,6 +69,10 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
   own doorbell. Reinstall to add this entry to an earlier hook installation.
 - **Wait** (on SessionStart and Stop). It is the doorbell of a session that no
   wake rings; see [Claude Code desktop app](#claude-code-desktop-app).
+
+The owner's next standing-order action creates the cache after an upgrade or
+deletion. Orders made before the upgrade appear after that action. Seats do
+not scan the owner mailbox when the cache is missing.
 
 The hooks run `amq` only in sessions that take part: sessions with `AM_ME`
 set, which `amq coop exec` and `amq launch` do, and sessions bound with

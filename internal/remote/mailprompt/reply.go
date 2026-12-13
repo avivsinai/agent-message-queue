@@ -26,14 +26,14 @@ type Reply struct {
 func FindReplies(root *fsq.DeliveryRoot, inbox, handle, thread, promptID string, since time.Time) ([]Reply, error) {
 	var out []Hit
 	boxes := map[string]string{}
-	for _, box := range []string{"new", "cur"} {
-		hits, err := newRootScan(root, filepath.Join("agents", inbox, "inbox", box)).Replies(handle, thread, promptID, since)
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
+		hits, err := newRootScan(root, fsq.MailboxRootRelativePath(inbox, leaf)).Replies(handle, thread, promptID, since)
 		if err != nil {
 			return nil, err
 		}
 		for _, h := range hits {
 			if _, seen := boxes[h.Filename]; !seen {
-				boxes[h.Filename] = box
+				boxes[h.Filename] = filepath.Base(string(leaf))
 				out = append(out, h)
 			}
 		}
@@ -55,9 +55,8 @@ func FindReplies(root *fsq.DeliveryRoot, inbox, handle, thread, promptID string,
 func ConsumeReply(root *fsq.DeliveryRoot, consumer string, r Reply) error {
 	err := fsq.MoveNewToCur(root, consumer, r.Name)
 	if os.IsNotExist(err) {
-		inbox := filepath.Join("agents", consumer, "inbox")
-		if err = root.SyncDir(filepath.Join(inbox, "cur")); err == nil {
-			err = root.SyncDir(filepath.Join(inbox, "new"))
+		if err = root.SyncDir(fsq.MailboxRootRelativePath(consumer, fsq.MailboxInboxCur)); err == nil {
+			err = root.SyncDir(fsq.MailboxRootRelativePath(consumer, fsq.MailboxInboxNew))
 		}
 	}
 	if err != nil {

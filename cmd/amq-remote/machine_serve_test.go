@@ -108,12 +108,15 @@ func (f *enrolledAgent) serveAndBind(t *testing.T, name string) (*machineSet, *b
 	var log bytes.Buffer
 	ms := newMachineSet(ctx, &log)
 	t.Cleanup(ms.close)
-	deadline := time.NewTimer(10 * time.Second)
-	defer deadline.Stop()
 	await(t, ms, "the enrolled machine agent to start", func() bool {
 		return ms.run != nil && ms.run.started
 	}, &log)
 	root := f.bind(t, name)
+	// Run 49005084878 failed before replay. Give the accepted create its own
+	// deadline after startup and binding; the machine agent's paced worker
+	// discovers the binding without a serve tick.
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
 	select {
 	case evt := <-created:
 		if evt.PubKey.Hex() != f.agent || !evt.VerifySignature() {

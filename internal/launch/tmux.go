@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"golang.org/x/term"
 )
 
 const (
@@ -42,6 +43,7 @@ type TmuxBackend struct {
 	hostname         func() (string, error)
 	getenv           func(string) string
 	uid              func() string
+	terminalSize     func() (int, int, error)
 	sleep            func(context.Context, time.Duration) error
 	healthTimeout    time.Duration
 	healthPoll       time.Duration
@@ -56,11 +58,18 @@ func NewTmuxBackend(binary string) *TmuxBackend {
 	}
 	b := &TmuxBackend{
 		binary: binary, hostname: os.Hostname, getenv: os.Getenv, uid: currentUserID,
-		sleep: sleepContext,
+		terminalSize: callerTerminalSize, sleep: sleepContext,
 	}
 	b.run = b.runCommand
 	b.focus = b.focusResource
 	return b
+}
+
+func callerTerminalSize() (int, int, error) {
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		return term.GetSize(int(os.Stdout.Fd()))
+	}
+	return term.GetSize(int(os.Stdin.Fd()))
 }
 
 func TmuxProfile() Profile {

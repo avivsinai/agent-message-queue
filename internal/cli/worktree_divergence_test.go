@@ -68,7 +68,7 @@ func TestListGitWorktreesPreservesTrailingSpace(t *testing.T) {
 	var plainExact, spacedExact bool
 	for _, path := range worktrees {
 		plainExact = plainExact || path == canonicalDiagnosticPath(linked)
-		spacedExact = spacedExact || path == spaced
+		spacedExact = spacedExact || path == canonicalDiagnosticPath(spaced)
 	}
 	if !plainExact || !spacedExact {
 		t.Fatalf("listGitWorktrees() = %q, want distinct %q and %q", worktrees, linked, spaced)

@@ -63,7 +63,7 @@ func Write(root string, p Presence) error {
 	if err != nil {
 		return err
 	}
-	_, err = fsq.WriteStateFile(root, filepath.Join("agents", p.Handle, "presence.json"), data, 0o600)
+	_, err = fsq.WriteStateFile(root, filepath.Join(fsq.AgentBase("", p.Handle), "presence.json"), data, 0o600)
 	return err
 }
 
@@ -74,18 +74,18 @@ func writeRefresh(root string, p Presence) error {
 	if err != nil {
 		return err
 	}
-	return fsq.WriteStateFileUnsynced(root, filepath.Join("agents", p.Handle, "presence.json"), data, 0o600)
+	return fsq.WriteStateFileUnsynced(root, filepath.Join(fsq.AgentBase("", p.Handle), "presence.json"), data, 0o600)
 }
 
-// WriteDeliveryRoot writes presence through an already authorized root
+// writeDeliveryRoot writes presence through an already authorized root
 // capability. Send/reply use this form so a path alias change cannot redirect a
 // best-effort presence update outside the authorized tree.
-func WriteDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
+func writeDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
 	data, err := marshal(p)
 	if err != nil {
 		return err
 	}
-	_, err = root.WriteFileAtomic(filepath.Join("agents", p.Handle), "presence.json", data, 0o600)
+	_, err = root.WriteFileAtomic(fsq.AgentBase("", p.Handle), "presence.json", data, 0o600)
 	return err
 }
 
@@ -94,7 +94,7 @@ func writeRefreshDeliveryRoot(root *fsq.DeliveryRoot, p Presence) error {
 	if err != nil {
 		return err
 	}
-	return root.WriteHeartbeatFile(filepath.Join("agents", p.Handle), "presence.json", data, 0o600)
+	return root.WriteHeartbeatFile(fsq.AgentBase("", p.Handle), "presence.json", data, 0o600)
 }
 
 // LockName is the file in an agent directory that every presence writer
@@ -107,7 +107,7 @@ const LockName = ".presence.lock"
 // agent's status and note and the wake's notifier and doorbell state survive
 // each other's writes.
 func Update(root, handle string, change func(*Presence)) (Presence, error) {
-	dir := filepath.Join(root, "agents", handle)
+	dir := fsq.AgentBase(root, handle)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Presence{}, err
 	}
@@ -128,9 +128,9 @@ func Update(root, handle string, change func(*Presence)) (Presence, error) {
 	return p, nil
 }
 
-// UpdateDeliveryRoot is Update through a pinned root capability.
-func UpdateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Presence)) (Presence, error) {
-	dir := filepath.Join("agents", handle)
+// updateDeliveryRoot is Update through a pinned root capability.
+func updateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Presence)) (Presence, error) {
+	dir := fsq.AgentBase("", handle)
 	f, err := root.OpenLockFile(dir, LockName, 0o600)
 	if err != nil {
 		return Presence{}, err
@@ -148,7 +148,7 @@ func UpdateDeliveryRoot(root *fsq.DeliveryRoot, handle string, change func(*Pres
 	if change == nil {
 		return p, writeRefreshDeliveryRoot(root, p)
 	}
-	return p, WriteDeliveryRoot(root, p)
+	return p, writeDeliveryRoot(root, p)
 }
 
 // Decode reads presence, mapping a cut JSON write to absence. Subpackages
@@ -217,7 +217,7 @@ func setHookActivity(root, handle, state, sessionID string, background *bool, re
 	default:
 		return Presence{}, errors.New("hook activity state must be empty, running or idle")
 	}
-	dir := filepath.Join(root, "agents", handle)
+	dir := fsq.AgentBase(root, handle)
 	var p Presence
 	err := lock.WithExclusiveFileLock(filepath.Join(dir, LockName), func() error {
 		if check != nil {
@@ -271,7 +271,7 @@ func setHookActivity(root, handle, state, sessionID string, background *bool, re
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.
 func SetStatusDeliveryRoot(root *fsq.DeliveryRoot, handle, status, note string) (Presence, error) {
-	return UpdateDeliveryRoot(root, handle, statusChange(status, note))
+	return updateDeliveryRoot(root, handle, statusChange(status, note))
 }
 
 func noteAtNow(note string, now time.Time) string {
@@ -299,12 +299,12 @@ func Touch(root, handle string) error {
 
 // TouchDeliveryRoot updates presence through a pinned root capability.
 func TouchDeliveryRoot(root *fsq.DeliveryRoot, handle string) error {
-	_, err := UpdateDeliveryRoot(root, handle, nil)
+	_, err := updateDeliveryRoot(root, handle, nil)
 	return err
 }
 
 func Read(root, handle string) (Presence, error) {
-	path := filepath.Join(root, "agents", handle, "presence.json")
+	path := filepath.Join(fsq.AgentBase(root, handle), "presence.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Presence{}, err

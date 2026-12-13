@@ -16,7 +16,7 @@ import (
 // log settings for its other caller. A service with a working directory
 // selects its project there; a service with a file log uses it for both
 // standard streams.
-func (u Unit) plist() []byte {
+func (u Unit) plist(path string) []byte {
 	var b bytes.Buffer
 	b.WriteString(xml.Header)
 	b.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
@@ -40,7 +40,7 @@ func (u Unit) plist() []byte {
 		plistString(&b, "\t", "StandardErrorPath", u.LogPath)
 	}
 	b.WriteString("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
-	plistString(&b, "\t\t", "PATH", PATH(u.Exe))
+	plistString(&b, "\t\t", "PATH", path)
 	b.WriteString("\t</dict>\n</dict>\n</plist>\n")
 	return b.Bytes()
 }
@@ -59,7 +59,7 @@ func plistString(b *bytes.Buffer, indent, key, value string) {
 // unchanged. The optional WorkingDirectory follows systemd.exec(5), and the
 // board uses it to select the project. systemd.exec(5): “Sets the working
 // directory for executed processes.” It reads one path, with specifiers expanded.
-func (u Unit) systemd() []byte {
+func (u Unit) systemd(path string) []byte {
 	var b strings.Builder
 	b.WriteString("# " + u.Marker + "\n")
 	b.WriteString("[Unit]\nDescription=" + specifiers(u.Description) + "\n\n")
@@ -78,7 +78,7 @@ func (u Unit) systemd() []byte {
 		}
 		b.WriteString("WorkingDirectory=" + specifiers(dir) + "\n")
 	}
-	b.WriteString("Environment=" + quoteValue("PATH="+PATH(u.Exe)) + "\n")
+	b.WriteString("Environment=" + quoteValue("PATH="+path) + "\n")
 	b.WriteString("Restart=on-failure\nRestartSec=10\n\n")
 	b.WriteString("[Install]\nWantedBy=default.target\n")
 	return []byte(b.String())
@@ -109,8 +109,17 @@ func quoteReplace(s string) string {
 // unit setting.
 func specifiers(s string) string { return strings.ReplaceAll(s, "%", "%%") }
 
-// plistSettings reads the argument array and the two top-level path settings.
-func plistSettings(raw []byte) (args []string, dir, logPath string) {
+func systemdPATH(line string) (string, bool) {
+	value, ok := strings.CutPrefix(line, `Environment="PATH=`)
+	if !ok || !strings.HasSuffix(value, `"`) {
+		return "", false
+	}
+	return strings.NewReplacer(`\"`, `"`, `\\`, `\`, "%%", "%").Replace(strings.TrimSuffix(value, `"`)), true
+}
+
+// plistSettings reads the argument array, the top-level path settings, and
+// the nested environment PATH without consulting the caller's environment.
+func plistSettings(raw []byte, path *string, hasPath *bool) (args []string, dir, logPath string) {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	key := ""
 	depth := 0
@@ -125,7 +134,7 @@ func plistSettings(raw []byte) (args []string, dir, logPath string) {
 			case "dict":
 				depth++
 			case "key":
-				if depth == 1 {
+				if depth == 1 || depth == 2 {
 					_ = dec.DecodeElement(&key, &e)
 				}
 			case "array":
@@ -139,15 +148,20 @@ func plistSettings(raw []byte) (args []string, dir, logPath string) {
 					key = ""
 				}
 			case "string":
-				if depth == 1 {
-					switch key {
-					case "WorkingDirectory":
+				switch key {
+				case "PATH":
+					_ = dec.DecodeElement(path, &e)
+					*hasPath = true
+				case "WorkingDirectory":
+					if depth == 1 {
 						_ = dec.DecodeElement(&dir, &e)
-					case "StandardOutPath":
+					}
+				case "StandardOutPath":
+					if depth == 1 {
 						_ = dec.DecodeElement(&logPath, &e)
 					}
-					key = ""
 				}
+				key = ""
 			}
 		case xml.EndElement:
 			if e.Name.Local == "dict" {

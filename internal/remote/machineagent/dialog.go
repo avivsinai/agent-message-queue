@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
 
@@ -166,7 +166,9 @@ func (s *Agent) dialogTick(now time.Time) (p pace) {
 		}
 		open := map[string]bool{}
 		for _, req := range reqs {
-			if req.PID > 0 && !pidAlive(req.PID) {
+			deadline := !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt)
+			deadSeam := req.ExpiresAt.IsZero() && req.PID > 0 && !pidAlive(req.PID)
+			if deadline || deadSeam {
 				_, _ = dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeExpired, By: dialog.ByTimeout, At: now.UTC()})
 				continue
 			}
@@ -189,8 +191,12 @@ func (s *Agent) dialogTick(now time.Time) (p pace) {
 			return p
 		}
 		closed := s.dialogClose(sc.t.name, sc.dir, sc.open, now)
+		pendingNotice := s.retryExternalAnswerNotices(sc.t.channel, sc.dir)
+		if pendingNotice {
+			p.due(now.Add(machineScanInterval))
+		}
 		due := s.pruneDialogs(sc.t.name, sc.dir, now)
-		if len(sc.open) == 0 && closed && sc.keyed {
+		if len(sc.open) == 0 && closed && sc.keyed && !pendingNotice {
 			s.markDialogsQuiet(sc.t.name, sc.dir, sc.key, earliest(due, now.Add(sessionViewReconcile)))
 		}
 	}
@@ -217,6 +223,26 @@ func (s *Agent) dialogTick(now time.Time) (p pace) {
 		p.watch = append(p.watch, s.dialogPostDir(t.name))
 	}
 	return p
+}
+
+func (s *Agent) retryExternalAnswerNotices(channel, dir string) bool {
+	pending, err := dialog.PendingExternalAnswers(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice scan: %v\n", err)
+		return true
+	}
+	for _, answer := range pending {
+		if s.dialogStopped() {
+			return true
+		}
+		s.notifyExternalAnswer(channel, dir, answer.ID)
+	}
+	remaining, err := dialog.PendingExternalAnswers(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice rescan: %v\n", err)
+		return true
+	}
+	return len(remaining) != 0
 }
 
 // dialogQuiet is a binding whose dialogs need nothing until key changes or
@@ -554,6 +580,9 @@ func (s *Agent) dialogStep(t dialogTarget, dir string, req dialog.Request, now t
 	if p.Event == "" {
 		return
 	}
+	if dialog.External(req) {
+		s.postExternalRefusals(p.Channel, dir, req.ApprovalRequest)
+	}
 	if phase, _, _, _, err := dialog.Lookup(dir, req.ID); err != nil || phase != dialog.PhaseOpen {
 		return
 	}
@@ -569,6 +598,13 @@ func (s *Agent) dialogStep(t dialogTarget, dir string, req dialog.Request, now t
 		return
 	}
 	if n := reactionOption(req, rs, s.id.Owner); n != 0 {
+		if dialog.External(req) {
+			for _, option := range req.Options {
+				if option.N == n && !option.Deny {
+					return // reactions carry no signed command proof
+				}
+			}
+		}
 		_, _ = dialog.WriteAnswer(dir, dialog.Answer{ID: req.ID, Option: n, By: dialog.ByBuzz, At: now.UTC()})
 	}
 }
@@ -648,6 +684,9 @@ func (s *Agent) dialogClose(name, dir string, open map[string]bool, now time.Tim
 		p, found := readDialogPost(path)
 		if !found {
 			continue
+		}
+		if _, req, _, _, lookupErr := dialog.Lookup(dir, id); lookupErr == nil && dialog.External(req) {
+			s.postExternalRefusals(p.Channel, dir, req.ApprovalRequest)
 		}
 		if bo, ok := s.dialogs.edits[id]; ok && now.Before(bo.until) {
 			continue
@@ -741,7 +780,9 @@ func dialogText(label string, req dialog.Request) string {
 	}
 	var how []string
 	approve, canApprove := dialog.ApproveOption(req)
-	if len(req.Options) > 0 {
+	if dialog.External(req) {
+		how = append(how, "reply with the exact allow command above, or no to deny")
+	} else if len(req.Options) > 0 {
 		if canApprove {
 			how = append(how, fmt.Sprintf("React ✅ = %d", approve.N))
 		}
@@ -834,10 +875,11 @@ type ownerMsg struct {
 
 // The kinds of owner decision, as a claim records them.
 const (
-	decidedAsk     = "ask"
-	decidedMirror  = "mirror"
-	decidedCommand = "command"
-	decidedDialog  = "dialog"
+	decidedAsk          = "ask"
+	decidedMirror       = "mirror"
+	decidedMirrorPeople = "mirror_people"
+	decidedCommand      = "command"
+	decidedDialog       = "dialog"
 )
 
 // decision is an owner message handled outside the session's turn queue.
@@ -867,6 +909,9 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
 		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
 	}
+	if s.legacyMirrorPeopleOf(m) {
+		return decision{kind: decidedMirrorPeople}, true
+	}
 	// The owner's slash command is typed into the terminal; while a dialog
 	// is open it waits, so it is never taken as an answer.
 	if cmd, ok := s.ownerCommandOf(m); ok {
@@ -886,24 +931,169 @@ func (s *Agent) act(channel string, d decision) (string, error) {
 		return d.ask.deliver()
 	case decidedMirror:
 		return setMirror(d.name, d.mode, d.at), nil
+	case decidedMirrorPeople:
+		return mirrorPeopleReply, nil
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
 	}
-	return writeAnswer(d.dir, d.answer)
+	ack, _, err := writeAnswer(d.dir, d.answer)
+	if err == nil {
+		s.notifyExternalAnswer(channel, d.dir, d.answer.ID)
+	}
+	return ack, err
 }
 
 // writeAnswer records a dialog answer and returns the owner's
 // acknowledgement: "Answered.", "Already answered." when another answer
 // won, or why it could not be recorded, with the error.
-func writeAnswer(dir string, a dialog.Answer) (string, error) {
+func writeAnswer(dir string, a dialog.Answer) (string, bool, error) {
 	won, err := dialog.WriteAnswer(dir, a)
 	switch {
 	case err != nil:
-		return "The answer could not be recorded: " + err.Error(), err
+		return "The answer could not be recorded: " + err.Error(), false, err
 	case !won:
-		return "Already answered.", nil
+		return "Already answered.", false, nil
 	}
-	return "Answered.", nil
+	return "Answered.", true, nil
+}
+
+func (s *Agent) postExternalRefusals(channel, dir, requestID string) {
+	if s.posts == nil {
+		return
+	}
+	refusals, err := dialog.ExternalRefusals(dir, requestID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external refusal notices: %v\n", err)
+		return
+	}
+	for _, refusal := range refusals {
+		content := "Approval refused for request " + refusal.Request + " (attempt " + refusal.Attempt + "): " + refusal.Reason + ". The call did not execute."
+		result := s.posts.Send(context.Background(), buzzop.Message{
+			Key: buzzop.Key("gate-refusal/" + refusal.Request + "/" + refusal.Attempt), Channel: channel, Content: content,
+		})
+		if result.Outcome != buzzop.Accepted {
+			fmt.Fprintf(os.Stderr, "machine agent: external refusal notice was not accepted\n")
+			continue
+		}
+		if err := dialog.ClearExternalRefusal(dir, refusal); err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: clear external refusal notice: %v\n", err)
+		}
+	}
+}
+
+// notifyExternalAnswer delivers the pending notice committed with an answer.
+// Signed dialog proof remains the sole evidence; delivery metadata never
+// changes that proof. A repeated answer and dialogTick share this same path.
+func (s *Agent) notifyExternalAnswer(channel, dir, dialogID string) {
+	deliver := func() error {
+		s.notifyExternalAnswerLocked(channel, dir, dialogID)
+		return nil
+	}
+	if !lock.AdvisoryLockAvailable() {
+		_ = deliver()
+		return
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock root: %v\n", err)
+		return
+	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock root: %v\n", err)
+		return
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenLockFile(".", "answer-notice.lock", 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock: %v\n", err)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	for {
+		held, err := lock.TryLock(file)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock: %v\n", err)
+			return
+		}
+		if held {
+			break
+		}
+		if s.dialogStopped() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+	_ = deliver()
+}
+
+func (s *Agent) notifyExternalAnswerLocked(channel, dir, dialogID string) {
+	_, req, answer, _, err := dialog.Lookup(dir, dialogID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lookup: %v\n", err)
+		return
+	}
+	if !dialog.External(req) || answer == nil || !answer.NoticePending {
+		return
+	}
+	delivered := false
+	defer func() {
+		if err := dialog.FinishExternalAnswerNotice(dir, *answer, delivered); err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: external approval notice state: %v\n", err)
+		}
+	}()
+	bound, err := binding.ReadNamed(filepath.Base(dir))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice binding: %v\n", err)
+		return
+	}
+	root, handle := bound.Root, bound.Handle
+	if !bound.Mailbox() {
+		root, handle = bound.Seat.Root, bound.Seat.Handle
+	}
+	decision := "Answered"
+	for _, option := range req.Options {
+		if option.N == answer.Option && !option.Deny {
+			decision = "Approved"
+		}
+		if option.N == answer.Option && option.Deny {
+			decision = "Denied"
+		}
+	}
+	body := "owner approved request " + req.ApprovalRequest + "; retry the exact same call"
+	subject := "One-way action approved"
+	if decision == "Denied" {
+		body = "owner denied request " + req.ApprovalRequest + "; the action was not approved and must not be retried"
+		subject = "One-way action denied"
+	}
+	if bound.NativeWithoutQueue() {
+		// SHORTCUT: native sessions have no neutral notice injection. Notify the
+		// owner in Buzz for a manual retry; add a native system-notice seam later.
+		if s.posts == nil {
+			return
+		}
+		instruction := "The session is idle: send it any message to resume, and it retries the exact call."
+		if decision == "Denied" {
+			instruction = "The session is idle: send it any message to resume."
+		}
+		content := decision + " request " + req.ApprovalRequest + ". " + instruction
+		result := s.posts.Send(context.Background(), buzzop.Message{Key: buzzop.Key("gate-answer/" + req.ApprovalRequest), Channel: channel, Content: content})
+		if result.Outcome != buzzop.Accepted {
+			fmt.Fprintf(os.Stderr, "machine agent: external owner retry notice was not accepted\n")
+			return
+		}
+		delivered = true
+		return
+	}
+	if err := publishPromptAt(root, "gate-answer-"+req.ApprovalRequest, time.Now(), mailprompt.Prompt{
+		To: handle, From: mailboxSender, Thread: "gate/" + req.ApprovalRequest,
+		Subject: subject, Labels: []string{"gate", "external-answer"}, Body: body,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice: %v\n", err)
+		return
+	}
+	delivered = true
 }
 
 // dialogReplyOf returns the answer that the owner's Buzz message m gives
@@ -941,8 +1131,7 @@ func (s *Agent) dialogReplyOf(m ownerMsg) (string, dialog.Answer, bool) {
 		open, posted[req.ID] = append(open, req), p.Event
 	}
 	if len(open) == 0 || !slices.ContainsFunc(open, func(req dialog.Request) bool {
-		_, ok := dialog.ParseAnswer(req, m.words)
-		return ok
+		return answerWords(req, m.words)
 	}) {
 		return "", dialog.Answer{}, false
 	}
@@ -951,9 +1140,47 @@ func (s *Agent) dialogReplyOf(m ownerMsg) (string, dialog.Answer, bool) {
 	if !ok {
 		return "", dialog.Answer{}, false
 	}
-	a, ok := dialog.ParseAnswer(req, dropMentions(evt.Content))
-	a.Event = evt.ID.Hex()
-	return dir, a, ok
+	var answer dialog.Answer
+	if dialog.External(req) {
+		if option, err := dialog.ParseExternalApproval(req, evt.Content); err == nil {
+			received := time.Now().UTC()
+			raw, err := evt.MarshalJSON()
+			if err != nil {
+				return "", dialog.Answer{}, false
+			}
+			answer = dialog.Answer{ID: req.ID, Option: option.N, By: dialog.ByBuzz, At: received, Event: evt.ID.Hex(),
+				SignedEvent: raw, ReceivedAt: received, Agent: s.id.Agent, Channel: channel, PostEvent: posted[req.ID]}
+		} else {
+			parsed, ok := dialog.ParseAnswer(req, dropMentions(evt.Content))
+			if !ok {
+				return "", dialog.Answer{}, false
+			}
+			if _, deny := dialog.ExternalDeny(req, parsed); !deny {
+				return "", dialog.Answer{}, false
+			}
+			answer = parsed
+		}
+	} else {
+		answer, ok = dialog.ParseAnswer(req, dropMentions(evt.Content))
+	}
+	answer.Event = evt.ID.Hex()
+	return dir, answer, ok
+}
+
+func answerWords(req dialog.Request, words string) bool {
+	if !dialog.External(req) {
+		_, ok := dialog.ParseAnswer(req, words)
+		return ok
+	}
+	if _, err := dialog.ParseExternalApproval(req, words); err == nil {
+		return true
+	}
+	answer, ok := dialog.ParseAnswer(req, words)
+	if !ok {
+		return false
+	}
+	_, deny := dialog.ExternalDeny(req, answer)
+	return deny
 }
 
 // answerTarget is the open dialog that the verified owner event evt
@@ -974,6 +1201,14 @@ func answerTarget(dir string, evt nostr.Event, open []dialog.Request, posted map
 	}
 	if len(here) != 1 || !signedWithin(evt, here[0].OpenedAt.Add(-ownerSkew), now) {
 		return dialog.Request{}, false
+	}
+	if dialog.External(here[0]) {
+		if _, err := dialog.ParseExternalApproval(here[0], evt.Content); err != nil {
+			answer, ok := dialog.ParseAnswer(here[0], dropMentions(evt.Content))
+			if _, deny := dialog.ExternalDeny(here[0], answer); !ok || !deny {
+				return dialog.Request{}, false
+			}
+		}
 	}
 	if bound, err := dialog.BindEvent(dir, evt.ID.Hex(), here[0].ID); err != nil || bound != here[0].ID {
 		return dialog.Request{}, false
@@ -1000,30 +1235,6 @@ func signedWithin(evt nostr.Event, floor, now time.Time) bool {
 // (buzzevent.DropMentions).
 func dropMentions(text string) string { return buzzevent.DropMentions(text) }
 
-// nostrEventIDRe matches a Nostr event id: 64 lowercase hex.
-var nostrEventIDRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// replyRefs are the events a signed message replies to under NIP-10: its e
-// tags marked "root" or "reply", or, when no e tag has a marker, its first
-// and last e tag. A "mention" never counts. tagged reports whether the
-// message has any e tag.
 func replyRefs(evt nostr.Event) (refs []string, tagged bool) {
-	var es []nostr.Tag
-	marked := false
-	for _, t := range evt.Tags {
-		if len(t) >= 2 && t[0] == "e" {
-			es = append(es, t)
-			marked = marked || len(t) >= 4 && t[3] != ""
-		}
-	}
-	for i, t := range es {
-		reply := len(t) >= 4 && (t[3] == "root" || t[3] == "reply")
-		if !marked {
-			reply = i == 0 || i == len(es)-1
-		}
-		if reply && nostrEventIDRe.MatchString(t[1]) && !slices.Contains(refs, t[1]) {
-			refs = append(refs, t[1])
-		}
-	}
-	return refs, len(es) > 0
+	return dialog.ReplyRefs(evt)
 }

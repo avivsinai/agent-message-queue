@@ -23,7 +23,7 @@ func TestCleanupIncompleteNativeExecution(t *testing.T) {
 			name = "known_thread"
 		}
 		t.Run(name, func(t *testing.T) {
-			project := t.TempDir()
+			project := secureTempDirForTest(t)
 			t.Chdir(project)
 			session := filepath.Join(project, "session")
 			if err := fsq.EnsureRootDirs(session); err != nil {
@@ -41,7 +41,7 @@ func TestCleanupIncompleteNativeExecution(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = root.Close() }()
-			provider := filepath.Join(t.TempDir(), "codex")
+			provider := filepath.Join(secureTempDirForTest(t), "codex")
 			if err := os.WriteFile(provider, []byte("provider"), 0o700); err != nil {
 				t.Fatal(err)
 			}
