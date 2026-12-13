@@ -37,14 +37,3 @@ func TestParseTransferArgsAcceptsEnvBeforeFlags(t *testing.T) {
 		t.Fatalf("env=%q peer=%q waivers=%v err=%v", env, peer, waivers, err)
 	}
 }
-
-func TestSelectHandoffsDoesNotConsumeWaivers(t *testing.T) {
-	waivers := map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true}
-	mailboxes := []zapstate.Handoff{{Root: "base", Seat: "builder"}}
-	for call := 0; call < 2; call++ {
-		got, err := selectHandoffs(nil, mailboxes, time.Time{}, false, waivers)
-		if err != nil || len(got) != 1 || !got[0].Waived || len(waivers) != 1 {
-			t.Fatalf("call %d: got=%v waivers=%v err=%v", call, got, waivers, err)
-		}
-	}
-}

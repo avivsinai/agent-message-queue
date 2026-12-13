@@ -20,7 +20,7 @@ func parseHandoffWaivers(values []string) (map[zapstate.Handoff]bool, error) {
 			var name string
 			var ok bool
 			name, seat, ok = strings.Cut(strings.TrimPrefix(value, "session/"), ":")
-			if !ok || fsq.ValidateHandle(name) != nil {
+			if !ok || !zapstate.Session(name) {
 				return nil, fmt.Errorf("invalid --no-handoff %q: use SEAT or session/NAME:SEAT", value)
 			}
 			root = "session/" + name

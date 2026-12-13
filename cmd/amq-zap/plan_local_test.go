@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
 // Offline export needs a paused queue. Planning must inspect the open
@@ -53,6 +54,14 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	mustOK(t, err)
 	report := planReport{Scope: scope, Source: gate, Peer: host.String()}
 	mustOK(t, report.inspectQueue(marker))
+	waivers := map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true}
+	for call := 0; call < 2; call++ {
+		handoffs, err := planHandoffs(root, report.roots, waivers)
+		mustOK(t, err)
+		if len(handoffs) != 1 || !handoffs[0].Waived || len(waivers) != 1 {
+			t.Fatalf("call %d: handoffs=%v waivers=%v", call, handoffs, waivers)
+		}
+	}
 	if report.Source.State != zapgate.StateOpen || !reflect.DeepEqual(before, tree(t, dir)) {
 		t.Fatal("plan did not preserve the open family")
 	}
