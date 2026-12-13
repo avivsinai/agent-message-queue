@@ -1093,7 +1093,7 @@ const (
 	mirrorOnReply  = "Mirror on."
 	// The legacy people command was removed. It must get an answer, not
 	// become an ordinary prompt for the mirrored agent.
-	mirrorPeopleReply = "People mode was removed. The mirror setting did not change. Use `mirror off` to stop sharing turns."
+	mirrorPeopleReply = "People mode was removed. The mirror setting did not change. Use `mirror on` or `mirror off`."
 	// mirrorStaleReply answers a switch signed before the decision that set
 	// the mirror as it is.
 	mirrorStaleReply = "The mirror was not switched: a later decision set it."

@@ -78,6 +78,11 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	}
 	t.Setenv("TMPDIR", goCache)
 	t.Setenv("GOCACHE", filepath.Join(goCache, "go-build"))
+	// The child build must not read host settings from the replaced HOME or
+	// download another toolchain when the package's toolchain is available.
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOTOOLCHAIN", "local")
 	moduleCache := os.Getenv("GOMODCACHE")
 	if moduleCache == "" {
 		goPath := os.Getenv("GOPATH")
