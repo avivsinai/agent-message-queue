@@ -116,8 +116,8 @@ prompt requires a terminal (non-interactive or `--json` `amq launch` reconcile
 runs exit `6` with reason `untrusted_config_digest` until trusted). With
 `tmux`, `cmux`, `ghostty`, or `rex` (preview), AMQ starts the agents in that
 terminal app. With the `commands` backend, once the plan is trusted it prints
-one command per
-agent and exits with code `6` (action required); before the plan is trusted the
+one command per agent and exits with code `6` (action required); before the
+plan is trusted the
 printed command list is empty, so trust the plan first. Paste each complete
 command into a separate terminal; do not shorten or rebuild it.
 
@@ -154,7 +154,6 @@ unset AM_ROOT AM_ROOT_ID AM_BASE_ROOT AM_BASE_ROOT_ID AM_SESSION AM_ME AMQ_GLOBA
 
 The board has flag selectors, not a `view` subcommand. For example, use
 `amq-board --view floor`; `amq-board --help` lists the available view names.
-
 
 Run the message commands from the two agent shells: the original terminal
 where you ran `amq launch` has no agent identity.
