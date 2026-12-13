@@ -565,8 +565,9 @@ classification do not special-case those strings.
 
 ### The human handle is `user`
 
-A request to `user` reaches Buzz only while this session is connected
-(`amq-remote statusline` or `/amq-remote status`); otherwise it stays on the board.
+A request to `user` reaches Buzz only from a connected mailbox session
+(`amq-remote statusline` or `/amq-remote status`). Requests from native
+bindings and from sessions that are not connected stay on the board.
 
 Use `user` for the owner mailbox. `amq init` and `amq coop init` create its
 mailbox directories even when an explicit agent list omits it. A configured
