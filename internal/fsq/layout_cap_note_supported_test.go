@@ -4,13 +4,16 @@ package fsq
 
 import "testing"
 
-// Bead agent-message-queue-20rf (F1): where the 0700 audit runs there is no
-// "did not run" note.
-func TestMailboxModeAuditNoteEmptyWhenAuditRuns(t *testing.T) {
-	if got := MailboxModeAuditNote(); got != "" {
-		t.Fatalf("MailboxModeAuditNote = %q, want empty on darwin/linux", got)
+// Bead agent-message-queue-20rf (F1): where the 0700 audit runs, the inspected
+// mailbox inventory carries no "did not run" note. Exercises the real
+// InspectMailboxLayout, not an internal boolean.
+func TestInspectMailboxLayoutAuditNoteEmptyWhenAuditRuns(t *testing.T) {
+	root := openMailboxLayoutTestRoot(t, mailboxLayoutTestRoot(t, "audit-note"))
+	inventory, err := InspectMailboxLayout(root)
+	if err != nil {
+		t.Fatalf("InspectMailboxLayout: %v", err)
 	}
-	if !layoutModeAuditSupported {
-		t.Fatal("layoutModeAuditSupported = false, want true on darwin/linux")
+	if inventory.AuditNote != "" {
+		t.Fatalf("inventory.AuditNote = %q, want empty on darwin/linux", inventory.AuditNote)
 	}
 }

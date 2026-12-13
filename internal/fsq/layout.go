@@ -663,7 +663,7 @@ func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxAct
 		ActiveConfigIssue:  configIssue,
 		ConfiguredAgents:   append([]string(nil), cfg.Agents...),
 		RepairAuthorized:   configStatus == "ok",
-		AuditNote:          MailboxModeAuditNote(),
+		AuditNote:          mailboxModeAuditNote,
 	}
 
 	configured := make(map[string]bool, len(cfg.Agents))
