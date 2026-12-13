@@ -155,12 +155,7 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		return writeGateDecision(output, *jsonOutput, result)
 	}
 	facts.Repository = repository
-	facts, err = gatefacts.PrepareSharedCheckout(ctx, call.Cwd, policy, facts, queueScope)
-	if err != nil {
-		result := gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()}
-		logDecision(result)
-		return writeGateDecision(output, *jsonOutput, result)
-	}
+	facts = gatefacts.PrepareSharedCheckout(ctx, call.Cwd, policy, facts, queueScope)
 	decision, _ := gate.Decide(policy, facts)
 	logDecision(decision)
 	return writeGateDecision(output, *jsonOutput, decision)

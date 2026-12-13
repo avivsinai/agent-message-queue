@@ -28,17 +28,16 @@ var sharedCheckoutResolve = ResolveSharedCheckout
 // PrepareSharedCheckout performs the pure covered-command check before any
 // new read. Every CLI, hook, permission, and approval-reuse caller shares this
 // function, so an uncovered command causes zero registry reads in every path.
-func PrepareSharedCheckout(ctx context.Context, cwd string, policy gate.Policy, facts gate.Facts, scope QueueScope) (gate.Facts, error) {
-	needed, err := gate.NeedsSharedCheckoutFacts(policy, facts)
-	if err != nil || !needed {
-		return facts, err
+func PrepareSharedCheckout(ctx context.Context, cwd string, policy gate.Policy, facts gate.Facts, scope QueueScope) gate.Facts {
+	if !gate.NeedsSharedCheckoutFacts(policy, facts) {
+		return facts
 	}
 	var evidenceErr error
 	facts.Repository, evidenceErr = sharedCheckoutResolve(ctx, cwd, facts.Repository, scope)
 	if evidenceErr != nil {
 		log.Printf("shared checkout evidence is unknown: %v", evidenceErr)
 	}
-	return facts, nil
+	return facts
 }
 
 // ResolveSharedCheckout lazily reads primary-checkout facts and combines them

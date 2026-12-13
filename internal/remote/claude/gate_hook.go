@@ -110,9 +110,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	// Let Decide classify malformed Bash input so its denied request keeps
-	// the normal invalid-input audit trail.
-	facts, _ = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, scope.policy, facts, scope.factScope())
+	// Decide classifies malformed Bash input so its denied request keeps the
+	// normal invalid-input audit trail.
+	facts = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, scope.policy, facts, scope.factScope())
 	result, _ := gate.Decide(scope.policy, facts)
 	matched = true
 	if result.Decision == gate.Allow {
@@ -231,7 +231,7 @@ func writeGateDecision(stdout io.Writer, result gate.Result) int {
 	output.HookSpecificOutput.HookEventName = gateHookType
 	output.HookSpecificOutput.Decision = result.Decision
 	output.HookSpecificOutput.Reason = result.Reason
-	if result.Action == "shared_checkout_mutation" && result.Target != "" {
+	if result.Target != "" && strings.Contains(","+result.Action+",", ",shared_checkout_mutation,") {
 		output.HookSpecificOutput.Reason = strings.TrimSpace(result.Reason + " " + result.Target)
 	}
 	data, err := json.Marshal(output)

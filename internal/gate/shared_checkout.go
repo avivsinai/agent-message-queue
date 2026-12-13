@@ -5,18 +5,19 @@ import "strings"
 const sharedCheckoutAction = "shared_checkout_mutation"
 
 // NeedsSharedCheckoutFacts reports whether the command contains a Git
-// operation covered by the shared-checkout rule. It uses the real classifier
-// with known primary/present facts so shell wrappers and the verb table have
-// exactly one implementation and no filesystem reads.
-func NeedsSharedCheckoutFacts(policy Policy, facts Facts) (bool, error) {
+// operation covered by the shared-checkout rule. Its syntax-only probe shares
+// command extraction and the Git parser without filesystem reads. Malformed
+// input returns false so Decide owns the denial and its audit metadata.
+func NeedsSharedCheckoutFacts(policy Policy, facts Facts) bool {
 	if !policy.Enabled || !policy.defaultsEnabled() {
-		return false, nil
+		return false
 	}
 	command, ok, err := bashCommand(facts)
 	if err != nil || !ok {
-		return false, err
+		// Decide owns malformed-input denial and its audit metadata.
+		return false
 	}
-	return needsSharedCheckoutText(command, 0), nil
+	return needsSharedCheckoutText(command, 0)
 }
 
 // needsSharedCheckoutText is a syntax-only coverage probe. It mirrors command

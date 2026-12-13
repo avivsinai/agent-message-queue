@@ -90,16 +90,12 @@ func TestPrepareSharedCheckoutSkipsResolverForUncoveredCommand(t *testing.T) {
 		return repository, nil
 	}
 	facts := gate.Facts{ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"git status"}`)}
-	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, scope); err != nil {
-		t.Fatal(err)
-	}
+	PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, scope)
 	if calls != 0 || baseCalls != 0 {
 		t.Fatalf("uncovered command resolver/base calls = %d/%d", calls, baseCalls)
 	}
 	facts.ToolInput = json.RawMessage(`{"command":"git restore ."}`)
-	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, scope); err != nil {
-		t.Fatal(err)
-	}
+	PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, scope)
 	if calls != 1 || baseCalls != 1 {
 		t.Fatalf("covered command resolver/base calls = %d/%d", calls, baseCalls)
 	}

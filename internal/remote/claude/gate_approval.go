@@ -47,20 +47,13 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			return nil, err
 		}
 		facts.Repository = repository
-		needed, err := gate.NeedsSharedCheckoutFacts(policy, facts)
-		if err != nil {
-			return nil, err
-		}
+		needed := gate.NeedsSharedCheckoutFacts(policy, facts)
 		if needed {
 			scope, err = openGateScope(home, in.SessionID)
 			if err != nil {
 				return nil, err
 			}
-			facts, err = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, policy, facts, scope.factScope())
-			if err != nil {
-				scope.Close()
-				return nil, err
-			}
+			facts = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, policy, facts, scope.factScope())
 		}
 		match, _ = gate.Decide(policy, facts)
 		if !needed && match.Decision == gate.Allow {
@@ -195,10 +188,7 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}
 	g.facts.Repository = repository
-	g.facts, err = gatefacts.PrepareSharedCheckout(ctx, g.facts.Cwd, g.scope.policy, g.facts, g.scope.factScope())
-	if err != nil {
-		return g.deny("repository facts changed or became unreadable; retry the tool", now)
-	}
+	g.facts = gatefacts.PrepareSharedCheckout(ctx, g.facts.Cwd, g.scope.policy, g.facts, g.scope.factScope())
 	_, fingerprint, err := actiongate.Fingerprint(g.scope.policy, g.identity.Actor, g.scope.membership, g.facts)
 	if err != nil || fingerprint != g.request.Fingerprint {
 		return g.deny("one-way policy or repository changed; retry the tool", now)

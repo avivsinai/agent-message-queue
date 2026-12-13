@@ -82,6 +82,16 @@ func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 			}
 		})
 	}
+	t.Run("combined actions retain evidence states", func(t *testing.T) {
+		var output bytes.Buffer
+		if code := RunGateHook(home, strings.NewReader(gatePayload(repo, "git restore . ; gh pr merge 1")), &output); code != 0 {
+			t.Fatalf("exit = %d", code)
+		}
+		_, decision, reason := gateResponse(t, output.String())
+		if decision != "ask" || !strings.Contains(reason, "checkout=primary") || !strings.Contains(reason, "seats=present") {
+			t.Fatalf("combined response = %q", output.String())
+		}
+	})
 }
 
 func setupSharedCheckoutApproval(t *testing.T) (repo, home string) {

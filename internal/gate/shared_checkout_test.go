@@ -41,9 +41,8 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 			if !strings.Contains(result.Target, "checkout=primary") || !strings.Contains(result.Target, "seats=present") {
 				t.Fatalf("decision target hides evidence states: %q", result.Target)
 			}
-			needed, err := NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts)
-			if err != nil || !needed {
-				t.Fatalf("NeedsSharedCheckoutFacts() = %t, %v", needed, err)
+			if !NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts) {
+				t.Fatal("NeedsSharedCheckoutFacts() = false")
 			}
 		})
 	}
@@ -76,9 +75,8 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 			if err != nil || result.Decision != Allow {
 				t.Fatalf("Decide() = %+v, %v; want allow", result, err)
 			}
-			needed, err := NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts)
-			if err != nil || needed != test.covered {
-				t.Fatalf("NeedsSharedCheckoutFacts() = %t, %v; want %t", needed, err, test.covered)
+			if needed := NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts); needed != test.covered {
+				t.Fatalf("NeedsSharedCheckoutFacts() = %t; want %t", needed, test.covered)
 			}
 		})
 	}
@@ -124,12 +122,10 @@ func TestSharedCheckoutUnknownEvidenceFailsClosed(t *testing.T) {
 
 func TestSharedCheckoutPredicateUsesShellWrapperAndHonorsDisabledPolicy(t *testing.T) {
 	facts := actionFacts("bash -c 'git restore .'")
-	needed, err := NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts)
-	if err != nil || !needed {
-		t.Fatalf("wrapped covered command = %t, %v", needed, err)
+	if !NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts) {
+		t.Fatal("wrapped covered command was not detected")
 	}
-	needed, err = NeedsSharedCheckoutFacts(Policy{}, facts)
-	if err != nil || needed {
-		t.Fatalf("disabled policy = %t, %v; want false", needed, err)
+	if NeedsSharedCheckoutFacts(Policy{}, facts) {
+		t.Fatal("disabled policy requested shared-checkout facts")
 	}
 }
