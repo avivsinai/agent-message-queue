@@ -142,7 +142,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, b.reconcileCreateFailure(before, "", false, err)
 	}
 	terminalIDs := []string{firstTerminal}
-	mainPlan := mainSplitPlan(len(req.Plan.Agents))
+	mainPlan := mainSplitPlan(len(req.Plan.Agents), 0)
 	for i, agent := range req.Plan.Agents[1:] {
 		parent, direction := len(terminalIDs)-1, paneSplitDirection(preview.Effective.Layout)
 		if preview.Effective.Layout == PlacementLayoutMain {

@@ -326,8 +326,8 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 		return refuse("owner mailbox route changed")
 	}
 	runner := pinned.Run.(execRunner)
-	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) || ctx.Err() != nil {
-		return refuse("owner mailbox identity changed or request ended before dispatch")
+	if reason := ownerDispatchRefusal(ctx, runner, versionMatches); reason != "" {
+		return refuse(reason)
 	}
 	return dispatchOwnerLaunch(ctx, store, runner, env.Dir, q)
 }
