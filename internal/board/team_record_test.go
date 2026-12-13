@@ -84,7 +84,7 @@ func setTeamRecordState(t *testing.T, root, session, state string) {
 	}
 }
 
-func TestTeamUsesSharedRecordsAndHidesClosedTeams(t *testing.T) {
+func TestTeamUsesSharedRecordsAndHidesClosedTeamsWithoutManagedResume(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "checkout")
 	const created = "2026-12-01T09:00:00Z"
@@ -93,15 +93,44 @@ func TestTeamUsesSharedRecordsAndHidesClosedTeams(t *testing.T) {
 	if err != nil || facts["alpha"].repo != "checkout" || facts["alpha"].created != created {
 		t.Fatalf("shared record facts = %+v, err = %v", facts, err)
 	}
-	model := Model{Project: "unrelated-project", Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder"}}}}}}
+	model := Model{Project: "unrelated-project", Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder", Role: "builder"}},
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead"}},
+	}}}}
 	(Snapshot{BaseRoot: root}).fillTeam(&model)
-	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Repo != "checkout" || model.TeamPage.Sessions[0].Created != created {
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Repo != "checkout" || model.TeamPage.Sessions[0].Created != created || model.TeamPage.Sessions[0].OwnerSendHandle != "alpha-lead" {
 		t.Fatalf("shared record projection = %+v", model.TeamPage)
 	}
 	setTeamRecordState(t, root, "alpha", "closed")
 	(Snapshot{BaseRoot: root}).fillTeam(&model)
 	if len(model.TeamPage.Sessions) != 0 || model.TeamPage.RecordReadError {
-		t.Fatalf("closed team was projected: %+v", model.TeamPage)
+		t.Fatalf("closed team without managed resume was projected: %+v", model.TeamPage)
+	}
+	model.LaunchSessions = []SessionInfo{{Name: "alpha", Agents: []string{"builder"}, Close: &LaunchCloseState{Outcome: "action_required"}}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 0 {
+		t.Fatalf("closed team without a resumable launch was projected: %+v", model.TeamPage)
+	}
+	model.LaunchSessions = []SessionInfo{{Name: "alpha", Agents: []string{"builder"}, Close: &LaunchCloseState{Outcome: "already_closed"}}}
+	model.Conversations = []Conversation{{Session: "alpha", Handle: "builder", ID: "saved-builder", Source: "launch", State: "ready"}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].ResumeAction == nil || !model.TeamPage.Sessions[0].ResumeAction.Enabled {
+		t.Fatalf("closed managed team lost Resume: %+v", model.TeamPage)
+	}
+	closed := model.TeamPage.Sessions[0]
+	if !closed.closed || closed.OwnerSendHandle != "" || closed.LeadSession != nil {
+		t.Fatalf("closed managed team retained lead authority: %+v", closed)
+	}
+	if facts := teamSessionFacts(closed); strings.Contains(facts, "open since") {
+		t.Fatalf("closed managed team retained open-since fact: %q", facts)
+	}
+	if fields := teamViewFields(model); len(fields["teams"].([]TeamSessionPage)) != 0 {
+		t.Fatalf("closed managed team entered JSON: %+v", fields)
+	}
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	if strings.Contains(text.String(), "alpha (#team/alpha)") {
+		t.Fatalf("closed managed team entered text: %s", text.String())
 	}
 }
 
@@ -160,6 +189,38 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 	l.Refresh(context.Background(), false)
 	if builds != start+len(steps) {
 		t.Fatalf("unchanged record caused an extra build: %d", builds)
+	}
+}
+
+func TestLiveClosedResumableTeamReusesUnchangedPublication(t *testing.T) {
+	var logs []string
+	var builds int
+	l := liveFixture(t, filepath.Join(t.TempDir(), ConfigFile), &logs, &builds)
+	build := l.Build
+	root := t.TempDir()
+	const created = "2026-12-01T09:00:00Z"
+	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
+		model := build(ctx, cfg, force)
+		model.BaseRoot, model.Project = root, "test"
+		model.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Role: "coder"}}}}}
+		model.TeamPage = TeamViewPage{Sessions: []TeamSessionPage{{Session: "s1", Repo: "repo", Created: created, closed: true}}}
+		return model
+	}
+	writeTeamRecordAt(t, root, "s1", "", created)
+	setTeamRecordState(t, root, "s1", "closed")
+	l.ReadRequests()
+	l.ReadyBytes = func(context.Context, Config, uint64, int64) bool { return true }
+	l.Refresh(context.Background(), true)
+	if !l.teamRecordsReady() {
+		records, err := readTeamRecords(root)
+		t.Fatalf("closed resumable team is not cache-ready: page=%+v records=%+v err=%v", l.model.TeamPage, records, err)
+	}
+	start := builds
+	for range 5 {
+		l.Refresh(context.Background(), false)
+	}
+	if builds != start {
+		t.Fatalf("unchanged closed resumable team caused %d rebuilds", builds-start)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,20 +20,31 @@ const (
 // closeRecord is the last committed close of a session's managed layout.
 // Unlike the binding, this evidence survives removal of the runtime layout.
 type closeRecord struct {
-	Version    int       `json:"version"`
-	Generation string    `json:"generation"`
-	ClosedAt   time.Time `json:"closed_at"`
+	Version             int       `json:"version"`
+	Generation          string    `json:"generation"`
+	ClosedAt            time.Time `json:"closed_at"`
+	ConsultantHighWater int       `json:"consultant_high_water,omitempty"`
+	ConsultantNs        []int     `json:"consultant_ns,omitempty"`
 }
 
 func (r closeRecord) validate() error {
 	if r.Version != lastCloseVersion {
 		return fmt.Errorf("unsupported close record version %d", r.Version)
 	}
-	if strings.TrimSpace(r.Generation) == "" {
-		return fmt.Errorf("close record generation is required")
+	if r.Generation == "" {
+		if !r.ClosedAt.IsZero() {
+			return fmt.Errorf("mark-only close record cannot contain close evidence")
+		}
+	} else {
+		if strings.TrimSpace(r.Generation) == "" {
+			return fmt.Errorf("close record generation is required")
+		}
+		if r.ClosedAt.IsZero() || r.ClosedAt.Location() != time.UTC {
+			return fmt.Errorf("close record requires a UTC closed_at")
+		}
 	}
-	if r.ClosedAt.IsZero() || r.ClosedAt.Location() != time.UTC {
-		return fmt.Errorf("close record requires a UTC closed_at")
+	if r.ConsultantHighWater < 0 {
+		return fmt.Errorf("close record consultant high-water cannot be negative")
 	}
 	return nil
 }
@@ -66,8 +78,36 @@ func readLastClose(dir *fsq.DeliveryRoot) (closeRecord, error) {
 	return record, nil
 }
 
-func writeLastClose(dir *fsq.DeliveryRoot, generation string) (closeRecord, error) {
+func writeLastClose(dir *fsq.DeliveryRoot, generation string, bindings ...BindingRecord) (closeRecord, error) {
 	record := closeRecord{Version: lastCloseVersion, Generation: generation, ClosedAt: time.Now().UTC()}
+	if len(bindings) > 0 {
+		binding := bindings[0]
+		history := readConsultantHistory(&binding, nil, nil)
+		record.ConsultantHighWater = history.highWater
+		for n := range history.current {
+			record.ConsultantNs = append(record.ConsultantNs, n)
+		}
+		slices.Sort(record.ConsultantNs)
+	}
+	return writeCloseRecord(dir, record)
+}
+
+func writeMarkOnlyClose(dir *fsq.DeliveryRoot, history consultantHistory) (closeRecord, error) {
+	if history.highWater == 0 {
+		if err := dir.Remove(lastCloseFilename); err != nil && !os.IsNotExist(err) {
+			return closeRecord{}, err
+		}
+		return closeRecord{}, nil
+	}
+	record := closeRecord{Version: lastCloseVersion, ConsultantHighWater: history.highWater}
+	for n := range history.current {
+		record.ConsultantNs = append(record.ConsultantNs, n)
+	}
+	slices.Sort(record.ConsultantNs)
+	return writeCloseRecord(dir, record)
+}
+
+func writeCloseRecord(dir *fsq.DeliveryRoot, record closeRecord) (closeRecord, error) {
 	if err := record.validate(); err != nil {
 		return closeRecord{}, err
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
-func runPublicLaunch(common *commonFlags, session, launcher, planSource string, prepareOnly bool, applySource, placementJSON, requestSource string, fs *flag.FlagSet) error {
+func runPublicLaunch(common *commonFlags, session, launcher, planSource string, prepareOnly bool, applySource, placementJSON, requestSource string, approvePi bool, fs *flag.FlagSet) error {
 	planExplicit, applyExplicit := flagWasVisited(fs, "plan"), flagWasVisited(fs, "apply")
 	requestExplicit := flagWasVisited(fs, "request")
 	if prepareOnly && !common.JSON {
@@ -72,6 +72,7 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 		if err != nil {
 			return UsageError("%v", err)
 		}
+		request.Prepare.ApprovePi = request.Prepare.ApprovePi || approvePi
 		result, err := launchapi.Apply(ctx, request)
 		if err != nil {
 			return launchCLIError(err)
@@ -91,6 +92,7 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 		if err != nil {
 			return UsageError("%v", err)
 		}
+		prepareRequest.ApprovePi = prepareRequest.ApprovePi || approvePi
 		return runPublicPrepareThenApply(ctx, prepareRequest, prepareOnly)
 	}
 
@@ -110,6 +112,7 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 		RequestVersion: launchapi.RequestVersionV1,
 		Target:         target,
 		Launcher:       strings.TrimSpace(launcher),
+		ApprovePi:      approvePi,
 		Intent:         intent,
 	}
 	if flagWasVisited(fs, "placement") {

@@ -91,6 +91,13 @@ func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 		say(stdout, "approval hook removed\n")
 		return 0
 	case "gate-hook":
+		if len(args) == 2 && args[1] == "--self-test-capability" {
+			say(stdout, claude.GateHookSelfTestCapability+"\n")
+			return 0
+		}
+		if len(args) == 2 && args[1] == "--self-test" {
+			return claude.RunGateHookSelfTest(home, stdin, stdout)
+		}
 		return claude.RunGateHook(home, stdin, stdout)
 	case "install-gate-hook":
 		bin, err := hookExecutable()

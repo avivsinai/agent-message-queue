@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -19,12 +20,13 @@ const (
 )
 
 type turnOwedCacheDocument struct {
-	Version int                            `json:"version"`
-	Root    string                         `json:"root"`
-	RootID  string                         `json:"root_id"`
-	Session string                         `json:"session"`
-	Handle  string                         `json:"handle"`
-	Records map[string]turnOwedCacheRecord `json:"records"`
+	Version   int                            `json:"version"`
+	Root      string                         `json:"root"`
+	RootID    string                         `json:"root_id"`
+	Session   string                         `json:"session"`
+	Handle    string                         `json:"handle"`
+	ScannedAt string                         `json:"scanned_at,omitempty"`
+	Records   map[string]turnOwedCacheRecord `json:"records"`
 }
 
 type turnOwedCacheRecord struct {
@@ -34,21 +36,33 @@ type turnOwedCacheRecord struct {
 }
 
 type turnOwedHeaderCache struct {
-	root     *fsq.DeliveryRoot
-	path     string
-	rootPath string
-	rootID   string
-	session  string
-	handle   string
-	records  map[string]turnOwedCacheRecord
+	root            *fsq.DeliveryRoot
+	path            string
+	rootPath        string
+	rootID          string
+	session         string
+	handle          string
+	records         map[string]turnOwedCacheRecord
+	loaded          bool
+	scannedAt       string
+	storedScannedAt string
+	forceWrite      bool
 }
 
 func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle string) *turnOwedHeaderCache {
+	return loadTurnOwedHeaderCacheFile(root, rootPath, session, handle, "v1.json")
+}
+
+func loadStandingOrderHeaderCache(root *fsq.DeliveryRoot, rootPath string) *turnOwedHeaderCache {
+	return loadTurnOwedHeaderCacheFile(root, rootPath, "", thread.HumanHandle, "standing-orders-v2.json")
+}
+
+func loadTurnOwedHeaderCacheFile(root *fsq.DeliveryRoot, rootPath, session, handle, name string) *turnOwedHeaderCache {
 	cache := &turnOwedHeaderCache{root: root, rootPath: rootPath, session: session, handle: handle, records: map[string]turnOwedCacheRecord{}}
 	if fsq.ValidateHandle(handle) != nil {
 		return cache
 	}
-	cache.path = filepath.ToSlash(filepath.Join("extensions", "thread-turn-cache", handle, "v1.json"))
+	cache.path = filepath.ToSlash(filepath.Join("extensions", "thread-turn-cache", handle, name))
 	cache.rootID, _ = resolveTreeIdentityToken(rootPath)
 	if cache.rootID == "" || verifyTreeIdentityToken(rootPath, cache.rootID) != TreeRelationSame {
 		cache.rootID = ""
@@ -75,6 +89,11 @@ func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle s
 	if document.Version != turnOwedCacheVersion || document.Root != rootPath || document.RootID != cache.rootID || document.Session != session || document.Handle != handle || len(document.Records) > turnOwedCacheMaxRecords {
 		return cache
 	}
+	if document.ScannedAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, document.ScannedAt); err != nil {
+			return cache
+		}
+	}
 	for path, record := range document.Records {
 		if !validTurnOwedCachePath(path) || record.Header.ID == "" || record.Header.ID != strings.TrimSuffix(filepath.Base(path), ".md") || !record.Version.Complete() || !record.Version.Exists {
 			return cache
@@ -83,6 +102,9 @@ func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle s
 		document.Records[path] = record
 	}
 	cache.records = document.Records
+	cache.scannedAt = document.ScannedAt
+	cache.storedScannedAt = document.ScannedAt
+	cache.loaded = true
 	return cache
 }
 
@@ -112,7 +134,7 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 		return
 	}
 	records := make(map[string]turnOwedCacheRecord, len(scan.Entries))
-	changed := false
+	changed := c.forceWrite
 	for _, entry := range scan.Entries {
 		if len(entry.Occurrences) == 0 {
 			continue
@@ -139,16 +161,19 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 		}
 		records[path] = turnOwedCacheRecord{Header: headerFromEntry(entry), ContextError: entry.ContextError, Version: occurrence.Version.Fields()}
 	}
-	if len(records) == 0 || len(records) > turnOwedCacheMaxRecords {
+	if len(records) == 0 && c.scannedAt == "" && !c.forceWrite || len(records) > turnOwedCacheMaxRecords {
 		return
 	}
 	if len(records) != len(c.records) {
 		changed = true
 	}
+	if c.scannedAt != c.storedScannedAt {
+		changed = true
+	}
 	if !changed {
 		return
 	}
-	document := turnOwedCacheDocument{Version: turnOwedCacheVersion, Root: c.rootPath, RootID: c.rootID, Session: c.session, Handle: c.handle, Records: records}
+	document := turnOwedCacheDocument{Version: turnOwedCacheVersion, Root: c.rootPath, RootID: c.rootID, Session: c.session, Handle: c.handle, ScannedAt: c.scannedAt, Records: records}
 	data, err := json.Marshal(document)
 	if err != nil || len(data) > turnOwedCacheMaxBytes {
 		return

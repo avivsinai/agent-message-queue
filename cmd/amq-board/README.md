@@ -107,8 +107,8 @@ commands.
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
 and above, retaining the same navigation DOM and a browser-local choice.
-Every face keeps the Floor and Cost names. Teams sits beside Floor in the
-main navigation. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
+Every face keeps the Floor and Cost names. Teams sits in the main navigation;
+Floor sits under More. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
@@ -156,8 +156,10 @@ confirmation, with the required action ID and its allowed choices.
 After committed launch, the owner handle `user` sends Mission once directly
 to `<team>-lead` in the authenticated child session created by that action,
 with strict recipient validation. It uses the same owner-send path as the Team
-page, never a browser-supplied path or invented source session. The brief
-preserves Mission verbatim. For the single published seat with role
+page, never a browser-supplied path or invented source session. Owner-send
+also reads the typed team record directly, so a closed or unreadable record
+refuses even when the Team view says open. The brief preserves Mission
+verbatim. For the single published seat with role
 `coordinator`, it includes this upward relay command (substituting the seat's
 actual handle and session):
 
@@ -277,6 +279,25 @@ PR trailer. Partial tracker coverage says only that the ID is unverified.
 Correcting the trailer restores the normal joined card.
 
 ## Inbox
+
+Pending one-way tool approvals use the same owner-action controls as other
+Inbox items, but never turn agent text into authority. The board derives
+queue roster or exact native-binding membership, the tool-call ID and
+digest from server-side validated state. Raw input, private root bindings
+and tool-call IDs stay out of board JSON and HTML. Requests shows pending,
+approved, denied, expired and spent records as read-only history. Unreadable
+state is unavailable, not an empty list; excluded records contribute only a
+count, without foreign identities.
+
+`--view requests --json` includes the same non-nil `tool_approvals` object as
+full model JSON. Every approval entry omits its private harness-session
+identifier after exact membership verification. A native binding must also
+match the base root or a published session root. Pending queue requests
+require a `ready` conversation; revoked conversations retain history only.
+Status includes pending approvals in Needs you. An approval read failure makes
+that count unknown instead of claiming zero. An owner-approved reservation
+that expires without a successful run is history, not waiting work, and is
+labeled `Approved, expired before a successful run`.
 
 The Inbox is what waits on the owner, by one rule:
 
@@ -457,8 +478,9 @@ handle or presence claim.
 The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
 is read through the shared `internal/team` record reader.
 Its `repo` supplies the header's repository folder name without exposing the
-path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
-not listed. The roster still supplies declared membership; the record does not
+path, and its RFC 3339 `created_utc` supplies `open since` on open teams.
+The HTML Team page lists a closed team only when its managed launch can be
+resumed, and omits `open since`. Team JSON and text omit closed teams. The roster still supplies declared membership; the record does not
 supply Mission text. The unnamed base roster has no team record. A new
 named-session send accepts only the selected team's uniquely declared lead.
 It rechecks the Team projection, shared records, and the live identity
@@ -494,7 +516,9 @@ then passes it on.` There is no message-kind selector; the lead classifies
 messages. It uses the existing `send.handle` action with the selected session
 and live declared lead. Static pages, seat-pinned boards, and teams without one
 declared lead do not offer the form.
-This view does not add/remove coders, change models, or close teams.
+Adding a seat to an existing team is not a board action. This view does not
+change team membership. Close team and Resume team use the existing managed
+launch actions described below.
 
 Conversation contains only canonical p2p messages with one recipient, between
 the declared team members and the general lead, with evidence observed in the
@@ -786,20 +810,27 @@ path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
-Open **More → Standing orders** on the live board to add an order or withdraw
-an active one. An order can name an informational audience: all project seats,
-one role, or one session. Text, JSON and HTML show the audience; legacy orders
-remain project-wide. Scope does not change message delivery or authorization.
-Changes appear with the next board publication. Read the same orders with
-`amq-board --view orders` or `amq-board --view orders --json`.
+Open **More → Standing orders** on the live board to add, withdraw or change
+an active order. An order can address all project seats, one role, or one
+session. Text, JSON and HTML show the audience; legacy orders remain
+project-wide. Scope controls delivery, not authorization. Read the same orders
+with `amq-board --view orders` or `amq-board --view orders --json`.
 
 An order is a local decision message from the reserved owner handle `user`
 with the label `standing-order`. To withdraw one, the owner sends a decision
 labeled `standing-order-withdrawn` whose `refs` includes the order's message
-ID. The live board sends these messages to the owner's base mailbox with
-passive delivery in the `standing-orders` thread. Optional `order_audience_role`
-or `order_audience_session` context records the audience. Agents can read the
-view and decide how to act on the orders.
+ID. Change writes that withdrawal and a linked replacement whose `refs`
+includes the withdrawn order's ID, preserving the original audience. The live
+board keeps the canonical records in the owner's base mailbox and sends a
+passive status notice to every matching seat in the `standing-orders` thread.
+If a notice fails, the saved record keeps its ID and the action names the
+recipients without delivery. Optional `order_audience_role` or
+`order_audience_session` context records the audience.
+
+The coop SessionStart preamble lists each active order for the seat's session
+and managed-launch role. This read uses the canonical base records, so a seat
+created after an order also receives it at startup. Notices and the SessionStart
+list are advisory context; agents decide how to act on the orders.
 
 ## Projects
 
@@ -1662,8 +1693,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions, Models,
-Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
+Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
+Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
@@ -1736,31 +1767,31 @@ The close-team handoff uses the same authenticated route to a declared lead
 in the pinned named session. Other named-session plates keep their copy-only
 send commands; no session field can select a cross-project or fanout send.
 
-Every Close/Reopen preview and command resolves and validates the selected
+Every Close/Resume preview and command resolves and validates the selected
 session's authenticated context. The board's base identity cannot substitute
 for that session.
 
 A close preview with `binding: absent` does not alone make a session a
-closed managed launch. The Floor withholds launch controls when such a
+closed managed launch. The Team page withholds launch controls when such a
 session has a live seat, or has neither reboot eligibility nor a saved
 launch conversation. When the launch has a durable `closed_at`, presence
 activity at or before it does not count as live; later activity does. A live
-notifier still blocks Reopen. Closes without that timestamp retain the usual
+notifier still blocks Resume. Closes without that timestamp retain the usual
 presence-age rule. The action route requires the same published managed
-launch classification before permitting Close or Reopen.
+launch classification before permitting Close team or Resume team.
 
-For a managed launch, the Floor offers Close only for a vacant or exited
+For a managed launch, the Team page offers Close team only for a vacant or exited
 team, then runs `amq launch close --session NAME --if-generation GENERATION
 --json` after confirmation. This preserves mail and conversation records. It
 does not pass `--stop` or signal a live seat. If the team is live or cannot be
 verified, the page waits for the team to exit. Exactly one published `lead`
-identity enables "Ask the lead to close"; its handoff asks the lead to let
+identity enables "Ask the lead to close team"; its handoff asks the lead to let
 every coder exit, confirm their exits, exit itself, and report back. Zero or
 multiple published leads disable the handoff; the board does not guess.
-Confirmed Close and Reopen, or a publication outside the waiting state, clear
+Confirmed Close and Resume, or a publication outside the waiting state, clear
 the stored close-request wait before the next team generation.
 
-Reopen uses `amq session resume NAME --json` for a closed session only after
+Resume uses `amq session resume NAME --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
 requires every returned conversation disposition to be `resumed`. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
@@ -1937,7 +1968,8 @@ The persistent host identity lives at `~/.amq/board-host-id` and is shared acros
 projects. A host mismatch requires recovery. Back up the whole extension and
 keep it on one host's local filesystem.
 
-Initialization is explicit. An existing directory, missing initialized state,
+Initialization is explicit. A read of a project with no board directory
+names `amq-board sync --init` in its error. An existing directory, missing initialized state,
 invalid identity, or interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.
 Restore a known complete extension only after reconciling acknowledged owner

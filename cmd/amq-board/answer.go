@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -106,7 +107,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return refuse("update first: the published view is stale")
 	}
 	switch q.Action {
-	case "answer", "overrule", "withdraw-order":
+	case "answer", "overrule", "withdraw-order", "change-order":
 		if raw, ok := state.ResolvePublicMessageKey(q.Item); ok {
 			q.Item = raw
 		}
@@ -116,43 +117,54 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if err != nil {
 		return refuse(err.Error())
 	}
-	// An empty session names the authenticated base, even in a serving shell
-	// pinned to a child. Select only the root derived from that base.
-	if delivery.root != filepath.Join(store.BaseRoot, delivery.session) {
-		return refuse("owner mailbox route changed")
-	}
-	selection := boardSelection{session: delivery.session, me: thread.HumanHandle}
-	if selection.session == "" {
-		selection.root = store.BaseRoot
-	}
-	target, pinned, err := resolveBoardSelection(ctx, env, selection)
-	if err != nil || target.BaseRootID != store.BaseRootID || target.BaseRoot != store.BaseRoot {
-		return refuse("owner mailbox identity changed")
-	}
-	route, err := readBoardContext(ctx, pinned)
-	if err != nil || route.Root != delivery.root || route.Session != delivery.session || route.Me != thread.HumanHandle {
-		return refuse("owner mailbox route changed")
-	}
-	if err := ownerproof.GuardWrite(delivery.root, thread.HumanHandle); err != nil {
-		return refuse("Restart the board from the service or an owner terminal")
-	}
-	runner := pinned.Run.(execRunner)
-	switch q.Action {
-	case "answer":
-		if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, delivery.question); err != nil {
-			return refuse(err.Error())
+	deliveries := append([]ownerMessage{delivery}, delivery.additional...)
+	runners := make([]ownerMessageRunner, len(deliveries))
+	for i, current := range deliveries {
+		// An empty session names the authenticated base, even in a serving shell
+		// pinned to a child. Select only the root derived from that base.
+		if current.root != filepath.Join(store.BaseRoot, current.session) {
+			return refuse("owner mailbox route changed")
 		}
-	case "overrule":
-		message, ok := state.MessageForPublicKey(q.Item)
-		if !ok {
-			return refuse("message not found: " + q.Item)
+		selection := boardSelection{session: current.session, me: thread.HumanHandle}
+		if selection.session == "" {
+			selection.root = store.BaseRoot
 		}
-		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, message); err != nil {
-			return refuse(err.Error())
+		target, pinned, err := resolveBoardSelection(ctx, env, selection)
+		if err != nil || target.BaseRootID != store.BaseRootID || target.BaseRoot != store.BaseRoot {
+			return refuse("owner mailbox identity changed")
 		}
-	}
-	if err := runner.amqValidate(ctx); err != nil {
-		return refuse("owner mailbox identity changed")
+		route, err := readBoardContext(ctx, pinned)
+		if err != nil || route.Root != current.root || route.Session != current.session || route.Me != thread.HumanHandle {
+			return refuse("owner mailbox route changed")
+		}
+		if err := ownerproof.GuardWrite(current.root, thread.HumanHandle); err != nil {
+			return refuse("Restart the board from the service or an owner terminal")
+		}
+		if i == 0 {
+			switch q.Action {
+			case "answer":
+				if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, current.question); err != nil {
+					return refuse(err.Error())
+				}
+			case "overrule":
+				message, ok := state.MessageForPublicKey(q.Item)
+				if !ok {
+					return refuse("message not found: " + q.Item)
+				}
+				if err := source.CheckDecisionNotAnswered(ctx, env, current.question, message); err != nil {
+					return refuse(err.Error())
+				}
+			case "withdraw-order", "change-order":
+				if err := source.CheckStandingOrderActive(ctx, pinned, store.BaseRoot, current.orderID); err != nil {
+					return refuse(err.Error())
+				}
+			}
+		}
+		runner := pinned.Run.(execRunner)
+		if err := runner.amqValidate(ctx); err != nil {
+			return refuse("owner mailbox identity changed")
+		}
+		runners[i] = runner
 	}
 	if !versionMatches(ctx) {
 		return refuse(amqChanged)
@@ -160,11 +172,21 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if ctx.Err() != nil {
 		return refuse("request ended before dispatch")
 	}
-	// Once dispatched, the reply must finish its delivery and outbox write
+	return deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
+}
+
+type ownerMessageRunner interface {
+	board.Runner
+	WithInput(io.Reader) board.Runner
+}
+
+func deliverOwnerMessages(ctx context.Context, dir string, deliveries []ownerMessage, runners []ownerMessageRunner) board.AnswerResult {
+	delivery := deliveries[0]
+	// Once dispatched, every message must finish its delivery and outbox write
 	// under the same lock even if the browser disconnects.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
-	raw, err := runner.WithInput(strings.NewReader(delivery.body)).Run(sendCtx, env.Dir, delivery.argv)
+	raw, err := runners[0].WithInput(strings.NewReader(delivery.body)).Run(sendCtx, dir, delivery.argv)
 	var report struct {
 		ID, Thread string
 		To         []string
@@ -175,55 +197,189 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		read, _ := board.ShowThread(delivery.root, delivery.session, delivery.thread)
 		return board.AnswerResult{CheckThread: read.Command}
 	}
-	return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
+	var failedNotices []string
+	for i, current := range deliveries[1:] {
+		raw, runErr := runners[i+1].WithInput(strings.NewReader(current.body)).Run(sendCtx, dir, current.argv)
+		var noticeReport struct {
+			ID, Thread string
+			To         []string
+			Outbox     struct{ Written bool }
+			Delivery   struct{ Delivered []string }
+		}
+		decodeErr := json.Unmarshal(raw, &noticeReport)
+		recipients := strings.Split(current.recipient, ",")
+		identityOK := decodeErr == nil && noticeReport.Thread == current.thread && slices.Equal(noticeReport.To, recipients)
+		if !current.notice {
+			if runErr != nil || !identityOK || noticeReport.ID == "" || !noticeReport.Outbox.Written {
+				return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient, Reason: "replacement saved; withdrawal not recorded"}
+			}
+			continue
+		}
+		if runErr == nil && identityOK && noticeReport.ID != "" && noticeReport.Outbox.Written {
+			continue
+		}
+		delivered := map[string]bool{}
+		if identityOK {
+			for _, handle := range noticeReport.Delivery.Delivered {
+				delivered[handle] = true
+			}
+		}
+		for _, handle := range recipients {
+			if delivered[handle] {
+				continue
+			}
+			label := handle
+			if current.session != "" {
+				label = current.session + "/" + handle
+			}
+			failedNotices = append(failedNotices, label)
+		}
+	}
+	result := board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
+	if len(failedNotices) > 0 {
+		result.Reason = "not delivered to " + strings.Join(failedNotices, ", ")
+	}
+	return result
 }
 
-// The browser selects an action and, for withdrawal, a published item. The
+// The browser selects an action and, for withdrawal or change, a published item. The
 // board derives the sender, recipient, route, labels and refs from that selection.
 type ownerMessage struct {
 	root, session, thread, recipient, opener, body string
 	argv                                           []string
+	additional                                     []ownerMessage
+	orderID                                        string
+	notice                                         bool
 	question                                       board.QuestionPlan
+}
+
+func standingOrderRecord(base, body, label string, context map[string]any, refs []string) (ownerMessage, error) {
+	m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: body}
+	m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", thread.HumanHandle, "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", m.thread}
+	if len(context) != 0 {
+		raw, err := json.Marshal(context)
+		if err != nil {
+			return ownerMessage{}, err
+		}
+		m.argv = append(m.argv, "--context", string(raw))
+	}
+	if len(refs) != 0 {
+		m.argv = append(m.argv, "--refs", strings.Join(refs, ","))
+	}
+	m.argv = append(m.argv, "--labels", label, "--json")
+	return m, nil
+}
+
+func standingOrderNotices(base string, model board.Model, role, session, subject, body string, refs []string) []ownerMessage {
+	seats := map[string]map[string]bool{}
+	for _, rosterSession := range model.Roster {
+		agents := append(slices.Clone(rosterSession.Agents), rosterSession.Quiet...)
+		for _, agent := range agents {
+			entry := agent.RosterEntry
+			if entry.Session == "" {
+				entry.Session = rosterSession.Session
+			}
+			if entry.Human || entry.Handle == thread.HumanHandle || !entry.ValidHandle ||
+				role != "" && entry.Role != role || session != "" && entry.Session != session {
+				continue
+			}
+			if seats[entry.Session] == nil {
+				seats[entry.Session] = map[string]bool{}
+			}
+			seats[entry.Session][entry.Handle] = true
+		}
+	}
+	sessions := make([]string, 0, len(seats))
+	for name := range seats {
+		sessions = append(sessions, name)
+	}
+	slices.Sort(sessions)
+	notices := make([]ownerMessage, 0, len(sessions))
+	for _, name := range sessions {
+		handles := make([]string, 0, len(seats[name]))
+		for handle := range seats[name] {
+			handles = append(handles, handle)
+		}
+		slices.Sort(handles)
+		recipients := strings.Join(handles, ",")
+		m := ownerMessage{root: filepath.Join(base, name), session: name, thread: board.OrdersThread, recipient: recipients, body: body, notice: true}
+		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", recipients,
+			"--notify", "passive", "--kind", "status", "--priority", "low", "--thread", m.thread,
+			"--subject", subject, "--json"}
+		if name != "" {
+			m.argv = append(m.argv, "--session", name)
+		}
+		if len(refs) != 0 {
+			m.argv = append(m.argv, "--refs", strings.Join(refs, ","))
+		}
+		notices = append(notices, m)
+	}
+	return notices
+}
+
+func planStandingOrderMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
+	var previous *board.StandingOrder
+	if q.Action != "add-order" {
+		i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool {
+			raw, ok := state.ResolvePublicMessageKey(order.Key)
+			return ok && raw == q.Item
+		})
+		if i < 0 {
+			return ownerMessage{}, errors.New("standing order is no longer active")
+		}
+		previous = &model.Orders[i]
+	}
+	role, session := q.AudienceRole, q.AudienceSession
+	if previous != nil {
+		role, session = previous.AudienceRole, previous.AudienceSession
+	}
+	context := map[string]any{}
+	if role != "" {
+		context[board.OrderAudienceRoleKey] = role
+	}
+	if session != "" {
+		context[board.OrderAudienceSessionKey] = session
+	}
+	if q.Action == "add-order" {
+		m, err := standingOrderRecord(base, q.Text, board.StandingOrderLabel, context, nil)
+		if err != nil {
+			return ownerMessage{}, err
+		}
+		m.additional = standingOrderNotices(base, model, role, session, "Standing order", q.Text, nil)
+		return m, nil
+	}
+
+	withdrawal, err := standingOrderRecord(base, "Standing order withdrawn.", board.WithdrawOrderLabel, nil, []string{previous.ID})
+	if err != nil {
+		return ownerMessage{}, err
+	}
+	m := withdrawal
+	m.orderID = previous.ID
+	if q.Action == "change-order" {
+		m, err = standingOrderRecord(base, q.Text, board.StandingOrderLabel, context, []string{previous.ID})
+		if err != nil {
+			return ownerMessage{}, err
+		}
+		m.orderID = previous.ID
+		m.additional = append(m.additional, withdrawal)
+	}
+	withdrawnBody := "Standing order withdrawn.\n\n" + previous.Body
+	m.additional = append(m.additional, standingOrderNotices(base, model, role, session, "Standing order withdrawn", withdrawnBody, []string{previous.ID})...)
+	if q.Action == "change-order" {
+		m.additional = append(m.additional, standingOrderNotices(base, model, role, session, "Standing order", q.Text, []string{previous.ID})...)
+	}
+	return m, nil
 }
 
 func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
 	switch q.Action {
-	case "answer", "overrule", "withdraw-order":
+	case "answer", "overrule", "withdraw-order", "change-order":
 		if _, ok := state.ResolvePublicMessageKey(q.Item); !ok {
 			return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
 		}
 	}
-	if q.Action == "add-order" || q.Action == "withdraw-order" {
-		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
-		label := board.StandingOrderLabel
-		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", thread.HumanHandle, "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", m.thread}
-		context := map[string]any{}
-		if q.AudienceRole != "" {
-			context[board.OrderAudienceRoleKey] = q.AudienceRole
-		}
-		if q.AudienceSession != "" {
-			context[board.OrderAudienceSessionKey] = q.AudienceSession
-		}
-		if q.Action == "add-order" && len(context) != 0 {
-			raw, err := json.Marshal(context)
-			if err != nil {
-				return ownerMessage{}, err
-			}
-			m.argv = append(m.argv, "--context", string(raw))
-		}
-		if q.Action == "withdraw-order" {
-			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool {
-				raw, ok := state.ResolvePublicMessageKey(order.Key)
-				return ok && raw == q.Item
-			})
-			if i < 0 {
-				return ownerMessage{}, errors.New("standing order is no longer active")
-			}
-			m.argv = append(m.argv, "--refs", model.Orders[i].ID)
-			label, m.body = board.WithdrawOrderLabel, "Standing order withdrawn."
-		}
-		m.argv = append(m.argv, "--labels", label, "--json")
-		return m, nil
+	if q.Action == "add-order" || q.Action == "withdraw-order" || q.Action == "change-order" {
+		return planStandingOrderMessage(base, state, model, q)
 	}
 	message, ok := state.MessageForPublicKey(q.Item)
 	if !ok {

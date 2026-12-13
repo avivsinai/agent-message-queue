@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -91,6 +92,22 @@ func allowlistedOwnerArgv(argv []string) bool {
 		}
 	}
 	return false
+}
+
+func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches func(context.Context) bool) string {
+	if ctx.Err() != nil {
+		return "request ended before dispatch"
+	}
+	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) {
+		if ctx.Err() != nil {
+			return "request ended before dispatch"
+		}
+		return "owner mailbox identity changed"
+	}
+	if ctx.Err() != nil {
+		return "request ended before dispatch"
+	}
+	return ""
 }
 
 func runOwnerAction(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, spec ownerActionSpec, versionMatches func(context.Context) bool) board.AnswerResult {
@@ -217,7 +234,8 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		if !known {
 			return refuse("owner mailbox route changed")
 		}
-		if _, err := board.SelectView(ctx, "team", state, &model, true); err != nil || !teamSendBinding(&model, plan.session, q.Handle) {
+		records, recordErr := teamlayer.ReadAll(store.BaseRoot)
+		if _, err := board.SelectView(ctx, "team", state, &model, true); err != nil || recordErr != nil || !teamSendRecordOpen(records, plan.session) || !teamSendBinding(&model, plan.session, q.Handle) {
 			return refuse("the team is closed or its lead changed")
 		}
 	}
@@ -237,8 +255,8 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		return refuse("owner mailbox route changed")
 	}
 	runner := pinned.Run.(execRunner)
-	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) || ctx.Err() != nil {
-		return refuse("owner mailbox identity changed or request ended before dispatch")
+	if reason := ownerDispatchRefusal(ctx, runner, versionMatches); reason != "" {
+		return refuse(reason)
 	}
 	if spec.preReserve != nil {
 		model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
@@ -311,6 +329,22 @@ type dispatchCommandResult struct {
 	Error        string `json:"error"`
 	TrackerError string `json:"tracker_error"`
 	Assignee     string `json:"assignee"`
+}
+
+func teamSendRecordOpen(records teamlayer.ListResult, session string) bool {
+	// The typed team record is independent closure authority. A Team view
+	// projection must not reopen a closed or unreadable record.
+	for _, record := range records.Teams {
+		if record.Session == session && record.State != "open" {
+			return false
+		}
+	}
+	for _, skipped := range records.Skipped {
+		if skipped.Name == session+".json" {
+			return false
+		}
+	}
+	return true
 }
 
 func teamSendBinding(model *board.Model, session, handle string) bool {

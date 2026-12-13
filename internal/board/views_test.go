@@ -44,7 +44,7 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 	if !ok {
 		t.Fatal("missing navigation end")
 	}
-	for _, name := range []string{"example", "inbox", "home", "flow", "floor", "cost", "models", "requests", "orders", "history", "sources", "next"} {
+	for _, name := range []string{"example", "inbox", "home", "flow", "cost", "models", "requests", "orders", "history", "sources", "next"} {
 		v, err := views.lookup(name)
 		if err != nil {
 			t.Fatal(err)
@@ -76,9 +76,15 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 			t.Fatalf("%s missing or out of order in main sections", name)
 		}
 	}
+	costNav := strings.Index(html, `data-view-link="cost"`)
+	floorNav := strings.Index(html, `data-view-link="floor"`)
+	secondaryNav := strings.Index(html, `<details class="secondary-nav`)
+	if costNav < 0 || floorNav <= costNav || secondaryNav < 0 || floorNav < secondaryNav {
+		t.Fatal("Floor must follow Cost under More in the navigation")
+	}
 	teamSpec, err := views.lookup("team")
 	if err != nil || teamSpec.nav != primaryNav {
-		t.Fatalf("Teams must stay beside Floor in the primary navigation: %+v, %v", teamSpec, err)
+		t.Fatalf("Teams must stay in the primary navigation: %+v, %v", teamSpec, err)
 	}
 	_, content, ok := strings.Cut(html, `<main id="content">`)
 	if !ok {

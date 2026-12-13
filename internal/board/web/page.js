@@ -757,7 +757,12 @@
   var restoreReplacedInbox = function () {};
   var sendForms = new Map();
   var writeAuthority = document.querySelector("[data-write-token]");
-  var writeToken = writeAuthority ? writeAuthority.dataset.writeToken : "";
+  var writeToken = writeAuthority && writeAuthority.dataset ? writeAuthority.dataset.writeToken : "";
+  // Reservation IDs are shared by sends, dispatch, and tool denials.
+  function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
+  function newActionId() {
+    return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+  }
   var orders = document.getElementById("view-orders");
   if (orders && orders.dataset.writeToken) {
     orders.querySelectorAll("form").forEach(function (form) { form.hidden = false; });
@@ -772,7 +777,9 @@
       if (button.disabled) { return; }
       if (Date.now() - confirmedAt > freshnessWindow * 1000) { status.textContent = "Update the board before changing standing orders."; return; }
       var add = form.hasAttribute("data-add-order");
-      var payload = add ? {action: "add-order", text: form.elements.text.value} :
+      var change = form.hasAttribute("data-change-order");
+      var payload = add ? {action: "add-order", text: form.elements.text.value} : change ?
+        {action: "change-order", item: form.dataset.changeOrder, text: form.elements.text.value} :
         {action: "withdraw-order", item: form.dataset.withdrawOrder};
       if (add) {
         var kind = form.elements.audience_kind.value;
@@ -789,7 +796,12 @@
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json();
         if (response.ok && reply.id) {
-          status.textContent = add ? "Order added." : "Order withdrawn.";
+          if (change && reply.reason === "replacement saved; withdrawal not recorded") {
+            status.textContent = "Replacement saved; old order still active.";
+          } else {
+            status.textContent = add ? "Order added." : change ? "Order changed." : "Order withdrawn.";
+            if (reply.reason) { status.textContent += " Saved; " + reply.reason; }
+          }
           if (add) { form.reset(); button.disabled = false; }
         } else if (response.status >= 400 && response.status < 500 && reply.reason) {
           status.textContent = reply.reason;
@@ -831,10 +843,6 @@
       var panel = document.getElementById(open.getAttribute("aria-controls"));
       if (panel) { setModelToggle(open, panel.hidden); }
     });
-    function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
-    function newActionId() {
-      return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
-    }
     function sendKey(form) { return storageKey + ":send:" + form.dataset.session + "/" + form.dataset.handle; }
     function signature(form) { return form.querySelector("[data-owner-send-kind]").value + "\n" + form.querySelector("[data-owner-send-text]").value; }
     function readSend(form) {
@@ -1147,7 +1155,7 @@
               report("Waiting for the team to exit. Close becomes available when every seat is vacant.", false);
               return;
             }
-            report((payload.action === "resume.session" ? "Reopen" : "Close") + " confirmed by AMQ. Updating the board…", false);
+            report((payload.action === "resume.session" ? "Resume" : "Close") + " confirmed by AMQ. Updating the board…", false);
             try {
               var refreshed = await fetch("refresh", {cache: "no-store"});
               if (refreshed.ok) { window.location.reload(); return; }
@@ -1368,7 +1376,7 @@
     var auditChoices = new WeakMap();
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
-    function rows() { return content.querySelectorAll("[data-question], [data-overrule]"); }
+    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval]"); }
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
       var findings = [];
@@ -1382,7 +1390,7 @@
       if (!complete || !findings.length) { return null; }
       return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
     }
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], .own-words textarea"); }
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
@@ -1416,6 +1424,52 @@
       });
       var total = row.querySelectorAll(".audit-finding").length;
       row.querySelector(".audit-choice-status").textContent = chosen + " of " + total + " findings chosen.";
+    });
+    content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-gate-action]");
+      if (!button) { return; }
+      var row = button.closest("[data-tool-approval]");
+      if (!row || button.disabled || row.dataset.delivery === "sending" || stale(row)) { return; }
+      var action = button.dataset.gateAction, requestID = row.dataset.toolApproval;
+      if (action !== "gate.deny" || !/^g-[0-9a-f]{32}$/.test(requestID)) { return; }
+      if (row.dataset.gateConfirm !== action) {
+        row.dataset.gateConfirm = action;
+        button.textContent = "Confirm denial";
+        result(row, "Confirm denial of this tool call.", "No request has been sent.", false);
+        return;
+      }
+      if (!validActionId(row.dataset.actionId) || row.dataset.gateDecision !== action) {
+        row.dataset.actionId = newActionId(); row.dataset.gateDecision = action;
+      }
+      row.dataset.delivery = "sending";
+      disable(row, true);
+      button.setAttribute("aria-busy", "true");
+      result(row, "Recording denial…", "Only the request and journal ids are sent.", false);
+      function failed(message) {
+        delete row.dataset.delivery; delete row.dataset.gateConfirm;
+        button.textContent = "Deny this tool call";
+        disable(row, false);
+        result(row, message, "The gate state remains authoritative.", true);
+      }
+      function unconfirmed() {
+        row.dataset.delivery = "unconfirmed"; delete row.dataset.gateConfirm;
+        button.textContent = "Deny this tool call";
+        disable(row, false);
+        result(row, "Decision unconfirmed. Update to inspect the gate state.", "Retrying uses the same journal id.", true);
+      }
+      if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); button.removeAttribute("aria-busy"); return; }
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify({action: action, item: requestID, action_id: row.dataset.actionId})});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.id === requestID) {
+          row.dataset.delivery = "sent";
+          row.querySelector(".gate-actions").hidden = true;
+          result(row, "Owner decision recorded: denied.", "The tool result and gate state remain authoritative. Update shows the final state.", false);
+        } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
+          failed("Not recorded: " + reply.reason + ".");
+        } else { unconfirmed(); }
+      } catch (_) { unconfirmed(); }
+      finally { button.removeAttribute("aria-busy"); }
     });
     content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-option], [data-answer], [data-audit-submit], [data-audit-decline]");
@@ -1508,12 +1562,15 @@
       rows().forEach(function (row) {
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
-        if (copies) { copies.hidden = true; }
+        if (copies) {
+          copies.querySelectorAll(".copy").forEach(function (node) { node.hidden = true; });
+          if (row.dataset.toolApproval) { var fallback = copies.querySelector(".command-unavailable"); if (fallback) { fallback.hidden = true; } }
+        }
         if (row.dataset.overrule) {
           row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
         }
         row.querySelector(".answer-controls").hidden = false;
-        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
+        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action]").forEach(function (node) { node.hidden = false; });
         stale(row);
       });
     };
