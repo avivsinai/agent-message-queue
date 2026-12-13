@@ -16,6 +16,7 @@ func TestDecisionInspectsShellWrappersAndInterpreterPayloads(t *testing.T) {
 		{"timeout 60 gh pr merge 42", "pr_merge"},
 		{"nice -n 5 gh pr merge 42", "pr_merge"},
 		{"eval 'gh pr merge 42'", "pr_merge"},
+		{"eval $X", "unverified_shell"},
 		{"$(echo gh) pr merge 42", "unverified_shell"},
 		{"$GH pr merge 42", "unverified_shell"},
 		{"env $GH pr merge 42", "unverified_shell"},

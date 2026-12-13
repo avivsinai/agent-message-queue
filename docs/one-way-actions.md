@@ -279,9 +279,10 @@ A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 Direct URL or path push targets ask because this discovery verifies configured
 remotes. Unknown pull-request and worktree subcommands ask. Shell expansions
-in those verb positions and in clean or PR-review option positions ask. Values
-of known data options, in attached or separate form, and other known data
-operands stay ordinary. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
+in those verb positions and in clean or PR-review option positions ask. Quoted
+values of known data options, in attached or separate form, and other known
+data operands stay ordinary. Unquoted expansions ask because shell word
+splitting can create new options. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
 `url.*`, `push.*`, or `branch.*.push*` configuration ask; the corresponding
 reads do not. Unknown Git verbs ask because they can be aliases or external
 commands. Except for help and version, only `-P` and `--no-pager` are safe

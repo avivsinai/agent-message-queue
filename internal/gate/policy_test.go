@@ -107,8 +107,12 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"gh pr review 42 -b 'needs work' -r", "pr_review"},
 		{"gh pr review 42 -b'needs work' -c", "pr_review"},
 		{"gh pr review 42 --body=needs-work", "pr_review"},
-		{`gh pr review 42 --body=$BODY`, "pr_review"},
-		{`gh pr review 42 -b$BODY`, "pr_review"},
+		{`gh pr review 42 --body=$BODY`, "unverified_shell"},
+		{`gh pr review 42 -b$BODY`, "unverified_shell"},
+		{`gh pr review 42 --body="$BODY"`, "pr_review"},
+		{`gh pr review 42 -b"$BODY"`, "pr_review"},
+		{`gh pr review 42 --repo=$REPO`, "unverified_shell"},
+		{`gh pr review 42 -R$REPO`, "unverified_shell"},
 		{"gh pr review 42 --body-file review.md --comment", "pr_review"},
 		{"gh pr review 42 --body-file=review.md --comment", "pr_review"},
 		{"gh pr review 42 -F review.md -c", "pr_review"},
@@ -193,6 +197,13 @@ func TestDestructiveGitCommandsAsk(t *testing.T) {
 		{`git clean "$FLAGS"`, "unverified_shell"},
 		{`git clean -"$FLAGS"`, "unverified_shell"},
 		{`git clean "$TARGET"`, "unverified_shell"},
+		{`git clean -$e`, "unverified_shell"},
+		{`git clean -f$e`, "unverified_shell"},
+		{`git clean --exclude=$X`, "unverified_shell"},
+		{`git clean --exclude $X`, "unverified_shell"},
+		{`git clean -e$X`, "unverified_shell"},
+		{`git clean -e $X`, "unverified_shell"},
+		{`git clean --no-$X`, "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -225,8 +236,8 @@ func TestGitCleanupDryRunAndOrdinaryHandling(t *testing.T) {
 		`git worktree remove -- "$TARGET"`,
 		`git clean -- "$TARGET"`,
 		`git clean -n -- "$TARGET"`,
-		`git clean --exclude=$X`,
-		`git clean -e$X`,
+		`git clean --exclude "$X"`,
+		`git clean -e "$X"`,
 	} {
 		t.Run(command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(command))

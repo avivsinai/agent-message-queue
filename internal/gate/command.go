@@ -157,7 +157,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			}
 		case "eval":
 			for _, arg := range part[1:] {
-				if strings.Contains(arg, "$") || strings.Contains(arg, opaqueExpansion) {
+				if strings.Contains(arg, "$") || parameterExpansion([]string{arg}) {
 					out = append(out, match{"unverified_shell", part[0]})
 					break
 				}
@@ -354,11 +354,14 @@ func envSplitOperands(words []string) ([]string, bool, bool) {
 	return rewritten, true, true
 }
 
-func expansionMarker(input []rune, index int) string {
+func expansionMarker(input []rune, index int, quoted bool) string {
 	if index+1 < len(input) && input[index+1] == '(' {
 		return opaqueCommand
 	}
-	return opaqueExpansion
+	if quoted {
+		return opaqueExpansion
+	}
+	return opaqueUnquotedExpansion
 }
 
 // commandArgs skips only well-known wrapper positions. Unknown wrapper
@@ -634,23 +637,38 @@ func forgeReview(args []string, target string) []match {
 			approve = true
 			continue
 		case strings.HasPrefix(word, "--approve="):
+			if splittingExpansion(word) {
+				return []match{{"unverified_shell", target}}
+			}
 			approve = optionalBool(strings.TrimPrefix(word, "--approve="))
 			continue
 		case word == "--body" || word == "--body-file":
 			body = true
 			if index+1 < len(args) {
 				index++
+				if splittingExpansion(args[index]) {
+					return []match{{"unverified_shell", target}}
+				}
 			}
 			continue
 		case strings.HasPrefix(word, "--body=") || strings.HasPrefix(word, "--body-file="):
+			if splittingExpansion(word) {
+				return []match{{"unverified_shell", target}}
+			}
 			body = true
 			continue
 		case word == "--repo":
 			if index+1 < len(args) {
 				index++
+				if splittingExpansion(args[index]) {
+					return []match{{"unverified_shell", target}}
+				}
 			}
 			continue
 		case strings.HasPrefix(word, "--repo="):
+			if splittingExpansion(word) {
+				return []match{{"unverified_shell", target}}
+			}
 			continue
 		}
 		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
@@ -659,9 +677,11 @@ func forgeReview(args []string, target string) []match {
 		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
 			continue
 		}
-		opaque := shellOpaque(word)
 	short:
 		for offset := 1; offset < len(word); offset++ {
+			if shellMarker(word[offset]) {
+				return []match{{"unverified_shell", target}}
+			}
 			switch word[offset] {
 			case 'a':
 				approve = true
@@ -670,22 +690,29 @@ func forgeReview(args []string, target string) []match {
 					break short
 				}
 			case 'b', 'F':
-				opaque = false
 				body = true
+				if splittingExpansion(word[offset+1:]) {
+					return []match{{"unverified_shell", target}}
+				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
+					if splittingExpansion(args[index]) {
+						return []match{{"unverified_shell", target}}
+					}
 				}
 				break short
 			case 'R':
-				opaque = false
+				if splittingExpansion(word[offset+1:]) {
+					return []match{{"unverified_shell", target}}
+				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
+					if splittingExpansion(args[index]) {
+						return []match{{"unverified_shell", target}}
+					}
 				}
 				break short
 			}
-		}
-		if opaque {
-			return []match{{"unverified_shell", target}}
 		}
 	}
 	if approve {
@@ -713,7 +740,7 @@ func unverifiedGitExecution(command gitCommand) bool {
 		return false
 	}
 	for _, word := range command.args {
-		if strings.Contains(word, opaqueArgument) || strings.Contains(word, opaqueExpansion) {
+		if shellOpaque(word) {
 			return true
 		}
 	}
@@ -797,6 +824,9 @@ func destructiveClean(args []string) string {
 			break
 		}
 		if strings.HasPrefix(word, "--no-") {
+			if shellOpaque(word) {
+				return "unverified_shell"
+			}
 			dryRun = false
 			continue
 		}
@@ -807,10 +837,16 @@ func destructiveClean(args []string) string {
 		if longOption(word, "--exclude") {
 			if index+1 < len(args) {
 				index++
+				if splittingExpansion(args[index]) {
+					return "unverified_shell"
+				}
 			}
 			continue
 		}
 		if strings.HasPrefix(word, "--exclude=") {
+			if splittingExpansion(word) {
+				return "unverified_shell"
+			}
 			continue
 		}
 		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
@@ -819,24 +855,28 @@ func destructiveClean(args []string) string {
 		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
 			continue
 		}
-		opaque := shellOpaque(word)
 	short:
 		for offset := 1; offset < len(word); offset++ {
+			if shellMarker(word[offset]) {
+				return "unverified_shell"
+			}
 			switch word[offset] {
 			case 'n':
 				dryRun = true
 			case 'd', 'x', 'X':
 				destructive = true
 			case 'e':
-				opaque = false
+				if splittingExpansion(word[offset+1:]) {
+					return "unverified_shell"
+				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
+					if splittingExpansion(args[index]) {
+						return "unverified_shell"
+					}
 				}
 				break short
 			}
-		}
-		if opaque {
-			return "unverified_shell"
 		}
 	}
 	if destructive && !dryRun {
@@ -1245,9 +1285,17 @@ func shellOpaque(word string) bool {
 	return parameterExpansion([]string{word}) || strings.Contains(word, opaqueArgument)
 }
 
+func splittingExpansion(word string) bool {
+	return strings.Contains(word, opaqueUnquotedExpansion)
+}
+
+func shellMarker(value byte) bool {
+	return value == opaqueArgument[0] || value == opaqueExpansion[0] || value == opaqueUnquotedExpansion[0]
+}
+
 func parameterExpansion(words []string) bool {
 	for _, word := range words {
-		if strings.Contains(word, opaqueExpansion) {
+		if strings.ContainsAny(word, opaqueExpansion+opaqueUnquotedExpansion) {
 			return true
 		}
 	}
@@ -1425,10 +1473,11 @@ const maxOpaqueCommands = 64
 // expansions, and redirections. Unknown expansions must never become an
 // ordinary command merely by hiding an unsupported intermediate program.
 const (
-	opaqueArgument  = "\x00"
-	opaqueCommand   = "\x00("
-	opaqueExpansion = "\x02"
-	opaqueBacktick  = "\x03"
+	opaqueArgument          = "\x00"
+	opaqueCommand           = "\x00("
+	opaqueExpansion         = "\x02"
+	opaqueBacktick          = "\x03"
+	opaqueUnquotedExpansion = "\x04"
 )
 
 func splitCommands(input string) [][]string {
@@ -1470,7 +1519,7 @@ func splitCommands(input string) [][]string {
 				continue
 			}
 			if quote != '\'' && char == '$' {
-				word.WriteString(expansionMarker(inputRunes, index))
+				word.WriteString(expansionMarker(inputRunes, index, true))
 				continue
 			}
 			if quote != '\'' && char == '`' {
@@ -1501,7 +1550,7 @@ func splitCommands(input string) [][]string {
 			continue
 		}
 		if char == '$' {
-			word.WriteString(expansionMarker(inputRunes, index))
+			word.WriteString(expansionMarker(inputRunes, index, false))
 			continue
 		}
 		if char == '<' || char == '>' {

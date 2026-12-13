@@ -20,6 +20,7 @@ func TestForgeAliasesExtensionsAndUnknownCommandsAsk(t *testing.T) {
 		{`glab "$N" merge 1`, "unverified_shell"},
 		{`gh release "$V" v1`, "unverified_shell"},
 		{`gh issue "$V" 1 --body x`, "unverified_shell"},
+		{`gh pr review 42 -$R`, "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
@@ -35,7 +36,7 @@ func TestKnownForgeCommandsKeepOrdinaryHandling(t *testing.T) {
 		"gh pr create --title test", "gh pr view 1", "gh issue view 1",
 		"gh alias list", "gh extension list", "gh version", "gh --help",
 		`gh pr view "$PR"`, `gh pr -R "$REPO" view 42`, "glab mr view 1",
-		`gh pr review 1 --repo "$REPO"`, `gh pr review 1 --repo=$REPO`,
+		`gh pr review 1 --repo "$REPO"`, `gh pr review 1 -R "$REPO"`,
 	} {
 		result, err := Decide(Policy{Enabled: true}, actionFacts(command))
 		if err != nil || result.Decision != Allow {
