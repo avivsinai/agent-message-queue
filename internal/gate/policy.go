@@ -129,6 +129,9 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		return Result{Decision: Allow}, nil
 	}
 	detail := actionDetail(match.action, facts.ToolInput)
+	if match.detail != "" {
+		detail += "; " + match.detail
+	}
 	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
 	switch facts.OwnerChannel {
 	case "terminal", "buzz":
@@ -140,7 +143,7 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 }
 
-type match struct{ action, target string }
+type match struct{ action, target, detail string }
 
 func actionDetail(action string, input json.RawMessage) string {
 	var fields struct {

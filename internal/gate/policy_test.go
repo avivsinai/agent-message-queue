@@ -82,6 +82,9 @@ func TestNeedsBranchWorktreesUsesParsedPushPlan(t *testing.T) {
 		want    bool
 	}{
 		{"git push origin feature", true},
+		{"git push origin +selfbr:claimed", true},
+		{"git push origin +claimed", true},
+		{"git push origin +HEAD:refs/heads/claimed", true},
 		{"bash -ec 'git push origin feature'", true},
 		{"gh pr merge 42", false},
 		{"echo git push --force", false},
@@ -98,16 +101,30 @@ func TestNeedsBranchWorktreesUsesParsedPushPlan(t *testing.T) {
 }
 
 func TestPushAskNamesEveryClaimingWorktree(t *testing.T) {
-	facts := actionFacts("git push origin HEAD:refs/heads/claimed")
-	facts.Repository.BranchWorktrees = map[string][]string{"claimed": {"/worktrees/one", "/worktrees/two"}}
-	result, err := Decide(Policy{Enabled: true}, facts)
-	if err != nil || result.Decision != Ask || result.Action != branchCheckedOutElsewhere {
-		t.Fatalf("claimed push = %+v, %v", result, err)
-	}
-	for _, want := range []string{"claimed", "/worktrees/one", "/worktrees/two"} {
-		if !strings.Contains(result.Target, want) {
-			t.Errorf("target %q omits %q", result.Target, want)
+	for _, command := range []string{
+		"git push origin HEAD:refs/heads/claimed",
+		"git push origin +selfbr:claimed",
+		"git push origin +claimed",
+		"git push origin +HEAD:refs/heads/claimed",
+	} {
+		facts := actionFacts(command)
+		facts.Repository.BranchWorktrees = map[string][]string{"claimed": {"/worktrees/one", "/worktrees/two"}}
+		result, err := Decide(Policy{Enabled: true}, facts)
+		if err != nil || result.Decision != Ask || !strings.Contains(result.Action, branchCheckedOutElsewhere) {
+			t.Fatalf("%q = %+v, %v", command, result, err)
 		}
+		for _, want := range []string{"claimed", "/worktrees/one", "/worktrees/two"} {
+			if !strings.Contains(result.Reason, want) {
+				t.Errorf("reason %q omits %q", result.Reason, want)
+			}
+			if want != "claimed" && strings.Contains(result.Target, want) {
+				t.Errorf("target %q exposes %q", result.Target, want)
+			}
+		}
+	}
+	result, err := Decide(Policy{Enabled: true}, actionFacts("git push +origin"))
+	if err != nil || !strings.Contains(result.Action, "push_non_owned_remote") {
+		t.Fatalf("forced remote = %+v, %v; want non-owned remote ask", result, err)
 	}
 }
 

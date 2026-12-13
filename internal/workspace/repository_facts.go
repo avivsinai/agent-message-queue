@@ -28,9 +28,6 @@ type RepositoryFacts struct {
 	CurrentBranch   string              `json:"current_branch,omitempty"`
 	Tags            map[string]bool     `json:"tags,omitempty"`
 	TagsComplete    bool                `json:"tags_complete,omitempty"`
-	// BranchWorktrees is discovered separately, only for a parsed branch push.
-	BranchWorktrees         map[string][]string `json:"branch_worktrees,omitempty"`
-	BranchWorktreesComplete bool                `json:"branch_worktrees_complete,omitempty"`
 }
 
 // DiscoverRepository reads local Git facts without network operations. It

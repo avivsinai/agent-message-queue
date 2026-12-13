@@ -2,11 +2,14 @@ package gatefacts
 
 import (
 	"context"
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
 func TestDiscoverReadsRepositoryFactsWithoutNetwork(t *testing.T) {
@@ -33,6 +36,21 @@ func TestDiscoverReadsRepositoryFactsWithoutNetwork(t *testing.T) {
 	again, err := Discover(ctx, dir)
 	if err != nil || !reflect.DeepEqual(facts, again) {
 		t.Fatalf("environment changed repository facts: before=%+v after=%+v err=%v", facts, again, err)
+	}
+}
+
+func TestDiscoverForCallPreservesInvalidToolInput(t *testing.T) {
+	input, _ := json.Marshal(map[string]string{"command": ""})
+	policy := gate.Policy{Enabled: true}
+	facts := gate.Facts{Cwd: t.TempDir(), ToolName: "Bash", ToolInput: input}
+	repository, err := DiscoverForCall(context.Background(), policy, facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts.Repository = repository
+	result, err := gate.Decide(policy, facts)
+	if err != nil || result.Decision != gate.Deny || result.Action != "invalid_tool_input" {
+		t.Fatalf("invalid Bash input = %+v, %v", result, err)
 	}
 }
 

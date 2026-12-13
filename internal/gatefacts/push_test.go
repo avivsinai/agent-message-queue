@@ -279,7 +279,7 @@ exec %s "$@"
 	if worktreeCalls() != 1 || !repository.BranchWorktreesComplete || !slices.Equal(repository.BranchWorktrees["claimed"], []string{other}) || len(repository.BranchWorktrees) != 1 {
 		t.Fatalf("push discovery = calls %d, facts %+v", worktreeCalls(), repository)
 	}
-	if result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_checked_out_elsewhere") || !strings.Contains(result.Target, other) {
+	if result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_checked_out_elsewhere") || !strings.Contains(result.Reason, other) || strings.Contains(result.Target, other) {
 		t.Fatalf("explicit-ref push = %+v", result)
 	}
 	result = decide("git push", repository)
@@ -294,12 +294,16 @@ exec %s "$@"
 	if result.Decision != gate.Allow {
 		t.Fatalf("unclaimed branch = %+v; want allow", result)
 	}
-	for _, env := range []string{"AMQ_TEST_FAIL_WORKTREE_LIST", "AMQ_TEST_BAD_WORKTREE_LIST"} {
-		t.Setenv(env, "1")
-		repository, result = call("git push origin HEAD:refs/heads/claimed")
-		if worktreeCalls() != 1 || repository.BranchWorktreesComplete || result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_ownership_unverified") {
-			t.Fatalf("%s = calls %d, complete %t, result %+v", env, worktreeCalls(), repository.BranchWorktreesComplete, result)
-		}
-		t.Setenv(env, "")
+	t.Setenv("AMQ_TEST_FAIL_WORKTREE_LIST", "1")
+	repository, result = call("git push origin HEAD:refs/heads/claimed")
+	if worktreeCalls() != 1 || repository.BranchWorktreesComplete || result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_ownership_unverified") {
+		t.Fatalf("read failure = calls %d, complete %t, result %+v", worktreeCalls(), repository.BranchWorktreesComplete, result)
+	}
+	t.Setenv("AMQ_TEST_FAIL_WORKTREE_LIST", "")
+	t.Setenv("AMQ_TEST_BAD_WORKTREE_LIST", "1")
+	repository.BranchWorktrees, repository.BranchWorktreesComplete = workspace.DiscoverBranchWorktrees(ctx, repo)
+	result = decide("git push origin HEAD:refs/heads/claimed", repository)
+	if repository.BranchWorktreesComplete || result.Decision != gate.Ask || !strings.Contains(result.Action, "branch_ownership_unverified") {
+		t.Fatalf("malformed registry = complete %t, result %+v", repository.BranchWorktreesComplete, result)
 	}
 }

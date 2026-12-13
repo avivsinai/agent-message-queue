@@ -31,9 +31,9 @@ func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts) 
 	}
 	facts.Repository = repository
 	needed, err := gate.NeedsBranchWorktrees(policy, facts)
-	if err != nil || !needed {
-		return repository, err
+	if err == nil && needed {
+		repository.BranchWorktrees, repository.BranchWorktreesComplete = workspace.DiscoverBranchWorktrees(ctx, repository.Worktree)
 	}
-	repository.BranchWorktrees, repository.BranchWorktreesComplete = workspace.DiscoverBranchWorktrees(ctx, repository.Worktree)
+	// Decide owns the user-facing invalid-input result and its audit action.
 	return repository, nil
 }
