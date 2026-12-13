@@ -146,6 +146,12 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { return s.fillOrders(m) },
 	},
 	{
+		ID: "instructions", Title: "Owner instructions", nav: secondaryNav,
+		page:   func(_ *pageData, m Model) any { return buildInstructionPage(m) },
+		text:   writeInstructions,
+		fields: func(m Model) map[string]any { return map[string]any{"instructions": m.Instructions} },
+	},
+	{
 		ID: "projects", Title: "Projects", nav: secondaryNav,
 		page: func(_ *pageData, m Model) any { return buildProjectDispatchPage(m) },
 		fields: func(m Model) map[string]any {

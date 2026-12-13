@@ -146,6 +146,11 @@ identical re-apply, which then counts it once. Projection uses only the acting
 sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
 No lifecycle record grants approval or execution permission.
 
+Run `amq instruction list --json` from the owner terminal to read every record
+and its lifecycle in one command. It uses the same owner-routing and pinned-root
+checks as `instruction show`, does not claim messages, and returns `[]` when no
+records exist.
+
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and
 `Lifecycle`. Per-record lookup/projection failures set that projection's `Err`

@@ -30,6 +30,7 @@ var noticeRoutes = map[ProblemKind]noticeRoute{
 	ProblemReadyNotBegun:          routeReadySeat,
 	ProblemNotWorked:              routeFloorWithAffectedOwner,
 	ProblemReplyOverdue:           routeFloor,
+	ProblemInstructionOverdue:     routeFloor,
 	ProblemNewsOverdue:            routeNews,
 	ProblemBoardStale:             routeFloor,
 	ProblemSourceFailed:           routeFloor,

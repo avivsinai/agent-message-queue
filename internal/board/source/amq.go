@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -52,19 +53,21 @@ func (AMQ) Discover(env board.Env) (bool, string) {
 
 // AMQCapture is the raw output of every AMQ command one read runs.
 type AMQCapture struct {
-	Env          []byte
-	EnvErr       error
-	SessionList  []byte
-	SessionErr   error
-	Who          []byte
-	WhoErr       error
-	Doctor       map[string][]byte // session name -> doctor --ops --json
-	DoctorErr    map[string]error
-	ClosePreview map[string][]byte // session name -> launch close --dry-run --json
-	CloseErr     map[string]error
-	ThreadOpen   []byte
-	ThreadErr    error
-	ObservedAt   time.Time
+	Env             []byte
+	EnvErr          error
+	SessionList     []byte
+	SessionErr      error
+	Who             []byte
+	WhoErr          error
+	Doctor          map[string][]byte // session name -> doctor --ops --json
+	DoctorErr       map[string]error
+	ClosePreview    map[string][]byte // session name -> launch close --dry-run --json
+	CloseErr        map[string]error
+	ThreadOpen      []byte
+	ThreadErr       error
+	InstructionList []byte
+	InstructionErr  error
+	ObservedAt      time.Time
 }
 
 func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
@@ -82,6 +85,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			argv = append(argv, "--max-age", a.MaxAge)
 		}
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
+		c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, []string{"amq", "instruction", "list", "--me", reservedHuman, "--json"})
 	}
 	c.ObservedAt = env.Now()
 	return BuildAMQ(c)
@@ -329,7 +333,44 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		return res
 	}
 	res.Items, res.Coverage, res.Version = items, cov, version
+	if c.InstructionErr != nil {
+		fail("%s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
+		res.ReadFailed = true
+	} else if c.InstructionList != nil {
+		res.Instructions, err = readInstructionList(c.InstructionList)
+		if err != nil {
+			fail("instruction list output not accepted")
+			res.ReadFailed = true
+		}
+	}
 	return res
+}
+
+func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
+	var projections []instruction.Projection
+	if err := json.Unmarshal(data, &projections); err != nil {
+		return nil, err
+	}
+	rows := make([]board.OwnerInstruction, 0, len(projections))
+	for _, projection := range projections {
+		if projection.ErrorCode == "" && projection.Lifecycle.State == instruction.StateUnpromoted {
+			continue
+		}
+		row := board.OwnerInstruction{
+			ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
+			State: projection.Lifecycle.State, Created: projection.Record.Created,
+			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
+			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode,
+		}
+		if row.Type == "" {
+			row.Type = projection.Record.Type
+		}
+		if row.ErrorCode != "" {
+			row.State = "error"
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {

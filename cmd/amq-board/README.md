@@ -79,6 +79,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
+| `--view instructions` | Promoted owner instructions, decisions and standing orders with exact words, lifecycle, assignee and resolution reason. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
@@ -1099,6 +1100,9 @@ but their notification history is retained until the incident resolves.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.
+- `instruction_overdue`: a promoted owner instruction has remained open for
+  at least 24 hours with no resolution. Done, deviated, superseded, withdrawn,
+  unpromoted, conflicted, and invalid-time records do not raise this problem.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.
