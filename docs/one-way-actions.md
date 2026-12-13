@@ -431,7 +431,9 @@ amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
 JSON
 ```
 
-The result is `allow`, `ask`, or `deny`, with an action and bounded reason.
+The result is `allow`, `ask`, or `deny`, with an action and sanitized reason.
+Optional `detail` carries typed branch-claim text for owner dialog display;
+`target` omits the claiming worktree paths, so board titles do not expose them.
 For a matched call, `display_input` contains the complete sanitized JSON input
 for owner display. This command does not grant permission, execute the call, create an approval,
 or spend an existing approval. With no root, use

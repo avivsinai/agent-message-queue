@@ -49,6 +49,11 @@ func externalBindingVerifier(scope *gateScope, in permissionInput, verify action
 	}
 }
 
+func externalActionText(in permissionInput, detail string) (string, bool) {
+	text, complete := dialogText(in.ToolName, in.Cwd, in.ToolInput)
+	return withGateDetail(text, detail), complete
+}
+
 func externalApprovalVerifier(home string, in permissionInput, detail string) actiongate.ExternalApprovalVerifier {
 	root := amqhome.Under(home)
 	return func(request actiongate.Request, dialogRequest dialog.Request, event nostr.Event, receivedAt, now time.Time) error {
@@ -67,8 +72,7 @@ func externalApprovalVerifier(home string, in permissionInput, detail string) ac
 				return fmt.Errorf("pairing expired: %w", err)
 			}
 		}
-		text, complete := dialogText(in.ToolName, in.Cwd, in.ToolInput)
-		text = withGateDetail(text, detail)
+		text, complete := externalActionText(in, detail)
 		if !complete || event.Content != dialog.ExternalCommandText(dialogRequest, text) {
 			return fmt.Errorf("signed action differs from the current tool input")
 		}
@@ -116,7 +120,7 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 	if current.DialogID != "" {
 		return result
 	}
-	text, complete := dialogText(in.ToolName, in.Cwd, in.ToolInput)
+	text, complete := externalActionText(in, detail)
 	if !complete {
 		return deny("external approval cannot show the complete action")
 	}
@@ -129,7 +133,7 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		OpenedAt: now.UTC(), ExpiresAt: auth.ExpiresAt.UTC(), PID: 0,
 		Complete: true, ApprovalRequest: auth.RequestID, ToolCallID: in.ToolUseID,
 	}
-	req.Text = dialog.ExternalCommandText(req, withGateDetail(text, detail))
+	req.Text = dialog.ExternalCommandText(req, text)
 	if len(req.Text) > maxDialogText {
 		return deny("external approval action is too long to show completely")
 	}

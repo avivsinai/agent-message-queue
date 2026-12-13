@@ -111,11 +111,16 @@ func gateDecisionsForTest(t *testing.T, home string) []map[string]string {
 
 func claimRepo(t *testing.T) (repo, other string) {
 	t.Helper()
+	return claimRepoNamed(t, "other")
+}
+
+func claimRepoNamed(t *testing.T, name string) (repo, other string) {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, other = filepath.Join(base, "repo"), filepath.Join(base, "other")
+	repo, other = filepath.Join(base, "repo"), filepath.Join(base, name)
 	for _, args := range [][]string{
 		{"init", "-b", "feature", repo},
 		{"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"},
