@@ -618,29 +618,34 @@ func WriteJournal(root *fsq.DeliveryRoot, lease *Lease, record LaunchJournal) er
 }
 
 func LoadJournal(root *fsq.DeliveryRoot) (LaunchJournal, error) {
+	record, _, err := loadJournalWithBytes(root)
+	return record, err
+}
+
+func loadJournalWithBytes(root *fsq.DeliveryRoot) (LaunchJournal, []byte, error) {
 	if root == nil {
-		return LaunchJournal{}, fmt.Errorf("missing pinned session root")
+		return LaunchJournal{}, nil, fmt.Errorf("missing pinned session root")
 	}
 	file, info, err := root.OpenRegularNoFollow(filepath.Join(bindingDirectory, journalFilename))
 	if err != nil {
-		return LaunchJournal{}, err
+		return LaunchJournal{}, nil, err
 	}
 	defer func() { _ = file.Close() }()
 	if info.Mode().Perm() != 0o600 {
-		return LaunchJournal{}, fmt.Errorf("launch journal permissions are %04o, want 0600", info.Mode().Perm())
+		return LaunchJournal{}, nil, fmt.Errorf("launch journal permissions are %04o, want 0600", info.Mode().Perm())
 	}
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return LaunchJournal{}, err
+		return LaunchJournal{}, nil, err
 	}
 	var record LaunchJournal
 	if err := decodeStrict(data, &record); err != nil {
-		return LaunchJournal{}, fmt.Errorf("decode launch journal: %w", err)
+		return LaunchJournal{}, nil, fmt.Errorf("decode launch journal: %w", err)
 	}
 	if err := record.Validate(); err != nil {
-		return LaunchJournal{}, err
+		return LaunchJournal{}, nil, err
 	}
-	return record, nil
+	return record, data, nil
 }
 
 func ClearJournal(root *fsq.DeliveryRoot, lease *Lease, expected LaunchJournal) error {
@@ -746,6 +751,14 @@ func projectConfigDigest(config ProjectConfig) (string, error) {
 	}
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:]), nil
+}
+
+func loadOptionalJournalWithBytes(root *fsq.DeliveryRoot) (LaunchJournal, []byte, bool, error) {
+	record, data, err := loadJournalWithBytes(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return LaunchJournal{}, nil, false, nil
+	}
+	return record, data, err == nil, err
 }
 
 func loadOptionalJournal(root *fsq.DeliveryRoot) (LaunchJournal, bool, error) {

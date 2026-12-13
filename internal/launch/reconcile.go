@@ -294,7 +294,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	foreignJournal := false
 	var foreignJournalBytes []byte
-	journal, hasJournal, err := loadOptionalJournal(request.Root)
+	journal, journalBytes, hasJournal, err := loadOptionalJournalWithBytes(request.Root)
 	if err != nil {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
 		return result, nil
@@ -348,10 +348,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			if !moved {
 				foreignJournal = false
 			} else {
-				foreignJournalBytes, err = request.Root.ReadFile(filepath.Join(bindingDirectory, journalFilename))
-				if err != nil {
-					return result, err
-				}
+				foreignJournalBytes = journalBytes
 				// A whole-layout journal from another host is history. It supplies
 				// neither the local nonce nor its plan. Local seat and join transactions
 				// retain their original-host settlement requirement.
@@ -1181,8 +1178,17 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
 	if hasBinding && request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity {
-		// A local recovery journal supersedes the moved host's binding. Never
-		// compare the new generation with terminal identities it cannot own.
+		owned, err := zaptx.DestinationOwns(request.Root.Base())
+		if err != nil {
+			result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "zap_destination_unreadable", err.Error()
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		if !owned {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		// A proven move lets the fresh local generation supersede the old host's
+		// binding without inspecting or reclaiming its terminal resources.
 		hasBinding = false
 	}
 	if hasBinding {

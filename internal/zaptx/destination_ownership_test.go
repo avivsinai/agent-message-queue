@@ -1,6 +1,7 @@
 package zaptx
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,5 +54,19 @@ func TestDestinationOwnsRequiresActiveDestinationGrant(t *testing.T) {
 	}
 	if owned, err := DestinationOwns(root); err != nil || !owned {
 		t.Fatalf("active destination grant: owned=%v err=%v", owned, err)
+	}
+	child := filepath.Join(root, "session7")
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"version":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	base, err := zapgate.FamilyBase(child)
+	if err != nil || base != root {
+		t.Fatalf("base %s want %s err %v", base, root, err)
+	}
+	if owned, err := DestinationOwns(child); err != nil || !owned {
+		t.Fatalf("session under activated family: owned=%v err=%v", owned, err)
 	}
 }

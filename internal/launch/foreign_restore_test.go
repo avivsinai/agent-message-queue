@@ -2,6 +2,7 @@ package launch
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -157,6 +158,36 @@ func TestReconcileForeignJournalCrashUsesLocalWriteAhead(t *testing.T) {
 	}
 	if result.Plan == nil || len(result.Plan.Agents) != 1 || result.Plan.Agents[0].LaunchNonce != journal.LaunchNonce {
 		t.Fatalf("recovery did not use local generation: %#v", result.Plan)
+	}
+}
+
+func TestReconcileLocalJournalWithoutMoveProofKeepsForeignBindingConflict(t *testing.T) {
+	req, backend := foreignJournalFixture(t)
+	activateDestination(t, req.Root)
+	admission, err := zapgate.Admit(req.Root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.CrashHook = func(point string) error {
+		if point == "journal_written" {
+			return errors.New("crash after local journal write")
+		}
+		return nil
+	}
+	if _, err := Reconcile(req); err == nil {
+		t.Fatal("expected write-ahead crash")
+	}
+	admission.Release()
+	if err := os.Remove(filepath.Join(req.Root.Base(), "meta", "zap-binding")); err != nil {
+		t.Fatal(err)
+	}
+	req.CrashHook = nil
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Reason != "launch_journal_binding_conflict" || backend.creates != 0 || backend.reclaims != 0 {
+		t.Fatalf("unproven local recovery: %+v creates=%d reclaims=%d", result, backend.creates, backend.reclaims)
 	}
 }
 

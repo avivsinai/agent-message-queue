@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -45,12 +46,25 @@ func beginDestination(root string, c *fsq.DeliveryRoot, g zapgate.Gate) error {
 // and never writes. Missing registration is ordinary false; unreadable or
 // competing transfer evidence is an error, never proof of a move.
 func DestinationOwns(root string) (bool, error) {
-	_, present, err := zapgate.LoadMarker(root)
+	base, err := zapgate.FamilyBase(root)
+	if err != nil {
+		return false, err
+	}
+	if base != root {
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return false, err
+		}
+		if !zapfence.SessionChildName(filepath.Base(resolved)) {
+			return false, errors.New("zap destination root is not a session child")
+		}
+	}
+	_, present, err := zapgate.LoadMarker(base)
 	if err != nil || !present {
 		return false, err
 	}
 	owned := false
-	err = withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+	err = withControl(base, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
 		if g.State != zapgate.StateOpen || g.GrantHash == "" {
 			return nil
 		}
