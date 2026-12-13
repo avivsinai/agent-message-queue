@@ -1968,7 +1968,8 @@ The persistent host identity lives at `~/.amq/board-host-id` and is shared acros
 projects. A host mismatch requires recovery. Back up the whole extension and
 keep it on one host's local filesystem.
 
-Initialization is explicit. An existing directory, missing initialized state,
+Initialization is explicit. A read of a project with no board directory
+names `amq-board sync --init` in its error. An existing directory, missing initialized state,
 invalid identity, or interrupted publication requires recovery. The board never
 allocates replacement IDs from a cache miss or automatically restores a backup.
 Restore a known complete extension only after reconciling acknowledged owner
