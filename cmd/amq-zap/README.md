@@ -176,10 +176,16 @@ Exit 0 means that the command printed advice. No step has run.
 
 ## Check a transfer
 
-Run `amq-zap plan ENV --to HOST [--json]` before a transfer. Register the
-slot on each host first and pin both bridge identities. The operator's dial
-configuration selects the remote host and root. Install `amq-zap` beside
-the remote bridge executable.
+Run `amq-zap plan ENV --to HOST [--json] [--no-handoff SEAT]` before a
+transfer. Register the slot on each host first and pin both bridge
+identities. The operator's dial configuration selects the remote host and
+root. Install `amq-zap` beside the remote bridge executable.
+
+Each incoming mailbox needs a current self-sent status message labelled
+`zap-handoff`. Repeat `--no-handoff SEAT` to waive a base-root mailbox, or
+use `--no-handoff session/NAME:SEAT` for a child session. The plan prints
+the selected message IDs and explicit waivers. Preparation rechecks the
+same handoffs after closing the source gate.
 
 Commit a version 1 `.amq/zap.json` in the registered workspace. For example,
 a single repository at the workspace root can declare this scope.
