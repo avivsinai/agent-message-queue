@@ -99,7 +99,15 @@ func zapServe(ctx context.Context, root string, input io.Reader, output io.Write
 		cfg.Offer = transfers.Offer
 		cfg.Prepared = transfers.Prepared
 		cfg.Grant = transfers.Grant
-		cfg.Activated = transfers.Activated
+		cfg.Activated = func(in zaptx.Activated) (zaptx.Activated, error) {
+			out, err := transfers.Activated(in)
+			if err == nil {
+				if writeErr := printLayoutRestoreAdvice(root, output); writeErr != nil {
+					return out, writeErr
+				}
+			}
+			return out, err
+		}
 		cfg.Ack = transfers.Ack
 		cfg.Abort = transfers.Abort
 	}

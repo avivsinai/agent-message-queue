@@ -334,7 +334,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			return intent.settle(request, journal, result), nil
 		}
-		if err := journal.ValidateRequest(request); err != nil {
+		if request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity {
+			// A moved root can carry an unfinished whole-layout journal from its
+			// former host. Reconcile it there, not on this host. Only an explicit
+			// foreign-host rebind may retire that journal after a new binding is
+			// durable. Seat and join journals still require local settlement.
+			if !request.Rebind || request.ConfirmRebind == nil || journal.JoinBinding != nil || journal.seatIntent() != nil {
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
+				return result, nil
+			}
+			hasJournal = false
+		} else if err := journal.ValidateRequest(request); err != nil {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
 			return result, nil
 		}
@@ -513,7 +523,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		historyBinding = &binding
 	}
 	var historyJournal *LaunchJournal
-	if hasJournal {
+	foreignJournal := hasJournal && request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity && request.Rebind
+	if hasJournal && !foreignJournal {
 		historyJournal = &journal
 	}
 	if request.Config.HasConsultants() {
@@ -578,8 +589,8 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var joinBinding *BindingRecord
 	var joinKept []string
 	recoveredCreate := false
-	journalActive := hasJournal
-	if hasJournal {
+	journalActive := hasJournal && !foreignJournal
+	if hasJournal && !foreignJournal {
 		current, present, loadErr := loadOptionalJournal(request.Root)
 		if loadErr != nil || !present || !reflect.DeepEqual(current, journal) {
 			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_changed"
@@ -965,7 +976,18 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, err
 		}
 	}
-	if journalActive {
+	if foreignJournal {
+		// The new local binding is already durable. Preserve the foreign record
+		// until this exact-read compare-and-clear; a failed create never retires
+		// evidence needed to finish the launch on its original host.
+		current, present, loadErr := loadOptionalJournal(request.Root)
+		if loadErr != nil || !present || !reflect.DeepEqual(current, journal) {
+			return result, fmt.Errorf("foreign launch journal changed before clear")
+		}
+		if err := ClearJournal(request.Root, lease, current); err != nil {
+			return result, err
+		}
+	} else if journalActive {
 		if err := ClearJournal(request.Root, lease, journal); err != nil {
 			return result, err
 		}

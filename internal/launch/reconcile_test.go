@@ -329,6 +329,9 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 		Profile: b.Detect().Profile.Identity(), LaunchNonce: bindingNonce,
 		Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{OpaqueID: "resource:test"}}},
 	}}
+	if req.Placement != nil {
+		result.Binding.Placement.Effective = *clonePlacement(req.Placement)
+	}
 	if b.invalidBind {
 		result.Binding.Resources.Version = 0
 	}
