@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 func TestDiscoverClassifiesConfiguredPushDestinations(t *testing.T) {
@@ -266,6 +267,13 @@ exec %s "$@"
 	repository, result := call("gh pr merge 42")
 	if worktreeCalls() != 0 || repository.BranchWorktreesComplete || result.Action != "pr_merge" {
 		t.Fatalf("non-push discovery = calls %d, complete %t, result %+v", worktreeCalls(), repository.BranchWorktreesComplete, result)
+	}
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claims, complete := workspace.DiscoverBranchWorktrees(ctx, repo)
+	if data, err := os.ReadFile(logPath); err != nil || strings.Count(string(data), "\n") != 1 || !complete || !slices.Equal(claims["claimed"], []string{other}) {
+		t.Fatalf("direct claim discovery = calls %q, complete %t, claims %+v, err %v", data, complete, claims, err)
 	}
 	repository, result = call("git push origin HEAD:refs/heads/claimed")
 	if worktreeCalls() != 1 || !repository.BranchWorktreesComplete || !slices.Equal(repository.BranchWorktrees["claimed"], []string{other}) || len(repository.BranchWorktrees) != 1 {

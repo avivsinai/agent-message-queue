@@ -379,7 +379,14 @@ silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 Direct URL or path push targets ask because this discovery verifies configured
-remotes. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
+remotes. A parsed branch push also makes one local `git worktree list` call.
+When its destination branch is checked out in another worktree, the gate asks
+and names the branch and claiming paths. The current worktree is excluded.
+An unreadable registry asks with `branch_ownership_unverified` instead of
+allowing. Branches not checked out anywhere have no claim. Non-push calls do
+not list worktrees, so unrelated worktree changes do not stale their pending
+approvals. A changed claim or registry completeness does stale a push approval.
+Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
 `url.*`, `push.*`, or `branch.*.push*` configuration ask; the corresponding
 reads do not. Unknown Git verbs ask because they can be aliases or external
 commands. Except for help and version, only `-P` and `--no-pager` are safe
