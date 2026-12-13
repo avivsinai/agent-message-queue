@@ -175,8 +175,17 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
 			}
 			out = append(out, nested...)
-			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
-				out = append(out, match{"unverified_shell", part[0]})
+			if hasCode && len(nested) == 0 {
+				for _, script := range payloads {
+					if command, ok := sharedCheckoutText(script); ok {
+						if result, matched := sharedCheckoutMatch(command, facts.Repository); matched {
+							out = append(out, result)
+						}
+					}
+				}
+				if relevantText(strings.Join(payloads, "\n")) {
+					out = append(out, match{"unverified_shell", part[0]})
+				}
 			}
 		default:
 			if containsGatedProgram(part[1:]) {
@@ -1072,20 +1081,38 @@ func externalWrite(tool string) bool {
 	return false
 }
 
-func relevantText(command string) bool {
-	command = strings.Map(func(char rune) rune {
-		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,[]{}()", char) {
-			return ' '
+func sharedCheckoutText(command string) (gitCommand, bool) {
+	fields := commandTextFields(command)
+	for index, field := range fields {
+		if field != "git" {
+			continue
 		}
-		return char
-	}, command)
-	command = " " + strings.Join(strings.Fields(command), " ") + " "
+		parsed := parseGit(fields[index:])
+		if sharedCheckoutCommand(parsed) {
+			return parsed, true
+		}
+	}
+	return gitCommand{}, false
+}
+
+func relevantText(command string) bool {
+	command = " " + strings.Join(commandTextFields(command), " ") + " "
 	for _, value := range []string{"gh pr", "glab mr", "gh api", "glab api", "gh release", "glab release", "git push", "git branch", " rm ", "curl ", "wget ", "slack", "webhook"} {
 		if strings.Contains(command, value) {
 			return true
 		}
 	}
 	return false
+}
+
+func commandTextFields(command string) []string {
+	command = strings.Map(func(char rune) rune {
+		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,;[]{}()", char) {
+			return ' '
+		}
+		return char
+	}, command)
+	return strings.Fields(command)
 }
 
 // SHORTCUT: inspect at most 64 shell substitutions per simple command; more

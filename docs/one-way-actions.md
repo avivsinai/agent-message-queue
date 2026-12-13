@@ -379,16 +379,6 @@ silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 
-With an authenticated AMQ roster that declares at least one non-human seat,
-mutations in the primary checkout ask: `checkout` and `switch`, including
-pathspec form, `restore`, `stash`, `rebase`, `pull`, `merge`, `reset --hard`,
-and forced `clean`. Declared seats include exited seats. A verified linked
-worktree keeps ordinary handling. Unknown checkout or roster evidence asks
-only for these covered commands. Routine file edits, commits, non-forced
-reset/clean, and other commands stay unchanged. Primary-checkout and roster
-reads are lazy: an uncovered command causes no additional registry or roster
-read. With no owner channel, the ask is denied as usual.
-
 Direct URL or path push targets ask because this discovery verifies configured
 remotes. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
 `url.*`, `push.*`, or `branch.*.push*` configuration ask; the corresponding
@@ -422,6 +412,19 @@ Perl eval options are inspected too. Text with command-like punctuation that
 the splitter cannot classify still asks. The gate is rule-based protection,
 not a general command sandbox. PR creation and read-only calls are not default
 ask rules.
+
+With an authenticated AMQ roster that declares at least one non-human seat,
+mutations in the primary checkout ask: `checkout` and `switch`, including
+pathspec form, `restore`, `stash` except `list` and `show`, `rebase`, `pull`,
+`merge`, `reset --hard`, `reset --merge`, `reset --keep`, forced `clean`,
+`bisect` except `log`, `view` and `visualize`, and the two-operand write form
+of `symbolic-ref`. Declared seats include exited seats. A verified linked
+worktree keeps ordinary handling. Help, read-only forms, and clean dry runs
+stay unchanged. Unknown checkout or roster evidence asks only for these
+covered commands. Routine file edits, commits, non-forced reset/clean, and
+other commands stay unchanged. Primary-checkout and roster reads are lazy:
+an uncovered command causes no additional registry or roster read. With no
+owner channel, the ask is denied as usual.
 
 ## Check a call
 

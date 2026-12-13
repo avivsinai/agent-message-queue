@@ -12,28 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
-	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 )
-
-func TestGateCheckUncoveredCommandSkipsSharedCheckoutResolver(t *testing.T) {
-	nativeGatePolicy(t, `{"enabled":true}`)
-	original := gateSharedCheckoutResolve
-	t.Cleanup(func() { gateSharedCheckoutResolve = original })
-	calls := 0
-	gateSharedCheckoutResolve = func(_ context.Context, _ string, repository gate.Repository, _ gatefacts.QueueScope) gate.Repository {
-		calls++
-		return repository
-	}
-	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "git status"}), "terminal")
-	if result.Decision != gate.Allow || calls != 0 {
-		t.Fatalf("uncovered command = %+v, resolver calls = %d", result, calls)
-	}
-	nativeGatePolicy(t, `{"enabled":false}`)
-	result = checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "git restore ."}), "terminal")
-	if result.Decision != gate.Allow || calls != 0 {
-		t.Fatalf("disabled policy = %+v, resolver calls = %d", result, calls)
-	}
-}
 
 func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 	ctx := t.Context()
@@ -87,6 +66,7 @@ func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 func runGitForGateTest(t *testing.T, ctx context.Context, dir string, args ...string) {
 	t.Helper()
 	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GIT_CONFIG_NOSYSTEM=1"}
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
 	}

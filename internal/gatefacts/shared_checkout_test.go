@@ -2,6 +2,8 @@ package gatefacts
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,17 +22,16 @@ func TestResolveSharedCheckoutReadsPrimaryLinkedAndDeclaredSeats(t *testing.T) {
 	runGit(t, ctx, repo, "init", "-b", "main")
 	runGit(t, ctx, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial")
 	runGit(t, ctx, repo, "worktree", "add", "-b", "feature", linked)
-	queueBase := filepath.Join(base, "queue")
-	queueSession := filepath.Join(queueBase, "session")
-	writeGateRoster(t, queueBase, `{"version":1,"agents":["user","lead"]}`)
-	writeGateRoster(t, queueSession, `{"version":1,"agents":["user"]}`)
-	scope := QueueScope{Root: queueSession, BaseRoot: queueBase}
+	scope := QueueScope{Queue: true, Agents: []string{"user", "lead"}, AgentsKnown: true}
 
 	primary, err := Discover(ctx, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	primary = ResolveSharedCheckout(ctx, repo, primary, scope)
+	primary, err = ResolveSharedCheckout(ctx, repo, primary, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if primary.Checkout != gate.CheckoutPrimary || primary.Seats != gate.SeatsPresent {
 		t.Fatalf("primary facts = %+v", primary)
 	}
@@ -38,36 +39,48 @@ func TestResolveSharedCheckoutReadsPrimaryLinkedAndDeclaredSeats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	linkedFacts = ResolveSharedCheckout(ctx, linked, linkedFacts, scope)
+	linkedFacts, err = ResolveSharedCheckout(ctx, linked, linkedFacts, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if linkedFacts.Checkout != gate.CheckoutLinked || linkedFacts.Seats != gate.SeatsPresent {
 		t.Fatalf("linked facts = %+v", linkedFacts)
 	}
 }
 
-func TestResolveSharedCheckoutUsesAbsentAndUnknownSeatEvidence(t *testing.T) {
-	ctx := context.Background()
+func TestResolveSharedCheckoutKeepsReadErrorsUnknown(t *testing.T) {
 	root := t.TempDir()
-	writeGateRoster(t, root, `{"version":1,"agents":["user"]}`)
 	repository := gate.Repository{Worktree: root}
-	repository = ResolveSharedCheckout(ctx, root, repository, QueueScope{Root: root})
-	if repository.Seats != gate.SeatsAbsent || repository.Checkout != gate.CheckoutUnknown {
-		t.Fatalf("absent facts = %+v", repository)
+	repository, err := ResolveSharedCheckout(context.Background(), root, repository, QueueScope{Queue: true, Agents: []string{"user"}, AgentsKnown: true})
+	if err == nil || repository.Seats != gate.SeatsAbsent || repository.Checkout != gate.CheckoutUnknown {
+		t.Fatalf("absent facts = %+v, err=%v", repository, err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	repository = ResolveSharedCheckout(ctx, root, repository, QueueScope{Root: root})
-	if repository.Seats != gate.SeatsUnknown {
-		t.Fatalf("read-error facts = %+v", repository)
+	repository, err = ResolveSharedCheckout(context.Background(), root, repository, QueueScope{Queue: true, AgentsKnown: false, Err: errors.New("roster read failed")})
+	if err == nil || repository.Seats != gate.SeatsUnknown {
+		t.Fatalf("read-error facts = %+v, err=%v", repository, err)
 	}
 }
 
-func writeGateRoster(t *testing.T, root, data string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+func TestPrepareSharedCheckoutSkipsResolverForUncoveredCommand(t *testing.T) {
+	original := sharedCheckoutResolve
+	t.Cleanup(func() { sharedCheckoutResolve = original })
+	calls := 0
+	sharedCheckoutResolve = func(_ context.Context, _ string, repository gate.Repository, _ QueueScope) (gate.Repository, error) {
+		calls++
+		return repository, nil
+	}
+	facts := gate.Facts{ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"git status"}`)}
+	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, QueueScope{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(data), 0o600); err != nil {
+	if calls != 0 {
+		t.Fatalf("uncovered command resolver calls = %d", calls)
+	}
+	facts.ToolInput = json.RawMessage(`{"command":"git restore ."}`)
+	if _, err := PrepareSharedCheckout(context.Background(), t.TempDir(), gate.Policy{Enabled: true}, facts, QueueScope{}); err != nil {
 		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("covered command resolver calls = %d", calls)
 	}
 }

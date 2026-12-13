@@ -23,49 +23,69 @@ const maxPolicyBytes = 1 << 20
 // Root reads root/meta/config.json and preserves an absent or empty policy as
 // disabled. Unknown settings remain outside this package's model.
 func Root(root *fsq.DeliveryRoot) (gate.Policy, error) {
+	policy, _, _, err := RootWithAgents(root)
+	return policy, err
+}
+
+// RootWithAgents reads policy and declared agents from the same pinned config
+// read. A malformed agents list is separate evidence failure, not a policy
+// failure: only rules that need seat evidence consume agentsErr.
+func RootWithAgents(root *fsq.DeliveryRoot) (policy gate.Policy, agents []string, agentsErr, err error) {
 	data, err := readBounded(root, "meta/config.json")
 	if errors.Is(err, fs.ErrNotExist) {
-		return gate.Policy{}, nil
+		return gate.Policy{}, nil, nil, nil
 	}
 	if err != nil {
-		return gate.Policy{}, err
+		return gate.Policy{}, nil, nil, err
 	}
 	var config struct {
 		Policy *gate.Policy `json:"one_way_actions"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return gate.Policy{}, fmt.Errorf("decode gate policy: %w", err)
+		return gate.Policy{}, nil, nil, fmt.Errorf("decode gate policy: %w", err)
 	}
+	var declared struct {
+		Agents []string `json:"agents"`
+	}
+	if agentsErr = json.Unmarshal(data, &declared); agentsErr != nil {
+		agentsErr = fmt.Errorf("decode declared agents: %w", agentsErr)
+	}
+	agents = declared.Agents
 	if config.Policy == nil {
-		return gate.Policy{}, nil
+		return gate.Policy{}, agents, agentsErr, nil
 	}
-	return config.Policy.Normalize()
+	policy, err = config.Policy.Normalize()
+	return policy, agents, agentsErr, err
 }
 
 // RootAtPath reads a selected root's policy. The optional verifier runs
 // against the open root capability, before any policy file is read.
 func RootAtPath(root string, verify func(*fsq.DeliveryRoot) error) (gate.Policy, error) {
+	policy, _, _, err := RootAtPathWithAgents(root, verify)
+	return policy, err
+}
+
+// RootAtPathWithAgents opens one identified root and reads policy and agents
+// through that same pinned capability.
+func RootAtPathWithAgents(root string, verify func(*fsq.DeliveryRoot) error) (gate.Policy, []string, error, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		if verify == nil && errors.Is(err, fs.ErrNotExist) {
-			return gate.Policy{}, nil
+			return gate.Policy{}, nil, nil, nil
 		}
-		return gate.Policy{}, err
+		return gate.Policy{}, nil, nil, err
 	}
 	handle, err := fsq.OpenDeliveryRoot(root, identity)
 	if err != nil {
-		return gate.Policy{}, err
+		return gate.Policy{}, nil, nil, err
 	}
 	defer func() { _ = handle.Close() }()
 	if verify != nil {
 		if err := verify(handle); err != nil {
-			return gate.Policy{}, err
+			return gate.Policy{}, nil, nil, err
 		}
 	}
-	// Root handles an absent policy itself. Unlike a preliminary os.Stat,
-	// its no-follow read does not turn a dangling config symlink into an
-	// absent policy.
-	return Root(handle)
+	return RootWithAgents(handle)
 }
 
 // ForHook selects the environment root or native home for a harness receiver.

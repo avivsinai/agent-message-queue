@@ -28,23 +28,99 @@ func NeedsSharedCheckoutFacts(policy Policy, facts Facts) (bool, error) {
 }
 
 func sharedCheckoutCommand(command gitCommand) bool {
-	if !command.globalsSafe {
+	if !command.globalsSafe || sharedCheckoutHelp(command.args) {
 		return false
 	}
 	switch command.name {
-	case "checkout", "switch", "restore", "stash", "rebase", "pull", "merge":
+	case "checkout", "switch", "restore", "rebase", "pull", "merge":
 		return true
+	case "stash":
+		return len(command.args) == 0 || command.args[0] != "list" && command.args[0] != "show"
 	case "reset":
-		for _, arg := range command.args {
-			if arg == "--hard" {
-				return true
-			}
-		}
+		return resetSharedCheckout(command.args)
 	case "clean":
-		for _, arg := range command.args {
-			if arg == "--force" || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "f") {
-				return true
-			}
+		return cleanSharedCheckout(command.args)
+	case "bisect":
+		return len(command.args) == 0 || command.args[0] != "log" && command.args[0] != "view" && command.args[0] != "visualize"
+	case "symbolic-ref":
+		return symbolicRefSharedCheckout(command.args)
+	}
+	return false
+}
+
+func sharedCheckoutHelp(args []string) bool {
+	for _, arg := range args {
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func resetSharedCheckout(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		// Git accepts unique long-option prefixes. Check destructive modes
+		// before the safe list so --m never becomes an allow by ambiguity.
+		if longOption(arg, "hard", "merge", "keep") {
+			return true
+		}
+		if arg == "-q" || arg == "-N" || arg == "-p" || longOption(arg, "soft", "mixed", "quiet", "patch", "no-refresh") {
+			continue
+		}
+		return true // Unknown and destructive flags fail closed.
+	}
+	return false
+}
+
+func cleanSharedCheckout(args []string) bool {
+	dryRun, force := false, false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "-n" || longOption(arg, "dry-run") {
+			dryRun = true
+		}
+		if longOption(arg, "force") || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "f") {
+			force = true
+		}
+	}
+	return force && !dryRun
+}
+
+func symbolicRefSharedCheckout(args []string) bool {
+	operands := 0
+	for _, arg := range args {
+		if arg == "--" {
+			continue
+		}
+		if longOption(arg, "delete") {
+			return true
+		}
+		if !strings.HasPrefix(arg, "-") {
+			operands++
+		}
+	}
+	return operands >= 2
+}
+
+func longOption(arg string, names ...string) bool {
+	if !strings.HasPrefix(arg, "--") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+	if name == "" {
+		return false
+	}
+	for _, option := range names {
+		if strings.HasPrefix(option, name) {
+			return true
 		}
 	}
 	return false
@@ -57,7 +133,24 @@ func sharedCheckoutMatch(command gitCommand, repository Repository) (match, bool
 	if repository.Checkout == CheckoutLinked && repository.Seats == SeatsPresent {
 		return match{}, false
 	}
+	checkout, seats := repository.Checkout, repository.Seats
+	if checkout == "" {
+		checkout = CheckoutUnknown
+	}
+	if seats == "" {
+		seats = SeatsUnknown
+	}
+	switch checkout {
+	case CheckoutPrimary, CheckoutLinked, CheckoutUnknown:
+	default:
+		checkout = CheckoutUnknown
+	}
+	switch seats {
+	case SeatsPresent, SeatsAbsent, SeatsUnknown:
+	default:
+		seats = SeatsUnknown
+	}
 	// Empty or unrecognized states fail closed. Unknown evidence never
 	// becomes an allow for a covered shared-checkout mutation.
-	return match{sharedCheckoutAction, "git " + command.name}, true
+	return match{sharedCheckoutAction, "git " + command.name + " (checkout=" + string(checkout) + ", seats=" + string(seats) + ")"}, true
 }

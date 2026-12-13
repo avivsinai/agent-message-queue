@@ -2,25 +2,47 @@ package gatefacts
 
 import (
 	"context"
+	"errors"
+	"log"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
-	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
-// QueueScope is an authenticated queue root and its base. Empty means native
-// use with no AMQ seats; it never falls back to ambient directory discovery.
+// QueueScope carries declared agents read through authenticated root
+// capabilities. Empty means native use with no AMQ seats. No path fallback is
+// accepted as queue evidence.
 type QueueScope struct {
-	Root     string
-	BaseRoot string
+	Queue       bool
+	Agents      []string
+	AgentsKnown bool
+	Err         error
 }
 
-// ResolveSharedCheckout lazily reads primary-checkout and declared-seat facts
-// for a command already matched by gate.NeedsSharedCheckoutFacts. Failures stay
-// unknown so the pure gate asks rather than allowing a covered mutation.
-func ResolveSharedCheckout(ctx context.Context, cwd string, repository gate.Repository, scope QueueScope) gate.Repository {
+var sharedCheckoutResolve = ResolveSharedCheckout
+
+// PrepareSharedCheckout performs the pure covered-command check before any
+// new read. Every CLI, hook, permission, and approval-reuse caller shares this
+// function, so an uncovered command causes zero registry reads in every path.
+func PrepareSharedCheckout(ctx context.Context, cwd string, policy gate.Policy, facts gate.Facts, scope QueueScope) (gate.Facts, error) {
+	needed, err := gate.NeedsSharedCheckoutFacts(policy, facts)
+	if err != nil || !needed {
+		return facts, err
+	}
+	var evidenceErr error
+	facts.Repository, evidenceErr = sharedCheckoutResolve(ctx, cwd, facts.Repository, scope)
+	if evidenceErr != nil {
+		log.Printf("shared checkout evidence is unknown: %v", evidenceErr)
+	}
+	return facts, nil
+}
+
+// ResolveSharedCheckout lazily reads primary-checkout facts and combines them
+// with pinned declared-seat evidence. Failures stay unknown so the pure gate
+// asks rather than allowing a covered mutation.
+func ResolveSharedCheckout(ctx context.Context, cwd string, repository gate.Repository, scope QueueScope) (gate.Repository, error) {
 	repository.Checkout = gate.CheckoutUnknown
 	primary, err := workspace.DiscoverPrimaryWorktree(ctx, cwd)
 	if err == nil {
@@ -32,29 +54,19 @@ func ResolveSharedCheckout(ctx context.Context, cwd string, repository gate.Repo
 		}
 	}
 	repository.Seats = sharedSeatPresence(scope)
-	return repository
+	return repository, errors.Join(err, scope.Err)
 }
 
 func sharedSeatPresence(scope QueueScope) gate.SeatPresence {
-	if scope.Root == "" {
-		if scope.BaseRoot != "" {
-			return gate.SeatsUnknown
-		}
+	if !scope.Queue {
 		return gate.SeatsAbsent
 	}
-	base := scope.BaseRoot
-	if base == "" {
-		base = scope.Root
-	}
-	declarations := roster.For(scope.Root, base)
-	if declarations.Err() != nil {
+	if !scope.AgentsKnown {
 		return gate.SeatsUnknown
 	}
-	for _, declaration := range declarations {
-		for _, handle := range declaration.Agents {
-			if handle != thread.HumanHandle {
-				return gate.SeatsPresent
-			}
+	for _, handle := range scope.Agents {
+		if handle != thread.HumanHandle {
+			return gate.SeatsPresent
 		}
 	}
 	return gate.SeatsAbsent

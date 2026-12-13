@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
 func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
@@ -78,9 +79,54 @@ func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 	}
 }
 
+func setupSharedCheckoutApproval(t *testing.T) (repo, home string) {
+	t.Helper()
+	base := t.TempDir()
+	repo = filepath.Join(base, "repo")
+	linked := filepath.Join(base, "linked")
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range [][]string{{"init", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"}} {
+		runGateGit(t, context.Background(), repo, command...)
+	}
+	runGateGit(t, context.Background(), repo, "worktree", "add", "-b", "feature", linked)
+	_, home = externalGateFixture(t)
+	root := filepath.Join(home, "root")
+	files := map[string]string{
+		filepath.Join(root, "meta", "config.json"):              `{"version":1,"agents":["user","lead"],"one_way_actions":{"enabled":true}}`,
+		filepath.Join(root, "agents", "lead", "config.json"):    `{"version":1,"harness":"claude"}`,
+		filepath.Join(root, "agents", "lead", "identity.json"):  `{"handle":"lead","harness":"claude","pid":123,"session_id":"session","started_at":"2026-01-01T00:00:00Z"}`,
+		filepath.Join(root, "meta", "sessions", "session.json"): `{"name":"session","base_root":"` + root + `","harness":"claude","agent":"lead","pid":123,"started_at":"2026-01-01T00:00:00Z"}`,
+	}
+	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_BASE_ROOT", root)
+	t.Setenv("AM_SESSION", "")
+	t.Setenv("AM_ME", "lead")
+	identity, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT_ID", identity)
+	t.Setenv("AM_BASE_ROOT_ID", identity)
+	if err := binding.WriteNamed(binding.Binding{Name: "gate-native", Carrier: binding.CarrierMailbox, Root: root, Handle: "lead", HarnessSession: "fixture-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	return repo, home
+}
+
 func runGateGit(t *testing.T, ctx context.Context, dir string, args ...string) {
 	t.Helper()
 	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GIT_CONFIG_NOSYSTEM=1"}
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
 	}

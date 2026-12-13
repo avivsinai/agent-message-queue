@@ -101,14 +101,11 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
 	}
-	needed, err := gate.NeedsSharedCheckoutFacts(scope.policy, facts)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	facts, err = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, scope.policy, facts, scope.factScope())
 	if err != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()})
-	}
-	if needed {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		facts.Repository = gatefacts.ResolveSharedCheckout(ctx, in.Cwd, facts.Repository, scope.factScope())
 	}
 	result, _ := gate.Decide(scope.policy, facts)
 	if result.Decision == gate.Allow {

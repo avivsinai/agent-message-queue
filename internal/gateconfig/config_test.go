@@ -28,6 +28,23 @@ func TestRootAndNativeLoadEnabledPolicy(t *testing.T) {
 	}
 }
 
+func TestRootWithAgentsSeparatesRosterEvidenceFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "meta", "config.json")
+	writeConfig(t, path, `{"agents":["user","lead"],"one_way_actions":{"enabled":true}}`)
+	handle := openRoot(t, root)
+	defer func() { _ = handle.Close() }()
+	policy, agents, agentsErr, err := RootWithAgents(handle)
+	if err != nil || agentsErr != nil || !policy.Enabled || len(agents) != 2 {
+		t.Fatalf("valid policy and agents = %+v, %v, %v, %v", policy, agents, agentsErr, err)
+	}
+	writeConfig(t, path, `{"agents":"not-a-list","one_way_actions":{"enabled":true}}`)
+	policy, agents, agentsErr, err = RootWithAgents(handle)
+	if err != nil || agentsErr == nil || !policy.Enabled || agents != nil {
+		t.Fatalf("malformed agents became policy failure or empty evidence: %+v, %v, %v, %v", policy, agents, agentsErr, err)
+	}
+}
+
 func TestAbsentPolicyIsOff(t *testing.T) {
 	root := t.TempDir()
 	handle := openRoot(t, root)

@@ -129,6 +129,11 @@ func externalGateFixture(t *testing.T) (string, string) {
 func approvalFixture(t *testing.T, cwd, command string) (string, string, string, string) {
 	t.Helper()
 	home, dir := externalGateFixture(t)
+	return approvalFixtureAtHome(t, home, dir, cwd, command)
+}
+
+func approvalFixtureAtHome(t *testing.T, home, dir, cwd, command string) (string, string, string, string) {
+	t.Helper()
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")
 	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -148,50 +153,69 @@ func approvalFixture(t *testing.T, cwd, command string) (string, string, string,
 }
 
 func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
-	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
-	published := 0
-	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
-	h.openDialog = func(dir string, req dialog.Request) error {
-		published++
-		if req.ApprovalRequest == "" || req.ToolCallID == "" {
-			return fmt.Errorf("dialog published without approval identity")
-		}
-		scope, err := openGateScope(home, "fixture-session")
-		if err != nil {
-			return err
-		}
-		defer scope.Close()
-		requests, err := scope.Store().List(time.Now())
-		if err != nil {
-			return err
-		}
-		for _, request := range requests {
-			if request.ID == req.ApprovalRequest && (request.DialogID != req.ID || request.ToolCallID != req.ToolCallID) {
-				return fmt.Errorf("dialog published before its reservation was bound")
+	for _, test := range []struct {
+		name    string
+		fixture func(*testing.T) (string, string, string, string)
+	}{
+		{name: "native merge", fixture: func(t *testing.T) (string, string, string, string) {
+			return approvalFixture(t, t.TempDir(), "gh pr merge 42")
+		}},
+		{name: "shared checkout", fixture: func(t *testing.T) (string, string, string, string) {
+			repo, home := setupSharedCheckoutApproval(t)
+			dir, err := dialog.DirFor("gate-native")
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		return dialog.Open(dir, req)
-	}
-	var output bytes.Buffer
-	done := make(chan struct{})
-	go func() {
-		h.run(strings.NewReader(input), &output, make(chan struct{}))
-		close(done)
-	}()
-	request := openRequest(t, dir)
-	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("gate permission hook did not end")
-	}
-	if published != 1 || decisionOf(t, output.String())["behavior"] != "allow" {
-		t.Fatalf("publications = %d, output = %q", published, output.String())
+			return approvalFixtureAtHome(t, home, dir, repo, "git restore .")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, dir, _, input := test.fixture(t)
+			published := 0
+			h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+			h.openDialog = func(dir string, req dialog.Request) error {
+				published++
+				if req.ApprovalRequest == "" || req.ToolCallID == "" {
+					return fmt.Errorf("dialog published without approval identity")
+				}
+				scope, err := openGateScope(home, "fixture-session")
+				if err != nil {
+					return err
+				}
+				defer scope.Close()
+				requests, err := scope.Store().List(time.Now())
+				if err != nil {
+					return err
+				}
+				for _, request := range requests {
+					if request.ID == req.ApprovalRequest && (request.DialogID != req.ID || request.ToolCallID != req.ToolCallID) {
+						return fmt.Errorf("dialog published before its reservation was bound")
+					}
+				}
+				return dialog.Open(dir, req)
+			}
+			var output bytes.Buffer
+			done := make(chan struct{})
+			go func() {
+				h.run(strings.NewReader(input), &output, make(chan struct{}))
+				close(done)
+			}()
+			request := openRequest(t, dir)
+			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("gate permission hook did not end")
+			}
+			if published != 1 || decisionOf(t, output.String())["behavior"] != "allow" {
+				t.Fatalf("publications = %d, output = %q", published, output.String())
+			}
+		})
 	}
 }
 

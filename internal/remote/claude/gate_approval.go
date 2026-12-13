@@ -54,7 +54,11 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			if err != nil {
 				return nil, err
 			}
-			facts.Repository = gatefacts.ResolveSharedCheckout(ctx, in.Cwd, repository, scope.factScope())
+			facts, err = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, policy, facts, scope.factScope())
+			if err != nil {
+				scope.Close()
+				return nil, err
+			}
 		}
 		match, _ := gate.Decide(policy, facts)
 		if match.Decision == gate.Allow {
@@ -177,12 +181,9 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}
 	g.facts.Repository = repository
-	needed, err := gate.NeedsSharedCheckoutFacts(g.scope.policy, g.facts)
+	g.facts, err = gatefacts.PrepareSharedCheckout(ctx, g.facts.Cwd, g.scope.policy, g.facts, g.scope.factScope())
 	if err != nil {
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
-	}
-	if needed {
-		g.facts.Repository = gatefacts.ResolveSharedCheckout(ctx, g.facts.Cwd, repository, g.scope.factScope())
 	}
 	_, fingerprint, err := actiongate.Fingerprint(g.scope.policy, g.identity.Actor, g.scope.membership, g.facts)
 	if err != nil || fingerprint != g.request.Fingerprint {

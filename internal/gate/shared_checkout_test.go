@@ -9,7 +9,11 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 	covered := []string{
 		"git checkout feature", "git checkout -- internal/file.go", "git switch feature",
 		"git restore internal/file.go", "git stash", "git reset --hard HEAD", "git rebase main",
-		"git clean -fd", "git clean --force", "git pull", "git merge feature",
+		"git reset --har HEAD", "git reset --ha HEAD", "git reset --h HEAD", "git reset --merge", "git reset --keep", "git reset --future HEAD",
+		"git clean -fd", "git clean --force", "git clean --fo -d", "git clean --forc",
+		"git pull", "git merge feature", "git bisect start", "git symbolic-ref HEAD refs/heads/other",
+		"python3 -c 'import os; os.system(\"git reset --hard\")'",
+		"perl -e 'system(\"git reset --hard\")'",
 	}
 	for _, command := range covered {
 		t.Run(command, func(t *testing.T) {
@@ -18,6 +22,9 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, facts)
 			if err != nil || result.Decision != Ask || !strings.Contains(result.Action, sharedCheckoutAction) {
 				t.Fatalf("Decide() = %+v, %v; want shared-checkout ask", result, err)
+			}
+			if !strings.Contains(result.Target, "checkout=primary") || !strings.Contains(result.Target, "seats=present") {
+				t.Fatalf("decision target hides evidence states: %q", result.Target)
 			}
 			needed, err := NeedsSharedCheckoutFacts(Policy{Enabled: true}, facts)
 			if err != nil || !needed {
@@ -35,7 +42,15 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 		{name: "linked worktree", command: "git stash", checkout: CheckoutLinked, seats: SeatsPresent, covered: true},
 		{name: "no seats", command: "git checkout feature", checkout: CheckoutPrimary, seats: SeatsAbsent, covered: true},
 		{name: "ordinary reset", command: "git reset --mixed HEAD", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "stash list", command: "git stash list", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "stash show", command: "git stash show", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "help", command: "git checkout --help", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "ordinary clean", command: "git clean -d", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "dry-run forced clean", command: "git clean -n -f", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "dry-run prefix forced clean", command: "git clean --dry -f", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "bisect log", command: "git bisect log", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "read symbolic ref", command: "git symbolic-ref HEAD", checkout: CheckoutPrimary, seats: SeatsPresent},
+		{name: "linked interpreter", command: "python3 -c 'import os; os.system(\"git reset --hard\")'", checkout: CheckoutLinked, seats: SeatsPresent, covered: true},
 		{name: "uncovered command", command: "git status", checkout: CheckoutPrimary, seats: SeatsPresent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -69,6 +84,9 @@ func TestSharedCheckoutUnknownEvidenceFailsClosed(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, facts)
 			if err != nil || result.Decision != Ask || result.Action != sharedCheckoutAction {
 				t.Fatalf("Decide() = %+v, %v; want closed ask", result, err)
+			}
+			if !strings.Contains(result.Target, "checkout=unknown") || !strings.Contains(result.Target, "seats=unknown") {
+				t.Fatalf("unknown evidence is hidden: %q", result.Target)
 			}
 			facts.OwnerChannel = ""
 			result, err = Decide(Policy{Enabled: true}, facts)
