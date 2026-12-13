@@ -213,7 +213,7 @@ the source gate and may seal a newer note. Destination preparation verifies
 the sealed IDs against incoming mail.
 
 Commit a version 1 `.amq/zap.json` in the registered workspace. For example,
-a single repository at the workspace root can declare this scope.
+a repository with a linked worktree at `trees/app` can declare this scope.
 
 ```json
 {
@@ -221,13 +221,14 @@ a single repository at the workspace root can declare this scope.
   "env": "demo",
   "root": ".agent-mail",
   "sessions": [],
-  "repositories": [{"id": "app", "worktrees": ["."]}],
+  "repositories": [{"id": "app", "worktrees": ["trees/app"]}],
   "seats": ["builder"],
   "tracker": {"kind": "none", "remote": ""}
 }
 ```
 
-Use workspace-relative paths. Name every child session and seat. A Beads
+Use workspace-relative paths for linked worktrees. The main checkout cannot
+be a transfer target. Name every child session and seat. A Beads
 tracker with open work needs a shared remote. Set `kind` to `beads` and
 `remote` to its configured name. Both hosts must be able to use it.
 

@@ -382,7 +382,8 @@ type gitWorktreeRecord struct {
 }
 
 func worktreeRegistry(ctx context.Context, projectRoot string) ([]gitWorktreeRecord, error) {
-	raw, err := runWorktreeGit(ctx, projectRoot, "worktree", "list", "--porcelain", "-z")
+	// Registry metadata runs no content filters, so skip the filter-config probe.
+	raw, err := runWorktreeGitWithOverrides(ctx, projectRoot, gitWorkspaceConfig, false, nil, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		if ErrorCode(err) != "" {
 			return nil, err

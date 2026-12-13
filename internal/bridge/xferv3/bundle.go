@@ -22,6 +22,17 @@ func MarshalBundle(sealed Sealed, sig Signature) ([]byte, error) {
 	return raw, nil
 }
 
+// ParseBundleRecord decodes and discards the payload instead of returning it.
+// Read-only inspection uses this to avoid retaining a full pending outbox.
+func ParseBundleRecord(raw []byte) (Signed, error) {
+	signed, payload, err := ParseBundle(raw)
+	if err != nil {
+		return Signed{}, err
+	}
+	_ = payload
+	return signed, nil
+}
+
 func ParseBundle(raw []byte) (Signed, []byte, error) {
 	fields, err := canon.Fields(raw, bundleFields, MaxPayloadBytes)
 	if err != nil {

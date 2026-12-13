@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -18,8 +19,9 @@ import (
 )
 
 const (
-	rulesChangeStateFile = ".rules-change.json"
-	rulesChangeLockFile  = ".rules-change.lock"
+	rulesChangeStateFile   = ".rules-change.json"
+	rulesChangePendingFile = ".rules-change-pending.json"
+	rulesChangeLockFile    = ".rules-change.lock"
 )
 
 type rulesChangeState struct {
@@ -182,12 +184,25 @@ func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyO
 			return err
 		}
 		if !recorded && !notifyOnFirstSighting {
-			// A first sighting is a baseline, not evidence of a change.
-			return writeRulesChangeState(root, seat, version)
+			pending, pendingErr := readRulesChangePending(root, seat, version)
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if !pending {
+				// A first sighting is a baseline, not evidence of a change.
+				return writeRulesChangeState(root, seat, version)
+			}
 		}
 		delivered := false
 		sendErr := sendRulesChangeNotice(admission, root, seat, version, &delivered, ignoreSessionPin)
 		if !delivered {
+			var peerErr *config.SendPeerError
+			if errors.As(sendErr, &peerErr) {
+				if notifyOnFirstSighting {
+					return writeRulesChangePending(root, seat, version)
+				}
+				return nil
+			}
 			return sendErr
 		}
 		// An outbox error does not undo inbox delivery. Record that delivery
@@ -197,7 +212,23 @@ func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyO
 }
 
 func readRulesChangeState(root, seat string) (rulesChangeState, bool, error) {
-	path := filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile)
+	return readRulesChangeVersion(root, seat, rulesChangeStateFile)
+}
+
+func readRulesChangePending(root, seat, version string) (bool, error) {
+	state, recorded, err := readRulesChangeVersion(root, seat, rulesChangePendingFile)
+	if !recorded || err != nil {
+		return false, err
+	}
+	cmp, ok := update.CompareVersions(state.Version, version)
+	if !ok {
+		return false, fmt.Errorf("invalid pending rules-change version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangePendingFile))
+	}
+	return cmp <= 0, nil
+}
+
+func readRulesChangeVersion(root, seat, name string) (rulesChangeState, bool, error) {
+	path := filepath.Join(fsq.AgentBase(root, seat), name)
 	data, err := fsq.ReadRegularNoFollowBounded(path, 4096)
 	if errors.Is(err, os.ErrNotExist) {
 		return rulesChangeState{}, false, nil
@@ -215,12 +246,26 @@ func readRulesChangeState(root, seat string) (rulesChangeState, bool, error) {
 	return state, true, nil
 }
 
+func writeRulesChangePending(root, seat, version string) error {
+	return writeRulesChangeVersion(root, seat, rulesChangePendingFile, version)
+}
+
 func writeRulesChangeState(root, seat, version string) error {
+	if err := writeRulesChangeVersion(root, seat, rulesChangeStateFile, version); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(fsq.AgentBase(root, seat), rulesChangePendingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear pending rules-change notice: %w", err)
+	}
+	return nil
+}
+
+func writeRulesChangeVersion(root, seat, name, version string) error {
 	data, err := json.Marshal(rulesChangeState{Schema: 1, Version: version})
 	if err != nil {
 		return err
 	}
-	_, err = fsq.WriteStateFile(root, filepath.Join("agents", seat, rulesChangeStateFile), append(data, '\n'), 0o600)
+	_, err = fsq.WriteStateFile(root, filepath.Join("agents", seat, name), append(data, '\n'), 0o600)
 	return err
 }
 

@@ -92,6 +92,8 @@ func offerFor(t *testing.T, tx string, payloads map[string][]byte) (zaptx.Offer,
 		offer.Artifacts = append(offer.Artifacts, zaptx.Artifact{Name: name, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])})
 		stream = append(stream, data...)
 	}
+	offer.Artifacts[1].RepoID = "project"
+	offer.Artifacts[1].Worktrees = []zaptx.WorktreeBinding{{EntryID: "123456789abc", Path: "trees/main"}}
 	manifest, err := json.Marshal(offer.Artifacts)
 	if err != nil {
 		t.Fatal(err)

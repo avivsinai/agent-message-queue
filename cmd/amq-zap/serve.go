@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -70,6 +71,13 @@ func zapServe(ctx context.Context, root string, input io.Reader, output io.Write
 		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: slot.PeerHostID, Peer: slot.PeerHostID, Role: zaptx.Destination},
 		Peer: slot.PeerHostID, Incarnation: slot.Incarnation,
 		TrackerReachable: trackerReachable(slot.Workspace),
+		PendingTransfers: func(source string) ([]xferv3.PendingMetadata, error) {
+			host, err := xferv3.ParseHost(source)
+			if err != nil {
+				return nil, err
+			}
+			return xferv3.ListTxMetadataForInspection(root, host)
+		},
 		AuthorizeHello: func(peer string, request zaptx.Hello) error {
 			current, err := zapslot.Load(request.Env)
 			if err != nil || current != slot {

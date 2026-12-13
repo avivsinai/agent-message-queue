@@ -1,0 +1,231 @@
+package zapwire
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"net"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+)
+
+// pullPair starts an authenticated pipe with the server configured with cfg.
+func pullPair(t *testing.T, cfg *ServerConfig) (*Conn, net.Conn, chan error) {
+	t.Helper()
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
+	_, initiator, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, responder, err := generateTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientStatic, err := xferv3.StaticFromSeed(initiator.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStatic, err := xferv3.StaticFromSeed(responder.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := make(chan error, 1)
+	go func() {
+		session, err := xferv3.Accept(right, serverStatic, clientStatic.Public(), rand.Reader)
+		if err == nil {
+			err = Serve(context.Background(), NewConn(session), mustTestHost(t, "client"), *cfg)
+		}
+		serverDone <- err
+	}()
+	session, err := xferv3.Dial(left, clientStatic, serverStatic.Public(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewConn(session), left, serverDone
+}
+
+// pullConfig returns a server that authorizes the agreed pull and records the
+// source Hello it serves inline. pull.Epoch is 1, so the bound Hello epoch is 2.
+func pullConfig(hello zaptx.Hello, served chan zaptx.Hello) *ServerConfig {
+	versions := map[string]string{"amq": "test", "zap_proto": "1"}
+	return &ServerConfig{
+		Versions: versions, Peer: "client", Incarnation: "server-inc",
+		AuthorizePull: func(host string, pull zaptx.Pull) (zaptx.Hello, error) {
+			if host != "client" || pull.Proto != 1 || pull.Env != "test" || pull.DstSlot != "client-inc" || pull.Epoch != 1 {
+				return zaptx.Hello{}, zaptx.ErrUnauthorized
+			}
+			return hello, nil
+		},
+		SourceServe: func(_ context.Context, _ *Conn, h zaptx.Hello) error {
+			if served != nil {
+				served <- h
+			}
+			return nil
+		},
+	}
+}
+
+func pullHello() zaptx.Hello {
+	return zaptx.Hello{
+		Proto: 1, Tx: "0123456789abcdef0123456789abcdef", Env: "test",
+		SrcSlot: "server-inc", DstSlot: "client-inc", Role: zaptx.Source,
+		Epoch: 2, Predecessor: "0000000000000000000000000000000000000000000000000000000000000000",
+		Nonce:    "0123456789abcdef0123456789abcdef",
+		Versions: map[string]string{"amq": "test", "zap_proto": "1"},
+	}
+}
+
+func TestPullReversesRolesOnSameConnection(t *testing.T) {
+	hello := pullHello()
+	served := make(chan zaptx.Hello, 1)
+	peer, _, done := pullPair(t, pullConfig(hello, served))
+	got, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Tx != hello.Tx || got.Role != zaptx.Source || got.SrcSlot != "server-inc" || got.DstSlot != "client-inc" {
+		t.Fatalf("pull hello = %+v", got)
+	}
+	if got.Epoch != 2 {
+		t.Fatalf("pull hello epoch = %d, want destination epoch 1 + 1 = 2", got.Epoch)
+	}
+	// The destination answers hello_ok with the server's advertised versions.
+	if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: map[string]string{"amq": "test", "zap_proto": "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("server result = %v, want nil (inline source serve)", err)
+	}
+	if h := <-served; h.Tx != hello.Tx || h.Epoch != 2 {
+		t.Fatalf("source serve hello = %+v", h)
+	}
+}
+
+func TestPullRefusedWithoutCallbacks(t *testing.T) {
+	peer, left, done := pullPair(t, &ServerConfig{Versions: LocalVersions("test"), Peer: "client"})
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}})
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
+		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal", err)
+	}
+	_ = left.Close()
+	<-done
+}
+
+// TestPullRefusedByAuthorization exercises the real AuthorizePull callback,
+// which rejects a destination slot that does not match the local binding.
+func TestPullRefusedByAuthorization(t *testing.T) {
+	hello := pullHello()
+	peer, left, done := pullPair(t, pullConfig(hello, nil))
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "wrong-inc", Epoch: 1})
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
+		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal from AuthorizePull", err)
+	}
+	_ = left.Close()
+	<-done
+}
+
+// TestPullRejectsMismatchedSourceHello exercises the real AuthorizePull
+// callback returning a Hello whose DstSlot does not match the request; Serve
+// must refuse before sending it.
+func TestPullRejectsMismatchedSourceHello(t *testing.T) {
+	hello := pullHello()
+	hello.DstSlot = "someone-else"
+	cfg := pullConfig(hello, nil)
+	// Bypass the callback's own DstSlot check so the mismatched Hello reaches
+	// Serve's consistency check.
+	cfg.AuthorizePull = func(string, zaptx.Pull) (zaptx.Hello, error) { return hello, nil }
+	peer, left, done := pullPair(t, cfg)
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}})
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
+		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal for mismatched hello", err)
+	}
+	_ = left.Close()
+	<-done
+}
+
+func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
+	hello := pullHello()
+	started := false
+	cfg := pullConfig(hello, nil)
+	cfg.SourceServe = func(context.Context, *Conn, zaptx.Hello) error { started = true; return nil }
+	peer, left, done := pullPair(t, cfg)
+	if _, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: map[string]string{"amq": "test", "zap_proto": "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Answer hello_ok with different versions: the server must refuse before
+	// starting the source transaction.
+	if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: map[string]string{"zap_proto": "999"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The client surfaces the typed refusal; the server's send returns nil.
+	kind, body, err := peer.ReadRequest()
+	if err != nil || kind != frameRefuse {
+		t.Fatalf("client read kind=%v err=%v, want frameRefuse", kind, err)
+	}
+	var refusal Refusal
+	if err := decodeJSON(body, &refusal); err != nil || refusal.Code != "VERSION_MISMATCH" {
+		t.Fatalf("refusal = %+v err=%v, want VERSION_MISMATCH", refusal, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("server result = %v, want nil after delivering refusal", err)
+	}
+	if started {
+		t.Fatal("source started despite version mismatch")
+	}
+	_ = left.Close()
+}
+
+// TestFrameValuesStable pins the on-wire numbering. A new frame must append
+// after frameRefuse; inserting one earlier renumbers existing peers' frames.
+func TestFrameValuesStable(t *testing.T) {
+	if frameAbort != 31 || frameRefuse != 32 || framePull != 33 || frameProbeTransfers != 34 {
+		t.Fatalf("frame numbering changed: abort=%d refuse=%d pull=%d probeTransfers=%d", frameAbort, frameRefuse, framePull, frameProbeTransfers)
+	}
+}
+
+// TestReviewPullAgreement is the regression for the review finding that
+// servePull rewrote the authorized Hello instead of checking agreement: an
+// authorized epoch 9 was overwritten to 2 and a mismatched protocol version on
+// either side still reached SourceServe. The source Hello must be served
+// unchanged and each disagreement must refuse before the source starts.
+func TestReviewPullAgreement(t *testing.T) {
+	for _, bad := range []string{"epoch", "sourceVersions", "destinationVersions"} {
+		t.Run(bad, func(t *testing.T) {
+			h := pullHello()
+			cfg := pullConfig(h, nil)
+			p := zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1, Versions: cfg.Versions}
+			switch bad {
+			case "epoch":
+				h.Epoch = 9
+			case "sourceVersions":
+				h.Versions = map[string]string{"zap_proto": "999"}
+			case "destinationVersions":
+				p.Versions = map[string]string{"zap_proto": "999"}
+			}
+			served := make(chan zaptx.Hello, 1)
+			cfg = pullConfig(h, served)
+			peer, _, done := pullPair(t, cfg)
+			got, err := peer.Pull(t.Context(), p)
+			if err != nil {
+				return // refused before serving, as required
+			}
+			if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: cfg.Versions}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case s := <-served:
+				t.Fatalf("source started: authorized epoch %d versions %v, pull versions %v, sent epoch %d, served epoch %d versions %v", h.Epoch, h.Versions, p.Versions, got.Epoch, s.Epoch, s.Versions)
+			default:
+			}
+		})
+	}
+}

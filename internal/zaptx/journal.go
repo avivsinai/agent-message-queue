@@ -2,8 +2,11 @@ package zaptx
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -197,15 +200,79 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	return history, nil
 }
 
+// SourceSeal identifies the local artifacts sealed before surrender. Digest
+// authenticates the descriptor manifest, which in turn binds each artifact.
+type SourceSeal struct {
+	Tx, Digest string
+	Artifacts  []Artifact
+}
+
+// PrepareLineageLocked runs inside zapgate.WithTransferFamily before staging.
+// A nil seal on success means first import. A return must reverse the same
+// pair of slots and descend from the most recent acknowledged source grant.
+func PrepareLineageLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (Begin, *SourceSeal, error) {
+	if !ValidTx(tx) || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		return Begin{}, nil, ErrConflict
+	}
+	s, idx, err := scan(c, g, tx)
+	if err != nil {
+		return Begin{}, nil, err
+	}
+	b := s.begin
+	if idx.pending != tx || s.phase != "begin" || b.Role != Destination || !s.destinationGate(g) || b.Epoch != idx.epoch+1 {
+		return Begin{}, nil, ErrConflict
+	}
+	if idx.epoch == 0 {
+		if s.prior.State != zapgate.StateOpen || b.Predecessor != strings.Repeat("0", 64) {
+			return Begin{}, nil, ErrConflict
+		}
+		return b, nil, nil
+	}
+	if !idx.acked || s.prior.Reason != zapgate.ReasonSurrendered || b.Predecessor != idx.grant ||
+		b.Peer != idx.lastPeer || b.SrcSlot != idx.lastRemote {
+		return Begin{}, nil, ErrConflict
+	}
+	seal := idx.seal
+	if err := seal.readManifest(c); err != nil {
+		return Begin{}, nil, fmt.Errorf("PARKED_DIVERGED: repair prior source seal %s: %w", seal.Tx, err)
+	}
+	return b, &seal, nil
+}
+
+// readManifest verifies the exact descriptor bytes recorded at surrender.
+// The caller still has to verify each artifact against its descriptor.
+func (s *SourceSeal) readManifest(c *fsq.DeliveryRoot) error {
+	f, info, err := c.OpenRegularNoFollow(filepath.Join("seal-"+s.Tx, "manifest.json"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	const limit = 64 << 10 // An offer must fit in a single wire header.
+	if !fsq.SingleLink(info) || info.Mode().Perm() != 0600 || info.Size() > limit {
+		return ErrJournal
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	if len(data) > limit || hex.EncodeToString(sum[:]) != s.Digest || json.Unmarshal(data, &s.Artifacts) != nil {
+		return ErrJournal
+	}
+	return ValidateArtifacts(s.Artifacts)
+}
+
 type index struct {
-	acked       bool
-	fenced      bool
-	activeEpoch uint64
-	activeAt    time.Time
-	activeGrant string
-	pending     string
-	epoch       uint64
-	grant       string
+	seal                 SourceSeal
+	lastPeer, lastRemote string
+	acked                bool
+	fenced               bool
+	activeEpoch          uint64
+	activeAt             time.Time
+	activeGrant          string
+	pending              string
+	epoch                uint64
+	grant                string
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -345,6 +412,8 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		if item.phase == "acked" || item.phase == "active" {
 			if item.begin.Epoch > set.idx.epoch {
 				set.idx.acked = item.phase == "acked"
+				set.idx.seal = SourceSeal{Tx: item.tx, Digest: item.digest}
+				set.idx.lastPeer, set.idx.lastRemote = item.begin.Peer, item.begin.remote()
 				set.idx.epoch = item.begin.Epoch
 				set.idx.grant = GrantDigest(item.tx, item.begin, item.prepared)
 			}
