@@ -136,7 +136,7 @@ func (s *Store) denyTool(requestID, toolCallID, dialogID, reason string, now tim
 	if now.IsZero() || !validID(requestID) || !validID(toolCallID) {
 		return fmt.Errorf("invalid denial metadata")
 	}
-	reason = boundedSummary(reason)
+	reason = boundedReason(reason)
 	if reason == "" {
 		return fmt.Errorf("missing denial reason")
 	}

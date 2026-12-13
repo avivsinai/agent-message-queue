@@ -31,7 +31,7 @@ func (s *Store) refuseExternal(call Call, now time.Time, cause string) (Authoriz
 				r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness {
 				continue
 			}
-			reason := boundedSummary("external approval refused: " + cause)
+			reason := boundedReason("external approval refused: " + cause)
 			id, err := newAttemptID()
 			if err != nil {
 				return err

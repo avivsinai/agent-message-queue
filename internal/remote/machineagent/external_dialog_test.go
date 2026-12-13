@@ -63,6 +63,33 @@ func TestExternalDialogStoresSignedProofAndSendsRetryNudge(t *testing.T) {
 	}
 }
 
+func TestExternalDialogRejectsNoncanonicalApprovalBeforeRecording(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	now := time.Now()
+	req := externalDialogRequest(now)
+	if err := dialog.Open(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dialogTick(now)
+	post := f.agentMessages(machineChanA)[0]
+	evt := f.ownerSignedAt(t, machineChanA, "@agent "+dialog.ExternalCommand(req), now,
+		nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	if _, _, ok := f.s.dialogReplyOf(f.ownerMsg(machineChanA, evt)); ok {
+		t.Fatal("noncanonical signed reply was accepted")
+	}
+	_, _, answer, _, err := dialog.Lookup(dir, req.ID)
+	if err != nil || answer != nil {
+		t.Fatalf("noncanonical answer = %+v, %v", answer, err)
+	}
+	bound, err := binding.ReadNamed("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompts := inboxPrompts(t, bound.Root); len(prompts) != 0 {
+		t.Fatalf("noncanonical retry notices = %v", prompts)
+	}
+}
+
 func TestExternalDialogMailboxDenialDoesNotRequestRetry(t *testing.T) {
 	f, dir := ownerDialogServer(t)
 	now := time.Now()

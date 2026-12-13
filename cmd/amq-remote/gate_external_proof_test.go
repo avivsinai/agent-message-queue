@@ -23,6 +23,7 @@ import (
 
 type externalGateProofFixture struct {
 	home, cwd, dir, agent string
+	queueRoot             string
 	owner                 nostr.SecretKey
 	credential            machinecred.Credential
 }
@@ -108,7 +109,7 @@ func (f *externalGateProofFixture) start(t *testing.T) (actiongate.Request, dial
 	if decision, reason := f.call(t, "toolu_external_1", "gh pr merge 42", "PreToolUse"); decision != "deny" {
 		t.Fatalf("first decision = %q, reason %q", decision, reason)
 	}
-	requests := gateRequests(t, f.home)
+	requests := f.requests(t)
 	if len(requests) != 1 {
 		t.Fatalf("requests = %+v", requests)
 	}
@@ -142,9 +143,34 @@ func (f *externalGateProofFixture) answer(t *testing.T, answer dialog.Answer) {
 	}
 }
 
+func (f *externalGateProofFixture) requests(t *testing.T) []actiongate.Request {
+	t.Helper()
+	if f.queueRoot == "" {
+		return gateRequests(t, f.home)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(f.queueRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(f.queueRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	membership, err := actiongate.QueueRootScope(f.queueRoot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := actiongate.NewStore(root, membership).List(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return requests
+}
+
 func requireExternalPending(t *testing.T, f *externalGateProofFixture) {
 	t.Helper()
-	requests := gateRequests(t, f.home)
+	requests := f.requests(t)
 	if len(requests) != 1 || requests[0].Status != actiongate.Pending || requests[0].ActiveAttempt != "" || requests[0].EvidenceChannel != "" {
 		t.Fatalf("refused request changed approval state: %+v", requests)
 	}
@@ -229,6 +255,54 @@ func TestClaudeGateSignedExternalApprovalAllowsExactlyOneRetry(t *testing.T) {
 	}
 }
 
+func TestClaudeGateExternalApprovalBindingChangeDoesNotConsumeApproval(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mailbox bool
+	}{{name: "native"}, {name: "mailbox", mailbox: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newExternalGateProofFixture(t)
+			if test.mailbox {
+				root := t.TempDir()
+				f.queueRoot = root
+				if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("AM_ROOT", root)
+				t.Setenv("AM_ME", "worker")
+				if err := binding.WriteNamed(binding.Binding{Name: "gate-external-e2e", Carrier: binding.CarrierMailbox, Harness: "claude",
+					Root: root, Handle: "worker", HarnessSession: "gate-external-session"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request, opened := f.start(t)
+			f.answer(t, f.signedAnswer(t, request, opened, f.owner, dialog.ExternalCommand(opened), time.Now(), time.Now()))
+			bound, err := binding.ReadNamed("gate-external-e2e")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound.Harness = "codex"
+			if err := binding.WriteNamed(bound); err != nil {
+				t.Fatal(err)
+			}
+			if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 42", "PreToolUse"); decision != "deny" || !strings.Contains(reason, "binding") {
+				t.Fatalf("changed binding retry = %q, reason %q", decision, reason)
+			}
+			requireExternalPending(t, f)
+			refusals, err := dialog.ExternalRefusals(f.dir, request.ID)
+			if err != nil || len(refusals) != 1 || !strings.Contains(refusals[0].Reason, "binding") {
+				t.Fatalf("changed binding refusals = %+v, %v", refusals, err)
+			}
+		})
+	}
+}
+
 func TestClaudeGateExternalApprovalRefusesInvalidEvidence(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -306,6 +380,10 @@ func TestClaudeGateExternalApprovalChangedInputKeepsOriginalApprovalPending(t *t
 		t.Fatalf("changed input = %q, reason %q", decision, reason)
 	}
 	requireExternalPending(t, f)
+	refusals, err := dialog.ExternalRefusals(f.dir, request.ID)
+	if err != nil || len(refusals) != 1 || refusals[0].Attempt == "" || !strings.Contains(refusals[0].Reason, "another external approval is pending") {
+		t.Fatalf("changed input refusal = %+v, %v", refusals, err)
+	}
 	if dialogs, err := dialog.Requests(f.dir); err != nil || len(dialogs) != 1 {
 		t.Fatalf("changed input opened another dialog: %+v, %v", dialogs, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -133,7 +134,8 @@ func (s *Store) PrepareExternal(call Call, now time.Time, verifier ExternalAppro
 	if err == nil {
 		return auth, nil
 	}
-	refusal, refusalErr := s.refuseExternal(call, now, err.Error())
+	cause := strings.TrimPrefix(err.Error(), "approval state unavailable: ")
+	refusal, refusalErr := s.refuseExternal(call, now, cause)
 	if refusalErr != nil {
 		return Authorization{Decision: gate.Deny, Reason: "approval state unavailable"}, errors.Join(err, refusalErr)
 	}
@@ -346,9 +348,15 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 					r.Actor != call.Actor || r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness {
 					continue
 				}
-				auth = Authorization{Decision: gate.Deny, Reason: "another external approval is pending for this tool: " + r.ID,
-					Action: call.Match.Action, Target: call.Match.Target, RequestID: r.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
-				return errReadOnly
+				reason := "another external approval is pending for this tool: " + r.ID
+				id, err := newAttemptID()
+				if err != nil {
+					return err
+				}
+				a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
+				auth = Authorization{Decision: gate.Deny, Reason: reason, Action: call.Match.Action, Target: call.Match.Target,
+					RequestID: r.ID, AttemptID: a.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
+				return nil
 			}
 		}
 		if selected == nil && (external == nil || call.Facts.OwnerChannel != "external") && !gate.PermissionModeAsks(call.PermissionMode) {
@@ -512,7 +520,7 @@ func refuseApprovalReuse(state *State, r Request, call Call, fingerprint string,
 	if err != nil {
 		return Authorization{}, err
 	}
-	reason = boundedSummary(reason)
+	reason = boundedReason(reason)
 	a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
 	return Authorization{Decision: gate.Deny, Reason: reason, Action: r.Action, Target: r.Target,
 		RequestID: r.ID, AttemptID: a.ID, Fingerprint: fingerprint, ExpiresAt: r.ExpiresAt}, nil
