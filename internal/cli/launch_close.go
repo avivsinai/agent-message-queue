@@ -57,10 +57,7 @@ func runLaunchClose(args []string) error {
 	result.RemoveWorktrees = *removeWorktrees
 	projectRoot := ""
 	if err == nil && *removeWorktrees {
-		projectRoot, err = os.Getwd()
-		if err == nil {
-			projectRoot, err = filepath.EvalSymlinks(projectRoot)
-		}
+		projectRoot, err = discoverLaunchCloseProjectRoot()
 	}
 	if err == nil {
 		var pinned *fsq.DeliveryRoot
@@ -114,6 +111,38 @@ func runLaunchClose(args []string) error {
 		return WithExitCode(result.ExitCode, errors.New(why))
 	}
 	return nil
+}
+
+func discoverLaunchCloseProjectRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if rc, err := findAndLoadAmqrc(); err == nil && rc.Dir != "" {
+		return canonicalLaunchCloseProjectPath(rc.Dir)
+	} else if err != nil && !errors.Is(err, errAmqrcNotFound) {
+		return "", err
+	}
+	if path, present, err := findProjectLaunchJSONPath(); err != nil {
+		return "", err
+	} else if present {
+		return canonicalLaunchCloseProjectPath(filepath.Dir(filepath.Dir(path)))
+	}
+	if base := detectAgentMailDir(); base != "" {
+		if !filepath.IsAbs(base) {
+			base = filepath.Join(cwd, base)
+		}
+		return canonicalLaunchCloseProjectPath(filepath.Dir(base))
+	}
+	return canonicalLaunchCloseProjectPath(cwd)
+}
+
+func canonicalLaunchCloseProjectPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(absolute)
 }
 
 func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, error) {
