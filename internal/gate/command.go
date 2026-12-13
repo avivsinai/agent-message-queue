@@ -343,6 +343,9 @@ func envSplitOperands(words []string) ([]string, bool, bool) {
 	default:
 		return nil, false, true
 	}
+	if parameterExpansion([]string{value}) {
+		return nil, true, false
+	}
 	body := splitCommands(value)
 	// SHORTCUT: accept one command group. Preserve punctuation roles before
 	// accepting more; ambiguous groups stay unverified.
@@ -358,10 +361,45 @@ func expansionMarker(input []rune, index int, quoted bool) string {
 	if index+1 < len(input) && input[index+1] == '(' {
 		return opaqueCommand
 	}
-	if quoted {
-		return opaqueExpansion
+	if !quoted {
+		return opaqueUnquotedExpansion
 	}
-	return opaqueUnquotedExpansion
+	if index+1 >= len(input) {
+		return opaqueUnquotedExpansion
+	}
+	if input[index+1] == '{' {
+		for offset := index + 2; offset < len(input); offset++ {
+			if input[offset] == '}' {
+				if offset == index+2 || !shellNameStart(input[index+2]) {
+					return opaqueUnquotedExpansion
+				}
+				return opaqueExpansion
+			}
+			if !shellNameChar(input[offset]) {
+				return opaqueUnquotedExpansion
+			}
+		}
+		return opaqueUnquotedExpansion
+	}
+	if !shellNameStart(input[index+1]) {
+		return opaqueUnquotedExpansion
+	}
+	offset := index + 2
+	for offset < len(input) && shellNameChar(input[offset]) {
+		offset++
+	}
+	if offset < len(input) && input[offset] == '[' {
+		return opaqueUnquotedExpansion
+	}
+	return opaqueExpansion
+}
+
+func shellNameStart(char rune) bool {
+	return char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z'
+}
+
+func shellNameChar(char rune) bool {
+	return shellNameStart(char) || char >= '0' && char <= '9'
 }
 
 // commandArgs skips only well-known wrapper positions. Unknown wrapper
