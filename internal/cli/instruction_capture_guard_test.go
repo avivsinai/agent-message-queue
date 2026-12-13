@@ -292,6 +292,60 @@ func TestAgentReferenceToCaptureAdvancesEvidenceGeneration(t *testing.T) {
 	}
 }
 
+func TestHandoffUserNoticeAdvancesEvidenceGeneration(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "lead,user,bob,carol"}); err != nil {
+		t.Fatal(err)
+	}
+	enableInstructionCaptureForCLI(t, root)
+	evidence := writeInstructionCLICapture(t, root, "handoff-reference-target", "preserve the handoff evidence\n", time.Now().UTC())
+	generationPath := filepath.Join(root, "agents", "user", ".instruction-capture-generation")
+	readPlan := func() int {
+		t.Helper()
+		data, err := os.ReadFile(generationPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) != 2 {
+			t.Fatalf("generation = %q", data)
+		}
+		plan, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	request := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "bob", "--kind", "todo", "--refs", evidence.EventID, "--body", "review against the owner evidence", "--json")
+	before := readPlan()
+	if _, err := runHandoffAs(t, root, "bob", request["id"].(string), "carol", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	if after := readPlan(); after != before+1 {
+		t.Fatalf("user handoff notice plan = %d, want %d", after, before+1)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = delivery.Close() }()
+	first := outgoingMessage{recipients: []string{thread.HumanHandle}, deliveryFS: delivery, refs: []string{evidence.EventID}}
+	second := outgoingMessage{recipients: []string{thread.HumanHandle}, deliveryFS: delivery, refs: []string{evidence.EventID}}
+	before = readPlan()
+	if err := deliverHandoffWithOwnerReferenceLock(first, second, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if after := readPlan(); after != before+1 {
+		t.Fatalf("two user legs took %d plan changes, want one", after-before)
+	}
+}
+
 func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
 	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
 		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-root-pin",

@@ -132,6 +132,38 @@ func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessa
 	})
 }
 
+func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver func() error) error {
+	type evidenceRoot struct {
+		root *fsq.DeliveryRoot
+		refs []string
+	}
+	var roots []evidenceRoot
+	for _, message := range []outgoingMessage{first, second} {
+		if message.deliveryFS == nil || !slices.Contains(message.recipients, thread.HumanHandle) {
+			continue
+		}
+		index := slices.IndexFunc(roots, func(current evidenceRoot) bool {
+			return os.SameFile(current.root.FileInfo(), message.deliveryFS.FileInfo())
+		})
+		if index < 0 {
+			roots = append(roots, evidenceRoot{root: message.deliveryFS, refs: slices.Clone(message.refs)})
+			continue
+		}
+		roots[index].refs = append(roots[index].refs, message.refs...)
+	}
+	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.root.Base(), b.root.Base()) })
+	var deliverAt func(int) error
+	deliverAt = func(index int) error {
+		if index == len(roots) {
+			return deliver()
+		}
+		return instruction.WithOwnerEvidenceReferenceLock(roots[index].root, roots[index].refs, func() error {
+			return deliverAt(index + 1)
+		})
+	}
+	return deliverAt(0)
+}
+
 func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	var out outgoingOutcome
 	send := func() error {
@@ -148,7 +180,7 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 }
 
 func deliverOutgoing(m outgoingMessage) error {
-	out, err := sendOutgoing(m)
+	out, err := sendOutgoingAuthorized(m)
 	return reportOutgoing(m, out, err)
 }
 

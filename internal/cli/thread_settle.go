@@ -151,9 +151,6 @@ func runThreadSettle(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
-	}
 	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
@@ -363,7 +360,7 @@ func runThreadSettle(args []string) error {
 			continue
 		}
 		msgID := ""
-		err := deliverOutgoing(outgoingMessage{
+		message := outgoingMessage{
 			deliveryFS:   deliveryFS,
 			sourceFS:     deliveryFS,
 			deliveryRoot: root,
@@ -382,7 +379,9 @@ func runThreadSettle(args []string) error {
 			outID:        &msgID,
 			silent:       true,
 			admission:    admission,
-		})
+		}
+		outcome, err := sendOutgoingAuthorized(message)
+		err = reportOutgoing(message, outcome, err)
 
 		result.Settled = append(result.Settled, threadSettleEntryJSON{
 			Thread:    g.Thread,

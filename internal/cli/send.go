@@ -117,9 +117,6 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
-	}
 	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err

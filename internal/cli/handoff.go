@@ -412,7 +412,7 @@ func runHandoff(args []string) error {
 		if m1.me == thread.HumanHandle {
 			return instruction.WithOwnerEvidenceLock(m1.sourceFS, deliverAuthorized)
 		}
-		return deliverWithOwnerReferenceLock(m1, func(outgoingMessage) error { return deliverAuthorized() })
+		return deliverHandoffWithOwnerReferenceLock(m1, m2, deliverAuthorized)
 	}
 	err = planSendStep(leg1Args, nil, false, true, func(m1 outgoingMessage) error {
 		if len(leg2Args) == 0 {
