@@ -57,7 +57,6 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			digest := sha256.Sum256([]byte(key))
 			record.Question = &Question{ID: id, Thread: "permlearn/" + hex.EncodeToString(digest[:]), From: actor, Created: now.UTC()}
 		}
-		record.Question.From = actor
 		record.SuppressUntil = time.Time{}
 		candidate, err := questionMessage(record, Class(event))
 		if err != nil {
@@ -109,7 +108,7 @@ func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now
 	if err := deliverQuestion(root, question, data); err != nil {
 		return err
 	}
-	missing := false
+	missing, closeDecided := false, false
 	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
 		for key, record := range state.Records {
 			if record.Question == nil || record.Question.ID != question.ID {
@@ -121,6 +120,7 @@ func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now
 				state.Records[key] = record
 				return true, nil
 			}
+			closeDecided = !record.Published
 			return false, nil
 		}
 		missing = true
@@ -128,6 +128,9 @@ func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now
 	})
 	if missing {
 		return CloseQuestion(root, question, "The learning record was evicted before publication completed.")
+	}
+	if err == nil && closeDecided {
+		return CloseQuestion(root, question, "The owner answered before publication completed.")
 	}
 	return err
 }

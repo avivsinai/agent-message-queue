@@ -58,6 +58,52 @@ func TestPublishCrashAfterCommitReusesOneQuestion(t *testing.T) {
 	}
 }
 
+func TestPublishRetryKeepsCommittedActor(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "actor")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, _, ok, err := prepareQuestion(root, "alpha", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if err := Publish(root, "beta", event, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	message := readPublishedQuestion(t, root, question.ID)
+	if message.Header.From != "alpha" {
+		t.Fatalf("committed sender changed to %q", message.Header.From)
+	}
+}
+
+func TestPublishDecisionBetweenCommitAndDeliveryClosesAsk(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "decided-during-publish")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Store{root: root}).Record(decisionFor(record)); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPrepared(root, question, data, now); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 2 {
+		t.Fatalf("decided publication left an open ask: %d files", len(files))
+	}
+}
+
 func TestPublishButtonsAndHardClasses(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "buttons")
