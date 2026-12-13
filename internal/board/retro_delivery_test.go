@@ -226,6 +226,16 @@ func TestRetroDeliveryChangeRequestsStayInTheirDeliveryWindow(t *testing.T) {
 	if got := windowed.ChangeRequests.Count; got == nil || *got != 0 {
 		t.Fatalf("windowed report changes_requested = %v, want 0", got)
 	}
+	historical := state.deliveryHistory(created.Add(time.Minute), created.Add(40*time.Minute), until)
+	if len(historical.Rows) != 1 {
+		t.Fatalf("historical rows = %d, want 1", len(historical.Rows))
+	}
+	if got := historical.Rows[0].ChangesRequested; got == nil || *got != 1 {
+		t.Fatalf("historical delivery 1 changes_requested = %v, want 1", got)
+	}
+	if got := historical.ChangeRequests.Count; got == nil || *got != 1 {
+		t.Fatalf("historical report changes_requested = %v, want 1", got)
+	}
 }
 
 func TestRetroDeliveryRejectsWrongTaskNamespaceAndAmbiguousReviews(t *testing.T) {

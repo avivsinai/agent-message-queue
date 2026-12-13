@@ -202,7 +202,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	reviews := map[int]*retroDeliveryReviewState{}
-	priorReviews := map[retroDeliveryTaskKey]*retroDeliveryReviewState{}
+	var priorReviews []*retroDeliveryReviewState
+	priorCurrent := map[retroDeliveryTaskKey]*retroDeliveryReviewState{}
+	priorBySHA := map[retroDeliverySHAKey]*retroDeliveryReviewState{}
 	lastReviews := map[string]time.Time{}
 	seats := map[usage.RosterKey]*RetroDeliverySeat{}
 	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
@@ -274,10 +276,16 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 			lastDeliveries[key] = event
 			current[key] = -1
+			delete(priorCurrent, key)
 			if event.at.Before(since) || !event.at.Before(until) {
-				// Keep an out-of-window review state so its timestamp can bound the
-				// next in-window delivery's change-request cohort.
-				priorReviews[key] = &retroDeliveryReviewState{joinable: true, deliveredAt: event.at, namespace: event.namespace, task: event.task, rounds: map[int]*retroDeliveryReviewRound{}}
+				if event.at.Before(since) {
+					prior := &retroDeliveryReviewState{joinable: true, deliveredAt: event.at, namespace: event.namespace, task: event.task, rounds: map[int]*retroDeliveryReviewRound{}}
+					priorReviews = append(priorReviews, prior)
+					priorCurrent[key] = prior
+					if event.sha != "" && !ambiguousDeliveries[key] {
+						priorBySHA[retroDeliverySHAKey{task: key, sha: event.sha}] = prior
+					}
+				}
 				continue
 			}
 			row := RetroDeliveryRow{
@@ -379,7 +387,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 						reviews[index].add(event)
 						break
 					}
-					if prior := priorReviews[scopeKey]; prior != nil {
+					if prior := priorBySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; prior != nil {
 						prior.add(event)
 						break
 					}
@@ -393,7 +401,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				}
 				if index >= 0 {
 					reviews[index].add(event)
-				} else if prior := priorReviews[scopeKey]; prior != nil {
+				} else if prior := priorCurrent[scopeKey]; prior != nil {
 					prior.add(event)
 				}
 				break
@@ -402,9 +410,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	}
 	// Seed lower bounds from pre-window deliveries, including reviews whose
 	// exact merge SHA was bound during the event pass.
-	for key, prior := range priorReviews {
+	for _, prior := range priorReviews {
 		if prior.latestRound > 0 {
-			lastReviews[key.namespace+"\x00"+key.task] = prior.rounds[prior.latestRound].at
+			key := prior.namespace + "\x00" + prior.task
+			at := prior.rounds[prior.latestRound].at
+			if at.After(lastReviews[key]) {
+				lastReviews[key] = at
+			}
 		}
 	}
 	// Build the typed final-GO evidence once, separate from the counted model
