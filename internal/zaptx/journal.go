@@ -250,6 +250,7 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 	if err != nil {
 		return journalSet{}, err
 	}
+	var peer string
 	for _, file := range entries {
 		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
 		if !ok || !hexID(id, 32) {
@@ -258,6 +259,11 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		item, err := load(c, id)
 		if err != nil {
 			return journalSet{}, err
+		}
+		if peer == "" {
+			peer = item.begin.Peer
+		} else if item.begin.Peer != peer {
+			return journalSet{}, ErrConflict
 		}
 		if item.phase == "superseded" {
 			if set.reclaimed != nil {
@@ -323,10 +329,10 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		}
 	}
 	for id, item := range set.states {
-		if item.begin.Env != g.Env || item.begin.local() != g.Incarnation {
-			if _, retired := set.retired[id]; retired {
-				continue
-			}
+		if _, retired := set.retired[id]; retired {
+			continue
+		}
+		if item.begin.Env != g.Env || item.begin.local() != g.Incarnation || item.generation > g.Generation {
 			return journalSet{}, ErrConflict
 		}
 		for _, record := range item.records {

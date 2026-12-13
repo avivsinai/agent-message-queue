@@ -58,9 +58,6 @@ func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
 	if err != nil {
 		return state{}, err
 	}
-	if set.reclaimed != nil {
-		return *set.reclaimed, nil
-	}
 	if set.idx.pending != "" {
 		return set.states[set.idx.pending], nil
 	}
@@ -70,10 +67,13 @@ func reclaimLast(c *fsq.DeliveryRoot, g zapgate.Gate) (state, error) {
 			latest = item
 		}
 	}
-	if latest.tx == "" {
-		return state{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
+	if latest.tx != "" {
+		return latest, nil
 	}
-	return latest, nil
+	if set.reclaimed != nil {
+		return *set.reclaimed, nil
+	}
+	return state{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
 }
 
 func reclaimRecordTime(s state) time.Time {
