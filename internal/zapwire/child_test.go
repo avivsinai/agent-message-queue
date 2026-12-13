@@ -203,10 +203,10 @@ func TestRealCompanionProbe(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(clientWorkspace, ".amq"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(clientWorkspace, ".amq", "zap.json"), []byte(`{"version":1,"env":"test","root":"client","sessions":[],"repositories":[{"id":"app","worktrees":["."]}],"seats":["client"],"tracker":{"kind":"none","remote":""}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(clientWorkspace, ".amq", "zap.json"), []byte(`{"version":1,"env":"test","root":"client","sessions":[],"repositories":[{"id":"app","worktrees":["app"]}],"seats":["client"],"tracker":{"kind":"none","remote":""}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.invalid"}, {"add", ".gitignore", ".amq/zap.json"}, {"commit", "-qm", "declare scope"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.invalid"}, {"add", ".gitignore", ".amq/zap.json"}, {"commit", "-qm", "declare scope"}, {"worktree", "add", "-q", "-b", "fixture", "app"}} {
 		cmd := exec.Command("git", append([]string{"-C", clientWorkspace}, args...)...)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, output)

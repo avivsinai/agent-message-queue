@@ -136,6 +136,31 @@ func (c *Conn) request(kind byte, value any, expected byte) ([]byte, error) {
 	return body, nil
 }
 
+const probeTransferPageLimit = 100
+
+func validateTransferPage(page *zaptx.ProbeTransfers, count int, after string) error {
+	if page == nil || page.Count != count || count < 0 || len(page.Transfers) > probeTransferPageLimit {
+		return errors.New("PROTO_MISMATCH: invalid pending transfer page")
+	}
+	if len(page.Transfers) == 0 {
+		if count == 0 && !page.More {
+			return nil
+		}
+		return errors.New("PROTO_MISMATCH: empty pending transfer page")
+	}
+	previous := after
+	for _, transfer := range page.Transfers {
+		if _, err := xferv3.ParseID(transfer.ID); err != nil || transfer.ID <= previous || transfer.Age < 0 {
+			return errors.New("PROTO_MISMATCH: invalid pending transfer evidence")
+		}
+		previous = transfer.ID
+	}
+	if page.More && len(page.Transfers) != probeTransferPageLimit {
+		return errors.New("PROTO_MISMATCH: partial pending transfer page")
+	}
+	return nil
+}
+
 func (c *Conn) Probe(_ context.Context, probe zaptx.Probe) (zaptx.ProbeOK, error) {
 	var answer zaptx.ProbeOK
 	body, err := c.request(frameProbe, probe, frameProbeOK)
@@ -146,29 +171,34 @@ func (c *Conn) Probe(_ context.Context, probe zaptx.Probe) (zaptx.ProbeOK, error
 		return answer, err
 	}
 	count := answer.PendingTransfers.Count
-	for answer.PendingTransfers.More {
-		last := answer.PendingTransfers.Transfers
-		if len(last) == 0 || count < len(answer.PendingTransfers.Transfers) {
-			return answer, errors.New("PROTO_MISMATCH: invalid pending transfer page")
+	page := answer.PendingTransfers
+	after := ""
+	var transfers []zaptx.ProbeTransfer
+	for {
+		if err := validateTransferPage(page, count, after); err != nil {
+			return answer, err
 		}
-		body, err = c.request(frameProbeTransfers, zaptx.ProbeTransferPage{After: last[len(last)-1].ID}, frameProbeOK)
+		if len(transfers)+len(page.Transfers) > count {
+			return answer, errors.New("PROTO_MISMATCH: pending transfer count overflow")
+		}
+		transfers = append(transfers, page.Transfers...)
+		if !page.More {
+			break
+		}
+		after = page.Transfers[len(page.Transfers)-1].ID
+		body, err = c.request(frameProbeTransfers, zaptx.ProbeTransferPage{After: after}, frameProbeOK)
 		if err != nil {
 			return answer, err
 		}
-		var page zaptx.ProbeTransfers
-		if err := decodeJSON(body, &page); err != nil {
+		page = new(zaptx.ProbeTransfers)
+		if err := decodeJSON(body, page); err != nil {
 			return answer, err
 		}
-		if page.Count != count || len(page.Transfers) == 0 || page.Transfers[0].ID <= last[len(last)-1].ID {
-			return answer, errors.New("PROTO_MISMATCH: pending transfers changed during enumeration")
-		}
-		answer.PendingTransfers.Transfers = append(answer.PendingTransfers.Transfers, page.Transfers...)
-		answer.PendingTransfers.More = page.More
 	}
-	if len(answer.PendingTransfers.Transfers) != count {
+	if len(transfers) != count {
 		return answer, errors.New("PROTO_MISMATCH: pending transfer count does not match pages")
 	}
-	answer.PendingTransfers.More = false
+	answer.PendingTransfers = &zaptx.ProbeTransfers{Count: count, Transfers: transfers}
 	return answer, nil
 }
 

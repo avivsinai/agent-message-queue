@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -20,16 +21,6 @@ type Owed struct {
 }
 
 func ListTx(root string, peer Host) ([]Owed, error) {
-	return listTx(root, peer, false)
-}
-
-// ListTxForInspection reports malformed or unreadable pending evidence
-// instead of silently presenting an incomplete outbox.
-func ListTxForInspection(root string, peer Host) ([]Owed, error) {
-	return listTx(root, peer, true)
-}
-
-func listTx(root string, peer Host, strict bool) ([]Owed, error) {
 	dir := filepath.Join(root, "bridge", txDirName, peer.s)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -51,9 +42,6 @@ func listTx(root string, peer Host, strict bool) ([]Owed, error) {
 		}
 		id, err := ParseID(name)
 		if err != nil {
-			if strict {
-				return nil, fmt.Errorf("invalid pending transfer name %q", name)
-			}
 			continue
 		}
 		path := filepath.Join(dir, name)
@@ -70,9 +58,6 @@ func listTx(root string, peer Host, strict bool) ([]Owed, error) {
 		}
 		signed, payload, err := ParseBundle(raw)
 		if err != nil || signed.ID() != id {
-			if strict {
-				return nil, fmt.Errorf("invalid pending transfer %q", name)
-			}
 			continue
 		}
 		owed = append(owed, Owed{Signed: signed, Payload: payload, Path: path})
@@ -80,6 +65,73 @@ func listTx(root string, peer Host, strict bool) ([]Owed, error) {
 	sort.Slice(owed, func(i, j int) bool {
 		return owed[i].Signed.ID().String() < owed[j].Signed.ID().String()
 	})
+	return owed, nil
+}
+
+type PendingMetadata struct {
+	ID       ID
+	Modified time.Time
+}
+
+// ListTxMetadataForInspection takes one compact snapshot of pending evidence.
+// It never retains payload bytes. Malformed, oversized, non-regular, or torn
+// evidence fails closed; a file that vanishes after enumeration is ignored.
+func ListTxMetadataForInspection(root string, peer Host) ([]PendingMetadata, error) {
+	dir := filepath.Join(root, "bridge", txDirName, peer.s)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var owed []PendingMetadata
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || name == "tmp" {
+			continue
+		}
+		if strings.HasSuffix(name, ".no") {
+			if _, err := ParseID(strings.TrimSuffix(name, ".no")); err == nil {
+				continue
+			}
+		}
+		id, err := ParseID(name)
+		if err != nil {
+			return nil, fmt.Errorf("invalid pending transfer name %q", name)
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid pending transfer %q: not a regular file", name)
+		}
+		facts, torn, ledErr := readLedger(ledgerPath(root, id))
+		if ledErr != nil || torn {
+			return nil, fmt.Errorf("invalid pending transfer %q: ledger is unsettled", name)
+		}
+		if foldState(facts) == StateDiscard {
+			continue
+		}
+		raw, ok, err := readBundle(path)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("invalid pending transfer %q", name)
+		}
+		signed, err := ParseBundleRecord(raw)
+		if err != nil || signed.ID() != id || signed.Record().Dest().Host() != peer {
+			return nil, fmt.Errorf("invalid pending transfer %q", name)
+		}
+		owed = append(owed, PendingMetadata{ID: id, Modified: info.ModTime()})
+	}
+	sort.Slice(owed, func(i, j int) bool { return owed[i].ID.String() < owed[j].ID.String() })
 	return owed, nil
 }
 

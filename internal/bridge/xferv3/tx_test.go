@@ -52,3 +52,45 @@ func TestVerifyAndConsumeBindsReceiptToItem(t *testing.T) {
 		t.Fatalf("path remains: %v", err)
 	}
 }
+
+func TestInspectionRejectsMalformedPendingEvidence(t *testing.T) {
+	local, remote := newPeerHost(t, "local", "alice", bytes.Repeat([]byte{1}, 32)), newPeerHost(t, "remote", "bob", bytes.Repeat([]byte{2}, 32))
+	pinPeers(t, &local, &remote)
+	pinPeers(t, &remote, &local)
+	writeOwed(t, local, remote, "malformed", "payload")
+	items, err := ListTx(local.root, remote.host)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ListTx: %v, %+v", err, items)
+	}
+	path := items[0].Path
+	for _, tc := range []struct {
+		name   string
+		mutate func()
+	}{
+		{"malformed bundle", func() {
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"oversized bundle", func() {
+			if err := os.Truncate(path, maxBundleBytes+1); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"nonregular bundle", func() {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("missing", path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.mutate()
+			if _, err := ListTxMetadataForInspection(local.root, remote.host); err == nil {
+				t.Fatal("malformed pending evidence was ignored")
+			}
+		})
+	}
+}

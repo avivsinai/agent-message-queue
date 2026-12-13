@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
@@ -37,7 +38,7 @@ type ServerConfig struct {
 	SourceServe      func(context.Context, *Conn, zaptx.Hello) error
 	ProbeReservation func(zaptx.Probe) (reserved bool, err error)
 	TrackerReachable func(context.Context, string) bool
-	PendingTransfers func(string, string) (*zaptx.ProbeTransfers, error)
+	PendingTransfers func(string) ([]xferv3.PendingMetadata, error)
 	PreflightOffer   func(zaptx.Offer) error
 	Offer            func(zaptx.Offer, io.Reader) error
 	Prepared         func() (zaptx.Prepared, error)
@@ -65,7 +66,7 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			if tx != "" {
 				return conn.Refuse("PROTO_MISMATCH", "probe is a one-shot read-only exchange")
 			}
-			more, err := serveProbe(ctx, conn, peer, body, cfg)
+			more, pending, err := serveProbe(ctx, conn, peer, body, cfg)
 			if err != nil {
 				return err
 			}
@@ -77,7 +78,7 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 				if kind != frameProbeTransfers {
 					return conn.Refuse("PROTO_MISMATCH", "expected a pending transfer page")
 				}
-				more, err = serveTransferPage(conn, peer, body, cfg)
+				more, err = serveTransferPage(conn, peer, body, pending)
 				if err != nil {
 					return err
 				}
@@ -160,42 +161,44 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 	}
 }
 
-func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) (bool, error) {
+func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) (bool, []xferv3.PendingMetadata, error) {
 	var probe zaptx.Probe
 	if err := decodeJSON(body, &probe); err != nil || probe.Proto != Protocol {
-		return false, refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
+		return false, nil, refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
 	}
 	if probe.Env != cfg.Slot.Env || !validSlotLabel(probe.SrcSlot) || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local {
-		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
+		return false, nil, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
 	}
 	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
-		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
+		return false, nil, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
 	reserved, err := cfg.ProbeReservation(probe)
 	if err != nil || !reserved {
-		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
+		return false, nil, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
 	g, m, err := zapgate.Status(cfg.Root)
 	if err != nil || g.Env != cfg.Slot.Env || m.Incarnation != cfg.Incarnation {
-		return false, conn.Refuse("SLOT_MOVED", "local slot binding is unavailable")
+		return false, nil, conn.Refuse("SLOT_MOVED", "local slot binding is unavailable")
 	}
 	incarnation := cfg.Incarnation
 	observation, err := zaptx.Observe(m, g)
 	if err != nil {
-		return false, conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
+		return false, nil, conn.Refuse("UNSETTLED_STATE", "local transfer journal is unsettled")
 	}
 	answer := zaptx.ProbeOK{Versions: cfg.Versions, DstSlotReserved: reserved, DstSlotIncarnation: incarnation,
 		Gate: zaptx.ProbeGate{State: g.State, Reason: g.Reason}, Epoch: observation.Epoch, Activated: observation.Activated, Surrendered: observation.Surrendered}
 	if cfg.TrackerReachable != nil && cfg.TrackerReachable(ctx, probe.TrackerRemote) {
 		answer.TrackerRemote = probe.TrackerRemote
 	}
+	var pending []xferv3.PendingMetadata
 	if cfg.PendingTransfers != nil {
-		answer.PendingTransfers, err = cfg.PendingTransfers(peer.String(), "")
+		pending, err = cfg.PendingTransfers(peer.String())
 		if err != nil {
-			return false, conn.Refuse("UNSETTLED_STATE", "local outbound transfer state is unavailable")
+			return false, nil, conn.Refuse("UNSETTLED_STATE", "local outbound transfer state is unavailable")
 		}
+		answer.PendingTransfers = transferPage(pending, "", time.Now())
 	}
-	return answer.PendingTransfers != nil && answer.PendingTransfers.More, conn.Reply(frameProbeOK, answer)
+	return answer.PendingTransfers != nil && answer.PendingTransfers.More, pending, conn.Reply(frameProbeOK, answer)
 }
 
 // servePull reverses roles on the same authenticated connection. On success
@@ -367,17 +370,31 @@ func validSlotLabel(value string) bool {
 	return value != "" && len(value) <= 255 && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n")
 }
 
-func serveTransferPage(conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) (bool, error) {
-	if cfg.PendingTransfers == nil {
+func transferPage(pending []xferv3.PendingMetadata, after string, now time.Time) *zaptx.ProbeTransfers {
+	page := &zaptx.ProbeTransfers{Count: len(pending), Transfers: make([]zaptx.ProbeTransfer, 0, min(len(pending), 100))}
+	for _, item := range pending {
+		id := item.ID.String()
+		if id <= after {
+			continue
+		}
+		if len(page.Transfers) == 100 {
+			page.More = true
+			break
+		}
+		age := max(now.Sub(item.Modified), 0)
+		page.Transfers = append(page.Transfers, zaptx.ProbeTransfer{ID: id, Age: age})
+	}
+	return page
+}
+
+func serveTransferPage(conn *Conn, peer xferv3.Host, body []byte, pending []xferv3.PendingMetadata) (bool, error) {
+	if pending == nil {
 		return false, conn.Refuse("NOT_SUPPORTED", "this amq-zap does not report pending transfers")
 	}
 	var page zaptx.ProbeTransferPage
 	if err := decodeJSON(body, &page); err != nil || page.After == "" {
 		return false, refuseOrError(conn, "PROTO_MISMATCH", "invalid pending transfer page", err)
 	}
-	answer, err := cfg.PendingTransfers(peer.String(), page.After)
-	if err != nil {
-		return false, conn.Refuse("UNSETTLED_STATE", "local outbound transfer state is unavailable")
-	}
+	answer := transferPage(pending, page.After, time.Now())
 	return answer.More, conn.Reply(frameProbeOK, answer)
 }
