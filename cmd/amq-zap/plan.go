@@ -108,6 +108,16 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	err = zapwire.DialConfigured(ctx, slot.Root, peer, func(ctx context.Context, conn zaptx.Peer) error {
 		var probeErr error
 		dst, probeErr = conn.Probe(ctx, probe)
+		if probeErr != nil || dst.Versions["zap_pending_transfers"] != "1" {
+			return probeErr
+		}
+		wire, ok := conn.(interface {
+			PendingTransfers(context.Context) (*zaptx.ProbeTransfers, error)
+		})
+		if !ok {
+			return fmt.Errorf("PROTO_MISMATCH: peer advertised pending transfers without page support")
+		}
+		p.Destination.PendingTransfers, probeErr = wire.PendingTransfers(ctx)
 		return probeErr
 	})
 	if err != nil {

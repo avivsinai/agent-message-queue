@@ -63,7 +63,6 @@ type ProbeOK struct {
 	Activated          bool              `json:"activated"`
 	Surrendered        bool              `json:"surrendered"`
 	TrackerRemote      string            `json:"tracker_remote,omitempty"`
-	PendingTransfers   *ProbeTransfers   `json:"pending_transfers,omitempty"`
 }
 
 // Pull asks the authenticated peer to become the source of a return

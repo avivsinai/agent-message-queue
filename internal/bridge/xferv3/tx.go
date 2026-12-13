@@ -88,7 +88,16 @@ func ListTxMetadataForInspection(root string, peer Host) ([]PendingMetadata, err
 	var owed []PendingMetadata
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || name == "tmp" {
+		if name == "tmp" || fsq.IsCreateNewTempName(name) {
+			continue
+		}
+		if cut := strings.LastIndex(name, ".tmp-"); cut > 0 && fsq.IsAtomicWriteTempName(name, name[1:cut]) {
+			continue
+		}
+		if entry.IsDir() {
+			if _, err := ParseID(name); err == nil {
+				return nil, fmt.Errorf("invalid pending transfer %q: not a regular file", name)
+			}
 			continue
 		}
 		if strings.HasSuffix(name, ".no") {
@@ -119,6 +128,9 @@ func ListTxMetadataForInspection(root string, peer Host) ([]PendingMetadata, err
 			continue
 		}
 		raw, ok, err := readBundle(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

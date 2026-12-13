@@ -167,38 +167,43 @@ func (c *Conn) Probe(_ context.Context, probe zaptx.Probe) (zaptx.ProbeOK, error
 	if err != nil {
 		return answer, err
 	}
-	if err := decodeJSON(body, &answer); err != nil || answer.PendingTransfers == nil {
-		return answer, err
-	}
-	count := answer.PendingTransfers.Count
-	page := answer.PendingTransfers
+	err = decodeJSON(body, &answer)
+	return answer, err
+}
+
+func (c *Conn) PendingTransfers(_ context.Context) (*zaptx.ProbeTransfers, error) {
+	var answer *zaptx.ProbeTransfers
 	after := ""
 	var transfers []zaptx.ProbeTransfer
+	count := -1
 	for {
-		if err := validateTransferPage(page, count, after); err != nil {
-			return answer, err
+		body, err := c.request(frameProbeTransfers, zaptx.ProbeTransferPage{After: after}, frameProbeOK)
+		if err != nil {
+			return nil, err
 		}
-		if len(transfers)+len(page.Transfers) > count {
-			return answer, errors.New("PROTO_MISMATCH: pending transfer count overflow")
+		page := new(zaptx.ProbeTransfers)
+		if err := decodeJSON(body, page); err != nil {
+			return nil, err
+		}
+		if count < 0 {
+			count = page.Count
+		}
+		if err := validateTransferPage(page, count, after); err != nil {
+			return nil, err
+		}
+		if len(transfers)+len(page.Transfers) > count || page.More && len(transfers)+len(page.Transfers) >= count {
+			return nil, errors.New("PROTO_MISMATCH: invalid pending transfer count")
 		}
 		transfers = append(transfers, page.Transfers...)
 		if !page.More {
 			break
 		}
 		after = page.Transfers[len(page.Transfers)-1].ID
-		body, err = c.request(frameProbeTransfers, zaptx.ProbeTransferPage{After: after}, frameProbeOK)
-		if err != nil {
-			return answer, err
-		}
-		page = new(zaptx.ProbeTransfers)
-		if err := decodeJSON(body, page); err != nil {
-			return answer, err
-		}
 	}
 	if len(transfers) != count {
-		return answer, errors.New("PROTO_MISMATCH: pending transfer count does not match pages")
+		return nil, errors.New("PROTO_MISMATCH: pending transfer count does not match pages")
 	}
-	answer.PendingTransfers = &zaptx.ProbeTransfers{Count: count, Transfers: transfers}
+	answer = &zaptx.ProbeTransfers{Count: count, Transfers: transfers}
 	return answer, nil
 }
 
