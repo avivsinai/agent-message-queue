@@ -194,18 +194,24 @@ func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T
 	}
 	req := &SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "worker", Adapter: PiProvider, Command: []string{PiProvider, "--model", "provider/model:high"}, ResumePolicy: ResumeEnabled}}}}
 	for _, tt := range []struct {
-		name    string
-		oldEnv  map[string]string
-		planEnv map[string]string
-		wantErr bool
+		name            string
+		oldEnv          map[string]string
+		planEnv         map[string]string
+		dropSessionSlot bool
+		wantErr         bool
 	}{
 		{name: "missing marker after upgrade"},
 		{name: "another old environment value", oldEnv: map[string]string{"LANG": "C"}, wantErr: true},
 		{name: "new plan adds another key", planEnv: map[string]string{"LANG": "C", sessionguard.PiSessionEnv: fresh.ConversationID}, wantErr: true},
 		{name: "different existing marker", oldEnv: map[string]string{sessionguard.PiSessionEnv: testConversationID}, wantErr: true},
+		{name: "old ticket lacks session carrier", dropSessionSlot: true, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: PiProvider, ProviderVersion: "1.2.0", ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", Backend: CommandsBackendName, Profile: CommandsProfile().Identity(), ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv, DeclaredInputs: declaredConversationInputs(nil, nil), TargetEnv: tt.oldEnv})
+			targetArgv, dynamicArgv := fresh.Argv, fresh.DynamicArgv
+			if tt.dropSessionSlot {
+				targetArgv, dynamicArgv = []string{provider}, nil
+			}
+			ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: PiProvider, ProviderVersion: "1.2.0", ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", Backend: CommandsBackendName, Profile: CommandsProfile().Identity(), ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: targetArgv, DynamicArgv: dynamicArgv, DeclaredInputs: declaredConversationInputs(nil, nil), TargetEnv: tt.oldEnv})
 			if err != nil {
 				t.Fatal(err)
 			}

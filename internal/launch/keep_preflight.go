@@ -111,7 +111,7 @@ func keepConversationEnvironmentMatches(ticket ExecutionTicket, plan AgentPlan) 
 	previous := ticket.TargetEnv
 	// Pi plans from before ConversationEnv lack only the managed-seat marker.
 	// Accept that one upgrade while keeping every other environment byte strict.
-	if ticket.Provider == PiProvider && plan.ConversationID != "" &&
+	if ticket.Provider == PiProvider && hasPriorPiSessionSlot(ticket, plan.ConversationID) &&
 		slices.Contains(plan.ConversationEnv, sessionguard.PiSessionEnv) &&
 		plan.EnvOverlay[sessionguard.PiSessionEnv] == plan.ConversationID {
 		if _, marked := previous[sessionguard.PiSessionEnv]; !marked {
@@ -124,6 +124,24 @@ func keepConversationEnvironmentMatches(ticket ExecutionTicket, plan AgentPlan) 
 		}
 	}
 	return maps.Equal(plan.EnvOverlay, previous)
+}
+
+func hasPriorPiSessionSlot(ticket ExecutionTicket, conversationID string) bool {
+	if conversationID == "" || ticket.ConversationID != conversationID {
+		return false
+	}
+	slots := 0
+	for _, dynamic := range ticket.DynamicArgv {
+		if dynamic.Kind != DynamicArgConversationID {
+			continue
+		}
+		slots++
+		if dynamic.Index <= 0 || dynamic.Index >= len(ticket.TargetArgv) ||
+			ticket.TargetArgv[dynamic.Index-1] != "--session-id" || ticket.TargetArgv[dynamic.Index] != conversationID {
+			return false
+		}
+	}
+	return slots == 1
 }
 
 func validateKeepConversationInputs(ticket ExecutionTicket, current ProjectAgentConfig, plan AgentPlan) error {
