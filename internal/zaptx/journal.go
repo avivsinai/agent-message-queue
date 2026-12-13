@@ -24,6 +24,8 @@ type entry struct {
 	Record
 }
 
+// openControl opens the physical control directory without acquiring its
+// lock. Callers that mutate or remove state must already hold control.lock.
 func openControl(m zapgate.Marker) (*fsq.DeliveryRoot, error) {
 	physical, err := filepath.EvalSymlinks(m.Control)
 	if err != nil || physical != m.Control {
@@ -114,35 +116,6 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 		return state{}, ErrConflict
 	}
 	return s, nil
-}
-
-// Observation describes durable local evidence without taking control.lock.
-// It cannot substitute for an authorization check at transaction start.
-type Observation struct {
-	Fenced    bool
-	Activated bool
-	Epoch     uint64
-}
-
-// Observe refuses competing or incomplete attempts. Callers recheck the
-// binding and gate after the probe and before acting.
-func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
-	if g.Env != m.Env || g.Incarnation != m.Incarnation {
-		return Observation{}, ErrJournal
-	}
-	c, err := openControl(m)
-	if err != nil {
-		return Observation{}, err
-	}
-	defer func() { _ = c.Close() }()
-	_, idx, err := scan(c, g, "")
-	if err != nil {
-		return Observation{}, err
-	}
-	if idx.pending != "" {
-		return Observation{}, ErrBusy
-	}
-	return Observation{Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
 }
 
 // AuthorizeHello validates a transaction against read-only local journal
@@ -341,6 +314,35 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		}
 		return c.SyncDirChain("tx")
 	})
+}
+
+// Observation describes durable local evidence without taking control.lock.
+// It cannot substitute for an authorization check at transaction start.
+type Observation struct {
+	Fenced    bool
+	Activated bool
+	Epoch     uint64
+}
+
+// Observe refuses competing or incomplete attempts. Callers hold the
+// appropriate lock or recheck the binding and gate before acting.
+func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
+	if g.Env != m.Env || g.Incarnation != m.Incarnation {
+		return Observation{}, ErrJournal
+	}
+	c, err := openControl(m)
+	if err != nil {
+		return Observation{}, err
+	}
+	defer func() { _ = c.Close() }()
+	_, idx, err := scan(c, g, "")
+	if err != nil {
+		return Observation{}, err
+	}
+	if idx.pending != "" {
+		return Observation{}, ErrBusy
+	}
+	return Observation{Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
 }
 
 // Read returns advice only. It does not contact the peer or change admission.

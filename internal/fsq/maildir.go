@@ -110,8 +110,8 @@ func DeliverToInboxes(root *DeliveryRoot, recipients []string, filename string, 
 	mailboxDirs := make([]string, 0, len(recipients)*2)
 	for _, recipient := range recipients {
 		mailboxDirs = append(mailboxDirs,
-			filepath.Join("agents", recipient, "inbox", "tmp"),
-			filepath.Join("agents", recipient, "inbox", "new"),
+			MailboxRootRelativePath(recipient, MailboxInboxTmp),
+			MailboxRootRelativePath(recipient, MailboxInboxNew),
 		)
 	}
 	// syncAlways: this delivery is about to ACKNOWLEDGE a message to its
@@ -122,8 +122,8 @@ func DeliverToInboxes(root *DeliveryRoot, recipients []string, filename string, 
 	}
 	stages := make([]stagedDelivery, 0, len(recipients))
 	for _, recipient := range recipients {
-		tmpDir := filepath.Join("agents", recipient, "inbox", "tmp")
-		newDir := filepath.Join("agents", recipient, "inbox", "new")
+		tmpDir := MailboxRootRelativePath(recipient, MailboxInboxTmp)
+		newDir := MailboxRootRelativePath(recipient, MailboxInboxNew)
 		tmpPath, err := uniqueAttemptTmpPath(tmpDir, filename)
 		if err != nil {
 			return nil, cleanupStagedTmp(root, stages, err)
@@ -197,8 +197,8 @@ func DeliverToExistingInbox(root *DeliveryRoot, agent, filename string, data []b
 	if err := ValidateExistingMailboxLayout(root, agent); err != nil {
 		return "", err
 	}
-	tmpDir := filepath.Join("agents", agent, "inbox", "tmp")
-	newDir := filepath.Join("agents", agent, "inbox", "new")
+	tmpDir := MailboxRootRelativePath(agent, MailboxInboxTmp)
+	newDir := MailboxRootRelativePath(agent, MailboxInboxNew)
 
 	// Verify directories exist (never create in foreign roots).
 	if !root.dirExists(tmpDir) {

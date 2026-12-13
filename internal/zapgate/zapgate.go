@@ -458,6 +458,20 @@ func Status(root string) (Gate, Marker, error) {
 // It writes the binding marker only at B; children created later inherit the
 // slot through FamilyBase without stamping.
 func SlotAdd(root, control, env, incarnation string) error {
+	return SlotAddWithPublication(root, control, env, incarnation, nil)
+}
+
+// SlotPublication prepares durable slot state before the binding commit,
+// then publishes its host-visible registration after that commit.
+type SlotPublication struct {
+	Prepare func(Marker) error
+	Publish func(Marker) error
+}
+
+// SlotAddWithPublication runs both publication phases while the same
+// control, idle-writer and registration locks are held. Prepare prevents a
+// binding without its slot record; Publish completes the host registry.
+func SlotAddWithPublication(root, control, env, incarnation string, publication *SlotPublication) error {
 	if runtime.GOOS == "windows" {
 		return ErrUnsupportedOS
 	}
@@ -496,6 +510,18 @@ func SlotAdd(root, control, env, incarnation string) error {
 		return err
 	}
 	return lock.WithExclusiveFileLock(filepath.Join(control, ControlLockName), func() error {
+		// Prepare can overwrite durable slot state. Recheck the gate under
+		// this control's lock before permitting any publication callback.
+		if _, err := os.Lstat(filepath.Join(control, GateName)); err == nil {
+			if _, markerErr := os.Lstat(BindingPath(base)); markerErr == nil {
+				return ErrAlreadyBound
+			} else if !os.IsNotExist(markerErr) {
+				return markerErr
+			}
+			return fmt.Errorf("zapgate: control already has a gate")
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		return withIdleWriters(base, func() error {
 			return lock.WithExclusiveFileLock(filepath.Join(base, "meta", RegisterLockName), func() error {
 				if _, err := os.Lstat(BindingPath(base)); err == nil {
@@ -508,7 +534,18 @@ func SlotAdd(root, control, env, incarnation string) error {
 					return err
 				}
 				m := Marker{Env: env, Incarnation: incarnation, Control: control, RootPath: base, RootToken: token}
-				return publishSlot(m)
+				if publication != nil && publication.Prepare != nil {
+					if err := publication.Prepare(m); err != nil {
+						return err
+					}
+				}
+				if err := publishSlot(m); err != nil {
+					return err
+				}
+				if publication != nil && publication.Publish != nil {
+					return publication.Publish(m)
+				}
+				return nil
 			})
 		})
 	})

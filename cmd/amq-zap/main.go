@@ -8,7 +8,9 @@
 //
 // Slot and offline queue commands:
 //
-//		amq-zap slot add --root R --control C
+//		amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+//		amq-zap slot list [--json]
+//		amq-zap slot remove ENV [--json]
 //		amq-zap pause --root R
 //		amq-zap resume --root R
 //		amq-zap status --root R [--tx TX]
@@ -35,12 +37,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 )
 
 // version is set at build time with -X main.version; go build without it
@@ -125,6 +132,14 @@ func runSlot(args []string) int {
 		switch args[1] {
 		case "add":
 			return zapRunSlotAdd(args[2:], jsonOut)
+		case "list":
+			if len(args) != 2 {
+				zapUsage()
+				return 2
+			}
+			return zapRunSlotList(jsonOut)
+		case "remove":
+			return zapRunSlotRemove(args[2:], jsonOut)
 		default:
 			zapUsage()
 			return 2
@@ -145,7 +160,9 @@ func zapUsageText() string {
 	return `usage:
   amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
   amq-zap worktree import --repo DIR [--at PATH ...] FILE
-  amq-zap slot add --root R --control C
+  amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+  amq-zap slot list [--json]
+  amq-zap slot remove ENV [--json]
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
@@ -355,37 +372,104 @@ func remoteWriterActive(base string) bool {
 }
 
 func zapRunSlotAdd(args []string, jsonOut bool) int {
+	if runtime.GOOS == "windows" {
+		return rootError(zapgate.ErrUnsupportedOS, jsonOut)
+	}
 	fs := flag.NewFlagSet("slot add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := zapRootFlag(fs)
-	control := fs.String("control", "", "control directory for the slot")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if fs.NArg() != 0 || *root == "" || *control == "" {
+	if len(args) == 0 {
 		zapUsage()
 		return 2
 	}
-	env, err := zapRandomID()
-	if err != nil {
-		return rootError(err, jsonOut)
+	env := args[0]
+	args = args[1:]
+	root := zapRootFlag(fs)
+	control := fs.String("control", "", "control directory for the slot")
+	workspace := fs.String("workspace", "", "workspace directory for the slot")
+	peer := fs.String("peer", "", "pinned peer host id")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *root == "" || *control == "" || *workspace == "" || *peer == "" {
+		zapUsage()
+		return 2
 	}
 	incarnation, err := zapRandomID()
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
-	if err := zapgate.SlotAdd(*root, *control, env, incarnation); err != nil {
-		return rootError(err, jsonOut)
+	canonical := func(path string) string {
+		if err != nil {
+			return ""
+		}
+		var abs string
+		abs, err = filepath.Abs(path)
+		if err != nil {
+			return ""
+		}
+		var resolved string
+		resolved, err = filepath.EvalSymlinks(abs)
+		return resolved
 	}
-	g, m, err := zapgate.Status(*root)
+	rootPath := canonical(*root)
+	workspacePath := canonical(*workspace)
+	if err == nil {
+		err = os.MkdirAll(*control, 0700)
+	}
+	controlPath := canonical(*control)
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
-	res := slotResult{Root: *root, Control: *control, Env: env, Incarnation: incarnation, Gate: g, Marker: &m}
-	if jsonOut {
-		return zapPrintJSON(res)
+	identity, err := fsq.StableTreeIdentity(rootPath)
+	if err != nil {
+		return rootError(err, jsonOut)
 	}
-	fmt.Printf("slot added: root %s control %s env %s incarnation %s state %s\n", *root, *control, env, incarnation, g.State)
+	s := zapslot.Slot{Version: 1, Env: env, Root: rootPath, RootIdentity: identity,
+		Workspace: workspacePath, Control: controlPath, PeerHostID: *peer,
+		Incarnation: incarnation, Created: time.Now().UTC()}
+	if err := zapslot.Add(s); err != nil {
+		return rootError(err, jsonOut)
+	}
+	s, err = zapslot.Load(env)
+	if err != nil {
+		return rootError(err, jsonOut)
+	}
+	if jsonOut {
+		return zapPrintJSON(s)
+	}
+	fmt.Printf("slot added: root %s control %s env %s incarnation %s\n", s.Root, s.Control, s.Env, s.Incarnation)
+	return 0
+}
+
+func zapRunSlotList(jsonOut bool) int {
+	slots, err := zapslot.List()
+	if err != nil {
+		return rootError(err, jsonOut)
+	}
+	if jsonOut {
+		return zapPrintJSON(slots)
+	}
+	for _, s := range slots {
+		fmt.Printf("%s root %s workspace %s control %s peer %s\n", s.Env, s.Root, s.Workspace, s.Control, s.PeerHostID)
+	}
+	return 0
+}
+
+func zapRunSlotRemove(args []string, jsonOut bool) int {
+	if len(args) != 1 {
+		zapUsage()
+		return 2
+	}
+	if err := zapslot.Remove(args[0]); err != nil {
+		return rootError(err, jsonOut)
+	}
+	if jsonOut {
+		return zapPrintJSON(struct {
+			Env     string `json:"env"`
+			Removed bool   `json:"removed"`
+		}{args[0], true})
+	}
+	fmt.Printf("slot removed: %s; root and gate history retained\n", args[0])
 	return 0
 }
 
