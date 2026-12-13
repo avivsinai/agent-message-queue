@@ -16,11 +16,18 @@ func (b *TmuxBackend) hasSession(ctx context.Context, name string) (bool, error)
 	if err == nil {
 		return true, nil
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+	if code, ok := commandExitCode(err); ok && code == 1 {
 		return false, nil
 	}
 	return false, err
+}
+
+func commandExitCode(err error) (int, bool) {
+	var exitErr interface{ ExitCode() int }
+	if !errors.As(err, &exitErr) {
+		return 0, false
+	}
+	return exitErr.ExitCode(), true
 }
 
 func (b *TmuxBackend) args(args ...string) []string {

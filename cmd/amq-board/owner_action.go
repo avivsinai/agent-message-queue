@@ -93,6 +93,22 @@ func allowlistedOwnerArgv(argv []string) bool {
 	return false
 }
 
+func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches func(context.Context) bool) string {
+	if ctx.Err() != nil {
+		return "request ended before dispatch"
+	}
+	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) {
+		if ctx.Err() != nil {
+			return "request ended before dispatch"
+		}
+		return "owner mailbox identity changed"
+	}
+	if ctx.Err() != nil {
+		return "request ended before dispatch"
+	}
+	return ""
+}
+
 func runOwnerAction(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, spec ownerActionSpec, versionMatches func(context.Context) bool) board.AnswerResult {
 	// A nil executor selects the production CLI command. An explicit executor
 	// keeps the command-interpreter seam used by the other owner-action kinds.
@@ -237,8 +253,8 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		return refuse("owner mailbox route changed")
 	}
 	runner := pinned.Run.(execRunner)
-	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) || ctx.Err() != nil {
-		return refuse("owner mailbox identity changed or request ended before dispatch")
+	if reason := ownerDispatchRefusal(ctx, runner, versionMatches); reason != "" {
+		return refuse(reason)
 	}
 	if spec.preReserve != nil {
 		model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
