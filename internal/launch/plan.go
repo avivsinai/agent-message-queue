@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const PlanVersion = 1
@@ -361,8 +362,15 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 				initial.SHA256 = ""
 			}
 		}
+		envOverlay := cloneEnv(agent.EnvOverlay)
+		// The Pi marker duplicates the adapter-minted conversation ID. Bind its
+		// dynamic shape, not a different random value from each planning pass.
+		if agent.ConversationID != "" && envOverlay[sessionguard.PiSessionEnv] == agent.ConversationID &&
+			slices.ContainsFunc(agent.DynamicArgv, func(dynamic DynamicArg) bool { return dynamic.Kind == DynamicArgConversationID }) {
+			envOverlay[sessionguard.PiSessionEnv] = "${conversation_id}"
+		}
 		agents[i] = staticAgentPlan{
-			Handle: agent.Handle, Argv: argv, EnvOverlay: agent.EnvOverlay,
+			Handle: agent.Handle, Argv: argv, EnvOverlay: envOverlay,
 			Cwd: agent.Cwd, Worktree: canonicalWorktreePlan(agent.Worktree), AdapterMode: agent.AdapterMode, ResumePolicy: agent.ResumePolicy,
 			PreSpawnAcquire: agent.PreSpawnAcquire, Execution: canonicalPlanExecution(agent.Execution),
 			InitialInput: initial, Wrapper: cloneWrapper(agent.Wrapper),

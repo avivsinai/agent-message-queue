@@ -492,6 +492,20 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID {
 		t.Fatalf("fresh Pi agent marker = %#v", fresh.EnvOverlay)
 	}
+	changedSession := fresh
+	changedSession.Argv = slices.Clone(fresh.Argv)
+	changedSession.EnvOverlay = cloneEnv(fresh.EnvOverlay)
+	changedSession.ConversationID = testConversationID
+	changedSession.Argv[changedSession.DynamicArgv[0].Index] = testConversationID
+	changedSession.EnvOverlay[sessionguard.PiSessionEnv] = testConversationID
+	firstDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{fresh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedDigest, err := PrepareTrustPlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{changedSession}})
+	if err != nil || changedDigest != firstDigest {
+		t.Fatalf("dynamic Pi session changed trust digest: %s != %s, %v", changedDigest, firstDigest, err)
+	}
 	for _, model := range []string{"", "-x"} {
 		invalid := request
 		invalid.CommittedArgs = []string{"--model", model}
