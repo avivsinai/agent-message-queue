@@ -101,19 +101,49 @@ func TestPopupAnswerUsesOwnerAnswerPath(t *testing.T) {
 	if item.ID == "" || !item.Blocking {
 		t.Fatalf("blocking question not projected: %+v", f.model.Inbox.Items)
 	}
-	p := newQuestionPopup(nil, nil)
-	p.enabled = true
-	p.answer = ownerAnswer(t.Context(), f.store, f.env)
+	loader := &board.Live{Now: time.Now, Load: func() (board.FileConfig, []string) { return board.FileConfig{}, nil }}
+	p := newQuestionPopup(&syncRun{store: f.store, env: f.env, loader: loader}, nil)
+	delivered := make(chan board.AnswerResult, 1)
+	submit := ownerAnswer(t.Context(), f.store, f.env)
+	p.answer = func(ctx context.Context, request board.AnswerRequest) board.AnswerResult {
+		result := submit(ctx, request)
+		delivered <- result
+		return result
+	}
 	p.ask = func(_ context.Context, _, _ string, buttons []string, _ time.Duration) (int, bool, error) {
 		if !reflect.DeepEqual(buttons, []string{"Open board", "Today", "Later"}) {
 			t.Fatalf("buttons = %v", buttons)
 		}
 		return 2, true, nil
 	}
-	p.show(t.Context(), item)
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := board.DefaultConfig()
+	cfg.Notifications.Popup = board.NotificationPopupBlocking
+	p.pass(t.Context(), state, nil, cfg)
+	select {
+	case result := <-delivered:
+		if result.ID == "" || result.Reason != "" {
+			t.Fatalf("popup answer result = %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("popup did not answer")
+	}
 	answers := f.answers(t)
 	if len(answers) != 1 || strings.TrimSpace(answers[0].Body) != "Later" {
 		t.Fatalf("answers = %+v, want one Later reply", answers)
+	}
+	// A dialog already on screen can be stale. The normal owner path must
+	// reject its pick after the question was answered elsewhere.
+	p.show(t.Context(), item)
+	result := <-delivered
+	if result.Reason == "" {
+		t.Fatalf("late popup answer result = %+v, want refusal", result)
+	}
+	if answers := f.answers(t); len(answers) != 1 {
+		t.Fatalf("late popup wrote another answer: %+v", answers)
 	}
 }
 
