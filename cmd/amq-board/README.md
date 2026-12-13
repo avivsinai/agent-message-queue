@@ -1281,6 +1281,18 @@ root contains identical IDs from two sessions. A matching reviewed event and
 task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
 
+### Ask routes
+
+`ask_routes` counts owner questions sent through AMQ and resolved question
+dialogs left in chat, per session and seat. `amq_questions` uses the question's
+creation time; `dialog_questions` uses the dialog's resolution time. Exact
+bindings and ready conversation records join a dialog to its seat. A missing
+or ambiguous seat keeps the count in a row with `binding` and
+`seat_unresolved: true`; AMQ never guesses from display text. The report
+contains counts and typed identities only, never message bodies or dialog
+prompts. Text prints the same counts. Comparison JSON names them
+`current_ask_routes` and `previous_ask_routes`.
+
 ### Delivery outcomes
 
 Retro JSON includes a versioned `delivery` report. Its `since` and `until`
