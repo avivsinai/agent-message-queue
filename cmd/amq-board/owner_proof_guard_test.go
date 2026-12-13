@@ -45,7 +45,8 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 	if output, err := exec.Command("go", "build", "-o", boardExe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build amq-board: %v: %s", err, output)
 	}
-	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	amqExe := buildAnswerCLI(t)
+	fixture := newAnswerFixture(t, amqExe, "")
 	base := fixture.store.BaseRoot
 	home := t.TempDir()
 	for _, env := range fixture.env.Run.(execRunner).amqEnv {
@@ -71,7 +72,9 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		t.Helper()
 		command := exec.Command(boardExe, args...)
 		command.Dir = fixture.projectDir
-		command.Env = append([]string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1", "AM_ROOT=" + base}, env...)
+		// The board child must use the test-built AMQ, never an installed one.
+		path := filepath.Dir(amqExe) + string(os.PathListSeparator) + os.Getenv("PATH")
+		command.Env = append([]string{"HOME=" + home, "PATH=" + path, "AMQ_NO_UPDATE_CHECK=1", "AM_ROOT=" + base}, env...)
 		output, err := command.CombinedOutput()
 		if err == nil {
 			return 0, string(output)
