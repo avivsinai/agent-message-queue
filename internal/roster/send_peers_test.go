@@ -1,0 +1,28 @@
+package roster
+
+import (
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/config"
+)
+
+func TestCheckSendRequiresEveryApplicableRoster(t *testing.T) {
+	declarations := Declarations{
+		{SendPeers: config.SendPeers{"consultant": {"lead"}}},
+		{SendPeers: config.SendPeers{"consultant": {"other"}}},
+	}
+	restricted, err := declarations.CheckSend("lead", "consultant")
+	if !restricted || err == nil {
+		t.Fatalf("second roster widened the first: restricted=%v err=%v", restricted, err)
+	}
+}
+
+func TestParseKeepsPeerRuleErrorsSeparateFromRosterErrors(t *testing.T) {
+	roster := parse("config.json", []byte(`{"agents":["alpha"],"send_peers":{"beta":[]}}`), nil)
+	if roster.Err != nil || roster.SendPeersErr == nil {
+		t.Fatalf("parse errors = roster %v, peers %v", roster.Err, roster.SendPeersErr)
+	}
+	if len(roster.Agents) != 1 || roster.Agents[0] != "alpha" {
+		t.Fatalf("valid agents were lost: %+v", roster.Agents)
+	}
+}
