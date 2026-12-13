@@ -426,6 +426,10 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 	if err := zapslot.Add(s); err != nil {
 		return rootError(err, jsonOut)
 	}
+	s, err = zapslot.Load(env)
+	if err != nil {
+		return rootError(err, jsonOut)
+	}
 	if jsonOut {
 		return zapPrintJSON(s)
 	}

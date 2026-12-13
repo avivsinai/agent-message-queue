@@ -91,10 +91,25 @@ func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
 	}
 	args := []string{"slot", "add", stored.Env, "--root", root, "--workspace", workspace,
 		"--control", control, "--peer", stored.PeerHostID, "--json"}
-	if code := run(args); code != 0 {
-		t.Fatalf("interrupted CLI retry: exit %d", code)
+	// run emits the committed durable record, not the fresh retry inputs.
+	out, err := os.CreateTemp(t.TempDir(), "slot")
+	mustOK(t, err)
+	stdout := os.Stdout
+	os.Stdout = out
+	code := run(args)
+	os.Stdout = stdout
+	mustOK(t, out.Close())
+	printed, err := os.ReadFile(out.Name())
+	mustOK(t, err)
+	if code != 0 {
+		t.Fatalf("interrupted CLI retry: exit %d, output %s", code, printed)
 	}
-	got, err := zapslot.Load(stored.Env)
+	var got zapslot.Slot
+	mustOK(t, json.Unmarshal(printed, &got))
+	if got != stored {
+		t.Fatalf("CLI output = %+v; stored = %+v", got, stored)
+	}
+	got, err = zapslot.Load(stored.Env)
 	if err != nil || got != stored {
 		t.Fatalf("CLI retry = %+v, %v; stored = %+v", got, err, stored)
 	}

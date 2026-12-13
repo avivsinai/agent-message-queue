@@ -215,18 +215,21 @@ func Add(s Slot) error {
 		}
 		// An interrupted publication already has its durable slot and binding.
 		// Reuse that identity and refuse a different operator reservation.
-		g, marker, statusErr := zapgate.Status(s.Root)
-		if statusErr != nil || g.Env != s.Env || marker.Control != s.Control ||
-			marker.RootPath != s.Root || marker.RootToken != s.RootIdentity {
-			return err
-		}
-		current, loadErr := loadControl(s.Control)
-		stable := current
-		stable.Incarnation, stable.Created = s.Incarnation, s.Created
-		if loadErr != nil || stable != s || g.Incarnation != current.Incarnation {
-			return errors.New("SLOT_INVALID: incomplete registration has a different or missing slot record")
-		}
-		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), writeIndex)
+		// Revalidate every fact under the control lock before publishing.
+		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
+			g, marker, statusErr := zapgate.Status(s.Root)
+			if statusErr != nil || g.Env != s.Env || marker.Control != s.Control ||
+				marker.RootPath != s.Root || marker.RootToken != s.RootIdentity {
+				return err
+			}
+			current, loadErr := loadControl(s.Control)
+			stable := current
+			stable.Incarnation, stable.Created = s.Incarnation, s.Created
+			if loadErr != nil || stable != s || g.Incarnation != current.Incarnation {
+				return errors.New("SLOT_INVALID: incomplete registration has a different or missing slot record")
+			}
+			return writeIndex()
+		})
 	})
 }
 

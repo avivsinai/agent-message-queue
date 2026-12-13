@@ -510,6 +510,18 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 		return err
 	}
 	return lock.WithExclusiveFileLock(filepath.Join(control, ControlLockName), func() error {
+		// Prepare can overwrite durable slot state. Recheck the gate under
+		// this control's lock before permitting any publication callback.
+		if _, err := os.Lstat(filepath.Join(control, GateName)); err == nil {
+			if _, markerErr := os.Lstat(BindingPath(base)); markerErr == nil {
+				return ErrAlreadyBound
+			} else if !os.IsNotExist(markerErr) {
+				return markerErr
+			}
+			return fmt.Errorf("zapgate: control already has a gate")
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		return withIdleWriters(base, func() error {
 			return lock.WithExclusiveFileLock(filepath.Join(base, "meta", RegisterLockName), func() error {
 				if _, err := os.Lstat(BindingPath(base)); err == nil {
