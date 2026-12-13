@@ -2,7 +2,11 @@ package workspace
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 // VerifyZapScope compares the bytes read through the workspace directory
@@ -102,4 +106,16 @@ func ZapPlanWorktrees(ctx context.Context, repo string, selected []string) ([]Za
 		return nil, err
 	}
 	return plans, nil
+}
+
+// ZapTrackerRemoteReachable performs the read-only Git transport probe for
+// a validated tracker URL. It never writes repository state or returns the
+// remote's diagnostic output.
+func ZapTrackerRemoteReachable(ctx context.Context, address string) bool {
+	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", address, "HEAD")
+	cmd.Dir = string(filepath.Separator)
+	cmd.Env = append(StableGitEnvironment(os.Environ()), "GIT_ALLOW_PROTOCOL=ssh:https",
+		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no")
+	cmd.WaitDelay = time.Second
+	return cmd.Run() == nil
 }

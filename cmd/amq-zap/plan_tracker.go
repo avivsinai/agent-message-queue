@@ -96,12 +96,7 @@ func checkTrackerRemote(ctx context.Context, address string) error {
 	if _, hasPassword := u.User.Password(); hasPassword || u.Scheme == "https" && u.User != nil {
 		return fmt.Errorf("TRACKER_UNAVAILABLE: use a tracker URL without embedded credentials")
 	}
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", u.String(), "HEAD")
-	cmd.Dir = string(filepath.Separator)
-	cmd.Env = append(workspace.StableGitEnvironment(os.Environ()), "GIT_ALLOW_PROTOCOL=ssh:https",
-		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no")
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	if !workspace.ZapTrackerRemoteReachable(ctx, u.String()) {
 		return fmt.Errorf("TRACKER_UNAVAILABLE: cannot reach the configured tracker remote")
 	}
 	return nil
