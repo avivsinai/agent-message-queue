@@ -129,7 +129,11 @@ func Guard(root string) (_ func(), guardErr error) {
 		return nil, fmt.Errorf("%w: resolve queue family: %w", ErrUnadmitted, err)
 	}
 	meta := filepath.Join(base, "meta")
-	if _, err := os.Stat(meta); os.IsNotExist(err) {
+	if info, err := os.Stat(meta); err == nil && info.Mode().IsRegular() {
+		// A regular file precludes both a binding and concurrent slot creation.
+		// Swarm delivery can continue when its upgrade metadata is unavailable.
+		return noRelease, nil
+	} else if os.IsNotExist(err) {
 		// A queue can already have writers before its first metadata file.
 		// Do not create queue state in arbitrary non-queue directories.
 		agents, err := os.Stat(filepath.Join(base, "agents"))
