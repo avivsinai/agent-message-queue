@@ -67,6 +67,9 @@ const (
 	MailboxReceipts    MailboxLeaf = "receipts"
 	MailboxAckSent     MailboxLeaf = "acks/sent"
 	MailboxAckReceived MailboxLeaf = "acks/received"
+	// MailboxDLQLocks holds advisory-lock files. Purge removes one lock only
+	// after its envelope is gone; routine delivery never creates this leaf.
+	MailboxDLQLocks MailboxLeaf = "dlq/locks"
 	// MailboxFollowUps holds a sender's follow-up timers. It is created on
 	// first use and is not part of the required layout: a mailbox without it
 	// is complete.
