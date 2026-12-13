@@ -103,7 +103,7 @@ func TestRunUpgradeHomebrewUnreadableVersionRetriesLater(t *testing.T) {
 		t.Fatalf("managed upgrade: %v", err)
 	}
 	if got := strings.Count(stderr, "warning: rules-change notices:"); got != 1 ||
-		!strings.Contains(stderr, fixture.newCellar) || !strings.Contains(stderr, fixture.readVersionErr.Error()) {
+		!strings.Contains(stderr, update.CanonicalPath(fixture.newCellar)) || !strings.Contains(stderr, fixture.readVersionErr.Error()) {
 		t.Fatalf("stderr = %q, want one warning with the new path and read error", stderr)
 	}
 	if got := len(rulesChangeInboxMessages(t, fixture.root, "coder")); got != 0 {
@@ -200,7 +200,7 @@ func newManagedUpgradeRulesFixture(t *testing.T) *managedUpgradeRulesFixture {
 		if fixture.readVersionErr != nil {
 			return "", fixture.readVersionErr
 		}
-		if path == fixture.newCellar {
+		if update.CanonicalPath(path) == update.CanonicalPath(fixture.newCellar) {
 			return "v1.4.0", nil
 		}
 		return "", errors.New("old Cellar path was removed")
