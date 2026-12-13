@@ -24,6 +24,14 @@ builds on the bus.
   user's explicit launch command, and never restarts or reconfigures a user's
   harness. When a capability is missing, it falls back and prints a one-line
   reason.
+- **Portable.** AMQ runs the same on macOS, Linux, and Windows, on a laptop,
+  an on-premises host, or a cloud machine, for any team. Code, docs, and tests
+  assume no particular site, host, or deployment; a deployment-specific fact
+  comes from configuration.
+- **Simple and separated.** Each package owns one concept, and no concept
+  leaks into another layer: a fix lands in the layer that owns the defect
+  (see Architecture). Prefer removing a concept to adding a flag. A cost or
+  performance claim comes from a measurement against a stated target.
 
 ## Release Rules
 
@@ -69,6 +77,12 @@ files outside the worktree. A worktree with active or held work stays. No agent
 removes a worktree because a tool reports its branch as merged; ask the agent
 that added it.
 
+After a merge or close, run only `scripts/worktree.sh remove <name>` on the
+clean worktree you created. Never run `git branch -d`/`-D`: a leftover local
+branch costs nothing, and deleting one can trigger an approval prompt that
+stalls an unattended seat. Keep cleanup separate from release commands — do not
+chain worktree or branch removal with `scripts/release.sh`.
+
 Formatting and lint require the Go toolchain pinned in `go.mod` and the
 `golangci-lint` version pinned in the Makefile; other versions are refused.
 
@@ -87,7 +101,7 @@ checks production imports across build targets.
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
 Harness one-way-action policy and fact discovery are part of seat runtime:
-`internal/{gate,gateconfig,gatefacts}`. The policy package stays free of
+`internal/{gate,gateconfig,gatefacts,gatelog}`. The policy package stays free of
 filesystem, process, and remote-session imports. Fact discovery delegates Git
 reads to `internal/workspace`.
 
@@ -246,7 +260,11 @@ fails it, and why existing coverage misses it; add rows to existing tables
 rather than duplicating them. Do not add production flags, env vars, exports,
 or wrappers solely for tests (named fault-injection/crash-point seams are
 permitted only when no production code path sets or reads them). Verify every
-regression test fails on pre-fix code before shipping.
+regression test fails on pre-fix code before shipping. For that RED proof,
+extract the actual pre-fix revision — not `HEAD`, which may already include the
+fix — into a fresh private scratch directory, confirm the extraction succeeded,
+and copy in only the regression test delta. Do not overwrite the working tree
+in place to reach the pre-fix state.
 
 ## Security
 

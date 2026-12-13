@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -13,6 +15,11 @@ const (
 )
 
 func MoveNewToCur(root *DeliveryRoot, agent, filename string) error {
+	release, err := zapfence.Guard(root.queueBase())
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := ValidateHandle(agent); err != nil {
 		return err
 	}
@@ -22,8 +29,9 @@ func MoveNewToCur(root *DeliveryRoot, agent, filename string) error {
 	if err := root.VerifyBase(); err != nil {
 		return err
 	}
-	newPath := filepath.Join("agents", agent, "inbox", "new", filename)
-	curDir := filepath.Join("agents", agent, "inbox", "cur")
+	newDir := MailboxRootRelativePath(agent, MailboxInboxNew)
+	newPath := filepath.Join(newDir, filename)
+	curDir := MailboxRootRelativePath(agent, MailboxInboxCur)
 	curPath := filepath.Join(curDir, filename)
 	if err := root.root.MkdirAll(curDir, 0o700); err != nil {
 		return err

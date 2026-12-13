@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func TestSendRootOnlyJSONUsesRootBasenameAsSession(t *testing.T) {
@@ -42,8 +43,7 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 		wantRefusal           bool
 	}{
 		{name: "plain terminal"},
-		// Whitespace-only AM_ME is unset everywhere, not malformed.
-		{name: "blank terminal pin", actor: "   "},
+		{name: "blank terminal pin refuses", actor: "   ", wantRefusal: true, wantText: "malformed AM_ME"},
 		{name: "owner terminal", actor: reservedHumanHandle},
 		{name: "seat terminal", actor: "alpha", wantRefusal: true},
 		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
@@ -56,7 +56,11 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv(envRoot, root)
-			t.Setenv(envMe, tc.actor)
+			if tc.actor == "" {
+				setOptionalEnv(t, envMe, "", false)
+			} else {
+				t.Setenv(envMe, tc.actor)
+			}
 			args := []string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"}
 			if tc.ignorePin {
 				args = append(args, "--ignore-session-pin")
@@ -76,6 +80,45 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("owner send failed: %v", err)
 			}
+		})
+	}
+}
+
+func TestSendOwnerProofRejectsBlankRootPin(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, "")
+	setOptionalEnv(t, envMe, "", false)
+	err := runSend([]string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"})
+	if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "nonempty AM_ROOT") {
+		t.Fatalf("blank-root send error = %v (exit %d)", err, GetExitCode(err))
+	}
+	assertNoOwnerOutboxMessages(t, root)
+}
+
+func ownerProofAgentMarkers() []string {
+	return []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv}
+}
+
+func TestSendOwnerProofRejectsAgentSession(t *testing.T) {
+	for _, marker := range ownerProofAgentMarkers() {
+		t.Run(marker, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(envRoot, root)
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			err := runSend([]string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent send error = %v (exit %d)", err, GetExitCode(err))
+			}
+			assertNoOwnerOutboxMessages(t, root)
 		})
 	}
 }
@@ -142,6 +185,36 @@ func TestSendValidatesContextDecision(t *testing.T) {
 			if tc.field == "" {
 				if err != nil {
 					t.Fatalf("valid decision refused: %v", err)
+				}
+				return
+			}
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("err = %v (exit %d), want a usage error naming %s", err, GetExitCode(err), tc.field)
+			}
+		})
+	}
+}
+
+// Triage facts use the same writer boundary as a decision: valid facts are
+// delivered, and an invalid block is a usage error before delivery.
+func TestSendValidatesContextTriage(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"lead", "user"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatalf("EnsureAgentDirs: %v", err)
+		}
+	}
+	configureSendTestRoot(t, root, "lead", "user")
+	for _, tc := range []struct{ name, context, field string }{
+		{"valid", `{"triage":{"look_for":"Check the price first.","effort":"glance","links":[{"label":"Preview","url":"http://localhost:5173"}]}}`, ""},
+		{"unknown effort", `{"triage":{"effort":"soon"}}`, "context.triage.effort"},
+		{"script link", `{"triage":{"links":[{"label":"Preview","url":"javascript:alert(1)"}]}}`, "context.triage.links[0].url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runSend([]string{"--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--subject", "triage", "--body", "Pick one.", "--context", tc.context})
+			if tc.field == "" {
+				if err != nil {
+					t.Fatalf("valid triage refused: %v", err)
 				}
 				return
 			}

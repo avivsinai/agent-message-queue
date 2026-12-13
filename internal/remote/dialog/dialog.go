@@ -7,6 +7,7 @@
 //	<binding store dir>/dialogs/<binding name>/
 //	  requests/<id>.json  the seam: one open dialog
 //	  answers/<id>.json   the Buzz agent: the owner's answer
+//	  decisions/<id>.json the seam: private proof for the approval store
 //	  resolved/<id>.json  whoever closed the dialog first
 //	  events/<event>      the Buzz agent: the one dialog an owner message answers
 //	  owner.json          the Buzz agent: whose messages command the session
@@ -106,7 +107,10 @@ type Request struct {
 	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
 	OpenedAt time.Time `json:"opened_at"`
-	PID      int       `json:"pid"` // the waiting seam process
+	// ExpiresAt bounds external dialogs whose opening hook has already exited.
+	// Zero retains the receiver's existing seam-liveness behavior.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	PID       int       `json:"pid"` // the waiting seam process
 	// Turn is the native turn the dialog belongs to, when the seam has it
 	// in hand (Codex). Empty where no harness reports one.
 	Turn string `json:"turn,omitempty"`
@@ -115,6 +119,14 @@ type Request struct {
 	// dialog may be published to a link; every other dialog is answered on
 	// the machine. Unset means not proven.
 	Complete bool `json:"complete,omitempty"`
+	// ApprovalRequest and ToolCallID bind a gated dialog to its exact ledger
+	// request and original harness call. Ordinary permission dialogs leave them empty.
+	ApprovalRequest string `json:"approval_request,omitempty"`
+	ToolCallID      string `json:"tool_call_id,omitempty"`
+	// PromptID is an opaque deterministic correlation ID ("p-" + 32 hex chars)
+	// shared between parallel hooks for the same prompt event (e.g. Claude
+	// PermissionRequest). It carries no command text or secrets.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // Answer is the owner's answer from Buzz.
@@ -125,12 +137,27 @@ type Answer struct {
 	By     string    `json:"by"`               // "buzz", "link", ...
 	At     time.Time `json:"at"`
 	// DocumentDigest and Credential name the signed answer document a
-	// link's answer took; "" on a Buzz or terminal answer.
+	// link's answer took. On board decisions they hold a request-bound
+	// operation digest and a non-secret authenticated-action receipt.
+	// They are empty on Buzz or terminal answers.
 	DocumentDigest string `json:"document_digest,omitempty"`
 	Credential     string `json:"credential,omitempty"`
-	// Event is the signed owner message that typed this answer; "" for a
-	// reaction. One message answers at most one dialog (BindEvent).
+	// Event is the signed owner message or verified board operation that
+	// typed this answer; "" for a reaction. One event answers at most one
+	// dialog (BindEvent).
 	Event string `json:"event,omitempty"`
+	// SignedEvent and ReceivedAt retain external owner proof for independent
+	// verification on retry. Agent identifies the enrolled machine credential;
+	// Channel and PostEvent bind the signed reply to the published dialog.
+	SignedEvent json.RawMessage `json:"signed_event,omitempty"`
+	ReceivedAt  time.Time       `json:"received_at,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Channel     string          `json:"channel,omitempty"`
+	PostEvent   string          `json:"post_event,omitempty"`
+	// NoticePending and NoticeAttempts are machine-agent delivery metadata,
+	// not owner proof. External answers commit with a pending retry notice.
+	NoticePending  bool `json:"notice_pending,omitempty"`
+	NoticeAttempts int  `json:"notice_attempts,omitempty"`
 }
 
 // Resolution outcomes and closers.
@@ -148,6 +175,10 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
+	// ByBoard marks a denial made through an authenticated board handler.
+	// The gate receiver requires exact private denial proof and rejects board
+	// approval; this string alone is not evidence.
+	ByBoard = "board"
 )
 
 // Resolved records how a dialog ended.
@@ -189,7 +220,7 @@ func Root() (string, error) {
 }
 
 // DirFor returns the dialogs directory of a binding, creating it and its
-// requests/, answers/, resolved/ and events/ subdirectories.
+// requests/, answers/, decisions/, resolved/ and events/ subdirectories.
 func DirFor(bindingName string) (string, error) {
 	if bindingName != binding.LegacyName {
 		if err := binding.ValidName(bindingName); err != nil {
@@ -201,7 +232,7 @@ func DirFor(bindingName string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(root, bindingName)
-	for _, sub := range []string{"requests", "answers", "resolved", "events"} {
+	for _, sub := range []string{"requests", "answers", "decisions", "resolved", "events"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			return "", err
 		}
@@ -263,12 +294,23 @@ func ReadOwner(bindingName string) (Owner, error) {
 		return Owner{}, err
 	}
 	var o Owner
-	found, err := readJSON(filepath.Join(root, bindingName, ownerFile), &o)
-	switch {
-	case err != nil:
+	path := filepath.Join(root, bindingName, ownerFile)
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return Owner{}, os.ErrNotExist
+		}
+	}
+	f, _, err := fsq.OpenRegularNoFollowBounded(path, maxFileBytes)
+	if err != nil {
 		return Owner{}, err
-	case !found:
-		return Owner{}, os.ErrNotExist
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return Owner{}, err
+	}
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return Owner{}, err
 	}
 	return o, nil
 }
@@ -401,6 +443,14 @@ func Requests(dir string) ([]Request, error) {
 
 // WriteAnswer writes answers/<id>.json; false when an answer exists already.
 func WriteAnswer(dir string, a Answer) (bool, error) {
+	var req Request
+	found, err := readID(dir, "requests", a.ID, &req)
+	if err != nil {
+		return false, err
+	}
+	if found && External(req) {
+		a.NoticePending = true
+	}
 	return createExclusive(filepath.Join(dir, "answers"), a.ID, a)
 }
 
@@ -627,8 +677,22 @@ func RejectAnswer(dir, id string) error {
 	return err
 }
 
+// RecordOwnerDecision writes the private owner evidence used by the gate.
+// The mirror does not publish decisions/. The receiver writes resolved/ only
+// after the authoritative store accepts or denies this evidence.
+func RecordOwnerDecision(dir string, r Resolved) (bool, error) {
+	return createExclusive(filepath.Join(dir, "decisions"), r.ID, r)
+}
+
+// ReadOwnerDecision reads private owner evidence written by the receiver.
+func ReadOwnerDecision(dir, id string) (Resolved, bool, error) {
+	var r Resolved
+	ok, err := readID(dir, "decisions", id, &r)
+	return r, ok, err
+}
+
 // Resolve writes resolved/<id>.json; false when the dialog was resolved first
-// by someone else.
+// by someone else. This is the owner-visible outcome, not gate proof.
 func Resolve(dir string, r Resolved) (bool, error) {
 	return createExclusive(filepath.Join(dir, "resolved"), r.ID, r)
 }
@@ -732,6 +796,111 @@ func FindBinding(root, handle, session string) (string, error) {
 		}
 	}
 	return nativeName, nil
+}
+
+// OpenRequestsBounded scans at most maxScan entries in dir/requests and reads
+// at most maxRead open, unanswered, posted request files that satisfy keep
+// without reading resolved, answered, or unposted request bodies. It returns
+// truncated=true when the directory exceeds maxScan entries or more than
+// maxRead matching open requests exist. A missing requests directory returns
+// nil, false, nil.
+func OpenRequestsBounded(dir string, posted func(id string) bool, keep func(Request) bool, maxRead, maxScan int) ([]Request, bool, error) {
+	if maxRead <= 0 || maxScan <= 0 {
+		return nil, false, nil
+	}
+	reqDir := filepath.Join(dir, "requests")
+	f, err := os.Open(reqDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	names, err := f.Readdirnames(maxScan + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	truncated := false
+	if len(names) > maxScan {
+		truncated = true
+		names = names[:maxScan]
+	}
+	sort.Strings(names)
+	var out []Request
+	for _, name := range names {
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if !idRe.MatchString(id) {
+			continue
+		}
+		// Skip resolved or answered dialogs before reading requests/<id>.json.
+		if _, err := os.Lstat(filepath.Join(dir, "resolved", name)); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "answers", name)); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if posted != nil && !posted(id) {
+			continue
+		}
+		phase, req, _, _, err := Lookup(dir, id)
+		if err != nil || phase != PhaseOpen {
+			continue
+		}
+		if keep != nil && !keep(req) {
+			continue
+		}
+		if len(out) >= maxRead {
+			truncated = true
+			break
+		}
+		out = append(out, req)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].OpenedAt.Equal(out[j].OpenedAt) {
+			return out[i].OpenedAt.Before(out[j].OpenedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, truncated, nil
+}
+
+// AnswerHint describes the exact Buzz reply/reaction forms ParseAnswer accepts
+// for r (without a trailing period), or "" when r is terminal-only (no options
+// and not FreeText). It advertises denial only when a real Deny option exists.
+func AnswerHint(r Request) string {
+	var how []string
+	approve, canApprove := ApproveOption(r)
+	deny := false
+	for _, o := range r.Options {
+		if o.Deny {
+			deny = true
+			break
+		}
+	}
+	if len(r.Options) > 0 {
+		if canApprove {
+			how = append(how, fmt.Sprintf("React ✅ = %d", approve.N))
+		}
+		if deny {
+			how = append(how, "❌ = Deny")
+		}
+		tail := "or reply a number"
+		if canApprove {
+			tail += " / yes"
+		}
+		if deny {
+			tail += " / no"
+		}
+		how = append(how, tail)
+	}
+	if r.FreeText {
+		how = append(how, "or reply with your answer")
+	}
+	return strings.Join(how, ", ")
 }
 
 // ParseAnswer maps a Buzz reply to an answer: "N" picks option N;

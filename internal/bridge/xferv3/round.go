@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3/internal/canon"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 type HostState struct {
@@ -60,6 +61,11 @@ func Round(sess *Session, self HostState, initiator bool) error {
 }
 
 func offerPage(sess *Session, self HostState) (bool, error) {
+	release, gateErr := zapfence.Guard(self.Root)
+	if gateErr != nil {
+		return false, gateErr
+	}
+	defer release()
 	owed, err := ListTx(self.Root, self.Snap.Peer)
 	if err != nil {
 		return false, err

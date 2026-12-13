@@ -148,6 +148,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		}
 		b.WriteString("\n")
 	}
+	if inbox.ToolApprovalsUnavailable {
+		fmt.Fprintf(b, "  %s\n", toolApprovalsUnavailableNotice())
+	}
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		var facts []string
@@ -872,6 +875,7 @@ func writeRequests(b *strings.Builder, m Model, now time.Time) {
 	v := m.Requests
 	fmt.Fprintf(b, "\n== Requests (outside task counts) ==\n")
 	fmt.Fprintf(b, "  %s\n", requestHeadline(m.Inbox, "in the Inbox"))
+	writeToolApprovals(b, m.ToolApprovals, now)
 	for _, note := range requestBookkeeping(v) {
 		fmt.Fprintf(b, "    %s\n", clean(note))
 	}
@@ -1168,16 +1172,30 @@ const (
 // SentenceLimit runes.
 func Sentence(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = mdComment.ReplaceAllString(text, "")
-	text = mdHeading.ReplaceAllString(text, "")
-	text = mdRefLine.ReplaceAllString(text, "")
-	text = mdLink.ReplaceAllString(text, "$1")
-	text = mdCode.ReplaceAllStringFunc(text, func(c string) string { return strings.ReplaceAll(c, ";", codeSemicolon) })
-	text = mdQuote.ReplaceAllString(text, "")
-	text = mdMark.Replace(text)
+	// Evidence verification summarizes every body. Skip full-body rewrites
+	// when their required delimiters are absent at that step.
+	if strings.Contains(text, "<!--") {
+		text = mdComment.ReplaceAllString(text, "")
+	}
+	if strings.ContainsRune(text, '#') {
+		text = mdHeading.ReplaceAllString(text, "")
+		text = mdRefLine.ReplaceAllString(text, "")
+	}
+	if strings.Contains(text, "](") {
+		text = mdLink.ReplaceAllString(text, "$1")
+	}
+	if strings.ContainsRune(text, '`') && strings.ContainsRune(text, ';') {
+		text = mdCode.ReplaceAllStringFunc(text, func(c string) string { return strings.ReplaceAll(c, ";", codeSemicolon) })
+	}
+	if strings.ContainsRune(text, '>') {
+		text = mdQuote.ReplaceAllString(text, "")
+	}
+	if strings.ContainsAny(text, "`*") || strings.Contains(text, "__") {
+		text = mdMark.Replace(text)
+	}
 	var para []string
 	labelled := false
-	for _, p := range strings.Split(strings.TrimSpace(text), "\n\n") {
+	for p := range strings.SplitSeq(strings.TrimSpace(text), "\n\n") {
 		// A label alone on its paragraph introduces the next one.
 		p = strings.TrimSpace(p)
 		bare := strings.TrimSpace(sentLabel.ReplaceAllString(p, ""))

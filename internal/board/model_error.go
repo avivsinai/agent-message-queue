@@ -27,19 +27,25 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 		if !stopped[work.Owner] {
 			continue
 		}
-		if index == nil {
-			x := s.requestIndexFor(memo)
-			index = &x
-
-		}
 		msg := s.messageEnvelope(work.Key)
 		if msg.Kind == format.KindTodo && msg.ContextError == "" && m.Known != nil {
 			if id, ok := msg.Context[format.TaskRefKey].(string); ok && id != "" && msg.Thread == format.DispatchThreadID(id) && m.Known[id] != "" && strings.ToLower(m.Known[id]) != "closed" {
 				work.BeadID, work.BeadTitle = id, msg.Subject
 			}
 		}
-		recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: index.directReplies(msg, work.Owner)}
-		work.progress = index.resolveRecipientProgress(msg, recipient)
+		if work.progressKnown {
+			if work.progressKey != "" {
+				recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: []string{work.progressKey}}
+				work.progress = requestIndex{s: s}.resolveRecipientProgress(msg, recipient)
+			}
+		} else {
+			if index == nil {
+				x := s.requestIndexFor(memo)
+				index = &x
+			}
+			recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: index.directReplies(msg, work.Owner)}
+			work.progress = index.resolveRecipientProgress(msg, recipient)
+		}
 		if !validHandle(work.Owner.Handle) {
 			continue
 		}

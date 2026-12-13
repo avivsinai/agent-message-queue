@@ -1,16 +1,20 @@
 package cli
 
-import "github.com/avivsinai/agent-message-queue/internal/route"
+import (
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+)
 
 // cli.go defines the top-level command dispatcher and usage text.
 
 const (
-	envRoot       = "AM_ROOT"
-	envRootID     = "AM_ROOT_ID"
-	envMe         = "AM_ME"
-	envBaseRoot   = route.EnvBaseRoot
-	envBaseRootID = "AM_BASE_ROOT_ID"
-	envSession    = "AM_SESSION"
+	envRoot       = sessionpin.EnvRoot
+	envRootID     = sessionpin.EnvRootID
+	envMe         = sessionpin.EnvMe
+	envBaseRoot   = sessionpin.EnvBaseRoot
+	envBaseRootID = sessionpin.EnvBaseRootID
+	envSession    = sessionpin.EnvSession
 	envGlobalRoot = "AMQ_GLOBAL_ROOT"
 )
 
@@ -33,6 +37,18 @@ func Run(args []string, version string) error {
 		return runCodexNotify(args[1:])
 	}
 
+	// Zap is a companion front door, not an amq subcommand tree. Dispatch at
+	// the command boundary so its tail is never parsed or stripped by amq.
+	// Leading amq globals remain amq's; everything after zap is opaque.
+	for i, arg := range args {
+		if arg != "--no-update-check" && !strings.HasPrefix(arg, "--no-update-check=") {
+			if arg == "zap" {
+				return runZap(args[i+1:])
+			}
+			break
+		}
+	}
+
 	args, noUpdate := stripNoUpdateCheckArgs(args)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		return printUsageRegistry()
@@ -43,6 +59,7 @@ func Run(args []string, version string) error {
 	if isVersionArg(args[0]) {
 		return printVersion(version)
 	}
+
 	startUpdateNotifier(args[0], version, noUpdate)
 
 	// upgrade needs version, handle separately.

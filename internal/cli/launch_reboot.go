@@ -320,6 +320,12 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 	if dry {
 		reconcile = launch.PreviewReboot
 		expected = launch.OutcomeWouldCreate
+	} else {
+		admission, err := admitZapGate(root.Base())
+		if err != nil {
+			return empty, err
+		}
+		defer admission.Release()
 	}
 	result, err := reconcile(req)
 	if err != nil {

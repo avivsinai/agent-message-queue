@@ -1,4 +1,4 @@
-.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli docs-cli hook-env-check mod-tidy-check check-board-page
+.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli docs-cli hook-env-check mod-tidy-check check-board-page handoff-check check-handoff
 
 GO_FILES := $(shell find . -name '*.go' -not -path './vendor/*' -not -path './.worktrees/*' -not -path './.agent-mail/*' -not -path './.git/*')
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -74,9 +74,17 @@ smoke:
 	./scripts/smoke-test.sh
 
 # Static gates the pre-push hook runs; tests and smoke run in CI.
-check: check-skills check-docs-cli check-board-page mod-tidy-check fmt-check vet lint
+check: check-skills check-docs-cli check-board-page check-handoff mod-tidy-check fmt-check vet lint
 
 ci: check test smoke contract-check hook-env-check
+
+# Verify changed Go packages on every supported desktop OS, run the static
+# gates, and prove the exact local head is already pushed.
+handoff-check:
+	@bash scripts/handoff-check.sh
+
+check-handoff:
+	@python3 scripts/test_handoff_check.py
 
 mod-tidy-check:
 	@go mod tidy -diff
@@ -94,10 +102,17 @@ contract-check:
 		bash scripts/check-keepalive-amq-contract.sh "$$candidate_dir/amq"
 
 # Skill integrity: skills/ is canonical; .claude, .agents, and .grok skills are symlinks.
-# The negative fixture must run first so a fail-open checker cannot hide behind a later live pass.
+# Negative fixtures run first so fail-open checkers cannot hide behind a later live pass.
 check-skills:
 	@bash scripts/test_check_skills.sh
+	@python3 scripts/test_check_skill_commands.py
 	@bash scripts/check-skills.sh
+	@set -eu; \
+		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-skill-commands.XXXXXX")"; \
+		trap 'rm -rf "$$tmp_dir"' EXIT; \
+		go build -o "$$tmp_dir/amq" ./cmd/amq; \
+		go build -o "$$tmp_dir/amq-board" ./cmd/amq-board; \
+		python3 scripts/check-skill-commands.py --root . --amq "$$tmp_dir/amq" --amq-board "$$tmp_dir/amq-board"
 
 # Board scripts build no markup or event handler from a string. View
 # partials carry no inline code: escaping stays in html/template.

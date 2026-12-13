@@ -119,6 +119,11 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	if pinned := defaultMe(); pinned != "" && pinned != r.Actor {
 		return ContextMismatchError("dispatch actor does not match AM_ME")
 	}
+	if r.Actor == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), r.Actor); err != nil {
+			return err
+		}
+	}
 	if action == "assign" || action == "move" {
 		if err := fsq.ValidateHandle(r.To); err != nil {
 			return UsageError("--to: %v", err)
@@ -137,9 +142,13 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		}
 		switch r.Disposition {
 		case "":
-		case "done", "wontfix", "withdrawn":
+		case "done":
 			if r.Reason == "" || r.PR != 0 {
-				return UsageError("a disposition requires --reason and excludes --pr")
+				return UsageError("a done disposition requires --reason and excludes --pr")
+			}
+		case "wontfix", "withdrawn":
+			if r.Reason == "" {
+				return UsageError("a disposition requires --reason")
 			}
 		default:
 			return UsageError("unknown disposition %q", r.Disposition)
@@ -200,7 +209,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 				}
 				defer func() { _ = authority.Close() }()
 			}
-			svc.LoadReviewModels = func() (*board.Snapshot, error) { return loadDispatchReviewModels(authority) }
+			svc.LoadReviewModels = func() (*board.Snapshot, func(), error) { return loadDispatchReviewModels(authority) }
 		}
 		if body != "" {
 			r.Body, err = readBody(body, false)
@@ -279,7 +288,7 @@ func syncSharedPR(pr source.DispatchPR) error {
 func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.Duration, threadID string, msg dispatch.Message) (string, error) {
 	args := append([]string{}, step...)
 	args = append(args, "--to", msg.To, "--thread", threadID, "--subject", msg.Subject, "--kind", msg.Kind)
-	if msg.To == auth.me && msg.Context[format.DispatchPullRequester] != nil {
+	if msg.To == auth.me && (msg.Context[format.DispatchPullRequester] != nil || strings.HasPrefix(msg.Label, "task:")) {
 		args = append(args, "--allow-self")
 	}
 	if msg.Ref != "" {
@@ -302,7 +311,7 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 		args = append(args, "--follow-up", follow.String(), "--news-within", news.String())
 	}
 	var id string
-	err := runSendStep(args, nil, func(m outgoingMessage) error {
+	err := runAdmittedSendStep(args, nil, &auth, func(m outgoingMessage) error {
 		if err := auth.deliveryFS.VerifyBase(); err != nil {
 			return err
 		}

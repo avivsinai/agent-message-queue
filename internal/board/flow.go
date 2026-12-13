@@ -592,6 +592,9 @@ func attachEpics(m *Model) {
 	titles := map[Ref]string{}
 	visit := func(cards []Card, count bool) {
 		for i := range cards {
+			if cards[i].Historical && !cards[i].current {
+				continue
+			}
 			for _, it := range cards[i].Items {
 				if it.Ref.Kind == RefBead && titles[it.Ref] == "" {
 					titles[it.Ref] = it.Title

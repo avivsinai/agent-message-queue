@@ -30,6 +30,7 @@ options not repeated here.
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
 - [amq upgrade](#amq-upgrade)
+- [amq zap](#amq-zap)
 - [amq env](#amq-env)
 - [amq coop](#amq-coop)
 - [amq swarm](#amq-swarm)
@@ -133,6 +134,7 @@ Commands:
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
   upgrade      Upgrade amq to the latest release
+  zap          Move an environment to another host and back
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
@@ -169,6 +171,10 @@ Exit codes:
   6  Action required
 
 Use "amq <command> --help" for more information about a command.
+Use "amq-zap slot add --root R --control C" to register a queue family.
+Use "amq-zap pause|status|resume --root R" to control writes to that family.
+Use "amq-zap root export|import --root B FILE" to save or stage a paused family offline.
+Use "amq-zap root discard --root B --digest HASH" to discard only the staged copy.
 ```
 
 ## amq init
@@ -246,6 +252,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -approve-pi
+        Pass pi --approve for this launch after checking the saved project trust decision
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
@@ -301,7 +309,8 @@ Cross-session example:
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
 
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner writes require an unpinned owner terminal outside an agent session.
+The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -744,7 +753,7 @@ Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
@@ -787,8 +796,10 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -transfer-to string
+        New reviewer handle; required with --verdict transferred
   -verdict string
-        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
@@ -816,7 +827,7 @@ Use "amq dispatch <subcommand> --help" for details.
 ```text
 $ amq handoff --help
 Usage:
-  amq handoff --me <agent> (--id <request> | --bead <id>) --to <reviewer> --commit <sha> --body <text|@file> [options]
+  amq handoff --me <agent> (--id <request> | --bead <id>) [--to <reviewer>] --commit <sha> --body <text|@file> [options]
 
 Hand a candidate to a reviewer and tell the requester, in one command.
 The reviewer gets a review_request for the commit. The requester of --id gets a
@@ -824,7 +835,11 @@ status labelled handed-off that names the reviewer, the commit and the review re
 The request stays open: close it yourself when the reviewed candidate is ready.
 
 --id must be an open request that you owe. --bead records the task in
-context.task_ref without requiring a root requester. Every leg is routed
+context.task_ref without requiring a root requester. A handoff linked to a
+work item refuses with exit 6 after the item moves to another seat.
+When dispatch.reviewers is configured, an omitted --to selects an eligible
+seat by open review count. An explicit target outside that pool is a usage error.
+Every leg is routed
 and authorized before any writes; without a root todo there is no notice.
 If the reviewer has no live notifier, wait hook or recent activity, handoff warns
 and still delivers. Use --strict to refuse that delivery.
@@ -865,7 +880,7 @@ Options:
   -subject string
         Review request subject (default: Review: <original subject>)
   -to string
-        Reviewer handle (exactly one)
+        Reviewer handle (at most one; dispatch.reviewers may select it)
 ```
 
 ## amq dlq
@@ -1076,12 +1091,26 @@ Downloads and installs the latest amq release from GitHub.
 When amq is installed via Homebrew or Scoop, amq upgrade delegates to the package manager instead of overwriting it; pass -y to run the delegate.
 --all upgrades companion binaries in the raw or resolved executable directory of a direct-install amq, or in ~/.local/bin; a running amq-keepalive or amq-remote is never killed.
 Retire live wakes started by the previous binary before its install directory is removed.
+After an upgrade or skill version change, each live seat gets one passive status per version with its role's steps; repeats send nothing.
 If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.
 
 Options:
   -all
         Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch)
   -y    Run the package-manager delegate without an AMQ confirmation; the manager may still prompt
+```
+
+## amq zap
+
+```text
+$ amq zap --help
+Usage:
+  amq zap ARGS...
+
+Run the amq-zap companion with ARGS unchanged. The companion is resolved next
+to the running amq executable first, then on PATH.
+
+Use "amq-zap --help" for companion commands and options.
 ```
 
 ## amq env
@@ -1297,6 +1326,7 @@ Checks:
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
   - Claude Code and Codex co-op hooks (missing, incomplete or old)
+  - Installed Claude gate hook: six canned read-only self-test calls
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent
@@ -1412,11 +1442,12 @@ Examples:
 ```text
 $ amq launch close --help
 Usage:
-  amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]
+  amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--remove-worktrees] [--dry-run] [--if-generation NONCE] [--json]
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
 With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.
+With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
   -dry-run
@@ -1425,6 +1456,8 @@ Options:
         Require this exact binding generation
   -json
         Emit amq/launch-close/v1
+  -remove-worktrees
+        Remove merged, clean seat worktrees after closing; never force removal
   -root string
         Existing named session root under the current project
   -session string
@@ -2667,8 +2700,9 @@ used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
 the agent's handle, session and peers, unread count, up to five owed request
-clocks, the command for all open requests, and whether a wake rings this
-terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
+clocks, active standing orders for the seat, the command for all open
+requests, and whether a wake rings this terminal. Without AM_ME or an
+absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
 
@@ -3064,6 +3098,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -approve-pi
+        Pass pi --approve for this launch after checking the saved project trust decision
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh

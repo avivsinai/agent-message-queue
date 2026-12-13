@@ -89,7 +89,7 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			return fmt.Errorf("watch root %s is outside the publication base", session)
 		}
 		answer.Agents[resolved] = true
-		if err := addExisting(filepath.Join(resolved, "agents")); err != nil {
+		if err := addExisting(fsq.AgentsRoot(resolved)); err != nil {
 			return err
 		}
 		return nil
@@ -156,15 +156,20 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				}
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
-			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
+			mailbox := fsq.AgentBase(sessionRoot, seat.Handle)
 			answer.Mailboxes[mailbox] = true
 			// Presence and a prompt marker are direct children of the mailbox.
 			// Directory watches do not observe those files from their parent.
 			if err := addExisting(mailbox); err != nil {
 				return answer, err
 			}
-			for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
-				if err := addExisting(filepath.Join(mailbox, dir)); err != nil {
+			for _, dir := range []string{
+				fsq.AgentInboxNew(sessionRoot, seat.Handle),
+				fsq.AgentInboxCur(sessionRoot, seat.Handle),
+				fsq.AgentOutboxSent(sessionRoot, seat.Handle),
+				fsq.AgentReceipts(sessionRoot, seat.Handle),
+			} {
+				if err := addExisting(dir); err != nil {
 					return answer, err
 				}
 			}
@@ -632,7 +637,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		acquire := afterGap || !s.nextPass.After(now) || s.timing.ready(now)
 		if !acquire && !s.nextFloor.After(now) {
 			if s.floor != nil {
-				s.floor.pass(ctx, s.run.held, nil, false)
+				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
 			}
 			s.nextFloor = now.Add(watchFloorGap)
@@ -646,7 +651,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			switch {
 			case err == nil:
-				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 				lastErr = ""
 			case errors.Is(err, board.ErrProjectChanged):
 				s.report("%v", err)
@@ -745,12 +750,40 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	}
 }
 
+// historyCancellationOnly ignores only cancellation itself. A joined error
+// can also carry a real history recovery failure that the owner must see.
+func historyCancellationOnly(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := joined.Unwrap()
+		if len(parts) == 0 {
+			return errors.Is(err, context.Canceled)
+		}
+		for _, part := range parts {
+			if !historyCancellationOnly(part) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		cause := wrapped.Unwrap()
+		if cause == nil {
+			return errors.Is(err, context.Canceled)
+		}
+		return historyCancellationOnly(cause)
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
 	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
-				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && ctx.Err() == nil {
+				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && !historyCancellationOnly(err) {
 					scheduler.report("amq-board: history pass: %v\n", err)
 				}
 			}

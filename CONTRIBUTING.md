@@ -1,6 +1,7 @@
 # Contributing
 
-AMQ accepts focused fixes, features, and documentation improvements.
+AMQ accepts focused fixes, features, and documentation improvements. Read the
+principles in CLAUDE.md (Project Overview) before you design or review a change.
 
 ## Ground rules
 
@@ -40,7 +41,9 @@ shared-home tests in an isolated environment.
 
 When command help changes, run `make docs-cli` and include the regenerated
 [CLI reference](docs/cli.md). Edit canonical agent skills under `skills/` and
-run `make check-skills`; the other skill paths are symlinks.
+run `make check-skills`; the other skill paths are symlinks. This target also
+checks every `amq` and `amq-board` command and flag in skill Markdown against
+the built CLI help and reports stale references by file and line.
 
 Do not change release or skill version fields for an ordinary contribution.
 Maintainer release dispatch, tagging, codesigning, and recovery live in

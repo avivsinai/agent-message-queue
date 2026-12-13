@@ -48,6 +48,12 @@ func Filename(msgID, consumer, stage string) string {
 	return fmt.Sprintf("%s__%s__%s.json", msgID, consumer, stage)
 }
 
+// RelPath is the root-relative path of the receipt that consumer writes for
+// msgID at stage.
+func RelPath(msgID, consumer, stage string) string {
+	return filepath.Join(fsq.MailboxRootRelativePath(consumer, fsq.MailboxReceipts), Filename(msgID, consumer, stage))
+}
+
 func (r Receipt) filename() string {
 	return Filename(r.MsgID, r.Consumer, r.Stage)
 }
@@ -66,7 +72,7 @@ func EmitDeliveryRoot(root *fsq.DeliveryRoot, r Receipt) error {
 	if err != nil {
 		return fmt.Errorf("receipt marshal: %w", err)
 	}
-	dir := filepath.Join("agents", r.Consumer, "receipts")
+	dir := fsq.MailboxRootRelativePath(r.Consumer, fsq.MailboxReceipts)
 	if _, err := root.WriteFileAtomic(dir, r.filename(), data, 0o600); err != nil {
 		return fmt.Errorf("receipt write (consumer %s): %w", r.Consumer, err)
 	}
@@ -83,7 +89,7 @@ func EmitDeliveryRoot(root *fsq.DeliveryRoot, r Receipt) error {
 // the receipt write, or a failed park (for example a full disk), therefore
 // still leaves that receipt unwritten.
 func pendingDir(consumer string) string {
-	return filepath.Join("agents", consumer, "receipts-pending")
+	return fsq.MailboxRootRelativePath(consumer, fsq.MailboxReceiptsPending)
 }
 
 const quarantineSuffix = ".bad"
@@ -255,8 +261,7 @@ func WaitFor(root, msgID, consumer, stage string, timeout, pollInterval time.Dur
 // WaitForDeliveryRoot polls through the same capability used for delivery so a
 // renamed root cannot redirect receipt observation to another tree.
 func WaitForDeliveryRoot(root *fsq.DeliveryRoot, msgID, consumer, stage string, timeout, pollInterval time.Duration) (Receipt, error) {
-	name := Filename(msgID, consumer, stage)
-	path := filepath.Join("agents", consumer, "receipts", name)
+	path := RelPath(msgID, consumer, stage)
 	deadline := time.Time{}
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)

@@ -536,9 +536,9 @@ func TestProjectAllIgnoresPeerTodosInOwnerInbox(t *testing.T) {
 	if _, err := fsq.DeliverToInbox(fixture.root, thread.HumanHandle, peer.Header.ID+".md", data); err != nil {
 		t.Fatal(err)
 	}
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil || len(projections) != 2 {
-		t.Fatalf("peer todo poisoned ProjectAll: %#v, %v", projections, err)
+		t.Fatalf("peer todo poisoned projectAll: %#v, %v", projections, err)
 	}
 	for _, projection := range projections {
 		if projection.Record.MessageID == peer.Header.ID || projection.Err != nil {
@@ -557,12 +557,12 @@ func TestProjectAllKeepsConflictsOnTheirOwnRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLifecycleMessage(t, fixture.root, message)
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(projections) != 2 {
-		t.Fatalf("ProjectAll returned %d records", len(projections))
+		t.Fatalf("projectAll returned %d records", len(projections))
 	}
 	for _, projection := range projections {
 		switch projection.Record.MessageID {
@@ -589,7 +589,7 @@ func TestProjectAllLookupConflictKeepsOriginalID(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLifecycleMessage(t, fixture.root, message)
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 		Created: first.ObservedAt.Add(2 * time.Second).Format(time.RFC3339Nano), Kind: format.KindTodo}, Body: "legacy words\n"}
 	writeLifecycleMessage(t, fixture.root, legacy)
 
-	projections, err := ProjectAll(fixture.root)
+	projections, err := projectAll(fixture.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 	if len(projections) != 3 || byID[first.EventID].Lifecycle.Type != TypeDecision ||
 		byID[first.EventID].Lifecycle.State != StateDone || byID[first.EventID].Lifecycle.Actor != "coder" ||
 		byID[second.EventID].Lifecycle.State != StateUnpromoted || byID[legacy.Header.ID].Lifecycle.State != StateOpen {
-		t.Fatalf("ProjectAll = %#v", projections)
+		t.Fatalf("projectAll = %#v", projections)
 	}
 }
 
@@ -659,7 +659,7 @@ func TestLifecycleCopyOnlyInOwnerInboxIsIgnored(t *testing.T) {
 	if err != nil || lifecycle.State != StateOpen {
 		t.Fatalf("inbox-only copy resolved instruction = %#v, %v", lifecycle, err)
 	}
-	projections, err := ProjectAll(root)
+	projections, err := projectAll(root)
 	if err != nil || len(projections) != 1 || projections[0].Err != nil || projections[0].Lifecycle.State != StateOpen {
 		t.Fatalf("inbox-only batch projection = %#v, %v", projections, err)
 	}
@@ -728,9 +728,9 @@ func TestLifecycleSenderPathFailuresStayScopedToOneRecord(t *testing.T) {
 			if (err != nil) != tc.wantError {
 				t.Fatalf("Project error = %v, wantError=%v", err, tc.wantError)
 			}
-			projections, err := ProjectAll(fixture.root)
+			projections, err := projectAll(fixture.root)
 			if err != nil || len(projections) != 2 {
-				t.Fatalf("ProjectAll = %#v, %v", projections, err)
+				t.Fatalf("projectAll = %#v, %v", projections, err)
 			}
 			for _, projection := range projections {
 				switch projection.Record.MessageID {
@@ -879,10 +879,10 @@ func TestOutboxOnlyActionCountsOnceAfterIdenticalReplay(t *testing.T) {
 func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	fixture, _ := newLifecycleRecord(t, "base record\n")
 	root := fixture.root
-	const total = 2500
+	const total = 8
 	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
 	for i := 0; i < total; i++ {
-		id := fmt.Sprintf("flood-%04d", i)
+		id := fmt.Sprintf("existing-%04d", i)
 		message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
 			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "routine",
 			Created: created, Kind: format.KindStatus}, Body: "unrelated\n"}
@@ -898,11 +898,14 @@ func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	coldStart := time.Now()
-	if _, err := scanInstructionHistory(root); err != nil {
-		t.Fatal(err)
+	// Any refresh that rereads an old name now fails on its invalid header.
+	// Only the one new name can be read successfully.
+	for i := 0; i < total; i++ {
+		name := fmt.Sprintf("existing-%04d.md", i)
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root.Base(), thread.HumanHandle), name), []byte("not a message\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cold := time.Since(coldStart)
 	extra := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "one-new-message",
 		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "routine",
 		Created: created, Kind: format.KindStatus}, Body: "new\n"}
@@ -913,16 +916,14 @@ func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), extra.Header.ID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lockedStart := time.Now()
 	if err := WithOwnerEvidenceLock(root, func() error {
 		return refreshInstructionHistory(root, &history)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	locked := time.Since(lockedStart)
-	t.Logf("cold scan = %v, locked incremental refresh = %v", cold, locked)
-	if limit := cold/2 + 250*time.Millisecond; locked > limit {
-		t.Fatalf("locked refresh rescanned the mailbox: locked=%v, limit=%v, cold=%v", locked, limit, cold)
+	newPath := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), extra.Header.ID+".md")
+	if !history.files[newPath] {
+		t.Fatalf("refresh did not read the new name %q", newPath)
 	}
 }
 

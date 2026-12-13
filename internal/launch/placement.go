@@ -2,6 +2,7 @@ package launch
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,6 +31,12 @@ type Placement struct {
 	Layout       string `json:"layout"`
 	StaggerMS    int    `json:"stagger_ms,omitempty"`
 	LauncherPane string `json:"launcher_pane,omitempty"`
+	ConsultantNs []int  `json:"consultant_ns,omitempty"`
+}
+
+// ConsultantCount derives layout shape from config-carried identities.
+func (p Placement) ConsultantCount() int {
+	return len(p.ConsultantNs)
 }
 
 // PlacementPreview reports what the caller requested and what the backend will
@@ -63,6 +70,19 @@ func (p Placement) Validate() error {
 	default:
 		return fmt.Errorf("invalid placement layout %q", p.Layout)
 	}
+	if p.ConsultantCount() > 0 && p.Layout != PlacementLayoutMain {
+		return fmt.Errorf("consultant layout requires the lead-row main layout")
+	}
+	seenConsultantNs := make(map[int]struct{}, len(p.ConsultantNs))
+	for _, n := range p.ConsultantNs {
+		if n < 1 {
+			return fmt.Errorf("invalid consultant n %d", n)
+		}
+		if _, exists := seenConsultantNs[n]; exists {
+			return fmt.Errorf("duplicate consultant n %d", n)
+		}
+		seenConsultantNs[n] = struct{}{}
+	}
 	if p.StaggerMS < 0 || p.StaggerMS > maxPlacementStaggerMS {
 		return fmt.Errorf("stagger_ms must be between 0 and %d", maxPlacementStaggerMS)
 	}
@@ -78,8 +98,8 @@ func (p Placement) Validate() error {
 	return nil
 }
 
-// LegacyPlacement is each backend's v0.61 omitted-placement behavior.
-func LegacyPlacement(backend string) Placement {
+// legacyPlacement is each backend's v0.61 omitted-placement behavior.
+func legacyPlacement(backend string) Placement {
 	switch backend {
 	case LauncherTMux:
 		return Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
@@ -92,10 +112,10 @@ func LegacyPlacement(backend string) Placement {
 	}
 }
 
-// PlacementSupported reports whether the backend can realize a concrete
+// placementSupported reports whether the backend can realize a concrete
 // placement. main is not a tuple it can execute directly: ResolvePlacement
 // handles it as the general value below.
-func PlacementSupported(backend string, requested Placement) bool {
+func placementSupported(backend string, requested Placement) bool {
 	if err := requested.Validate(); err != nil {
 		return false
 	}
@@ -127,7 +147,7 @@ func PlacementSupported(backend string, requested Placement) bool {
 
 func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, error) {
 	if requested == nil {
-		return PlacementPreview{Effective: LegacyPlacement(backend), Supported: true}, nil
+		return PlacementPreview{Effective: legacyPlacement(backend), Supported: true}, nil
 	}
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
@@ -138,18 +158,18 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		// legacy placement target" (session for tmux, new_window for Ghostty,
 		// current_window for cmux).
 		if preview.Effective.Target == "" {
-			preview.Effective.Target = LegacyPlacement(backend).Target
+			preview.Effective.Target = legacyPlacement(backend).Target
 		}
 		// main is the one placement that resolves against the real renderer.
-		// cmux has no main-horizontal equivalent and keeps its usual columns.
+		// Backends without the requested ratio keep their ordinary layout.
 		switch {
-		case backend == LauncherCMux:
+		case backend == LauncherCMux || requested.ConsultantCount() > 0 && backend != LauncherTMux && backend != LauncherGhostty:
 			preview.Effective.Layout = PlacementLayoutColumns
+			preview.Effective.ConsultantNs = nil
 			preview.ReasonCode = PlacementFallbackReason
-			// The fallback can change the layout only if the effective columns
-			// tuple is realizable on cmux (incompatible targets and a launcher
-			// pane anchor stay refused).
-			preview.Supported = PlacementSupported(LauncherCMux, preview.Effective)
+			// The fallback changes only the effective layout. Requested retains
+			// consultant identities for allocation history.
+			preview.Supported = backend == LauncherCommands || placementSupported(backend, preview.Effective)
 			if !preview.Supported {
 				preview.ReasonCode = PlacementUnsupportedReason
 			}
@@ -169,7 +189,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		}
 		return preview, nil
 	}
-	preview.Supported = PlacementSupported(backend, *requested)
+	preview.Supported = placementSupported(backend, *requested)
 	if !preview.Supported {
 		preview.ReasonCode = PlacementUnsupportedReason
 	}
@@ -181,6 +201,7 @@ func clonePlacement(p *Placement) *Placement {
 		return nil
 	}
 	copied := *p
+	copied.ConsultantNs = slices.Clone(p.ConsultantNs)
 	return &copied
 }
 

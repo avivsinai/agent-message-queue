@@ -13,6 +13,7 @@ import (
 )
 
 func TestSubmitOwnerLaunchRefusesLiveUnboundSessionBeforeRunner(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "single_launch_worker", func(f *answerFixture) { f.useAMQRead = true })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -92,6 +93,7 @@ func main() {
 }
 
 func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -115,7 +117,7 @@ func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
 	if got := check("A-000000000001", func(_ *board.Snapshot, q *board.AnswerRequest, _ *board.Store) { q.Session = "missing" }, currentVersion); got.Reason != "session is not in the published project" {
 		t.Fatalf("unpublished session = %+v", got)
 	}
-	if got := check("A-000000000002", func(_ *board.Snapshot, _ *board.AnswerRequest, _ *board.Store) {}, func(context.Context) bool { return false }); got.Reason != "owner mailbox identity changed or request ended before dispatch" {
+	if got := check("A-000000000002", func(_ *board.Snapshot, _ *board.AnswerRequest, _ *board.Store) {}, func(context.Context) bool { return false }); got.Reason != "owner mailbox identity changed" {
 		t.Fatalf("changed AMQ = %+v", got)
 	}
 	if got := check("A-000000000003", func(s *board.Snapshot, _ *board.AnswerRequest, _ *board.Store) {
@@ -156,7 +158,24 @@ func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
 	}
 }
 
+func TestSubmitOwnerLaunchRefusesEndedRequest(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := ownerLaunchTestQuestion(board.ActionCloseSession, "A-000000000008", "")
+	q.Session = "source"
+	ctx, cancel := context.WithCancel(t.Context())
+	got := submitOwnerLaunch(ctx, f.store, f.env, state, q, func(context.Context) bool { cancel(); return true })
+	if got.Reason != "request ended before dispatch" {
+		t.Fatalf("cancelled dispatch = %+v", got)
+	}
+}
+
 func TestSubmitOwnerLaunchRefusesSeatPinnedAuthority(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "worker" })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {

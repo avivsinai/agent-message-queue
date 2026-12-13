@@ -129,7 +129,12 @@ func digestPassive(me string, route []string, item inboxItem) passiveDigest {
 func drainForTurnItems(deliveryRoot *fsq.DeliveryRoot, root, me string, limit int, validator *headerValidator) ([]inboxItem, forTurnRemaining, error) {
 	var items []inboxItem
 	var rest forTurnRemaining
-	err := deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return nil, forTurnRemaining{}, err
+	}
+	defer admission.Release()
+	err = deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
 		var err error
 		items, rest, err = drainForTurnPinned(batch, root, me, limit, validator)
 		return err
@@ -172,7 +177,7 @@ func drainForTurnPinned(deliveryRoot *fsq.DeliveryRoot, root, me string, limit i
 func readUnreadForTurn(deliveryRoot *fsq.DeliveryRoot, me string, filenames []string, validator *headerValidator) []inboxItem {
 	unread := make([]inboxItem, 0, len(filenames))
 	for _, filename := range filenames {
-		item, err := readInboxItem(deliveryRoot, filepath.Join("agents", me, "inbox", "new", filename), filename, false, validator)
+		item, err := readInboxItem(deliveryRoot, filepath.Join(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew), filename), filename, false, validator)
 		if os.IsNotExist(err) {
 			continue
 		}

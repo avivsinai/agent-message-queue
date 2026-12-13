@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"strings"
 	"time"
 
@@ -21,22 +22,27 @@ const (
 
 type modelEvent struct {
 	kind      modelEventKind
-	task      string
-	fixOf     string
 	namespace string
+	task      string
+	taskLink  bool
+	fixOf     string
 	messageID string
 	// root belongs to the message owner. scopes includes every physical copy
 	// that may join a delivery; review routing never changes root.
-	root      string
-	scopes    []modelEventScope
-	at        time.Time
-	seat      usage.RosterKey
-	sha       string
-	size      *string
-	verdict   string
-	round     int
-	findings  []modelEventFinding
-	falseDone bool
+	root       string
+	scopes     []modelEventScope
+	at         time.Time
+	seat       usage.RosterKey
+	sha        string
+	size       *string
+	pr         int
+	head       string
+	repository string
+	verdict    string
+	reviewer   string
+	round      int
+	findings   []modelEventFinding
+	falseDone  bool
 }
 
 type modelEventFinding struct {
@@ -46,15 +52,19 @@ type modelEventFinding struct {
 }
 
 type modelEventContext struct {
-	Event     string                   `json:"event"`
-	Task      string                   `json:"task"`
-	FixOf     string                   `json:"fix-of"`
-	SHA       string                   `json:"sha"`
-	Size      string                   `json:"size"`
-	Verdict   string                   `json:"verdict"`
-	Round     *int                     `json:"round"`
-	FalseDone *bool                    `json:"false_done"`
-	Findings  *[]modelEventFindingJSON `json:"findings"`
+	Event      string                   `json:"event"`
+	Task       string                   `json:"task"`
+	FixOf      string                   `json:"fix-of"`
+	SHA        string                   `json:"sha"`
+	Size       string                   `json:"size"`
+	PR         *int                     `json:"pr"`
+	Head       string                   `json:"head"`
+	Repository string                   `json:"repository"`
+	Verdict    string                   `json:"verdict"`
+	Reviewer   string                   `json:"reviewer"`
+	Round      *int                     `json:"round"`
+	FalseDone  *bool                    `json:"false_done"`
+	Findings   *[]modelEventFindingJSON `json:"findings"`
 }
 
 type modelEventFindingJSON struct {
@@ -102,6 +112,71 @@ func parseModelEvent(m Message) (modelEvent, error) {
 	}
 	// A bad legacy delivery or verdict cannot cancel a valid, explicit escape.
 	return parseLegacyModelEscape(m)
+}
+
+// exactTaskEvidence requires the structured task and every ordinary task
+// label to agree. A task label alone does not establish the native task key.
+func exactTaskEvidence(m Message, task string) bool {
+	declared, ok := m.Context["task"].(string)
+	if !ok || declared != task || !validModelTaskID(task) {
+		return false
+	}
+	found := false
+	for _, label := range m.Labels {
+		if strings.HasPrefix(label, "task:fix-of:") {
+			continue
+		}
+		id, ok := strings.CutPrefix(label, "task:")
+		if !ok {
+			continue
+		}
+		if id != task {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// incompleteDeliveryEvent retains the cohort fact of a typed delivery even
+// when strict model-quality validation rejects it. A missing or invalid SHA
+// stays null downstream; this record never enters ModelHistory.Tasks.
+func incompleteDeliveryEvent(m Message) (modelEvent, bool) {
+	if m.ContextError != "" || m.Context["event"] != "delivered" || m.ID == "" || strings.TrimSpace(m.From) == "" {
+		return modelEvent{}, false
+	}
+	task, ok := m.Context["task"].(string)
+	if !ok || !validModelTaskID(task) {
+		return modelEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, m.Created)
+	if err != nil {
+		return modelEvent{}, false
+	}
+	event := modelEvent{
+		kind: modelEventDelivered, namespace: m.Namespace, task: task,
+		taskLink: exactTaskEvidence(m, task), messageID: m.ID, at: at.UTC(),
+		seat: usage.RosterKey{Session: m.Session, Handle: m.From},
+	}
+	if sha, ok := m.Context["sha"].(string); ok && validModelSHA(sha) == nil {
+		event.sha = sha
+	}
+	if head, ok := m.Context["head"].(string); ok && validModelSHA(head) == nil {
+		event.head = head
+	}
+	if repository, ok := m.Context["repository"].(string); ok {
+		if _, valid := canonicalRetroRepository(repository); valid {
+			event.repository = repository
+		}
+	}
+	if pr, ok := m.Context["pr"].(float64); ok && pr > 0 && pr == float64(int(pr)) {
+		event.pr = int(pr)
+	}
+	if size, ok := m.Context["size"].(string); ok && (size == "S" || size == "M" || size == "L") {
+		event.size = new(string)
+		*event.size = size
+	}
+	return event, true
 }
 
 func decodeModelEvent(m Message) (modelEvent, error) {
@@ -171,6 +246,27 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 	switch event {
 	case "delivered":
 		result.kind, result.sha, err = modelEventDelivered, wire.SHA, validModelSHA(wire.SHA)
+		if err == nil && wire.Head != "" {
+			if headErr := validModelSHA(wire.Head); headErr != nil {
+				err = errors.New("delivered head must be a full hexadecimal commit ID")
+			} else {
+				result.head = wire.Head
+			}
+		}
+		if wire.PR != nil {
+			if *wire.PR <= 0 {
+				err = errors.New("delivered pr must be a positive integer")
+			} else {
+				result.pr = *wire.PR
+			}
+		}
+		if wire.Repository != "" {
+			if _, ok := canonicalRetroRepository(wire.Repository); !ok {
+				err = errors.New("delivered repository must be a canonical owner/repo name")
+			} else {
+				result.repository = wire.Repository
+			}
+		}
 	case "fix-of":
 		result.kind = modelEventFixOf
 	case "audited":
@@ -189,6 +285,14 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 			err = errors.New("reviewed findings must be an array, including when empty")
 		} else {
 			result.verdict, result.round, result.falseDone = wire.Verdict, *wire.Round, *wire.FalseDone
+			if reviewer := strings.TrimSpace(wire.Reviewer); reviewer != "" && fsq.ValidateHandle(reviewer) == nil {
+				result.reviewer = reviewer
+			}
+			// An optional merge SHA binds a land-recorded review to its delivery
+			// regardless of timestamp order; older reviews omit it.
+			if wire.SHA != "" && validModelSHA(wire.SHA) == nil {
+				result.sha = wire.SHA
+			}
 			result.findings, err = parseModelEventFindings(wire.Findings)
 		}
 	}

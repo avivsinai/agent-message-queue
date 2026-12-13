@@ -39,6 +39,11 @@ func (s Snapshot) fillTeam(m *Model) {
 	out.ModelRequestReadError = requestErr != nil
 	choices := coderModelChoices(seats)
 	modelUsage := indexCoderModels(m.Usage)
+	publishedLeads := publishedLeadHandles(*m)
+	launches := make(map[string]SessionInfo, len(m.LaunchSessions))
+	for _, launch := range m.LaunchSessions {
+		launches[launch.Name] = launch
+	}
 	for _, group := range seats.Sessions {
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
@@ -52,7 +57,11 @@ func (s Snapshot) fillTeam(m *Model) {
 			continue
 		}
 		record, hasRecord := records[group.Session]
-		if hasRecord && record.closed {
+		launchView := sessionLaunchView{LeadHandle: publishedLeads[group.Session]}
+		if launch, ok := launches[group.Session]; ok {
+			applyLaunchState(&launchView, launch, m.Conversations)
+		}
+		if hasRecord && record.closed && launchView.ResumeAction == nil {
 			continue
 		}
 		conversation := readTeamConversation(s, group.Session, members, m.Asks)
@@ -72,9 +81,10 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
+			closed: record.closed, sessionLaunchView: launchView,
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if !record.unreadable && conversation.LeadCount == 1 {
+		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]
@@ -211,10 +221,16 @@ func teamRepoLabel(project, root string) string {
 	return projectLabel(project, root)
 }
 
-func teamViewFields(m Model) map[string]any {
-	sessions := m.TeamPage.Sessions
-	if sessions == nil {
-		sessions = []TeamSessionPage{}
+func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
+	open := make([]TeamSessionPage, 0, len(sessions))
+	for _, session := range sessions {
+		if !session.closed {
+			open = append(open, session)
+		}
 	}
-	return map[string]any{"teams": sessions}
+	return open
+}
+
+func teamViewFields(m Model) map[string]any {
+	return map[string]any{"teams": openTeamSessions(m.TeamPage.Sessions)}
 }

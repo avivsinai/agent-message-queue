@@ -247,6 +247,9 @@ type Session struct {
 	promptsElsewhere bool
 }
 
+// SessionFormatUnknown is the public plan reason for unreadable native session formats.
+const SessionFormatUnknown = "limit unknown (session format is not verified)"
+
 // Limit is one account fact about what is left. It is never per worker.
 type Limit struct {
 	Kind     string     `json:"kind"` // "window" | "credits" | "cap" | "reached" | "unknown"
@@ -685,6 +688,9 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		acct.CoveragePartial = h.unlisted || acct.Read != acct.Files || acct.Skipped > 0
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
+	}
+	if reader != nil {
+		reader.trimCacheBytes(transcriptCacheByteLimit)
 	}
 	return Report{Now: now, PiModelStops: stops, Accounts: accounts, Declared: cfg.Accounts, PricesAsOf: cfg.Prices.AsOf}
 }

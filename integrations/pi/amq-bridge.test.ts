@@ -18,6 +18,7 @@ type ActionGateFixture = {
 	calls: { args: string[]; options: Record<string, unknown>; body: string }[];
 	reply: unknown;
 	error?: Error;
+	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
 mock.method(childProcess, "execFile", (
@@ -34,7 +35,9 @@ mock.method(childProcess, "execFile", (
 			on() { return this; },
 			end(body: string) {
 				fixture.calls.push({ args: [...args], options, body });
-				queueMicrotask(() => callback(fixture.error ?? null, fixture.error ? "" : JSON.stringify(fixture.reply), ""));
+				const deliver = () => queueMicrotask(() => callback(fixture.error ?? null, fixture.error ? "" : JSON.stringify(fixture.reply), ""));
+				if (fixture.defer) void fixture.defer.then(deliver);
+				else deliver();
 			},
 		},
 	} as unknown as childProcess.ChildProcess;
@@ -401,9 +404,15 @@ test("an open extension prompt holds the wake doorbell until it ends", async () 
 	assert.equal(opened.event, "ui_prompt");
 	assert.equal(opened.harness, "pi");
 	assert.equal(opened.kind, "confirm");
+	assert.equal(opened.pid, process.pid);
+	assert.equal(opened.session_generation, h.generation());
+	assert.match(opened.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 	assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+	const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+	assert.equal(live.open_prompts, 1);
 	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
 	assert.equal(fs.existsSync(marker), false);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).open_prompts, 0);
 	await h.done();
 });
 
@@ -468,15 +477,49 @@ test("an extension's own dialog takes the owner's Buzz answer", async () => {
 			{ n: 1, label: "Yes", value: "1" },
 			{ n: 2, label: "No", value: "2", deny: true },
 		]);
-		// The extension's terminal prompt posts no option-less copy beside it.
-		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Deploy?" });
+		// Without explicit same-invocation linkage, an unrelated terminal prompt
+		// (e.g. a theme picker opened while Deploy? waits) must never inherit
+		// Deploy?'s prompt_id by sole-candidate timing.
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
 		assert.deepEqual(fs.readdirSync(path.join(store.dialogs, "requests")).filter((f) => f.endsWith(".json")), [file]);
+		const unlinkedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.equal(request.prompt_id, undefined);
+		assert.match(unlinkedMarker.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(unlinkedMarker.prompt_id, request.prompt_id);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		fs.writeFileSync(path.join(store.dialogs, "answers", file), JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }), { flag: "wx" });
 		assert.deepEqual(await answer, { by: "buzz", index: 1 });
 		const resolved = JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8"));
 		assert.equal(resolved.by, "buzz");
 		assert.equal(resolved.outcome, "denied");
 		assert.equal(resolved.label, "No");
+
+		// Genuine explicit same-invocation linkage: when both openDialog and
+		// ui_prompt_start carry the same canonical UUID prompt_id, both files
+		// record that prompt_id (distinct from remote request id), whereas an
+		// unrelated prompt without that prompt_id gets its own fresh UUID.
+		const sharedPromptId = "550e8400-e29b-41d4-a716-446655440000";
+		const linkedAbort = new AbortController();
+		const linked = h.bridge!.openDialog({
+			title: "Deploy?",
+			options: [{ label: "Yes" }, { label: "No", deny: true }],
+			signal: linkedAbort.signal,
+			promptId: sharedPromptId,
+		});
+		const linkedFile = fs.readdirSync(path.join(store.dialogs, "requests")).find((f) => f.endsWith(".json") && f !== file)!;
+		const linkedReq = JSON.parse(fs.readFileSync(path.join(store.dialogs, "requests", linkedFile), "utf8"));
+		assert.equal(linkedReq.prompt_id, sharedPromptId);
+		assert.notEqual(linkedReq.id, linkedReq.prompt_id);
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
+		const unrelatedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.notEqual(unrelatedMarker.prompt_id, sharedPromptId);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Deploy?", prompt_id: sharedPromptId });
+		const linkedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.equal(linkedMarker.prompt_id, sharedPromptId);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		linkedAbort.abort();
+		assert.equal(await linked, undefined);
 	} finally {
 		store.done();
 	}
@@ -681,8 +724,29 @@ test("a prompt opened while serving closes its marker after the pi is displaced"
 		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify(other));
 		await h.waitFor(() => h.notices.length === 1);
 		assert.match(h.notices[0], /no longer serves Buzz requests/);
+		const before = fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Another prompt" });
+		assert.equal(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"), before);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		assert.equal(fs.existsSync(marker), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).session_generation, "other-generation");
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of cl2z: a foreign generation before the next heartbeat must not be overwritten by prompt publication.
+test("a prompt opened before displacement is observed preserves the other generation's liveness", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const live = path.join(h.dir, "bridge.liveness");
+		const other = { protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: 4242, surface: "tui", session_generation: "other-generation", bridge_revision: 4 };
+		fs.writeFileSync(live, JSON.stringify(other));
+		const before = fs.readFileSync(live, "utf8");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
+		assert.equal(fs.readFileSync(live, "utf8"), before);
 	} finally {
 		await h.done();
 	}
@@ -722,7 +786,10 @@ test("a pi that takes over during its own open prompt holds the doorbell for it"
 		fs.writeFileSync(live, JSON.stringify({ ...other, live: false })); // the holder exits
 		for (let i = 0; i < 150 && h.notices.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
 		assert.equal(h.notices[1], "amq-bridge now serves Buzz requests.");
-		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).kind, "confirm");
+		const restored = JSON.parse(fs.readFileSync(marker, "utf8"));
+		assert.equal(restored.kind, "confirm");
+		assert.equal(restored.session_generation, h.generation());
+		assert.equal(JSON.parse(fs.readFileSync(live, "utf8")).open_prompts, 1);
 	} finally {
 		await h.done();
 	}
@@ -1160,7 +1227,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 11);
+		assert.equal(live.bridge_revision, 12);
 		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
@@ -1694,15 +1761,40 @@ test("one-way gate shows the whole approval input or denies the ask", async () =
 		writeRootGateConfig(h.root, {});
 		h.answer = () => "yes";
 		const command = `gh pr merge 11 ${"x".repeat(300)} --admin`;
-		h.gate.reply = { decision: "ask", reason: `one-way action requires owner approval: ${command.slice(0, 240)}...` };
+		h.gate.reply = { decision: "ask", reason: `one-way action requires owner approval: ${command.slice(0, 240)}...`, display_input: command };
 		assert.equal(await h.tool("Bash", { command }, { toolCallId: "whole-input" }), undefined);
 		assert.match(h.confirmations[0].message, / --admin/);
 		assert.ok(h.confirmations[0].message.includes(command));
 		for (const command of ["x".repeat(2001), "界".repeat(1000)]) {
+			h.gate.reply = { decision: "ask", display_input: command };
 			const result = await h.tool("Bash", { command });
 			assert.match(result?.reason ?? "", /too long to show whole/);
 		}
 		assert.equal(h.confirmations.length, 1, "an unseen input has no approval dialog");
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate never falls back to raw approval input", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.answer = () => "yes";
+		const command = "GH_TOKEN=fixture-raw-secret gh pr merge 11";
+		h.gate.reply = {
+			decision: "ask",
+			display_input: JSON.stringify({ command: "GH_TOKEN=*** gh pr merge 11" }, null, 1),
+		};
+		assert.equal(await h.tool("Bash", { command }, { toolCallId: "redacted-display" }), undefined);
+		assert.match(h.confirmations[0].message, /GH_TOKEN=\*\*\*/);
+		assert.ok(!h.confirmations[0].message.includes("fixture-raw-secret"));
+		assert.equal(JSON.parse(h.gate.calls[0].body).tool_input.command, command);
+
+		h.gate.reply = { decision: "ask" };
+		assert.equal(await h.tool("Bash", { command }, { toolCallId: "missing-display" }), undefined);
+		assert.match(h.confirmations[1].message, /input hidden/);
+		assert.ok(!h.confirmations[1].message.includes("fixture-raw-secret"));
 	} finally {
 		await h.done();
 	}
@@ -1724,6 +1816,28 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
 		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
 		assert.match(request.text, /call-buzz/);
+		assert.match(request.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(request.id, request.prompt_id);
+		// Non-terminal actionGate writes advisory-only evidence under gate-dialogs/
+		// and never touches .wake.dialog (no wake hold).
+		const wakeMarker = path.join(h.root, "agents", "pi-seat", ".wake.dialog");
+		assert.equal(fs.existsSync(wakeMarker), false);
+		const gateFile = path.join(h.dir, "gate-dialogs", `${request.prompt_id}.json`);
+		const advisory = JSON.parse(fs.readFileSync(gateFile, "utf8"));
+		assert.equal(advisory.prompt_id, request.prompt_id);
+		assert.equal(advisory.dialog_id, request.id);
+		assert.equal(advisory.pid, process.pid);
+		assert.equal(advisory.session_generation, h.generation());
+		assert.equal(advisory.root, h.root);
+		assert.equal(advisory.handle, "pi-seat");
+		// Overlap with a real ui_prompt preserves .wake.dialog and leaves the
+		// still-open advisory gate file intact when ui_prompt ends.
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Theme" });
+		const uiMarker = JSON.parse(fs.readFileSync(wakeMarker, "utf8"));
+		assert.notEqual(uiMarker.prompt_id, request.prompt_id);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		assert.equal(fs.existsSync(wakeMarker), false);
+		assert.equal(fs.existsSync(gateFile), true);
 		assert.deepEqual(h.gate.calls[0].args, ["--no-update-check", "gate", "check", "--json", "--root", h.root, "--owner-channel", "buzz"]);
 		fs.writeFileSync(
 			path.join(store.dialogs, "answers", file),
@@ -1732,18 +1846,108 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		);
 		assert.deepEqual(await pending, { block: true, reason: "The owner did not approve this one-way action." });
 		assert.equal(JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8")).by, "buzz");
+		assert.equal(fs.existsSync(gateFile), false);
 
 		const approved = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-buzz-approved" });
 		await h.waitFor(() => fs.readdirSync(requests).filter((name) => name.endsWith(".json")).length === 2);
 		const [approvalFile] = fs.readdirSync(requests).filter((name) => name.endsWith(".json") && name !== file);
 		const approval = JSON.parse(fs.readFileSync(path.join(requests, approvalFile), "utf8"));
+		assert.match(approval.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(approval.prompt_id, request.prompt_id);
+		const approvalGateFile = path.join(h.dir, "gate-dialogs", `${approval.prompt_id}.json`);
+		assert.equal(fs.existsSync(approvalGateFile), true);
 		fs.writeFileSync(
 			path.join(store.dialogs, "answers", approvalFile),
 			JSON.stringify({ id: approval.id, option: 1, by: "buzz", at: new Date().toISOString() }),
 			{ flag: "wx" },
 		);
 		assert.equal(await approved, undefined);
+		assert.equal(fs.existsSync(approvalGateFile), false);
 		assert.equal(h.confirmations.length, 0);
+
+		// Abort cleans up its own advisory gate file without touching a real ui_prompt.
+		const aborted = new AbortController();
+		h.ctx.signal = aborted.signal;
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Keep me" });
+		const beforeMarker = fs.readFileSync(wakeMarker, "utf8");
+		const abortPending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-buzz-abort" });
+		const findAbortFile = () =>
+			fs.readdirSync(requests).find((name) => {
+				if (!name.endsWith(".json") || name === file || name === approvalFile) return false;
+				const rec = JSON.parse(fs.readFileSync(path.join(requests, name), "utf8"));
+				return typeof rec.text === "string" && rec.text.includes("call-buzz-abort");
+			});
+		await h.waitFor(() => Boolean(findAbortFile()));
+		const abortFile = findAbortFile()!;
+		const abortReq = JSON.parse(fs.readFileSync(path.join(requests, abortFile), "utf8"));
+		assert.match(abortReq.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		const abortGateFile = path.join(h.dir, "gate-dialogs", `${abortReq.prompt_id}.json`);
+		assert.equal(fs.existsSync(abortGateFile), true);
+		assert.equal(fs.readFileSync(wakeMarker, "utf8"), beforeMarker);
+		aborted.abort();
+		assert.deepEqual(await abortPending, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.equal(fs.existsSync(abortGateFile), false);
+		assert.equal(fs.readFileSync(wakeMarker, "utf8"), beforeMarker);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		h.ctx.signal = undefined;
+	} finally {
+		store.done();
+		await h.done();
+	}
+});
+
+// PR #2356 review (codex-lead): session_start during a delayed actionGate ask
+// must fail closed without opening a request or advisory in the replacement
+// mailbox, while keeping the no-bridge public openDialog path intact.
+test("one-way gate fails closed when session_start replaces the bridge during a delayed ask", async () => {
+	let activeHandle = "pi-seat";
+	const h = harness((root) => ({ identity: () => ({ root, handle: activeHandle }) }));
+	const store = remoteStore(h.root);
+	const storeDir = path.dirname(path.dirname(store.dialogs));
+	const replacementDialogs = path.join(storeDir, "dialogs", "replacement-seat");
+	const replacementBridgeDir = path.join(h.root, "agents", "replacement-seat", "extensions", "pi-bridge");
+	try {
+		fs.writeFileSync(
+			path.join(storeDir, "bindings", "replacement-seat.json"),
+			JSON.stringify({ carrier: "mailbox", root: h.root, handle: "replacement-seat", bound_at: "2026-11-02T00:00:00Z" }),
+		);
+		// Public openDialog before session_start (no bridge yet) must keep working.
+		const publicPending = h.bridge!.openDialog({
+			title: "Pre-session?",
+			options: [{ label: "Allow" }, { label: "Deny", deny: true }],
+		});
+		const preSessionReqs = path.join(store.dialogs, "requests");
+		const [preFile] = fs.readdirSync(preSessionReqs).filter((name) => name.endsWith(".json"));
+		const preReq = JSON.parse(fs.readFileSync(path.join(preSessionReqs, preFile), "utf8"));
+		fs.writeFileSync(
+			path.join(store.dialogs, "answers", preFile),
+			JSON.stringify({ id: preReq.id, option: 1, by: "buzz", at: new Date().toISOString() }),
+			{ flag: "wx" },
+		);
+		assert.deepEqual(await publicPending, { by: "buzz", index: 0 });
+		assert.equal(fs.existsSync(path.join(h.dir, "gate-dialogs")), false);
+
+		writeRootGateConfig(h.root, {});
+		h.ctx.mode = "rpc";
+		h.ctx.hasUI = false;
+		await h.start();
+
+		let release!: () => void;
+		h.gate.defer = new Promise<void>((resolve) => { release = resolve; });
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval" };
+		const pending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-delayed-ask" });
+		await h.waitFor(() => h.gate.calls.length === 1);
+
+		// Displace the invoking session and bridge before the gate helper replies.
+		activeHandle = "replacement-seat";
+		await h.emit("session_start", {});
+		release();
+
+		assert.deepEqual(await pending, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.deepEqual(fs.readdirSync(preSessionReqs).filter((name) => name.endsWith(".json")), [preFile]);
+		assert.equal(fs.existsSync(replacementDialogs), false);
+		assert.equal(fs.existsSync(path.join(h.dir, "gate-dialogs")), false);
+		assert.equal(fs.existsSync(path.join(replacementBridgeDir, "gate-dialogs")), false);
 	} finally {
 		store.done();
 		await h.done();
@@ -1769,6 +1973,7 @@ test("one-way gate does not treat a binding without a dialog endpoint as approva
 		assert.deepEqual(result, { block: true, reason: "The owner did not approve this one-way action." });
 		assert.equal(h.confirmations.length, 0);
 		assert.equal(fs.existsSync(store.dialogs), false);
+		assert.equal(fs.existsSync(path.join(h.dir, "gate-dialogs")), false);
 		assert.equal(h.gate.calls.length, 1);
 		assert.ok(h.gate.calls[0].args.includes("--owner-channel"));
 	} finally {
@@ -2871,7 +3076,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 11);
+		assert.equal(live.bridge_revision, 12);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";

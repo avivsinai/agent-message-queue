@@ -48,10 +48,7 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 			return ActionRequiredError("dispatch.lead must differ from the pulling seat")
 		}
 		// Check the lead's registration before making a tracker claim.
-		return runSendStep(append(append([]string{}, step...), "--to", lead), nil, func(notice outgoingMessage) error {
-			if !os.SameFile(auth.deliveryFS.FileInfo(), notice.deliveryFS.FileInfo()) {
-				return ContextMismatchError("dispatch queue changed")
-			}
+		return runAdmittedSendStep(append(append([]string{}, step...), "--to", lead), nil, &auth, func(_ outgoingMessage) error {
 			r := dispatch.Request{Action: "next", Actor: actor, To: actor, PullLead: lead, Root: threadOpenScanRoot(absPath(auth.deliveryRoot))}
 			beads := dispatch.Beads{Run: run, Required: true}
 			send := func(threadID string, m dispatch.Message) (string, error) {
@@ -67,7 +64,7 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 			if err != nil {
 				return err
 			}
-			return writeStdout("%s: assigned to %s (request %s); notified %s.\n", sanitizeForTTY(res.Item), actor, res.Opener, lead)
+			return writeStdout("%s: assigned to %s (request %s); notified %s.\nEnd the PR body with: Bead: %s\n", sanitizeForTTY(res.Item), actor, res.Opener, lead, sanitizeForTTY(res.Item))
 		})
 	})
 }

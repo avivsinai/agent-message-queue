@@ -17,6 +17,7 @@ import (
 )
 
 func TestSelectedCardAttachmentUsesPublicMessageKey(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	public := ""
 	for _, item := range f.model.Inbox.Items {
@@ -56,6 +57,7 @@ func TestSelectedCardAttachmentUsesPublicMessageKey(t *testing.T) {
 }
 
 func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadView(t.Context())
 	if err != nil {
@@ -91,6 +93,7 @@ func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
 	}
 }
 
+// CI run 48974768887: parallel runner load delayed a completed command's pipe copy beyond exec.WaitDelay. Run this process-level command test outside the parallel set.
 func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -140,7 +143,7 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		cmd.Dir = f.projectDir
-		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + tools + ":/usr/bin:/bin", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "AM_ROOT=" + ownerRoot, "AM_BASE_ROOT=" + f.store.BaseRoot, "AM_SESSION=owner", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong"}
+		cmd.Env = []string{"HOME=" + f.home, "PATH=" + tools + ":/usr/bin:/bin", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "AM_ROOT=" + ownerRoot, "AM_BASE_ROOT=" + f.store.BaseRoot, "AM_SESSION=owner", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong"}
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {

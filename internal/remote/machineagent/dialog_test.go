@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,23 +261,6 @@ func TestOwnerAnswerTargetsTheOneDialogItRepliesTo(t *testing.T) {
 	}
 }
 
-// The channel words select people mode, and an older on decision cannot undo it.
-func TestMirrorPeopleFromChannel(t *testing.T) {
-	f, _ := ownerDialogServer(t)
-	old := f.ownerSignedAt(t, machineChanA, "mirror on", time.Now().Add(-time.Hour))
-	people := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
-	f.startMachine(t)
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: people}))
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
-	dir, err := mirror.DirFor("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := mirror.ModeOf(dir); got != mirror.ModePeople {
-		t.Fatalf("mirror state = %q; want people", got)
-	}
-}
-
 // An hour-old signed "mirror on" did not undo the later off: a Claude
 // binding that serves that channel is the fixture's real evidence.
 func TestOldMirrorOnDoesNotUndoALaterOff(t *testing.T) {
@@ -312,9 +296,43 @@ func TestPendingPromptEventDoesNotMoveToTheNextDialog(t *testing.T) {
 	}
 }
 
+// Removed people mode gets a reply instead of reaching the mirrored agent as
+// an ordinary prompt. The command is nonmutating: a stored on stays on.
+func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
+	f, _ := ownerDialogServer(t)
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	old := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
+	f.startMachine(t)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
+	msgs := f.agentMessages(machineChanA)
+	var replies []string
+	for _, msg := range msgs {
+		if msg.Content != "This session's activity is not available here" {
+			replies = append(replies, msg.Content)
+		}
+	}
+	const want = "People mode was removed. The mirror setting did not change. Use `mirror on` or `mirror off`."
+	if !slices.Equal(replies, []string{want}) {
+		t.Fatalf("legacy mirror people replies = %q; want %q", replies, []string{want})
+	}
+	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
+		t.Fatalf("mirror people changed mode to %s; want on", got)
+	}
+}
+
 // A recordless off marker still wins over an hour-old "mirror on".
 func TestOldMirrorOnDoesNotUndoARecordlessOff(t *testing.T) {
-	f, dir := ownerDialogServer(t)
+	f, _ := ownerDialogServer(t)
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -374,6 +392,9 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeAllowed, By: dialog.ByBuzz, At: at, Label: "Allow once"}
+	if _, err := dialog.RecordOwnerDecision(dir, res); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := dialog.Resolve(dir, res); err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +402,9 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 	s.pruneDialogs("alpha", dir, now)
 	if _, found, err := dialog.ReadResolved(dir, req.ID); err != nil || found {
 		t.Fatalf("resolution after pruning: found=%v err=%v", found, err)
+	}
+	if _, found, err := dialog.ReadOwnerDecision(dir, req.ID); err != nil || found {
+		t.Fatalf("decision after pruning: found=%v err=%v", found, err)
 	}
 	entries, err := dialog.History(req.OpenedAt)
 	want := dialog.HistoryEntry{ID: req.ID, Binding: "alpha", Harness: req.Harness, Tool: req.Tool,

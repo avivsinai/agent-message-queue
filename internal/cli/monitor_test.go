@@ -59,6 +59,10 @@ func TestMonitor_ExistingMessages(t *testing.T) {
 		t.Fatalf("runMonitor: %v", err)
 	}
 
+	// Review found monitor inherited the drain command's presence refresh.
+	if _, err := os.Stat(filepath.Join(fsq.AgentBase(root, agent), "presence.json")); !os.IsNotExist(err) {
+		t.Fatalf("monitor changed presence or failed to inspect it: %v", err)
+	}
 	// Parse JSON
 	var result monitorResult
 	if err := json.Unmarshal([]byte(output), &result); err != nil {

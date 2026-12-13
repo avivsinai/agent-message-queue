@@ -45,24 +45,87 @@ type HistoryMergeStats struct {
 }
 
 // HistoryMerge is a machine-wide merged view of retained local records.
+// HistoryWindow is one half-open native-response interval [Since, Until).
+// A zero boundary is unbounded. An empty-but-non-nil filter retains no rows.
+type HistoryWindow struct {
+	Since, Until time.Time
+}
+
+// HistoryResponseFilter bounds the exact response rows retained by a merge.
+// Ordinary bucket merges remain machine-wide. Response-only merges do not
+// build buckets. Native IDs stay in memory and never enter persisted JSON.
+type HistoryResponseFilter struct {
+	Windows map[SessionRef][]HistoryWindow
+}
+
+func (f *HistoryResponseFilter) includes(ref SessionRef, at time.Time) bool {
+	if f == nil {
+		return true
+	}
+	for _, window := range f.Windows[ref] {
+		if (window.Since.IsZero() || !at.Before(window.Since)) && (window.Until.IsZero() || at.Before(window.Until)) {
+			return true
+		}
+	}
+	return false
+}
+
+func historyResponseFilterHash(filter *HistoryResponseFilter) string {
+	if filter == nil {
+		return ""
+	}
+	refs := make([]SessionRef, 0, len(filter.Windows))
+	for ref := range filter.Windows {
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Harness != refs[j].Harness {
+			return refs[i].Harness < refs[j].Harness
+		}
+		return refs[i].ID < refs[j].ID
+	})
+	hash := sha256.New()
+	for _, ref := range refs {
+		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%d", ref.Harness, ref.ID, len(filter.Windows[ref]))
+		windows := append([]HistoryWindow(nil), filter.Windows[ref]...)
+		sort.Slice(windows, func(i, j int) bool {
+			if !windows[i].Since.Equal(windows[j].Since) {
+				return windows[i].Since.Before(windows[j].Since)
+			}
+			return windows[i].Until.Before(windows[j].Until)
+		})
+		for _, window := range windows {
+			_, _ = fmt.Fprintf(hash, "\x00%d\x00%d", window.Since.UnixNano(), window.Until.UnixNano())
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
 type HistoryMerge struct {
 	Buckets []HistoryBucket
-	Stats   HistoryMergeStats
+	// Responses is the same deduplicated evidence before hour bucketing.
+	// The compact index has no response or request IDs, so those fields stay
+	// empty. Native session IDs stay in memory and never enter persisted JSON.
+	Responses map[SessionRef][]edge.HistoryLine `json:"-"`
+	Stats     HistoryMergeStats
 }
 
 // HistoryMerger caches the merged result by durable index revision and the
 // complete effective price configuration. Calls on one merger must be
 // serialized, and returned buckets must be treated as read-only.
 type HistoryMerger struct {
-	store      edge.HistoryPersistence
-	revision   uint64
-	priceHash  string
-	buckets    []HistoryBucket
-	listPrices bool
-	rows       int
-	more       bool
-	full       bool
-	unindexed  int
+	store              edge.HistoryPersistence
+	revision           uint64
+	priceHash          string
+	buckets            []HistoryBucket
+	cacheValid         bool
+	responses          map[SessionRef][]edge.HistoryLine
+	responseFilterHash string
+	listPrices         bool
+	rows               int
+	more               bool
+	full               bool
+	unindexed          int
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -84,90 +147,354 @@ type historySelection struct {
 // Merge resolves one newest row per id before any hour is constructed. An
 // equal-time tie goes to the greater path, independent of disk insertion order.
 func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
-	return m.merge(prices, false)
+	return m.merge(prices, false, nil)
+}
+
+// MergeResponsesReadOnly retains only response rows inside filter, without
+// filesystem writes. Its cache includes the filter. The two-pass record
+// signature rejects a snapshot that changes during the read.
+func (m *HistoryMerger) MergeResponsesReadOnly(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
+	return m.mergeLocked(prices, false, &filter)
 }
 
 // MergeListPrices prices every deduplicated response from the effective
 // table. Recorded provider costs and their cost kinds never enter this view.
 func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
-	return m.merge(prices, true)
+	return m.merge(prices, true, nil)
 }
 
-func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, error) {
+// MergeListPricesLocked runs MergeListPrices when the caller already holds
+// m.store.TryLock() for a serialized read/merge/publish cycle.
+func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, error) {
+	return m.mergeLocked(prices, true, nil)
+}
+
+var (
+	// ErrHistoryBusy reports that another history collector or merger currently
+	// holds the history store lock.
+	ErrHistoryBusy = errors.New("history store is busy")
+	// ErrHistoryMergeLimit reports that duplicate candidates still exceeded the
+	// hard per-partition memory ceiling after reaching the maximum radix split.
+	ErrHistoryMergeLimit = errors.New("history merge duplicate candidate limit exceeded")
+)
+
+// HistoryPriceHash returns the stable digest of an effective price table.
+func HistoryPriceHash(prices Prices) (string, error) {
+	return historyPriceHash(prices)
+}
+
+const (
+	historyMinBloomBits     = 1 << 16 // 8 KiB per bitset
+	historyMaxBloomBits     = 1 << 24 // 2 MiB per bitset (4 MiB peak across seen+maybeDup)
+	historyMaxDupCandidates = 32768   // ~5 MiB ceiling before hash-partitioned fallback
+	historyMaxBareBuffer    = 16384   // ~2.5 MiB ceiling before bare-alias rescan
+	historyMaxPartitionMod  = 1024
+)
+
+type historyBloom struct {
+	words []uint64
+	mask  uint64
+}
+
+func newHistoryBloom(bits uint64) *historyBloom {
+	return &historyBloom{
+		words: make([]uint64, bits/64),
+		mask:  bits - 1,
+	}
+}
+
+func historyBloomBits(fileCount int) uint64 {
+	target := uint64(fileCount) * 1024
+	if target < historyMinBloomBits {
+		return historyMinBloomBits
+	}
+	if target >= historyMaxBloomBits {
+		return historyMaxBloomBits
+	}
+	bits := uint64(historyMinBloomBits)
+	for bits < target && bits < historyMaxBloomBits {
+		bits <<= 1
+	}
+	return bits
+}
+
+func splitmix64(x uint64) uint64 {
+	x += 0x9e3779b97f4a7c15
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+	return x ^ (x >> 31)
+}
+
+func (b *historyBloom) probes(h uint64) (uint64, uint64, uint64) {
+	a := splitmix64(h)
+	c := splitmix64(a)
+	return a & b.mask, (a >> 32) & b.mask, c & b.mask
+}
+
+func (b *historyBloom) has(h uint64) bool {
+	p1, p2, p3 := b.probes(h)
+	return (b.words[p1>>6]&(1<<(p1&63))) != 0 &&
+		(b.words[p2>>6]&(1<<(p2&63))) != 0 &&
+		(b.words[p3>>6]&(1<<(p3&63))) != 0
+}
+
+func (b *historyBloom) add(h uint64) {
+	p1, p2, p3 := b.probes(h)
+	b.words[p1>>6] |= 1 << (p1 & 63)
+	b.words[p2>>6] |= 1 << (p2 & 63)
+	b.words[p3>>6] |= 1 << (p3 & 63)
+}
+
+type historyPassSig struct {
+	files   int
+	rows    int
+	hashXOR uint64
+	hashSum uint64
+	timeSum uint64
+}
+
+func mixString(acc uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		acc = splitmix64(acc ^ uint64(s[i]))
+	}
+	return splitmix64(acc ^ uint64(len(s)))
+}
+
+func (s *historyPassSig) noteRecord(path string, rec edge.HistoryRecord) {
+	s.files++
+	s.rows += len(rec.Rows)
+	pMix := mixString(uint64(len(rec.Rows))<<32|uint64(len(rec.Strings)), path)
+	pMix = mixString(pMix, rec.Fingerprint)
+	pMix = mixString(pMix, rec.File.Harness)
+	s.hashSum += pMix
+	for _, row := range rec.Rows {
+		s.hashXOR ^= row.Hash
+		rowMix := splitmix64(row.Hash ^ uint64(row.Prompt) ^ uint64(row.Counts[0]) ^ uint64(row.Counts[1])<<13 ^ uint64(row.Counts[2])<<27 ^ uint64(row.Counts[3]+row.Counts[4])<<41)
+		s.hashSum += rowMix
+		s.timeSum += uint64(row.At)
+	}
+}
+
+type historyFamilyLookup struct {
+	harness, session, family string
+}
+
+type historyFamilyCandidate struct {
+	model, path string
+	at          int64
+}
+
+type historyBucketKey struct {
+	hour     int64
+	model    string
+	cwd      string
+	session  string
+	harness  string
+	costKind string
+	subagent bool
+}
+
+type historyHashPartition struct {
+	mod uint64
+	rem uint64
+}
+
+func rowToSelection(path, harness string, stringsTable []string, row edge.HistoryRow) historySelection {
+	selection := historySelection{
+		path:    path,
+		harness: harness,
+		strings: [3]string{
+			resolveString(stringsTable, row.Refs[0]),
+			resolveString(stringsTable, row.Refs[1]),
+			resolveString(stringsTable, row.Refs[2]),
+		},
+		at:             row.At,
+		prompt:         row.Prompt,
+		counts:         row.Counts,
+		subagent:       row.Subagent,
+		unknownVersion: row.UnknownVersion,
+		costKind:       row.CostKind,
+	}
+	if row.Cost != nil {
+		selection.hasCost, selection.cost = true, *row.Cost
+	}
+	return selection
+}
+
+func (m *HistoryMerger) merge(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+	release, locked, err := m.store.TryLock()
+	if err != nil {
+		return HistoryMerge{}, fmt.Errorf("history lock: %w", err)
+	}
+	if !locked {
+		return HistoryMerge{}, ErrHistoryBusy
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	return m.mergeLocked(prices, listPrices, responseFilter)
+}
+
+type historyPathEntry struct {
+	path    string
+	missing bool
+}
+
+type historyIndexMetaLoader interface {
+	LoadIndexMeta() (edge.HistoryIndex, error)
+}
+
+func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, error) {
+	if loader, ok := store.(historyIndexMetaLoader); ok {
+		return loader.LoadIndexMeta()
+	}
+	return store.LoadIndex()
+}
+
+func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+	filterHash := historyResponseFilterHash(responseFilter)
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
-		cached := m.buckets != nil && m.listPrices == listPrices
+		cached := m.cacheValid && m.listPrices == listPrices && m.responseFilterHash == filterHash
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
 		if cached {
-			out.Buckets, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.rows, true
+			out.Buckets, out.Responses, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.responses, m.rows, true
 		}
 		return out, nil
 	}
 	if err != nil {
 		return HistoryMerge{}, err
 	}
+	revision, more, full, unindexed := index.Revision, index.More, index.Full, index.UnindexedFiles
 	priceHash, err := historyPriceHash(prices)
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.buckets != nil && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash {
-		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
+	if m.cacheValid && m.listPrices == listPrices && m.revision == revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
+		return HistoryMerge{Buckets: m.buckets, Responses: m.responses, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
-	paths := make([]string, 0, len(index.Files))
-	for path := range index.Files {
-		paths = append(paths, path)
+	paths := make([]historyPathEntry, 0, len(index.Files))
+	for path, file := range index.Files {
+		paths = append(paths, historyPathEntry{path: path, missing: file.Missing})
 	}
-	sort.Strings(paths)
-	selected := map[uint64]historySelection{}
-	for _, path := range paths {
-		file := index.Files[path]
-		record, found, err := m.store.LoadRecord(path)
+	// Release the full HistoryIndex file map before allocating blooms and bucket maps.
+	index = edge.HistoryIndex{}
+	sort.Slice(paths, func(i, j int) bool { return paths[i].path < paths[j].path })
+
+	loadRecord := func(entry historyPathEntry) (edge.HistoryRecord, bool, error) {
+		record, found, err := m.store.LoadRecord(entry.path)
 		if err != nil {
-			return HistoryMerge{}, fmt.Errorf("history record: %w", err)
+			return edge.HistoryRecord{}, false, fmt.Errorf("history record: %w", err)
 		}
 		if !found {
-			if file.Missing {
-				continue
+			if entry.missing {
+				return edge.HistoryRecord{}, false, nil
 			}
-			return HistoryMerge{}, fmt.Errorf("history record missing")
+			return edge.HistoryRecord{}, false, fmt.Errorf("history record missing")
 		}
+		return record, true, nil
+	}
+
+	// Pass 1: stream all records once through two compact Bloom bitsets to
+	// identify every repeated row hash with zero false negatives.
+	bloomBits := historyBloomBits(len(paths))
+	seen := newHistoryBloom(bloomBits)
+	maybeDup := newHistoryBloom(bloomBits)
+	var pass1Sig historyPassSig
+	anyMaybeDup := false
+	for _, entry := range paths {
+		record, found, err := loadRecord(entry)
+		if err != nil {
+			return HistoryMerge{}, err
+		}
+		if !found {
+			continue
+		}
+		pass1Sig.noteRecord(entry.path, record)
 		for _, row := range record.Rows {
-			previous, ok := selected[row.Hash]
-			if !ok || row.At > previous.at || row.At == previous.at && path > previous.path {
-				selection := historySelection{path: path, harness: record.File.Harness,
-					strings: [3]string{resolveString(record.Strings, row.Refs[0]), resolveString(record.Strings, row.Refs[1]), resolveString(record.Strings, row.Refs[2])},
-					at:      row.At, prompt: row.Prompt, counts: row.Counts, subagent: row.Subagent, unknownVersion: row.UnknownVersion, costKind: row.CostKind}
-				if row.Cost != nil {
-					selection.hasCost, selection.cost = true, *row.Cost
-				}
-				selected[row.Hash] = selection
+			if seen.has(row.Hash) {
+				maybeDup.add(row.Hash)
+				anyMaybeDup = true
+			} else {
+				seen.add(row.Hash)
 			}
 		}
 	}
-	family := historyModelFamilies(prices, selected)
-	groups := map[string]*HistoryBucket{}
-	for _, row := range selected {
-		session, cwd, model := row.strings[0], row.strings[1], row.strings[2]
-		harness := row.harness
-		model = baseModelID(model, harness == "pi")
+	seen = nil // release before Pass 2
+
+	latestFamily := map[historyFamilyLookup]historyFamilyCandidate{}
+	familyNameCache := map[string]string{}
+	cachedFamilyName := func(model string) string {
+		if f, ok := familyNameCache[model]; ok {
+			return f
+		}
+		f := historyFamilyName(model, prices)
+		if len(familyNameCache) < 1024 {
+			familyNameCache[model] = f
+		}
+		return f
+	}
+	responseOnly := responseFilter != nil
+	var groupIndex map[historyBucketKey]int
+	var buckets []HistoryBucket
+	var bucketCosts []float64
+	var bucketHasCost []bool
+	costCount := 0
+	if !responseOnly {
+		groupIndex = map[historyBucketKey]int{}
+		buckets = []HistoryBucket{}
+	}
+	var bareRows []historySelection
+	bareOverflow := false
+	uniqueRows := 0
+
+	noteFamily := func(sel historySelection) {
+		model := baseModelID(sel.strings[2], sel.harness == "pi")
+		if _, bare := prices.Families[model]; bare {
+			return
+		}
+		family := cachedFamilyName(model)
+		if _, known := prices.lookup(model); family == "" || !known {
+			return
+		}
+		key := historyFamilyLookup{harness: sel.harness, session: sel.strings[0], family: family}
+		current := historyFamilyCandidate{model: model, path: sel.path, at: sel.at}
+		previous, ok := latestFamily[key]
+		if !ok || current.at > previous.at || current.at == previous.at && current.path > previous.path {
+			latestFamily[key] = current
+		}
+	}
+
+	var responses map[SessionRef][]edge.HistoryLine
+	if responseFilter != nil {
+		responses = map[SessionRef][]edge.HistoryLine{}
+	}
+	accumulate := func(sel historySelection, resolveAlias bool) {
+		session, cwd, rawModel := sel.strings[0], sel.strings[1], sel.strings[2]
+		harness := sel.harness
+		baseModel := baseModelID(rawModel, harness == "pi")
+		model := baseModel
 		wasAlias := false
-		if fallback, bare := prices.Families[model]; bare {
+		if fallback, bare := prices.Families[baseModel]; bare {
 			model, wasAlias = fallback, true
 		}
-		// A response keeps its harness; aliases resolve only within that harness.
-		if resolved, ok := family[historyFamilyKey(harness, session, historyFamilyName(baseModelID(row.strings[2], harness == "pi"), prices))]; ok && wasAlias {
-			model = resolved
+		if wasAlias && resolveAlias {
+			if resolved, ok := latestFamily[historyFamilyLookup{harness: harness, session: session, family: cachedFamilyName(baseModel)}]; ok {
+				model = resolved.model
+			}
 		}
-		counts := historyRowCounts(row.counts)
-		if row.unknownVersion {
+		counts := historyRowCounts(sel.counts)
+		if sel.unknownVersion {
 			// Keep the same unpriced-token accounting as the live reader.
 			counts.Unpriced = counts.In + counts.CacheRead + counts.CacheWrite + counts.Out
 		} else {
-			if row.hasCost && !listPrices {
-				cost := row.cost
+			if sel.hasCost && !listPrices {
+				cost := sel.cost
 				counts.Cost = &cost
-				switch row.costKind {
+				switch sel.costKind {
 				case 1:
 					counts.CostKind = "catalog estimate"
 				case 2:
@@ -178,17 +505,41 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 			if listPrices {
 				historyCosts.Cost, historyCosts.CostKind = nil, ""
 			}
-			counts, _ = prices.price(event{model: model, prompt: row.prompt, Counts: historyCosts})
+			counts, _ = prices.price(event{model: model, prompt: sel.prompt, Counts: historyCosts})
 		}
-		at := time.Unix(0, row.at).UTC().Truncate(time.Hour)
-		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.subagent), counts.CostKind}, "\x00")
-		bucket := groups[key]
-		if bucket == nil {
-			bucket = &HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: row.subagent, CostKind: counts.CostKind}
+		at := time.Unix(0, sel.at).UTC()
+		if responseFilter != nil {
+			ref := SessionRef{Harness: harness, ID: session}
+			if responseFilter.includes(ref, at) {
+				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
+					Counts: historyCounts(counts), UnknownVersion: sel.unknownVersion})
+			}
+		}
+		if responseOnly {
+			return
+		}
+		at = at.Truncate(time.Hour)
+		key := historyBucketKey{
+			hour:     at.Unix(),
+			model:    model,
+			cwd:      cwd,
+			session:  session,
+			harness:  harness,
+			costKind: counts.CostKind,
+			subagent: sel.subagent,
+		}
+		idx, ok := groupIndex[key]
+		if !ok {
+			idx = len(buckets)
+			groupIndex[key] = idx
+			bucket := HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: sel.subagent, CostKind: counts.CostKind}
 			bucket.Counts.CostKind = counts.CostKind
-			groups[key] = bucket
+			buckets = append(buckets, bucket)
+			bucketCosts = append(bucketCosts, 0)
+			bucketHasCost = append(bucketHasCost, false)
 		}
-		bucket.Prompt += row.prompt
+		bucket := &buckets[idx]
+		bucket.Prompt += sel.prompt
 		bucket.Counts.In += counts.In
 		bucket.Counts.Out += counts.Out
 		bucket.Counts.CacheRead += counts.CacheRead
@@ -196,17 +547,304 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 		bucket.Counts.CacheWrite1h += counts.CacheWrite1h
 		bucket.Counts.Unpriced += counts.Unpriced
 		if counts.Cost != nil {
-			if bucket.Counts.Cost == nil {
-				zero := 0.0
-				bucket.Counts.Cost = &zero
+			if !bucketHasCost[idx] {
+				bucketHasCost[idx] = true
+				costCount++
 			}
-			*bucket.Counts.Cost += *counts.Cost
+			bucketCosts[idx] += *counts.Cost
 		}
 	}
-	buckets := make([]HistoryBucket, 0, len(groups))
-	for _, group := range groups {
-		buckets = append(buckets, *group)
+
+	consumeWinner := func(sel historySelection) {
+		uniqueRows++
+		noteFamily(sel)
+		baseModel := baseModelID(sel.strings[2], sel.harness == "pi")
+		if _, bare := prices.Families[baseModel]; bare {
+			if !bareOverflow {
+				if len(bareRows) < historyMaxBareBuffer {
+					bareRows = append(bareRows, sel)
+				} else {
+					bareOverflow = true
+					bareRows = nil
+				}
+			}
+			return
+		}
+		accumulate(sel, false)
 	}
+
+	// Pass 2: guaranteed-unique rows stream straight into latestFamily/groups;
+	// maybeDup candidates collect into a bounded map (falling back to bounded
+	// hash partitions if candidates exceed historyMaxDupCandidates).
+	var dupSelected map[uint64]historySelection
+	if anyMaybeDup {
+		dupSelected = map[uint64]historySelection{}
+	}
+	dupOverflow := false
+	dupMasks := make([]uint64, len(paths))
+	pass2Sigs := make([]historyPassSig, len(paths))
+	pass2Versions := make([]edge.HistoryRecordVersion, len(paths))
+	pass2Present := make([]bool, len(paths))
+	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
+	if versioned {
+		for i, entry := range paths {
+			version, err := versioner.VersionRecord(entry.path)
+			if err != nil {
+				return HistoryMerge{}, err
+			}
+			pass2Versions[i] = version
+		}
+	}
+	var pass2Sig historyPassSig
+	for fileIndex, entry := range paths {
+		record, found, err := loadRecord(entry)
+		if err != nil {
+			return HistoryMerge{}, err
+		}
+		pass2Present[fileIndex] = found
+		if !found {
+			continue
+		}
+		path := entry.path
+		pass2Sig.noteRecord(path, record)
+		pass2Sigs[fileIndex].noteRecord(path, record)
+		for _, row := range record.Rows {
+			if anyMaybeDup && maybeDup.has(row.Hash) {
+				dupMasks[fileIndex] |= uint64(1) << (splitmix64(row.Hash) % 64)
+				if dupOverflow {
+					continue
+				}
+				previous, ok := dupSelected[row.Hash]
+				if ok {
+					if row.At > previous.at || row.At == previous.at && path > previous.path {
+						dupSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
+					}
+					continue
+				}
+				if len(dupSelected) < historyMaxDupCandidates {
+					dupSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
+				} else {
+					dupOverflow = true
+					dupSelected = nil
+				}
+				continue
+			}
+			consumeWinner(rowToSelection(path, record.File.Harness, record.Strings, row))
+		}
+	}
+	if pass2Sig != pass1Sig {
+		return HistoryMerge{}, fmt.Errorf("history records changed during merge")
+	}
+
+	// Resolve maybeDup candidates either from the in-memory map or via bounded
+	// hash-partitioned scans when candidate volume exceeded the memory cap.
+	resolvePartitioned := func(onlyBare bool) error {
+		queue := []historyHashPartition{{mod: 4, rem: 0}, {mod: 4, rem: 1}, {mod: 4, rem: 2}, {mod: 4, rem: 3}}
+		for len(queue) > 0 {
+			part := queue[0]
+			queue = queue[1:]
+			partSelected := map[uint64]historySelection{}
+			overflowed := false
+			loaded := make([]bool, len(paths))
+			for fileIndex, entry := range paths {
+				mask := dupMasks[fileIndex]
+				possible := false
+				if part.mod < 64 {
+					for rem := part.rem; rem < 64; rem += part.mod {
+						possible = possible || mask&(uint64(1)<<rem) != 0
+					}
+				} else {
+					possible = mask&(uint64(1)<<(part.rem%64)) != 0
+				}
+				if !possible {
+					continue
+				}
+				loaded[fileIndex] = true
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
+				record, found, err := loadRecord(entry)
+				if err != nil {
+					return err
+				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
+				if !found {
+					if pass2Present[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+					continue
+				}
+				path := entry.path
+				var current historyPassSig
+				current.noteRecord(path, record)
+				if current != pass2Sigs[fileIndex] {
+					return fmt.Errorf("history records changed during merge")
+				}
+				if overflowed {
+					continue
+				}
+				for _, row := range record.Rows {
+					// Partition on the bijective splitmix64 of row.Hash so strided
+					// hash sequences (e.g. k*1024) distribute uniformly across splits.
+					if !maybeDup.has(row.Hash) || splitmix64(row.Hash)%part.mod != part.rem {
+						continue
+					}
+					previous, ok := partSelected[row.Hash]
+					if ok {
+						if row.At > previous.at || row.At == previous.at && path > previous.path {
+							partSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
+						}
+						continue
+					}
+					if len(partSelected) < historyMaxDupCandidates {
+						partSelected[row.Hash] = rowToSelection(path, record.File.Harness, record.Strings, row)
+					} else {
+						overflowed = true
+						partSelected = nil
+						break
+					}
+				}
+			}
+			for fileIndex, entry := range paths {
+				if loaded[fileIndex] {
+					continue
+				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+					continue
+				}
+				record, found, err := loadRecord(entry)
+				if err != nil || found != pass2Present[fileIndex] {
+					return fmt.Errorf("history records changed during merge")
+				}
+				if found {
+					var current historyPassSig
+					current.noteRecord(entry.path, record)
+					if current != pass2Sigs[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
+			}
+			if overflowed {
+				if part.mod >= historyMaxPartitionMod {
+					return ErrHistoryMergeLimit
+				}
+				nextMod := part.mod * 4
+				if nextMod > historyMaxPartitionMod {
+					nextMod = historyMaxPartitionMod
+				}
+				for k := uint64(0); k < nextMod/part.mod; k++ {
+					queue = append(queue, historyHashPartition{mod: nextMod, rem: part.rem + k*part.mod})
+				}
+				continue
+			}
+			for _, sel := range partSelected {
+				if onlyBare {
+					baseModel := baseModelID(sel.strings[2], sel.harness == "pi")
+					if _, bare := prices.Families[baseModel]; bare {
+						accumulate(sel, true)
+					}
+				} else {
+					consumeWinner(sel)
+				}
+			}
+		}
+		return nil
+	}
+
+	if dupOverflow {
+		if err := resolvePartitioned(false); err != nil {
+			return HistoryMerge{}, err
+		}
+	} else {
+		for _, sel := range dupSelected {
+			consumeWinner(sel)
+		}
+	}
+
+	// Resolve bare-alias rows only after all winners have populated latestFamily.
+	if bareOverflow {
+		var sig historyPassSig
+		for _, entry := range paths {
+			record, found, err := loadRecord(entry)
+			if err != nil {
+				return HistoryMerge{}, err
+			}
+			if !found {
+				continue
+			}
+			path := entry.path
+			sig.noteRecord(path, record)
+			for _, row := range record.Rows {
+				if anyMaybeDup && maybeDup.has(row.Hash) {
+					continue
+				}
+				sel := rowToSelection(path, record.File.Harness, record.Strings, row)
+				baseModel := baseModelID(sel.strings[2], sel.harness == "pi")
+				if _, bare := prices.Families[baseModel]; bare {
+					accumulate(sel, true)
+				}
+			}
+		}
+		if sig != pass1Sig {
+			return HistoryMerge{}, fmt.Errorf("history records changed during merge")
+		}
+		if dupOverflow {
+			if err := resolvePartitioned(true); err != nil {
+				return HistoryMerge{}, err
+			}
+		} else {
+			for _, sel := range dupSelected {
+				baseModel := baseModelID(sel.strings[2], sel.harness == "pi")
+				if _, bare := prices.Families[baseModel]; bare {
+					accumulate(sel, true)
+				}
+			}
+		}
+	} else {
+		for _, sel := range bareRows {
+			accumulate(sel, true)
+		}
+		bareRows = nil
+	}
+	maybeDup = nil
+	latestFamily = nil
+	familyNameCache = nil
+	groupIndex = nil
+	paths = nil
+
+	if costCount > 0 {
+		costPool := make([]float64, costCount)
+		nextCost := 0
+		for i := range buckets {
+			if bucketHasCost[i] {
+				costPool[nextCost] = bucketCosts[i]
+				buckets[i].Counts.Cost = &costPool[nextCost]
+				nextCost++
+			}
+		}
+	}
+	bucketCosts = nil
+	bucketHasCost = nil
+
+	// Re-check index revision after all passes so concurrent un-locked mutations
+	// cannot publish a torn merge.
+	afterIndex, err := loadHistoryIndexMeta(m.store)
+	if err != nil || afterIndex.Revision != revision {
+		return HistoryMerge{}, fmt.Errorf("history index changed during merge")
+	}
+
 	sort.Slice(buckets, func(i, j int) bool {
 		a, b := buckets[i], buckets[j]
 		if order := a.Time.Compare(b.Time); order != 0 {
@@ -222,9 +860,11 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 		}
 		return false
 	})
-	m.revision, m.priceHash, m.buckets, m.rows, m.listPrices = index.Revision, priceHash, buckets, len(selected), listPrices
-	m.more, m.full, m.unindexed = index.More, index.Full, index.UnindexedFiles
-	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected), Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
+	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = revision, priceHash, buckets, responses, uniqueRows, listPrices
+	m.cacheValid = true
+	m.responseFilterHash = filterHash
+	m.more, m.full, m.unindexed = more, full, unindexed
+	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {
@@ -238,13 +878,6 @@ func historyRowCounts(row [5]int64) Counts {
 	return Counts{In: row[0], Out: row[1], CacheRead: row[2], CacheWrite: row[3] + row[4], CacheWrite1h: row[4]}
 }
 
-func boolString(value bool) string {
-	if value {
-		return "1"
-	}
-	return "0"
-}
-
 func historyPriceHash(prices Prices) (string, error) {
 	data, err := json.Marshal(prices)
 	if err != nil {
@@ -252,39 +885,6 @@ func historyPriceHash(prices Prices) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-// historyModelFamilies keeps the most recent priced full id for each
-// harness, session and family. A bare alias without such a row uses the table fallback.
-func historyModelFamilies(prices Prices, selected map[uint64]historySelection) map[string]string {
-	type candidate struct {
-		model, path string
-		at          int64
-	}
-	latest := map[string]candidate{}
-	for _, selected := range selected {
-		harness := selected.harness
-		model := baseModelID(selected.strings[2], harness == "pi")
-		if _, bare := prices.Families[model]; bare {
-			continue
-		}
-		family := historyFamilyName(model, prices)
-		if _, known := prices.lookup(model); family == "" || !known {
-			continue
-		}
-		session := selected.strings[0]
-		key := historyFamilyKey(harness, session, family)
-		current := candidate{model: model, path: selected.path, at: selected.at}
-		previous, ok := latest[key]
-		if !ok || current.at > previous.at || current.at == previous.at && current.path > previous.path {
-			latest[key] = current
-		}
-	}
-	result := map[string]string{}
-	for key, candidate := range latest {
-		result[key] = candidate.model
-	}
-	return result
 }
 
 func historyFamilyName(model string, prices Prices) string {
@@ -299,11 +899,4 @@ func historyFamilyName(model string, prices Prices) string {
 		}
 	}
 	return best
-}
-
-func historyFamilyKey(harness, session, family string) string {
-	if family == "" {
-		return ""
-	}
-	return harness + "\x00" + session + "\x00" + family
 }

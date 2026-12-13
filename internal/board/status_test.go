@@ -52,7 +52,7 @@ func TestStatusFromModelPreservesExactSeatProblemsAndCoverage(t *testing.T) {
 		{Kind: ProblemSeatStalled, Session: "", Handle: "worker", Text: "base session is exact"},
 		{Kind: ProblemSourceFailed, Source: "github", Text: "github failed"},
 	}
-	v := StatusFromModel(m, problems)
+	v := statusFromModel(m, problems)
 	if len(v.Problems) != 5 || len(v.Seats) != 3 || len(v.Coverage) != 4 {
 		t.Fatalf("projection sizes = problems %d, seats %d, sources %d", len(v.Problems), len(v.Seats), len(v.Coverage))
 	}
@@ -125,7 +125,7 @@ func TestStatusCoverageOmitsNativeListLocations(t *testing.T) {
 	const home, list = "/private/claude-home", "private-list"
 	gap := UnboundClaudeListGap(testLabelKey, home, list) + "; two unreadable lists"
 	m.Sources = []SourceView{{Name: "claude-tasks", Status: StatusDegraded, Partial: true, Detail: gap, Coverage: Coverage{Detail: gap}}}
-	v := StatusFromModel(m, nil)
+	v := statusFromModel(m, nil)
 	raw, err := json.Marshal(v)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 		{Field: "latest_release", Value: "v0.250.0@" + now.Add(-30*time.Minute).Format(time.RFC3339)},
 	}}}}}
 	m.Unreleased = []UnreleasedSummary{{Repo: "avivsinai/agent-message-queue", Count: 8, Oldest: now.Add(-time.Hour), Release: "v0.250.0", ReleaseAt: now.Add(-30 * time.Minute)}}
-	v := StatusFromModel(m, nil)
+	v := statusFromModel(m, nil)
 	if len(v.Unreleased) != 1 || v.BoardPublisher != "board publisher v0.249.0; latest AMQ release v0.250.0" {
 		t.Fatalf("release projection = %+v", v)
 	}
@@ -171,24 +171,24 @@ func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 		t.Fatalf("Status HTML data = %+v", page)
 	}
 	m.Version = "0.250.0"
-	if got := StatusFromModel(m, nil).BoardPublisher; got != "" {
+	if got := statusFromModel(m, nil).BoardPublisher; got != "" {
 		t.Fatalf("same release claimed publisher lag: %q", got)
 	}
 	m.Version = "0.251.0"
-	if got := StatusFromModel(m, nil).BoardPublisher; got != "" {
+	if got := statusFromModel(m, nil).BoardPublisher; got != "" {
 		t.Fatalf("newer publisher claimed lag: %q", got)
 	}
 	m.Version = "0.249.0"
 	m.Unreleased[0].Repo = "example/other"
 	m.Historical[0].Items[0].Ref.ID = "example/other#1"
-	if got := StatusFromModel(m, nil).BoardPublisher; got != "" {
+	if got := statusFromModel(m, nil).BoardPublisher; got != "" {
 		t.Fatalf("unrelated repository release claimed AMQ publisher lag: %q", got)
 	}
 
 	// Release evidence remains on merged PRs after Unreleased becomes empty.
 	m.Unreleased = nil
 	m.Historical[0].Items[0].Ref.ID = "avivsinai/agent-message-queue#2163"
-	if got := StatusFromModel(m, nil).BoardPublisher; got != "board publisher v0.249.0; latest AMQ release v0.250.0" {
+	if got := statusFromModel(m, nil).BoardPublisher; got != "board publisher v0.249.0; latest AMQ release v0.250.0" {
 		t.Fatalf("just-released AMQ version did not show publisher lag: %q", got)
 	}
 }
@@ -215,7 +215,7 @@ func TestStatusCountsDeclaredWorkingRolesAndOpenRequests(t *testing.T) {
 	}
 	m.Requests.Recent = []Request{{Open: true}, {Open: false}}
 	m.Requests.Coverage.Complete = true
-	v := StatusFromModel(m, nil)
+	v := statusFromModel(m, nil)
 	if v.TeamsWorking == nil || *v.TeamsWorking != 1 || v.TeamsTotal != 2 || v.CodersWorking == nil || *v.CodersWorking != 1 || v.CodersTotal != 2 || v.OpenRequests == nil || *v.OpenRequests != 1 || v.OpenRequestsPartial {
 		t.Fatalf("working/request counts = teams %v/%d, coders %v/%d, requests %v", v.TeamsWorking, v.TeamsTotal, v.CodersWorking, v.CodersTotal, v.OpenRequests)
 	}
@@ -237,7 +237,7 @@ func TestStatusCountsDeclaredWorkingRolesAndOpenRequests(t *testing.T) {
 	}
 	m.Stations[0].State = StationQuiet
 	m.Stations[1].State = StationQuiet
-	v = StatusFromModel(m, nil)
+	v = statusFromModel(m, nil)
 	if v.TeamsWorking == nil || *v.TeamsWorking != 0 || v.CodersWorking == nil || *v.CodersWorking != 0 {
 		t.Fatalf("quiet declared seats became working: teams %v, coders %v", v.TeamsWorking, v.CodersWorking)
 	}
@@ -378,7 +378,7 @@ func TestStatusCoordinatorOnlySessionIsNotATeam(t *testing.T) {
 				Roster:   []RosterSession{{Session: "fleet", Agents: []RosterAgent{seat}}},
 				Stations: []Station{{Session: "fleet", Handle: "coordinator", State: StationWorking}},
 			}
-			v := StatusFromModel(m, nil)
+			v := statusFromModel(m, nil)
 			if v.TeamsTotal != 0 || v.TeamsWorking != nil {
 				t.Fatalf("coordinator-only session counted as a team: %+v", v)
 			}
@@ -446,7 +446,7 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 			t.Errorf("Status JSON lacks %s: %s", want, encoded)
 		}
 	}
-	empty := StatusFromModel(Model{}, nil)
+	empty := statusFromModel(Model{}, nil)
 	encoded, err = json.Marshal(empty)
 	if err != nil {
 		t.Fatal(err)
@@ -519,7 +519,7 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 			if !found {
 				t.Fatalf("%s was not produced: %+v", test.kind, problems)
 			}
-			view := StatusFromModel(m, problems)
+			view := statusFromModel(m, problems)
 			if len(view.Seats[2].ProblemKinds) != 0 {
 				t.Fatalf("unresolved owner attached to base-root worker: %+v", view.Seats[2])
 			}

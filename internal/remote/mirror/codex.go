@@ -27,7 +27,7 @@ var codexSource = Source{
 		if !ok {
 			return st, nil
 		}
-		return FoldCodex(st, l, carried)
+		return foldCodex(st, l, carried)
 	},
 }
 
@@ -79,12 +79,12 @@ var codexTriggerCauses = map[string]string{
 	"goal":            "goal",
 }
 
-// FoldCodex applies one rollout line. A turn is identified by the turn_id
+// foldCodex applies one rollout line. A turn is identified by the turn_id
 // Codex puts on each of its events, which is both the Turn's ID and its
 // PromptID. task_started opens a turn, item_completed adds to the turn it
 // names, task_complete and turn_aborted end it; every other line is
 // skipped.
-func FoldCodex(st State, l codex.RolloutLine, carried Carried) (State, []Event) {
+func foldCodex(st State, l codex.RolloutLine, carried Carried) (State, []Event) {
 	if l.Type != "event_msg" || l.TurnID == "" && l.Event != "turn_aborted" {
 		return st, nil
 	}
@@ -188,7 +188,6 @@ func (st *State) codexItem(l codex.RolloutLine, carried Carried) []Event {
 		case harness.IsDoorbell(promptCause(it.Text)):
 			t.Cause = CauseMail
 		default:
-			t.Person = t.Cause == "prompt" && !teammatePrompt(it.Text)
 			if cause := promptCause(it.Text); cause != "" {
 				t.Cause = cause
 			}

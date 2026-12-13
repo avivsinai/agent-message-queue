@@ -95,11 +95,16 @@ type wakePiBridgeLiveness struct {
 	Surface        string
 	Doorbell       bool
 	BridgeRevision int
-	State          wakePiBridgeLivenessState
-	Age            time.Duration
-	Detail         string
-	Upgrade        string
-	QueuedDoorbell *wakePiBridgeQueuedDoorbell
+	OpenPrompts    int
+	// FreshLiveProcess reports a fresh live pi-bridge heartbeat on any surface
+	// (including non-TUI rpc/print/json) for advisory-only doctor diagnosis;
+	// wake delivery continues to gate strictly on State == piBridgeLivenessLive.
+	FreshLiveProcess bool
+	State            wakePiBridgeLivenessState
+	Age              time.Duration
+	Detail           string
+	Upgrade          string
+	QueuedDoorbell   *wakePiBridgeQueuedDoorbell
 }
 
 // piBridgeProcessID names the process a bridge record or doorbell ask belongs to.
@@ -470,6 +475,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Surface           string          `json:"surface"`
 		Doorbell          bool            `json:"doorbell"`
 		BridgeRevision    int             `json:"bridge_revision"`
+		OpenPrompts       int             `json:"open_prompts"`
 		Upgrade           json.RawMessage `json:"upgrade"`
 		QueuedDoorbell    *struct {
 			Attempt    string `json:"attempt"`
@@ -480,13 +486,15 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		return wakePiBridgeLiveness{State: piBridgeLivenessUnreadable, Age: age, Detail: err.Error()}
 	}
 	out := wakePiBridgeLiveness{
-		PID:            rec.PID,
-		ProcessStart:   rec.ProcessStart,
-		Generation:     rec.SessionGeneration,
-		Surface:        rec.Surface,
-		Doorbell:       rec.Doorbell,
-		BridgeRevision: rec.BridgeRevision,
-		Age:            age,
+		PID:              rec.PID,
+		ProcessStart:     rec.ProcessStart,
+		Generation:       rec.SessionGeneration,
+		Surface:          rec.Surface,
+		Doorbell:         rec.Doorbell,
+		BridgeRevision:   rec.BridgeRevision,
+		OpenPrompts:      rec.OpenPrompts,
+		FreshLiveProcess: rec.Protocol == wakePiBridgeProtocol && rec.Live && rec.PID > 0 && rec.SessionGeneration != "" && age <= wakePiBridgeHeartbeatMaxAge,
+		Age:              age,
 	}
 	if rec.Protocol != wakePiBridgeProtocol {
 		out.State = piBridgeLivenessIncompatible
@@ -1265,7 +1273,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 		} else {
 			detail = fmt.Sprintf("doorbell attempt %s not delivered: %s", res.Attempt, strings.TrimSpace(res.Reason))
 		}
-		writer := notificationattempt.NewWriter(cfg.root, cfg.me)
+		writer := cfg.notificationWriter()
 		prepared, prepareErr := writer.Prepare(ids, wakePiBridgeAttemptMode)
 		if prepareErr != nil && !notificationattempt.IsRotationOnly(prepareErr) {
 			continue // stays unseen: recorded on a later tick
@@ -1599,7 +1607,7 @@ func (cfg *wakeConfig) recordPiBridgePresentedRow(dir, attemptID string, ids []s
 	if cfg.piBridgeAttemptsProcessed[attemptID] || len(ids) == 0 {
 		return false
 	}
-	writer := notificationattempt.NewWriter(cfg.root, cfg.me)
+	writer := cfg.notificationWriter()
 	prepared, prepareErr := writer.Prepare(ids, wakePiBridgeAttemptMode)
 	if prepareErr != nil && !notificationattempt.IsRotationOnly(prepareErr) {
 		return false

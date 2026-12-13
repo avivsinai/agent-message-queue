@@ -7,6 +7,7 @@ import (
 )
 
 func TestAnchorExactTaskIDWins(t *testing.T) {
+	t.Parallel()
 	m := board.Model{
 		Catalogue: []board.TaskCatalogueEntry{{ID: "task-b", AdmissionAnchors: []string{"task-a"}}},
 		Columns:   []board.ColumnView{{Cards: []board.Card{{ID: "task-b", Title: "B"}, {ID: "task-a", Title: "A"}}}},
@@ -22,6 +23,7 @@ func TestAnchorExactTaskIDWins(t *testing.T) {
 }
 
 func TestAnchorResolvesAndRefusesAmbiguity(t *testing.T) {
+	t.Parallel()
 	const anchor = "beads:.beads:demo-1"
 	one := board.Model{
 		Catalogue: []board.TaskCatalogueEntry{{ID: "task-b", AdmissionAnchors: []string{anchor}}},

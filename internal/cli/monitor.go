@@ -67,6 +67,11 @@ func runMonitor(args []string) error {
 	if err := guardMailboxContext("monitor", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 	noteActingHandle(root, me)
 	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
 	if err != nil {
@@ -90,7 +95,7 @@ func runMonitor(args []string) error {
 		return err
 	}
 
-	inboxNew := filepath.Join("agents", common.Me, "inbox", "new")
+	inboxNew := fsq.MailboxRootRelativePath(common.Me, fsq.MailboxInboxNew)
 	inboxNewDisplay := deliveryRoot.DisplayPath(inboxNew)
 	revalidateContext := func() error {
 		if err := guardMailboxContext("monitor", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {

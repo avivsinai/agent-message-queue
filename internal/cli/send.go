@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -17,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runSend(args []string) error {
@@ -32,6 +34,25 @@ func runSendWithAfterBodyRead(args []string, afterBodyRead func()) error {
 // check a send runs, reads no body and no stdin, and ends in deliver with the
 // authorized message, whose capabilities stay open while deliver runs.
 func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessage) error) error {
+	return runAdmittedSendStep(args, afterBodyRead, nil, deliver)
+}
+
+func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMessage, deliver func(outgoingMessage) error) error {
+	return planSendStep(args, afterBodyRead, deliver == nil, true, func(m outgoingMessage) error {
+		if outer != nil {
+			if outer.admission == nil || !os.SameFile(outer.deliveryFS.FileInfo(), m.deliveryFS.FileInfo()) || !os.SameFile(outer.sourceFS.FileInfo(), m.sourceFS.FileInfo()) {
+				return ContextMismatchError("dispatch queue changed")
+			}
+			m.admission = outer.admission
+			return deliver(m)
+		}
+		return withOutgoingAdmission(m, deliver)
+	})
+}
+
+// planSendStep keeps both capabilities open so a multi-leg operation can
+// admit all its routes together before acquiring any domain locks.
+func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -76,7 +97,8 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
-		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
+		"Owner writes require an unpinned owner terminal outside an agent session.",
+		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",
 		"Cross-project examples:",
 		"  amq send --to codex --project infra-lib --body \"hello from here\"",
@@ -98,7 +120,14 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := guardReservedOwnerHandle(me); err != nil {
 		return err
 	}
-	common.warnRootOverride()
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
+			return err
+		}
+	}
+	if showContextWarnings {
+		common.warnRootOverride()
+	}
 	root := resolveRoot(common.Root)
 
 	// Host-qualified bridge routing precedes inline project/session parsing:
@@ -295,7 +324,14 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		sourceSession = fromSession
 		fromSessionBase = root
 	}
-	noteActingHandle(sourceRoot, me)
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(sourceRoot, me); err != nil {
+			return err
+		}
+	}
+	if showContextWarnings {
+		noteActingHandle(sourceRoot, me)
+	}
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
 			MirrorPeerSession: true,
@@ -469,7 +505,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	}
 
 	body := ""
-	if deliver == nil {
+	if readMessageBody {
 		body, err = readBody(*bodyFlag, *allowEmptyFlag)
 		if err != nil {
 			return err
@@ -498,7 +534,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := validateTaskEvent(context, labels); err != nil {
 		return UsageError("%v", err)
 	}
-	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
+	if err := validateOwnerReviewDisposition(context, kind, common.Me, sourceRoot); err != nil {
 		return err
 	}
 	if err := validateDecisionContext(context); err != nil {
@@ -641,10 +677,33 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
+	return deliver(m)
+}
+
+// withOutgoingAdmission owns the complete delivery unit, including nested
+// writes. Receipt waiting and output start only after releasing both roots.
+func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	handles, err := zapgate.AdmitAll(m.sourceFS.Base(), m.deliveryFS.Base())
+	if err != nil {
+		return err
+	}
+	release := func() {
+		for _, h := range handles {
+			h.Release()
+		}
+	}
+	m.admission = handles[0]
 	if deliver != nil {
+		defer release()
 		return deliver(m)
 	}
-	return deliverOutgoing(m)
+	// Create the owner cache before the new message can make its scan unsettled.
+	if m.me == thread.HumanHandle && m.thread == board.OrdersThread && m.kind == format.KindDecision {
+		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
+	}
+	out, err := sendOutgoing(m)
+	release()
+	return reportOutgoing(m, out, err)
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

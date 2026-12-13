@@ -16,6 +16,62 @@ root: a root on shared storage meets each host's own user scope.
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
 
+## Consultant launch seats
+
+`.amq/launch.json` accepts a `consultants` list. Each entry declares `program`,
+`model`, and optional `effort`. An explicit positive `n` gives the seat the
+stable handle `<default_session>-consultant-<n>`:
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [
+    {"handle": "collab-lead", "command": ["claude"]}
+  ],
+  "layout": {"type": "main"},
+  "consultants": [
+    {"n": 2, "program": "codex", "model": "gpt-5"},
+    {"n": 3, "program": "agy", "model": "gemini", "effort": "xhigh"}
+  ]
+}
+```
+
+Every entry requires `n` from `1` through `9999`. Duplicate or out-of-range
+numbers are refused. Ordinary agents cannot use the reserved
+`<default_session>-consultant-*` handle namespace. An empty list has no
+consultant and keeps the ordinary layout.
+
+A declaration that adds a consultant chooses an unissued number explicitly. The persistent
+launch binding records the highest number ever issued, and the recovery journal
+carries that mark during an interrupted launch. The last-close record retains
+the mark and the closed identities after the binding is removed. Retained
+consultant mailboxes provide allocation evidence if the close record is
+removed. Outside total loss of the binding, journal, and close record, mailbox
+names do not affect allocation. Total loss permits mailbox-based resume and
+AMQ logs it when retained mailboxes add earlier consultants. Removing a seat does not lower an existing mark or permit reuse while that history exists.
+Setup retains
+every declaration and provisions every consultant mailbox on each idempotent
+rerun. Numbers are protected only while a binding, journal, or close record
+with consultant history exists. After an ordinary launch without consultants
+closes, its close record has no consultant history; a later declaration can
+issue `n: 1` again even if an old mailbox remains.
+
+With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
+the top row and all consultants share the remaining 30% equally. Coders share
+the row below. A detached consultant tmux session uses the caller's terminal
+size. Before creating a pane, tmux refuses a width that gives each consultant
+fewer than 10 columns after accounting for pane dividers. Allocation at the
+`9999` high-water mark refuses another identity.
+
+Ghostty equalizes the fresh window once, measures terminal columns, and then
+adjusts only the lead divider. After a failure that follows observed divider
+movement, it equalizes once more to restore the even split and logs the cause.
+The same 10-column minimum applies. Unavailable, stalled, or undersized
+geometry leaves the valid split tree in place and logs the reason without
+failing the launch. Cmux, Rex, and commands launch the seats in their ordinary
+columns layout and report `layout_fallback`.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:
@@ -89,6 +145,11 @@ least one record is scheduled. `amq-chatwatch run` reads subscriptions and confi
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
+
+At startup, `amq-board sync --watch` sets a 56 MiB soft limit on memory
+managed by the Go runtime. Set `GOMEMLIMIT` in the watch process environment
+to choose a different limit. The runtime can exceed a soft limit to make
+progress on large inputs.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.
@@ -452,3 +513,38 @@ also checks the machine-file digest when that file exists. When a machine
 settings file exists but the running wake's applied record has no machine
 fields, the status is `unreported`. The wake records state in
 `.wake.settings.applied`, not a message-consumption receipt.
+
+## Zap gate and writer leases
+
+When an AMQ root is registered as a zap slot (`amq-zap slot add`), every
+AMQ command and companion that changes portable state must hold an
+admission or a writer lease before its first effect.
+
+**Admission** (one-shot commands): `zapgate.Admit` pre-reads the gate,
+takes `LOCK_SH` on `C/admission.lock`, and re-reads the gate under the
+lock. Unregistered roots pay one `meta/zap-binding` stat and return an
+unlocked handle. Multi-env admissions (`AdmitAll`) deduplicate by env
+and sort in ascending env-id order.
+
+**Writer leases** (long-running companions): `amq-bridge up/listen/sync`,
+`amq-remote serve`, `amq-acp host`, `amq swarm bridge`, and
+`amq-chatwatch run` each hold one lifetime `LOCK_SH` on
+`meta/zap-writers.lock` per served root. The companion checks the gate
+before and after taking the lease. After a self-upgrade re-exec (which
+releases the flock), the new image repeats both steps before its first
+effect.
+
+**Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
+After all leases are released, pause proceeds. Wake can start or restart
+during a pause. It defers follow-up delivery. The host can still create or
+refresh `presence.json`, including status, last seen and doorbell state.
+The file stays local and is excluded from queue exports.
+One-way actions that require an approval state write fail closed.
+
+Finish the first `amq init` before running `amq-zap slot add` on an empty
+directory. Registration can race with initial directory creation before
+the registration lock exists.
+
+**Known limit**: the gate does not prevent writes that bypass AMQ
+entirely (direct file edits, non-AMQ tools). The gate covers AMQ
+commands and companions only.

@@ -324,6 +324,13 @@ func runCleanup(args []string) error {
 		}
 	}
 
+	// Admit after confirmation so a pause during the prompt prevents deletion.
+	admission, err := admitZapGate(common.Root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+
 	removed := 0
 	for _, path := range tmpCandidates {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -450,6 +457,11 @@ func cleanupLaunchJournal(root string, jsonOutput, dryRun, yes bool) error {
 			return writeStdoutLine("Aborted.")
 		}
 	}
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	lease, err := launch.AcquireLease(deliveryRoot, record.LaunchNonce)
 	if err != nil {
 		return err

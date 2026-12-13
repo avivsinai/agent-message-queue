@@ -27,6 +27,7 @@ const actionHost = "127.0.0.1:4321"
 
 type answerFixture struct {
 	handler     http.Handler
+	home        string
 	model       board.Model
 	log         bytes.Buffer
 	key, opener string
@@ -40,6 +41,7 @@ type answerFixture struct {
 	store        board.Store
 	actor        string
 	sourceRoster []board.RosterEntry
+	environment  []string
 	useAMQRead   bool
 	// reviewedEvent binds the fake audit question to a real CLI-sent review.
 	reviewedEvent string
@@ -77,8 +79,6 @@ func configureSingleWorkerLaunch(t *testing.T, projectDir string) {
 func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	env := newEnv(dir, runner)
 	ctx := t.Context()
-	f := &answerFixture{}
+	f := &answerFixture{home: home}
 	f.run = func(args ...string) []byte {
 		t.Helper()
 		if args[0] == "send" {
@@ -201,6 +201,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	for _, opt := range opts {
 		opt(f)
 	}
+	for _, entry := range f.environment {
+		runner.amqEnv = append(runner.amqEnv, entry)
+		env.Run = runner
+	}
 	if f.actor != "" {
 		runner.amqEnv = append(runner.amqEnv, "AM_ME="+f.actor)
 		env.Run = runner
@@ -216,6 +220,16 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if err != nil {
 		t.Fatal(err)
 	}
+	pinnedRunner := pinned.Run.(execRunner)
+	validate := pinnedRunner.amqValidate
+	pinnedRunner.amqValidate = func(ctx context.Context) error {
+		err := validate(ctx)
+		if err != nil {
+			t.Logf("fixture AMQ route validation: %v", err)
+		}
+		return err
+	}
+	pinned.Run = pinnedRunner
 	f.env, f.store = pinned, store
 	if err := store.Init(ctx); err != nil {
 		t.Fatal(err)
@@ -339,6 +353,7 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 }
 
 func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
@@ -364,7 +379,7 @@ func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 	}
 	public := model.PublicMessageKey(a + "#" + id)
 	state.Messages[public] = board.Message{Key: public, ID: id}
-	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
+	for _, action := range []string{"answer", "overrule", "withdraw-order", "change-order"} {
 		t.Run(action, func(t *testing.T) {
 			_, err := planOwnerMessage("/r/base", state, model, board.AnswerRequest{Action: action, Item: public})
 			if err == nil || !strings.Contains(err.Error(), "message not found") {
@@ -375,6 +390,7 @@ func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 }
 
 func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","obligation_max_age":"1ns"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -411,6 +427,7 @@ func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
 }
 
 func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "asker" })
 	page := httptest.NewRecorder()
 	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
@@ -436,6 +453,7 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 }
 
 func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = thread.HumanHandle })
 	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
 	if w.Code != http.StatusOK {
@@ -449,6 +467,7 @@ func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
 // A browser answer is delivered through the original reply route, including
 // a free answer outside the options the asker offered.
 func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
+	t.Parallel()
 	exe := buildAnswerCLI(t)
 	for _, tc := range []struct{ name, field, body string }{
 		{"option", "option", "Later"},
@@ -504,6 +523,7 @@ func TestOwnerAnswerDeliversInTheOriginalThread(t *testing.T) {
 // An overrule is a todo on the original decision, delivered to its decider.
 // A second click resolves the same record under the action lock and refuses.
 func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Replied != "" {
 		t.Fatalf("decided fixture = %+v", f.model.Inbox.Decided)
@@ -540,6 +560,7 @@ func TestOwnerOverruleDeliversTodoInTheOriginalThread(t *testing.T) {
 // Acceptance of agent-message-queue-x36b.20: a base-root decision had no
 // overrule, and ordinary owner answers shared the missing requester route.
 func TestOwnerAnswerAndOverruleWorkInBaseRoot(t *testing.T) {
+	t.Parallel()
 	exe := buildAnswerCLI(t)
 	for _, decision := range []bool{false, true} {
 		t.Run(map[bool]string{false: "answer", true: "overrule"}[decision], func(t *testing.T) {
@@ -639,6 +660,7 @@ func sendPeerDecisionForOwner(t *testing.T, project, base string, runner execRun
 // 1715_sibling_handle_in_same_thread: every route verifies and answers the
 // original decider, not a same-named handle that received other thread mail.
 func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		expectedRoot func(*answerFixture) string
@@ -686,6 +708,7 @@ func TestOverruleFindsTheDeciderByRootAndHandle(t *testing.T) {
 // Regression from the post-merge audit 1713_receipt_belongs_to_exact_answer,
 // agent-message-queue-x36b.22: only a receipt for the answer itself proves read.
 func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	ownerRoot := filepath.Join(filepath.Dir(f.rootDir), "owner")
 	send := func(body string) string {
@@ -736,6 +759,7 @@ func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 // A descendant overrule carries the first decision in its inherited refs.
 // The first decision's click must still pass the source-of-record recheck.
 func TestOwnerOverruleRecheckUsesDirectParent(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t), func(f *answerFixture) {
 		var second struct{ ID string }
 		raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--body", "Descendant chose Later", "--thread", "publish", "--refs", f.opener, "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json")
@@ -775,6 +799,7 @@ func TestOwnerOverruleRecheckUsesDirectParent(t *testing.T) {
 // Store-gate review: a live quiet-watch stamp authorizes the same fresh read
 // the page offers, not a new answer on missing or foreign evidence.
 func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -804,6 +829,7 @@ func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
 // refuses transport, authority, and shape cases; the overrule face refuses
 // decision cases. One table, one "delivered nothing" check per mode.
 func TestOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("overrule", func(t *testing.T) {
 		f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 		for _, tc := range []struct{ name, body string }{
@@ -932,6 +958,7 @@ func TestOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T) {
 // The page renders live controls only with authority and keeps the copy
 // commands as its static fallback.
 func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].ID == f.key || strings.Contains(f.model.Inbox.Decided[0].ID, f.rootDir) {
 		t.Fatal("decision fixture did not project an opaque public selection key")
@@ -969,6 +996,7 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 // so the page keeps the item without options and the answer is refused
 // with nothing sent.
 func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
+	t.Parallel()
 	exe := buildAnswerCLI(t)
 	patched := 0
 	f := newAnswerFixture(t, exe, "", func(f *answerFixture) {

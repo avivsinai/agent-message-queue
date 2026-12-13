@@ -42,24 +42,32 @@ const (
 	// ProblemReadyQueueLow: zero unassigned ready beads remain while at least
 	// one live seat sits idle with no active card or open todo.
 	ProblemReadyQueueLow ProblemKind = "ready_queue_low"
-	// ProblemPRReadyToMerge identifies one green and GitHub-approved current
-	// head. AMQ review messages never grant readiness.
+	// ProblemPRReadyToMerge identifies one green current head approved by
+	// GitHub or an exact-head AMQ GO. AMQ GO does not change GitHub reviewDecision.
 	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
 	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
 	ProblemMergedPROpenBead     ProblemKind = "merged_pr_open_bead"
+	// ProblemMergedPRReviewOpen identifies open review requests whose exact
+	// bound head merged onto the default branch; the floor stops nudging the
+	// reviewer and shows the requester one stale-resolved command instead.
+	ProblemMergedPRReviewOpen ProblemKind = "merged_pr_review_open"
 	// ProblemCardUnblocked and ProblemStackBaseMerged deliver each recorded transition to its assigned builder.
 	ProblemCardUnblocked   ProblemKind = "card_unblocked"
 	ProblemStackBaseMerged ProblemKind = "stack_base_merged"
 	// ProblemPRUnreviewed means no review has been requested or submitted
 	// for over an hour, regardless of the PR's GitHub author.
-	ProblemPRUnreviewed   ProblemKind = "pr_unreviewed"
+	ProblemPRUnreviewed ProblemKind = "pr_unreviewed"
+	// ProblemPRReviewRounds asks the lead to rule or choose a fresh reviewer
+	// after three changes-requested rounds on one review lineage.
+	ProblemPRReviewRounds ProblemKind = "pr_review_rounds"
 	ProblemSeatModelError ProblemKind = "seat_model_error"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
 	// without draining.
 	ProblemSeatSilentOnWork ProblemKind = "seat_silent_on_work"
+	ProblemFleetStalled     ProblemKind = "fleet_stalled"
 	// ProblemSeatWakeDead: a fleet seat that owns open work has no live wake
 	// and shows no evidence inside liveness_window, so its wake died instead
 	// of the seat going quiet. One fleet-wide drop is a single problem, not
@@ -94,12 +102,16 @@ func (p Problem) Incident() string {
 		// the same seat notices again. A marker with no opened_at shares
 		// the "unknown" key, so one incident covers it.
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
+	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork, ProblemFleetStalled:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
+	case ProblemMergedPRReviewOpen:
+		parts = append(parts, p.Session, p.Handle, p.CardID, p.Request)
 	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemMergedPROpenBead, ProblemCardUnblocked, ProblemStackBaseMerged:
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
+	case ProblemPRReviewRounds:
+		parts = append(parts, p.Session, p.Request, p.CardID, fmt.Sprint(p.Rounds))
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
 	case ProblemSeatWakeDead:
@@ -126,6 +138,7 @@ type Problem struct {
 	Handle  string      `json:"handle,omitempty"`
 	CardID  string      `json:"card_id,omitempty"`
 	Request string      `json:"request,omitempty"`
+	Rounds  int         `json:"rounds,omitempty"`
 	Source  string      `json:"source,omitempty"`
 	// Account and ResetsAt carry an account problem's identity: one
 	// notice per account per reset period.
@@ -140,6 +153,7 @@ type Problem struct {
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
 	dialogWhat       string
+	promptID         string
 	readyTitle       string
 	readyWait        time.Duration
 	seatNudge        string
@@ -149,6 +163,9 @@ type Problem struct {
 	review           *radarPR
 	ambiguousSession bool
 	modelStop        ModelStop
+	// groupedRetryEvidence retains exact original model errors when one
+	// shared incident replaces their notices. It never enters JSON.
+	groupedRetryEvidence []Problem
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -197,7 +214,7 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	if st.Session != "" {
 		seat = st.Session + "/" + seat
 	}
-	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What}
+	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What, promptID: d.PromptID}
 	if d.OpenedAt.IsZero() {
 		if d.State == "open" {
 			return Problem{}, false
@@ -228,20 +245,28 @@ func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {
 }
 
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
-	return check(m, cfg, cfg.ReadyGrace, now, false)
+	return check(m, cfg, cfg.ReadyGrace, now, false, nil)
 }
 
-// CheckDispatch is Check with the project's dispatch lead explicitly resolved
+// checkDispatch is Check with the project's dispatch lead explicitly resolved
 // by the command layer. The command never enters a public serialization
 // struct or the pure projection. Other check behavior and incident keys stay
 // the same; only the idle-seat remedy selects the supported pull operation.
-func CheckDispatch(m Model, cfg Config, now time.Time, dispatchNext bool) ([]Problem, error) {
-	return check(m, cfg, cfg.ReadyGrace, now, dispatchNext)
+func checkDispatch(m Model, cfg Config, now time.Time, dispatchNext bool) ([]Problem, error) {
+	return CheckDispatchWithDisk(m, cfg, now, dispatchNext, nil)
+}
+
+// CheckDispatchWithDisk also evaluates the current disk reading at the
+// snapshot's root. The reading is live evidence, not a source result: it can
+// change between publications. A failed read leaves the shared-activity fact
+// available without claiming a disk cause.
+func CheckDispatchWithDisk(m Model, cfg Config, now time.Time, dispatchNext bool, diskFreeBytes *uint64) ([]Problem, error) {
+	return check(m, cfg, cfg.ReadyGrace, now, dispatchNext, diskFreeBytes)
 }
 
 // check evaluates readiness at a supplied grace without changing Check's
 // public threshold. Unexported routing fields never enter Problem's JSON.
-func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatchNext bool) ([]Problem, error) {
+func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatchNext bool, diskFreeBytes *uint64) ([]Problem, error) {
 	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err
 	}
@@ -414,7 +439,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	}
 	problems = append(problems, checkDeadWakes(m, problems, cfg, now)...)
 	for _, ask := range m.Asks {
-		if ask.ReplyBy.IsZero() || !ask.ReplyBy.Before(now) {
+		if ask.ReplyBy.IsZero() || !ask.ReplyBy.Before(now) || ask.mergedHead {
 			continue
 		}
 		// A requester this project cannot route to cannot be answered by
@@ -476,7 +501,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	// question that names it is a floor problem, once per task.
 	problems = append(problems, doorWithoutGo(m)...)
 	for _, ask := range m.Asks {
-		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied || ask.closedBead {
+		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied || ask.closedBead || ask.mergedHead {
 			continue
 		}
 		// An unreachable requester is one fact, never an agent's news debt.
@@ -503,11 +528,12 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 		}
 	}
+	problems = append(problems, mergedReviewProblems(m)...)
 	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
-	return problems, nil
+	return groupSharedStalls(m, cfg, now, problems, diskFreeBytes), nil
 }
 
 // problemSeverity ranks problem kinds from most severe to least severe so
@@ -521,7 +547,7 @@ func problemSeverity(k ProblemKind) int {
 		return 2
 	case ProblemSourceFailed:
 		return 3
-	case ProblemSeatWaitsOnDialog:
+	case ProblemFleetStalled, ProblemSeatWaitsOnDialog:
 		return 4
 	case ProblemSeatWakeDead:
 		return 4
@@ -547,7 +573,7 @@ func problemSeverity(k ProblemKind) int {
 		return 14
 	case ProblemReplyOverdue:
 		return 15
-	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead:
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead, ProblemMergedPRReviewOpen:
 		return 16
 	case ProblemNewsOverdue:
 		return 17
@@ -1058,11 +1084,9 @@ func claimCommandForSeat(card Card, handle string) string {
 		if a.Label != "claim bead" || !a.IsContext() {
 			continue
 		}
-		if validHandle(handle) && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
-			argv := make([]string, 0, 3+len(a.Argv)-4)
-			argv = append(argv, "bd", "--actor", handle)
-			argv = append(argv, a.Argv[4:]...)
-			return Quote(argv)
+		if validHandle(handle) && a.root != "" && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
+			command := "bd --actor " + seatActorLiteral + " " + Quote(a.Argv[4:])
+			return projectBeadCommand(a.root, a.session, handle, command)
 		}
 		return a.Command
 	}
@@ -1202,4 +1226,63 @@ func mergedPROpenBead(card Card, now time.Time) (Problem, bool) {
 	return Problem{Kind: ProblemMergedPROpenBead, CardID: card.ID, Text: fmt.Sprintf(
 		"%s (%s) is still in progress after a default-branch merge: %s. Verify any pending live acceptance, run `amq dispatch finish %s --pr %s` for the accepted PR, or track a follow-up repair PR.",
 		bead.Ref.ID, cleanTitle(card.Title), strings.Join(candidates, ", "), bead.Ref.ID, number)}, true
+}
+
+// mergedReviewProblems turns open exact-head merged review requests into one
+// concise line per (requester, merged PR) naming amq thread settle
+// --stale-resolved, instead of nudging the reviewer or offering owner
+// withdrawal.
+func mergedReviewProblems(m Model) []Problem {
+	if len(m.mergedReviews) == 0 {
+		return nil
+	}
+	type groupKey struct {
+		requester Participant
+		prRef     string
+	}
+	var order []groupKey
+	groups := map[groupKey][]mergedReviewAsk{}
+	for _, mr := range m.mergedReviews {
+		if mr.Requester.Project != "" || mr.Requester.Handle == "" {
+			continue
+		}
+		k := groupKey{requester: mr.Requester, prRef: mr.PR.RefID}
+		if _, exists := groups[k]; !exists {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], mr)
+	}
+	out := make([]Problem, 0, len(order))
+	for _, k := range order {
+		items := groups[k]
+		first := items[0]
+		keys := make([]string, 0, len(items))
+		ids := make([]string, 0, len(items))
+		for _, it := range items {
+			keys = append(keys, it.Key)
+			ids = append(ids, it.ID)
+		}
+		cmd := projectCommand(first.root, first.Requester.Session, first.Requester.Handle,
+			[]string{"amq", "thread", "settle", "--stale-resolved", "--me", first.Requester.Handle})
+		reqLabel := participantLabel(first.Requester)
+		var text string
+		if len(items) == 1 {
+			text = fmt.Sprintf("Merged %s#%d at %s settles %s's review request to %s (%s); run: %s",
+				first.PR.Repo, first.PR.Number, shortCommitOID(first.PR.MergeCommit),
+				reqLabel, participantLabel(first.Owner), first.ID, cmd)
+		} else {
+			text = fmt.Sprintf("Merged %s#%d at %s settles %d review requests from %s (%s); run: %s",
+				first.PR.Repo, first.PR.Number, shortCommitOID(first.PR.MergeCommit),
+				len(items), reqLabel, strings.Join(ids, ", "), cmd)
+		}
+		out = append(out, Problem{
+			Kind:    ProblemMergedPRReviewOpen,
+			Session: first.Requester.Session,
+			Handle:  first.Requester.Handle,
+			CardID:  fmt.Sprintf("%s#%d@%s", first.PR.Repo, first.PR.Number, first.PR.MergeCommit),
+			Request: strings.Join(keys, ","),
+			Text:    text,
+		})
+	}
+	return out
 }

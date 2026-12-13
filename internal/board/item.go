@@ -307,6 +307,12 @@ type RosterEntry struct {
 	// incarnations. It suppresses model confirmation without erasing an
 	// independent team declaration or inventing a lower time bound.
 	LaunchIdentityConflict bool `json:"launch_identity_conflict,omitempty"`
+	// RetainedDialog records that the marker disappeared without later seat
+	// activity. Projection keeps its incident explicitly unconfirmed.
+	RetainedDialog bool `json:"retained_dialog,omitempty"`
+	// DialogLostAt is the first observation that found the marker absent.
+	// Recovery requires activity after this time, not merely after OpenedAt.
+	DialogLostAt time.Time `json:"dialog_lost_at,omitzero"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`
@@ -334,6 +340,7 @@ type RosterDialog struct {
 	AgeSeconds float64 `json:"age_seconds,omitempty"`
 	Harness    string  `json:"harness,omitempty"`
 	What       string  `json:"what,omitempty"`
+	PromptID   string  `json:"prompt_id,omitempty"`
 }
 
 // dialogHoldsSeat is the one predicate for "this dialog keeps a seat off
@@ -446,6 +453,12 @@ type Result struct {
 	// Feeds lists the columns this source can fill, so an empty column names
 	// the sources that did not fully assess it.
 	Feeds []Column
+	// CommitChecks retains the source's typed per-commit CI evidence for
+	// history projections. It is not a task or repository declaration.
+	CommitChecks []CommitChecks `json:"commit_checks,omitempty"`
+	// RepositoryRoots maps declared local roots to their canonical forge
+	// repository. The roots are private snapshot evidence, never board output.
+	RepositoryRoots map[string]string `json:"repository_roots,omitempty"`
 }
 
 // Runner runs one argv in dir and returns stdout. It never uses a shell.

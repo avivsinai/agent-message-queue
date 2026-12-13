@@ -5,6 +5,7 @@ package launch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -77,6 +78,11 @@ func newGhosttySeatFixture(t *testing.T, handles []string, target string, paneAb
 		},
 	}
 	req.ReloadConfig = func() (ProjectConfig, error) { return req.Config, nil }
+	normalized, err := req.Config.withConsultantAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Config = normalized
 
 	amqExec, err := resolveLaunchAMQExecutable(req.AMQPath, req.ProjectRoot)
 	if err != nil {
@@ -282,6 +288,89 @@ func TestGhosttyReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
 	}
 }
 
+// Regression for the Ghostty consultant-layout review follow-up: recovery
+// recreates a consultant in the top row, not below it in the coder row.
+func TestGhosttyConsultantRecoveryRestoresTopRow(t *testing.T) {
+	for _, mode := range []string{"reconcile", "replace", "replace_skips_dead_left_neighbor"} {
+		t.Run(mode, func(t *testing.T) {
+			handles := []string{"collab-lead", "collab-consultant-1", "collab-consultant-2", "coder"}
+			var fixture *ghosttyRecoveryFixture
+			var beforeOps int
+			switch mode {
+			case "reconcile":
+				fixture = newGhosttyRecoveryFixture(t, handles...)
+				_, parent, err := ghosttySeatIndex(fixture.binding(t), "collab-lead")
+				if err != nil {
+					t.Fatal(err)
+				}
+				fixture.closeSeatTerminal(t, "collab-consultant-1")
+				fixture.markSeatProcessExited(t, "collab-consultant-1")
+				beforeOps = len(fixture.fake.ops())
+				got, err := Reconcile(fixture.request)
+				if err != nil || got.AggregateCode != 0 || got.Outcome != OutcomeRecovered {
+					t.Fatalf("recover consultant = %+v, %v", got, err)
+				}
+				assertGhosttyConsultantRecoverySplit(t, fixture, beforeOps, parent)
+			case "replace":
+				seat := newGhosttySeatFixture(t, handles, "collab-consultant-1", true)
+				fixture = seat.base
+				_, parent, err := ghosttySeatIndex(fixture.binding(t), "collab-lead")
+				if err != nil {
+					t.Fatal(err)
+				}
+				beforeOps = len(fixture.fake.ops())
+				got := ReplaceSeat(seat.replace)
+				if got.ExitCode != 0 || got.Outcome != "replaced" {
+					t.Fatalf("replace consultant = %+v", got)
+				}
+				assertGhosttyConsultantRecoverySplit(t, fixture, beforeOps, parent)
+			case "replace_skips_dead_left_neighbor":
+				fixture = newGhosttyRecoveryFixture(t, handles...)
+				binding := fixture.binding(t)
+				plan := Plan{Agents: make([]AgentPlan, len(handles))}
+				live := make([]string, 0, len(handles)-2)
+				for i, handle := range handles {
+					plan.Agents[i].Handle = handle
+					_, id, err := ghosttySeatIndex(binding, handle)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if handle != "collab-consultant-1" && handle != "collab-consultant-2" {
+						live = append(live, id)
+					}
+				}
+				var logLines strings.Builder
+				fixture.backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
+				parent, direction, err := fixture.backend.ghosttySeatSplitTarget(plan, binding, "collab-consultant-2", live)
+				_, lead, leadErr := ghosttySeatIndex(binding, "collab-lead")
+				if err != nil || leadErr != nil || parent != lead || direction != "right" {
+					t.Fatalf("nearest live recovery parent = %s %s, %v; want lead %s right", parent, direction, err, lead)
+				}
+				if !strings.Contains(logLines.String(), "nearest live top-row seat collab-lead") {
+					t.Fatalf("nearest live fallback was not logged: %q", logLines.String())
+				}
+			}
+		})
+	}
+}
+
+func assertGhosttyConsultantRecoverySplit(t *testing.T, fixture *ghosttyRecoveryFixture, beforeOps int, parent string) {
+	t.Helper()
+	splits := 0
+	for _, op := range fixture.fake.ops()[beforeOps:] {
+		if op[0] != "split" {
+			continue
+		}
+		splits++
+		if op[1] != parent || op[3] != "right" {
+			t.Fatalf("consultant recovery split = %v, want right split from lead %s", op, parent)
+		}
+	}
+	if splits != 1 {
+		t.Fatalf("consultant recovery splits = %d, want 1", splits)
+	}
+}
+
 func TestGhosttyReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 	f.replace.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.replace.Root, "coder")
@@ -408,6 +497,7 @@ func TestGhosttyReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 
 func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	t.Run("intent_crash_rolls_back_cleanly", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		req := f.replace
 		req.CrashHook = func(stage string) error {
@@ -429,6 +519,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("in_pane_pre_dispatch_ticket_crash_rolls_back_cleanly", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		origTicket, err := LoadExecutionTicket(f.replace.Root, "coder")
 		if err != nil {
@@ -456,6 +547,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("split_mutated_before_ticket_partial_then_abandon_failed", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		req := f.replace
 		req.CrashHook = func(stage string) error {
@@ -488,6 +580,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("published_before_journal_clear_finishes", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		req := f.replace
 		req.CrashHook = func(stage string) error {
@@ -520,6 +613,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("unprogressed_idle_pane_abandon_failed_and_sole_seat_unlink", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"solo"}, "solo", false)
 		f.base.backend.sleep = func(context.Context, time.Duration) error { return errors.New("bounded poll") }
 		f.onSubmit = func(LaunchJournal) {} // wrapper never acknowledges
@@ -546,6 +640,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("absent_target_enforces_wake_vacancy_and_stop", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		f.base.backend.sleep = func(context.Context, time.Duration) error { return errors.New("bounded poll") }
 		f.onSubmit = func(LaunchJournal) {}
@@ -584,6 +679,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("lost_sibling_after_settling_written_refuses_without_mutating_artifacts", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		f.base.backend.sleep = func(context.Context, time.Duration) error { return errors.New("bounded poll") }
 		f.onSubmit = func(LaunchJournal) {}
@@ -615,6 +711,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("acked_then_exited_publishes_and_reports_exited_after_ack", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		f.onSubmit = func(j LaunchJournal) {
 			f.base.acknowledge(t, j.SeatOp.Handle)
@@ -657,6 +754,7 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 		{name: "globally_absent_terminal", paneAbsent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", tc.paneAbsent)
 			origBinding := f.base.binding(t)
 			leadTicketBefore, err := LoadExecutionTicket(f.remove.Root, "lead")
@@ -708,24 +806,34 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 		})
 	}
 
-	t.Run("declaration_first_and_last_bound_seat_and_busy_and_moved", func(t *testing.T) {
+	t.Run("declaration_first", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		f.removeCfg = f.base.request.Config // still declared
 		if res := RemoveSeat(f.remove); res.ExitCode != 6 || res.Reason != "seat_still_declared" {
 			t.Fatalf("still declared = %+v", res)
 		}
+	})
 
+	t.Run("last_bound_seat", func(t *testing.T) {
+		t.Parallel()
 		solo := newGhosttySeatFixture(t, []string{"solo"}, "solo", false)
 		if res := RemoveSeat(solo.remove); res.ExitCode != 6 || res.Reason != "last_bound_seat" {
 			t.Fatalf("last bound seat = %+v", res)
 		}
+	})
 
+	t.Run("busy_seat", func(t *testing.T) {
+		t.Parallel()
 		busy := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		busy.base.useIdleShell(t, ghosttyBusyShellRows)
 		if res := RemoveSeat(busy.remove); res.ExitCode != 6 || res.Reason != "seat_live_or_unverified" {
 			t.Fatalf("busy pane remove = %+v", res)
 		}
+	})
 
+	t.Run("moved_seat", func(t *testing.T) {
+		t.Parallel()
 		moved := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		_, oldID, err := ghosttySeatIndex(moved.base.binding(t), "coder")
 		if err != nil {
@@ -742,7 +850,8 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 		}
 	})
 
-	t.Run("post_close_redeclaration_and_post_close_stop_wake_refuse_preserving_mutated_journal", func(t *testing.T) {
+	t.Run("post_close_redeclaration_preserves_mutated_journal", func(t *testing.T) {
+		t.Parallel()
 		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		loadCalls := 0
 		f.remove.LoadConfig = func() (ProjectConfig, error) {
@@ -758,7 +867,10 @@ func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 		if j, hasJ, err := loadOptionalJournal(f.remove.Root); err != nil || !hasJ || j.SeatOp == nil || j.SeatOp.Phase != SeatOpPhaseMutated {
 			t.Fatalf("mutated journal should be preserved: has=%v j=%+v err=%v", hasJ, j, err)
 		}
+	})
 
+	t.Run("post_close_stop_wake_refuses_preserving_mutated_journal", func(t *testing.T) {
+		t.Parallel()
 		// Post-close new wake under --stop is caught by verifyRemovePostCloseVacant.
 		f2 := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		req := f2.remove

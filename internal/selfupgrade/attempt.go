@@ -32,10 +32,10 @@ func NewAttempt(evidence ImageEvidence, now time.Time) Attempt {
 }
 
 func ValidateAttempt(attempt Attempt) error {
-	return ValidateAttemptForPlatform(attempt, runtime.GOOS)
+	return validateAttemptForPlatform(attempt, runtime.GOOS)
 }
 
-func ValidateAttemptForPlatform(attempt Attempt, platform string) error {
+func validateAttemptForPlatform(attempt Attempt, platform string) error {
 	if attempt.Status != AttemptStatusAttempt && attempt.Status != AttemptStatusSettled {
 		return fmt.Errorf("self-upgrade attempt status %q is invalid", attempt.Status)
 	}

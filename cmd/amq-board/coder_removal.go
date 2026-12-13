@@ -178,8 +178,8 @@ func ownerCoderRemovalSpec() ownerActionSpec {
 			plan := coderRemovalActionPlan(store.BaseRoot, q.Session, q.Handle, delivery.recipient, q.ActionID)
 			return plan, ""
 		},
-		preReserve: func(_ context.Context, store board.Store, _ board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
-			if sessionguard.InAgentSession() {
+		preReserve: func(_ context.Context, store board.Store, _ board.Model, env board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+			if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
 				return "coder removal requires an unpinned owner terminal"
 			}
 			if plan.resume {

@@ -440,14 +440,14 @@ func rejectDuplicateKeys(data []byte, path string, fold bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	policy := jsonkeys.JSONKeyPolicy{Path: path, ObjectOnly: true}
 	if fold {
-		policy.FoldKey = FoldJSONKey
+		policy.FoldKey = foldJSONKey
 	}
 	return jsonkeys.WalkJSONKeys(dec, policy)
 }
 
-// FoldJSONKey returns the Unicode simple-fold identity used by encoding/json's
+// foldJSONKey returns the Unicode simple-fold identity used by encoding/json's
 // struct field matching. Equal-fold keys have the same result.
-func FoldJSONKey(key string) string {
+func foldJSONKey(key string) string {
 	var folded strings.Builder
 	folded.Grow(len(key))
 	for _, r := range key {

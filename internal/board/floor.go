@@ -188,8 +188,9 @@ type Station struct {
 	// ModelStop holds the exact stopped assistant event and its retry class.
 	ModelStop ModelStop `json:"model_stop,omitzero"`
 
-	// lastReadAt and eligibleArrived keep the seat's drain and oldest
-	// wake-eligible unread timestamps for silence checks without changing JSON.
+	// lastSentAt, lastReadAt and eligibleArrived keep direct mail and the
+	// oldest wake-eligible unread timestamps for silence checks, outside JSON.
+	lastSentAt      time.Time
 	lastReadAt      time.Time
 	eligibleArrived time.Time
 }
@@ -228,6 +229,8 @@ type SeatDialog struct {
 	// What names the tool or prompt kind; empty when the marker names
 	// none. No marker carries command text.
 	What string `json:"what,omitempty"`
+	// PromptID carries the shared lowercase RFC 4122 UUID prompt_id when known.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // StationWake is the seat's wake as presence and doctor report it.
@@ -456,6 +459,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	st.WorkMeasured, st.WorkWhyMissing = workWhy == "", workWhy
 	st.EvidenceAt = newestEvidence(a)
 	st.StartedAt = a.StartedAt
+	st.lastSentAt = a.LastSentAt
 	st.lastReadAt = a.LastReadAt
 	for i := range a.Usage {
 		if a.Usage[i].Window == usage.Window5h {
@@ -473,13 +477,16 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	// A seat with a dialog on record is never folded out as dormant: an
 	// open or unconfirmed prompt is a station by itself.
 	if a.Dialog != nil {
-		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What}
+		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What, PromptID: a.Dialog.PromptID}
 		if a.Dialog.OpenedAt != "" {
 			if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
 				d.OpenedAt = t
 			}
 		}
 		st.Dialog = d
+		if a.RetainedDialog {
+			d.State = "unconfirmed"
+		}
 		if d.State == "open" {
 			// The table's first row: a confirmed prompt outranks every
 			// other state rule.

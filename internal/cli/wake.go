@@ -55,6 +55,9 @@ type wakeConfig struct {
 	terminalGeneration        string
 	terminalImageVersion      string
 	terminalTTY               string
+	piInputWait               time.Duration
+	piInputProbe              func() (bool, error)
+	piInputSettled            bool
 	selfUpgrade               wakeSelfUpgradeState
 	baselineRequested         bool
 	baselineInherited         bool
@@ -1046,7 +1049,7 @@ func deliverWithNotificationLedger(
 		defer func() { cfg.skipExternalInjector = previousSkip }()
 		return deliverNewMessageNotification(cfg, notice, deferForInput, pending)
 	}
-	writer := notificationattempt.NewWriter(cfg.root, cfg.me)
+	writer := cfg.notificationWriter()
 	if cfg.injectVia == "" || cfg.injectMode == wakeInjectModeNone {
 		var prepared notificationattempt.Record
 		notice.recordInputDecision = func(status string, decision wakeInputDecision) {
@@ -2802,6 +2805,9 @@ func resumeWakeInputDelivery(cfg *wakeConfig) (bool, error) {
 	for state.pending() {
 		switch state.phase {
 		case wakeInputPayloadPending:
+			if !cfg.waitForPiFirstInput() {
+				return false, nil
+			}
 			if cfg.debug {
 				_ = writeWakeDiagnostic(cfg, "amq wake [debug]: injecting %d bytes of text\n", len(state.payload))
 			}
@@ -3202,4 +3208,14 @@ func sanitizeForTTY(s string) string {
 		}
 		return r
 	}, s)
+}
+
+func (cfg *wakeConfig) notificationWriter() *notificationattempt.Writer {
+	return notificationattempt.NewWriterWithAdmission(cfg.root, cfg.me, func(root string) (func(), error) {
+		h, err := admitZapGate(root)
+		if err != nil {
+			return nil, err
+		}
+		return h.Release, nil
+	})
 }

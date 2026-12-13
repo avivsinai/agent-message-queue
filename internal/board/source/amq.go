@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -26,6 +28,8 @@ import (
 
 // ThreadOpenSchema is the obligation format this reader accepts.
 const ThreadOpenSchema = "amq/thread-open/v1"
+
+var errDoctorReported = errors.New("doctor reported an error")
 
 // AMQ reads the project's queue through the amq CLI only. It never opens a
 // file under an AMQ root.
@@ -200,9 +204,9 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		Peers    map[string]string `json:"peers"`
 	}
 	if c.EnvErr != nil {
-		fail("env failed: %s", errLine(c.EnvErr))
+		fail("%s", board.PublicCommandDetail("env failed", c.EnvErr))
 	} else if err := json.Unmarshal(c.Env, &env); err != nil {
-		fail("env output unreadable: %v", err)
+		fail("env output unreadable")
 	} else {
 		res.AMQ.BaseRoot = env.BaseRoot
 		res.AMQ.Project = env.Project
@@ -217,13 +221,13 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 
 	if c.SessionErr != nil {
-		fail("session list failed: %s", errLine(c.SessionErr))
+		fail("%s", board.PublicCommandDetail("session list failed", c.SessionErr))
 		res.ReadFailed = true
 		return res
 	}
 	sessions, err := parseSessionList(c.SessionList)
 	if err != nil {
-		fail("session list unreadable: %v", err)
+		fail("session list unreadable")
 		res.ReadFailed = true
 		return res
 	}
@@ -244,9 +248,9 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 
 	who := map[[2]string]whoAgent{}
 	if c.WhoErr != nil {
-		fail("who failed: %s", errLine(c.WhoErr))
+		fail("%s", board.PublicCommandDetail("who failed", c.WhoErr))
 	} else if w, err := parseWho(c.Who); err != nil {
-		fail("who output unreadable: %v", err)
+		fail("who output unreadable")
 	} else {
 		who = w
 	}
@@ -254,9 +258,13 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		counted := map[string]board.RosterEntry{}
 		display := board.SessionLabel(s.Name)
 		if err := c.DoctorErr[s.Name]; err != nil {
-			fail("doctor failed for session %s: %s", display, errLine(err))
+			fail("%s", board.PublicCommandDetail("doctor failed for session "+display, err))
 		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], c.ObservedAt); err != nil {
-			fail("doctor output unreadable for session %s: %v", display, err)
+			if errors.Is(err, errDoctorReported) {
+				fail("doctor reported an error for session %s", display)
+			} else {
+				fail("doctor output unreadable for session %s", display)
+			}
 		} else {
 			for _, e := range entries {
 				if e.CountError != "" {
@@ -310,13 +318,13 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 
 	if c.ThreadErr != nil {
-		fail("thread open failed: %s", errLine(c.ThreadErr))
+		fail("%s", board.PublicCommandDetail("thread open failed", c.ThreadErr))
 		res.ReadFailed = true
 		return res
 	}
 	items, cov, version, err := parseThreadOpen(c.ThreadOpen)
 	if err != nil {
-		fail("thread open output not accepted: %v", err)
+		fail("thread open output not accepted")
 		res.ReadFailed = true
 		return res
 	}
@@ -556,6 +564,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 					AgeSeconds float64 `json:"age_seconds"`
 					Harness    string  `json:"harness"`
 					What       string  `json:"what"`
+					PromptID   string  `json:"prompt_id"`
 				} `json:"dialog"`
 			} `json:"agents"`
 			OperatorGate *struct {
@@ -569,7 +578,8 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 		return nil, nil, err
 	}
 	if out.Error != "" {
-		return nil, nil, errors.New(out.Error)
+		log.Printf("amq-board: doctor %s: %q", session, out.Error)
+		return nil, nil, fmt.Errorf("%w: %s", errDoctorReported, out.Error)
 	}
 	if out.Ops == nil {
 		return nil, nil, fmt.Errorf("no ops section")
@@ -578,10 +588,12 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	for _, a := range out.Ops.Agents {
 		var countErrs []string
 		if a.UnreadCountError != "" {
-			countErrs = append(countErrs, a.UnreadCountError)
+			log.Printf("amq-board: unread count %s/%s: %q", session, a.Handle, a.UnreadCountError)
+			countErrs = append(countErrs, "unread count unavailable")
 		}
 		if a.DLQCountError != "" {
-			countErrs = append(countErrs, "dlq: "+a.DLQCountError)
+			log.Printf("amq-board: dead-letter count %s/%s: %q", session, a.Handle, a.DLQCountError)
+			countErrs = append(countErrs, "dead-letter count unavailable")
 		}
 		countErr := strings.Join(countErrs, "; ")
 		// Older amq without an eligible/passive split: behave as the board
@@ -660,6 +672,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 				AgeSeconds: a.Dialog.AgeSeconds,
 				Harness:    a.Dialog.Harness,
 				What:       a.Dialog.What,
+				PromptID:   a.Dialog.PromptID,
 			}
 		}
 	}
@@ -882,18 +895,6 @@ func toOwner(p participant) board.Owner {
 	return o
 }
 
-// errLine keeps the first line of a command error for the sources strip.
-func errLine(err error) string {
-	s := strings.TrimSpace(err.Error())
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if len(s) > 200 {
-		s = s[:200] + "..."
-	}
-	return s
-}
-
 // CheckQuestionOpen uses the same reducer as a typed thread-open command.
 // Include the base and sibling sessions because a closing reply may live there.
 func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan board.QuestionPlan) error {
@@ -955,6 +956,35 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 		}
 	}
 	return unverified
+}
+
+// CheckStandingOrderActive verifies the live owner thread under the action lock.
+func CheckStandingOrderActive(ctx context.Context, env board.Env, base, id string) error {
+	unverified := errors.New("the standing order's current state could not be verified")
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "--root", base, "--id", board.OrdersThread, "--agents", reservedHuman, "--json"})
+	if err != nil {
+		return unverified
+	}
+	var entries []thread.Entry
+	if json.Unmarshal(data, &entries) != nil {
+		return unverified
+	}
+	found := false
+	for _, entry := range entries {
+		if entry.From != reservedHuman || entry.FromProject != "" || entry.Kind != format.KindDecision {
+			continue
+		}
+		if slices.Contains(entry.Labels, board.WithdrawOrderLabel) && slices.Contains(entry.Refs, id) {
+			return errors.New("standing order is no longer active")
+		}
+		if entry.ID == id && slices.Contains(entry.Labels, board.StandingOrderLabel) {
+			found = true
+		}
+	}
+	if !found {
+		return unverified
+	}
+	return nil
 }
 
 // CheckDecisionNotAnswered looks for the owner's reply in the decider's

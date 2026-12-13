@@ -52,12 +52,12 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 	full := joinServeFile(dir, ownServeFile(pid))
 	f, err := os.OpenFile(full, openRecordFlags, 0o400)
 	if err != nil {
-		return serveRecord{}, fmt.Sprintf("open %s: %v", full, err)
+		return serveRecord{}, "record could not be opened"
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return serveRecord{}, fmt.Sprintf("stat %s: %v", full, err)
+		return serveRecord{}, "record metadata could not be read"
 	}
 	if !info.Mode().IsRegular() {
 		return serveRecord{}, "not a regular file"
@@ -69,13 +69,13 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 		return serveRecord{}, "file is not owned by the effective user"
 	}
 	if err := ownedfile.ValidatePathOwnership("serve.<pid>.json", full, info); err != nil {
-		return serveRecord{}, err.Error()
+		return serveRecord{}, "record path ownership was not accepted"
 	}
 	decoder := json.NewDecoder(io.LimitReader(f, 64<<10))
 	decoder.DisallowUnknownFields()
 	var r serveRecord
 	if err := decoder.Decode(&r); err != nil {
-		return serveRecord{}, fmt.Sprintf("decode: %v", err)
+		return serveRecord{}, "record could not be decoded"
 	}
 	if trailing := struct{}{}; decoder.Decode(&trailing) != io.EOF {
 		return serveRecord{}, "trailing data after adoption record"

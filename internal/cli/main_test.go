@@ -24,6 +24,10 @@ const (
 
 var cliSecureTempRoot string
 
+// cliTestBuildEnv preserves the caller's Go caches for test-built companion
+// binaries. TestMain replaces HOME before tests run.
+var cliTestBuildEnv []string
+
 // testRealHome is the operator's real home as resolved by TestMain before
 // the override; the home-isolation regression test compares against it.
 var testRealHome string
@@ -52,6 +56,7 @@ func cliTestRepoRoot() (string, error) {
 // a signal set it with t.Setenv, which overrides and restores around this
 // baseline.
 func TestMain(m *testing.M) {
+	cliTestBuildEnv = os.Environ()
 	// A host's legacy TIOCSTI sysctl must not decide which injection path a
 	// wake test exercises; tests that need it stub it themselves.
 	readTIOCSTILegacySysctl = func() ([]byte, error) {
@@ -136,7 +141,7 @@ func runTestHelperProcess(m *testing.M) {
 // would look like a refused cross-tree send (#144).
 func clearRoutingEnv() {
 	testenv.ClearSessionRouting()
-	for _, k := range []string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+	for _, k := range []string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		_ = os.Unsetenv(k)
 	}
 }
@@ -152,9 +157,10 @@ func clearRoutingEnv() {
 // skip; the package never fails wholesale for one fixture's path requirement.
 // detectAgentMailDir stops at HOME, so the real home's queue is never inspected.
 //
-// TMPDIR, TMP and TEMP point inside the private home because the cwd-ancestor
-// root walk starts from t.TempDir(). With a TMPDIR inside the real home, the
-// walk would climb past the private home, which it no longer recognizes as
+// TMPDIR, TMP, TEMP and GOTMPDIR point inside the private home because the
+// cwd-ancestor root walk starts from t.TempDir(). GOTMPDIR takes precedence
+// over os.TempDir in testing.T.TempDir. With any of them inside the real home,
+// the walk would climb past the private home, which it no longer recognizes as
 // home, and resolve the live ~/.amqrc.
 //
 // The private home is also the walk ceiling. Fixtures that re-point HOME at a
@@ -190,6 +196,7 @@ func isolateHome(cleanup *testMainCleanup) string {
 		"TMPDIR":      testTmpDir,
 		"TMP":         testTmpDir,
 		"TEMP":        testTmpDir,
+		"GOTMPDIR":    testTmpDir,
 		"GOPATH":      gopath,
 		"GOMODCACHE":  gomodcache,
 		"GOCACHE":     gocache,

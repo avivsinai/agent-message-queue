@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -337,6 +338,10 @@ func guardReservedOwnerHandle(me string) error {
 	return ContextMismatchError("refusing to act as reserved owner handle %q from seat %q (AM_ME); use an unpinned owner terminal", me, pinned)
 }
 
+func guardOwnerProofWrite(root, me string) error {
+	return ownerproof.GuardWrite(root, me)
+}
+
 func requireMe(handle string) error {
 	if strings.TrimSpace(handle) != "" {
 		return nil
@@ -552,11 +557,7 @@ func validateSessionName(name string) error {
 // baseOwnsDirName reports whether name is a directory a base root keeps for
 // its own state (see the mailbox layout in CLAUDE.md).
 func baseOwnsDirName(name string) bool {
-	switch name {
-	case "agents", "meta", "bridge", "extensions":
-		return true
-	}
-	return false
+	return fsq.BaseOwnsDirName(name)
 }
 
 func parseHandles(raw string) ([]string, error) {
@@ -969,15 +970,18 @@ func parseContext(raw string) (map[string]any, error) {
 	return context, nil
 }
 
-// validateDecisionContext checks context.decision and context.task_ref by
-// the rule writers and readers share; the format holds the rule. A record
-// (decided) is a message, not a request; the one-way rules live in the
-// format.
+// validateDecisionContext checks context.decision, context.task_ref and
+// context.triage by the rule writers and readers share; the format holds the
+// rule. A record (decided) is a message, not a request; the one-way rules live
+// in the format.
 func validateDecisionContext(context map[string]any) error {
 	if _, _, err := format.ParseDecision(context); err != nil {
 		return UsageError("%v", err)
 	}
 	if _, _, err := format.ParseTaskRef(context); err != nil {
+		return UsageError("%v", err)
+	}
+	if _, _, err := format.ParseTriage(context); err != nil {
 		return UsageError("%v", err)
 	}
 	return nil

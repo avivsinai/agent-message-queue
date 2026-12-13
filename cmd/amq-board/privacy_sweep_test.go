@@ -92,7 +92,23 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	home := os.Getenv("HOME")
+	packageHome := os.Getenv("HOME")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostID, err := os.ReadFile(filepath.Join(packageHome, ".amq", "board-host-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-host-id"), hostID, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	privateHome := filepath.Join(f.projectDir, "private-owner-home")
 	if err := os.MkdirAll(privateHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -377,7 +393,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if !planted {
 		t.Fatal("privacy fixture did not plant its private roster path")
 	}
-	tools := filepath.Join(home, "service-tools")
+	// A unique tools dir per run: the package TestMain shares one scratch HOME,
+	// so a home-relative service-tools would collide on a repeat run.
+	tools := t.TempDir()
 	if err := os.MkdirAll(tools, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -794,7 +812,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
 			"requests": "shown", "orders": "Publish weekly digest", "projects": "Publish privacy checks",
 			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
-			"next": "Unclaimed task",
+			"next": "Unclaimed task", "newteam": "No configured repositories",
 		}
 		var cases []struct {
 			name, expected string

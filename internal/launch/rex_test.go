@@ -922,7 +922,7 @@ func TestRexPlacementRowsSplitsVertical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tab := f.launched(); !reflect.DeepEqual(tab.Directions, []string{"vertical"}) || created.Binding.Placement.Effective != *req.Placement {
+	if tab := f.launched(); !reflect.DeepEqual(tab.Directions, []string{"vertical"}) || !reflect.DeepEqual(created.Binding.Placement.Effective, *req.Placement) {
 		t.Fatalf("directions=%v placement=%#v", tab.Directions, created.Binding.Placement)
 	}
 }

@@ -31,43 +31,6 @@ func withTestLabelKeyModel(m Model) Model {
 	return m
 }
 
-func TestMain(m *testing.M) {
-	realHome, err := os.UserHomeDir()
-	if err != nil {
-		panic(err)
-	}
-	realKey := filepath.Join(realHome, ".amq", "board-label-key")
-	before, beforeErr := os.Stat(realKey)
-	if beforeErr != nil && !os.IsNotExist(beforeErr) {
-		panic(beforeErr)
-	}
-	home, err := os.MkdirTemp("", "amq-board-label-tests-")
-	if err != nil {
-		panic(err)
-	}
-	if err := os.Setenv("HOME", home); err != nil {
-		panic(err)
-	}
-	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
-		panic(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	after, afterErr := os.Stat(realKey)
-	switch {
-	case afterErr != nil && !os.IsNotExist(afterErr):
-		panic(afterErr)
-	case beforeErr == nil && afterErr != nil,
-		beforeErr != nil && afterErr == nil,
-		beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
-		panic("test touched the real board label key")
-	}
-	_ = os.RemoveAll(home)
-	os.Exit(code)
-}
-
 func TestKeyedLabelVectorAndDomainSeparation(t *testing.T) {
 	key := bytes.Repeat([]byte{0x5a}, boardLabelKeySize)
 	h := hmac.New(sha256.New, key)

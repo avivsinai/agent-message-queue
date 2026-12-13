@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -25,7 +26,10 @@ func getVersion() string {
 func main() {
 	err := cli.Run(os.Args[1:], getVersion())
 	if err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, err)
+		var silent *cli.SilentExitError
+		if !errors.As(err, &silent) {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+		}
 	}
 	cli.WaitUpdateCheck()
 	if err != nil {

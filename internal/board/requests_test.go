@@ -2,6 +2,7 @@ package board
 
 import (
 	"html"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,16 @@ func recordEnvelope(m Message) Message {
 func requestMessage(id, kind, thread, from string, to []string, session string, at time.Time, refs ...string) Message {
 	root := "/base/" + session
 	return Message{Namespace: "/base", Key: "/base#" + id, Root: root, Session: session, Copies: []MessageCopy{{Root: root, Session: session, Agents: append([]string{from}, to...)}}, ID: id, Thread: thread, From: from, To: to, Subject: "subject " + id, Kind: kind, Body: "body " + id, Created: at.Format(time.RFC3339Nano), Refs: refs, EvidenceHash: digestValue(id)}
+}
+
+func requestMessageAtRoot(message Message, root string) Message {
+	message.Namespace = filepath.Dir(root)
+	message.Key = message.Namespace + "#" + message.ID
+	message.Root = root
+	for i := range message.Copies {
+		message.Copies[i].Root = root
+	}
+	return message
 }
 
 func requestSnapshot(messages ...Message) Snapshot {
@@ -284,7 +295,11 @@ func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
 // Field: obligations for a closed bead or merged PR were triaged by hand.
 // The reduced obligation and evidence, not prose, produce a one-request command.
 func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
-	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-60*24*time.Hour))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	routed := requestMessageAtRoot(requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-60*24*time.Hour)), root)
 	s := requestSnapshot(routed)
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Fact: Item{State: StateDone}}
 	view := s.RequestView(requestNow)
@@ -292,14 +307,14 @@ func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
 	if r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.Settlement == nil || r.Settlement.RequestID != routed.ID {
 		t.Fatalf("older resolved request = %+v", r)
 	}
-	selected := SettledRequests(view, "reviewer", "s1", "/base/s1", nil)
+	selected := SettledRequests(view, "reviewer", "s1", root, nil)
 	if len(selected) != 1 || selected[0].NotYours || selected[0].Settlement == nil {
 		t.Fatalf("exact local settlement selection = %+v", selected)
 	}
-	if got := SettledRequests(view, "reviewer", "", "/base/s1", nil); len(got) != 1 || !got[0].NotYours || got[0].Settlement == nil {
+	if got := SettledRequests(view, "reviewer", "", root, nil); len(got) != 1 || !got[0].NotYours || got[0].Settlement == nil {
 		t.Fatalf("base seat inherited child authority: %+v", got)
 	}
-	done := requestMessage("done", "status", routed.Thread, "reviewer", []string{"builder"}, "s1", requestNow, routed.ID)
+	done := requestMessageAtRoot(requestMessage("done", "status", routed.Thread, "reviewer", []string{"builder"}, "s1", requestNow, routed.ID), root)
 	done.Labels = []string{"done"}
 	done.Notify = format.NotifyPassive
 	after := requestSnapshot(routed, done)

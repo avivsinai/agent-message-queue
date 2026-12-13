@@ -59,6 +59,11 @@ func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ig
 	if err := guardMailboxContext("cleanup --launch-execution", rootPath, false, ignorePin, true); err != nil {
 		return err
 	}
+	admission, err := admitZapGate(rootPath)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	lease, err := launch.AcquireLease(root, target.Ticket.LaunchNonce)
 	if err != nil {
 		return ActionRequiredError("execution cleanup cannot acquire the session lease: %v", err)

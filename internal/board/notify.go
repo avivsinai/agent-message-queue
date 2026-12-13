@@ -24,6 +24,17 @@ type InputRunner interface {
 	WithInput(io.Reader) Runner
 }
 
+// StreamRunner streams stdout of one command up to maxOut bytes into consume
+// without buffering the full output in memory.
+type StreamRunner interface {
+	RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error
+}
+
+const (
+	dialogOwnerReminderInterval = time.Hour
+	dialogOwnerNoticeLimit      = 3
+)
+
 // NotifyPlan carries an independently resolved live route and the snapshot's
 // store. Sender and Recipients are explicit handles, not ambient seats.
 // Published may hold a just-committed snapshot; Notify uses it only while the
@@ -31,20 +42,40 @@ type InputRunner interface {
 type NotifyPlan struct {
 	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
 	AfterServiceGap bool
+	// PRHeadOpen confirms current open/head evidence immediately before an
+	// undelivered merge-readiness notice. Nil or false withholds that notice.
+	PRHeadOpen func(context.Context, string, int, string) bool
+	// SuppressPRReadiness holds merge-readiness alerts while a queued source
+	// acquisition can change terminal PR state. Other floor checks still run.
+	SuppressPRReadiness bool
 	// DispatchNext is the command layer's fresh project dispatch.lead fact.
 	// It selects only the idle-seat remedy, not the availability of work.
 	DispatchNext bool
 	// PullWork reads the project lead and the first claimable fleet item.
-	PullWork        func(context.Context) (lead, item string, err error)
-	Sender, Session string
-	Recipients      []string
-	Roster          []RosterEntry
-	Env             Env
-	Store           Store
-	Config          Config
-	Published       *Snapshot
-	Now             func() time.Time
-	Projected       func(Snapshot, time.Time) Model
+	PullWork func(context.Context) (lead, item string, err error)
+	// RemoteOpenDialogs returns the machine's currently open, posted,
+	// answerable remote dialogs at notice time for owner-only dialog alerts.
+	// Nil or errors fall back to locate-seat with no remote claim.
+	RemoteOpenDialogs func(context.Context) ([]RemoteOpenDialog, error)
+	Sender, Session   string
+	Recipients        []string
+	Roster            []RosterEntry
+	Env               Env
+	Store             Store
+	Config            Config
+	Published         *Snapshot
+	Obligations       *ObligationState
+	Now               func() time.Time
+	// DiskFree reads the current queue-root volume. nil names no disk cause.
+	DiskFree  DiskFreeFunc
+	Projected func(Snapshot, time.Time) Model
+}
+
+func (p NotifyPlan) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
 }
 
 type NotifyReport struct {
@@ -58,11 +89,13 @@ type NotifyReport struct {
 }
 
 type deliveredEntry struct {
-	Incident string    `json:"incident"`
-	To       string    `json:"to"`
-	Session  string    `json:"session"`
-	SentAt   time.Time `json:"sent_at,omitzero"`
-	ResetsAt time.Time `json:"resets_at,omitzero"`
+	Incident      string    `json:"incident"`
+	To            string    `json:"to"`
+	Session       string    `json:"session"`
+	OriginSession string    `json:"origin_session,omitempty"`
+	OriginSet     bool      `json:"origin_set,omitempty"`
+	SentAt        time.Time `json:"sent_at,omitzero"`
+	ResetsAt      time.Time `json:"resets_at,omitzero"`
 }
 
 type deliveredSet struct {
@@ -105,6 +138,9 @@ func ValidateNotifyRoster(session, sender string, recipients []string, roster []
 // is written atomically after its send succeeds. A crash between a send and
 // its record sends that one notice again on the next run.
 func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
+	if plan.DiskFree == nil {
+		plan.DiskFree = DiskFreeQueueRoot
+	}
 	if err := plan.Store.safeDirectory(); err != nil {
 		return NotifyReport{Err: err}
 	}
@@ -122,28 +158,62 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		state, readErr := plan.Store.readPublication(readCtx, held, false)
+		var state Snapshot
+		var readErr error
+		if plan.Obligations != nil {
+			state, readErr = plan.Store.readWatchView(readCtx, held)
+		} else {
+			state, readErr = plan.Store.readPublication(readCtx, held, false)
+		}
 		report.State = state
 		if readErr == nil {
-			now := time.Now()
-			if plan.Now != nil {
-				now = plan.Now()
-			}
+			now := plan.now()
 			if plan.Projected != nil {
 				report.Model = plan.Projected(state, now)
+			} else if plan.Obligations != nil {
+				report.Model = state.ProjectCheckWith(plan.Config, now, plan.Store.Freshness(), plan.Obligations)
 			} else {
 				report.Model = state.ProjectCheck(plan.Config, now, plan.Store.Freshness())
 			}
 			if err := state.EvidenceError(); err != nil {
 				readErr = err
 			} else {
-				report.Problems, report.Err = CheckDispatch(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext)
+				report.Problems, report.Err = CheckDispatchWithDisk(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext, plan.DiskFree(plan.Store.BaseRoot))
 			}
 			report.Evaluated = readErr == nil
 		}
 		delivered, err := plan.Store.readDelivered()
 		if err != nil {
 			return err
+		}
+		origins := deliveryOrigins(delivered)
+		for entry, sentAt := range delivered {
+			if entry.OriginSet {
+				delete(delivered, entry)
+				delivered[deliveryKey(entry)] = sentAt
+			}
+		}
+		// A read timeout or cancellation is a transient pass outcome, not a
+		// stale board: the watcher may still be publishing. It still skips
+		// delivery, pruning, and migration (the model was not evaluated) and
+		// retains delivered pairs. A transient timeout is logged once through
+		// report.Err and emits no board_stale. But silence must not be
+		// unbounded: if consecutive read timeouts persist past cfg.StaleAfter
+		// (a stuck lock or broken store that no other path reports), the floor
+		// reports board_stale naming read_timeout. The delivered ledger
+		// deduplicates it (retrying a failed send, suppressing a repeat once
+		// delivered, pruning on clean recovery), and the streak resets as soon
+		// as a pass reads cleanly. Genuine staleness (an absent, corrupt, or
+		// partly replaced snapshot) still reports board_stale.
+		readTimedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled)
+		now := plan.now()
+		// Reset the consecutive-timeout streak on a clean read.
+		if plan.Obligations != nil && readErr == nil {
+			plan.Obligations.readTimeoutSince = time.Time{}
+		}
+		staleAfter := plan.Config.StaleAfter
+		if staleAfter <= 0 {
+			staleAfter = DefaultConfig().StaleAfter
 		}
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
@@ -152,36 +222,86 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if readErr != nil {
 				report.Err = readErr
 			}
-			problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
-		}
-		now := time.Now()
-		if plan.Now != nil {
-			now = plan.Now()
+			if readTimedOut {
+				// Timeout: deliver nothing and emit no board_stale while the
+				// streak is within the stale bound. Past the bound, surface
+				// board_stale and let the delivered ledger deduplicate it.
+				problems = nil
+				if plan.Obligations != nil {
+					if plan.Obligations.readTimeoutSince.IsZero() {
+						plan.Obligations.readTimeoutSince = now
+					}
+					if now.Sub(plan.Obligations.readTimeoutSince) > staleAfter {
+						problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot reads kept timing out (read_timeout) past the stale bound; run amq-board sync."}}
+					}
+				}
+			} else {
+				problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
+			}
 		}
 		canPrune := !stale
 		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
-			if err := plan.Store.writeDelivered(delivered); err != nil {
+			if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 				return err
+			}
+		}
+		if !stale {
+			for entry, deliveredAt := range delivered {
+				problem, opened, ok := retainedDialogNotice(entry, deliveredAt, plan.Session, report.Model)
+				if !ok {
+					continue
+				}
+				for i := range report.Model.Stations {
+					st := &report.Model.Stations[i]
+					if st.Session == problem.Session && st.Handle == problem.Handle && (st.Dialog == nil || st.Dialog.State != "open" && st.Dialog.State != "unconfirmed") {
+						st.Dialog = &SeatDialog{State: "unconfirmed", OpenedAt: opened}
+						break
+					}
+				}
+				report.Problems = append(report.Problems, problem)
 			}
 		}
 		active := map[string]bool{}
 		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
-			if err := plan.Store.writeDelivered(delivered); err != nil {
+			if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 				return err
 			}
 		}
 		var failures []error
+		ownerAttempted := map[string]bool{}
+		remoteDialogs := sync.OnceValue(func() []RemoteOpenDialog {
+			if plan.RemoteOpenDialogs == nil {
+				return nil
+			}
+			rows, err := plan.RemoteOpenDialogs(ctx)
+			if err != nil {
+				return nil
+			}
+			return rows
+		})
 		deliver := func(problem Problem, pair deliveredEntry, seatTargeted bool) error {
+			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
+				if matched, ok := matchRemoteOpenDialog(remoteDialogs(), plan.Store.BaseRoot, problem); ok {
+					problem.noticeText = dialogOwnerRemoteNotice(problem.Text, Station{Session: problem.Session, Handle: problem.Handle}, matched)
+				}
+			}
 			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
 			}
-			sentAt := time.Now()
-			if plan.Now != nil {
-				sentAt = plan.Now()
+			sentAt := plan.now()
+			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
+				if previous, old := delivered[pair]; old && !previous.IsZero() {
+					history := pair
+					history.Incident += "#reminder-" + previous.UTC().Format("20060102T150405.000000000Z")
+					delivered[history] = previous
+				}
 			}
-			delivered[pair] = sentAt
-			return plan.Store.writeDelivered(delivered)
+			delivered[deliveryKey(pair)] = sentAt
+			if pair.OriginSet {
+				origins[deliveryKey(pair)] = pair
+			}
+			return plan.Store.writeDelivered(delivered, origins)
 		}
 		type pullResult struct {
 			lead string
@@ -200,6 +320,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return pullResult{lead: lead, item: item, err: err}
 		})
 		for _, problem := range problems {
+			route, ok := noticeRoutes[problem.Kind]
+			if !ok {
+				return fmt.Errorf("floor problem has no notification route: %s", problem.Kind)
+			}
+			if plan.SuppressPRReadiness && (problem.Kind == ProblemPRReadyToMerge || problem.Kind == ProblemPRGreenNeedsApproval) {
+				canPrune = false
+				continue
+			}
 			if !stale && dormantProblem(report.Model, problem, now) {
 				// Dormancy suppresses delivery, not incident identity or ledger
 				// retention. Check keeps every obligation and its owner remedy.
@@ -209,18 +337,18 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if !stale && !activeProblemVisible(problem, seenActiveSilentSeat) {
 				continue
 			}
-			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
+			if route == routeIdleQueue && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check
 				// still reports other sessions' idle seats.
 				continue
 			}
-			if isSeatNotice(problem.Kind) && !plan.seatInRoutedSession(problem) {
+			if !route.acceptsSession(problem.Session, plan.Session) {
 				// Another lead's session owns this seat. The global floor check
 				// still reports it, but this notifier does not alert another
 				// session's lead.
 				continue
 			}
-			if problem.Kind == ProblemNewsOverdue && len(plan.newsOverdueRecipients(problem)) == 0 {
+			if route == routeNews && len(plan.newsOverdueRecipients(problem)) == 0 {
 				continue
 			}
 			if problem.Kind == ProblemSourceFailed {
@@ -228,7 +356,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				canPrune = false
 			}
 			pullable := false
-			if problem.Kind == ProblemIdleSeatReadyWork {
+			if route == routeIdleSeat {
 				if slices.Contains(plan.Recipients, problem.Handle) {
 					continue
 				}
@@ -250,21 +378,37 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
+			if problem.Kind == ProblemPRReadyToMerge || problem.Kind == ProblemPRGreenNeedsApproval {
+				// Terminal or moved-head evidence must not consume this incident:
+				// a later genuinely open head at this SHA remains eligible once.
+				var unread bool
+				for _, recipient := range plan.Recipients {
+					if _, sent := delivered[deliveryKey(plan.problemDeliveredPair(problem, recipient, false))]; !sent {
+						unread = true
+						break
+					}
+				}
+				if unread && !confirmReadinessHead(ctx, plan, report.Model, problem) {
+					// A terminal or moved head remains active without consuming
+					// delivery. It must not hold unrelated delivered incidents open.
+					continue
+				}
+			}
 			if plan.AfterServiceGap {
 				switch problem.Kind {
 				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed, ProblemSeatWakeDead:
 					continue
 				}
 			}
-			if problem.Kind == ProblemPRUnreviewed {
+			if route == routeReview {
 				// Incomplete review evidence can withhold dispatch while the same
 				// head still needs its earlier reservation reconciled.
 				active["review_request/"+incident] = true
 			}
-			if pr := problem.review; pr != nil {
+			if pr := problem.review; route == routeReview && pr != nil {
 				if reviewer := plan.reviewRecipient(report.Model, pr.repo); reviewer != "" {
 					pair := plan.deliveredPair("review_request/"+incident, reviewer)
-					if err := plan.deliverReview(ctx, state, *pr, reviewer, pair, delivered, now); err == nil {
+					if err := plan.deliverReview(ctx, state, *pr, reviewer, pair, delivered, origins, now); err == nil {
 						continue
 					} else {
 						failures = append(failures, err)
@@ -275,28 +419,59 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 			recipients, seatTargeted := plan.Recipients, false
-			switch problem.Kind {
-			case ProblemSeatAtLimit:
-				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
-				fallthrough
-			case ProblemSeatWaitsOnDialog, ProblemSeatStalled, ProblemNotWorked:
+			directReview := false
+			switch route {
+			case routeFloor, routeLocalFloor, routeIdleQueue:
+				// Use the configured recipients.
+			case routeFloorWithAffectedOwner:
+				if problem.Kind == ProblemSeatAtLimit {
+					problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
+				}
+				if problem.Kind == ProblemSeatWaitsOnDialog {
+					if st, found := stForProblem(report.Model, problem); found {
+						problem.noticeText = dialogInspectionNotice(problem.Text, st)
+					}
+				}
 				localSeat := !problem.ambiguousSession && problem.Session == plan.Session
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
-			case ProblemPRCIFailed:
+			case routeFirstLead:
+				if len(plan.Recipients) > 0 {
+					recipients = plan.Recipients[:1]
+				}
+			case routeReview:
+				directReview = true
+				if problem.Handle != "" {
+					recipients = plan.amqReviewRecipients(problem)
+					if problem.Session == "" && plan.Session != "" && len(recipients) > 0 {
+						problem.Text = fmt.Sprintf("Lead: forward this re-review to base-session reviewer %s. %s", problem.Handle, problem.Text)
+						recipients = slices.Clone(plan.Recipients)
+						directReview = false
+					}
+				}
+			case routeBuilderCI:
 				// An external contributor's unmapped login is not a mailbox.
 				// The normal recipient check falls back to the configured lead.
 				if problem.Handle != "" {
 					recipients, seatTargeted = plan.readySeatRecipients(problem)
 				}
-			case ProblemReadyNotBegun, ProblemSeatSilentOnWork:
+			case routeReadySeat, routeSilentSeat:
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
-			case ProblemIdleSeatReadyWork:
+			case routeIdleSeat:
 				if pullable {
 					recipients, seatTargeted = []string{problem.Handle}, true
 				}
-			case ProblemStackBaseMerged:
+			case routeRequester:
+				if !sourceComplete(report.Model, "github") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.requesterRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
+			case routeStackBuilder:
 				if !sourceComplete(report.Model, "github") {
 					canPrune = false
 					continue
@@ -305,8 +480,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if len(recipients) == 0 {
 					continue
 				}
-			case ProblemCardUnblocked:
-				if !plan.seatInRoutedSession(problem) {
+			case routeUnblockedBuilder:
+				if problem.Session != "" && problem.Session != plan.Session {
 					continue
 				}
 				if !sourceComplete(report.Model, "beads") {
@@ -317,9 +492,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if len(recipients) == 0 {
 					continue
 				}
-			case ProblemNewsOverdue:
+			case routeNews:
 				recipients = plan.newsOverdueRecipients(problem)
-			case ProblemSeatWakeDead:
+			case routeFloorAndOwner:
 				// A dead wake cannot read a seat nudge: the notice belongs
 				// to the configured floor recipients (the owner/lead), and
 				// the owner is always included so the fleet never stays
@@ -328,6 +503,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
+			default:
+				return fmt.Errorf("invalid notification route for %s", problem.Kind)
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -335,34 +512,48 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					// First contact belongs to the seat; its age is not escalation evidence.
 				} else if sentAt.IsZero() || !now.Before(sentAt.Add(plan.Config.ReadyGrace)) {
 					recipients, seatTargeted = plan.Recipients, false
+					if route == routeSilentSeat && !slices.Contains(recipients, reservedHuman) {
+						recipients = append(slices.Clone(recipients), reservedHuman)
+					}
 				} else {
 					recipients = nil
 				}
 			}
 			for _, recipient := range recipients {
-				pair := plan.deliveredPair(incident, recipient)
+				pair := plan.problemDeliveredPair(problem, recipient, directReview)
+				lookupPair := deliveryKey(pair)
+				if origin, ok := origins[lookupPair]; ok {
+					pair.OriginSession = origin.OriginSession
+					pair.OriginSet = true
+				}
+				lookupPair = deliveryKey(pair)
 				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
 					period := pair
 					period.ResetsAt = problem.ResetsAt.UTC()
 					// Older deliveries lack a reset. Bind the existing notice to
 					// the observed window on first sight, without sending it again.
-					if sentAt, old := delivered[pair]; old {
-						delete(delivered, pair)
+					if sentAt, old := delivered[lookupPair]; old {
+						delete(delivered, lookupPair)
 						delivered[period] = sentAt
-						if err := plan.Store.writeDelivered(delivered); err != nil {
+						if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 							return err
 						}
 					}
 					pair = nearCapDelivery(delivered, period)
+					lookupPair = deliveryKey(pair)
 				}
-				if _, sent := delivered[pair]; sent {
+				if _, sent := delivered[lookupPair]; sent {
 					continue
+				}
+				if pair.To == reservedHuman {
+					ownerAttempted[pair.Incident] = true
 				}
 				if err := deliver(problem, pair, seatTargeted); err != nil {
 					failures = append(failures, err)
 				}
 			}
-			_, seatDelivered := delivered[plan.deliveredPair(incident, problem.Handle)]
+			seatPair := plan.deliveredPair(incident, problem.Handle)
+			_, seatDelivered := delivered[seatPair]
 			if seatTargeted && !seatDelivered {
 				// Failed seat delivery cannot withhold the incident from the lead.
 				for _, recipient := range plan.Recipients {
@@ -386,23 +577,37 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if !ok {
 					continue
 				}
+				if noticeRoutes[problem.Kind] != routeFloorWithAffectedOwner {
+					return fmt.Errorf("invalid owner reminder route for %s", problem.Kind)
+				}
+				problem.noticeText = dialogInspectionNotice(problem.Text, st)
 				incident := problem.Incident()
 				if dormantProblem(report.Model, problem, now) {
 					active[incident] = true
 					continue
 				}
-				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
-					// The ordinary recipient loop already attempted the owner this pass.
+				active[incident] = true
+				if ownerAttempted[incident] {
 					continue
 				}
-				active[incident] = true
-				if _, sent := delivered[plan.deliveredPair(incident, reservedHuman)]; !sent {
-					if err := deliver(problem, plan.deliveredPair(incident, reservedHuman), false); err != nil {
-						failures = append(failures, err)
-					}
+				pair := plan.deliveredPair(incident, reservedHuman)
+				sentAt, sent := delivered[pair]
+				if dialogOwnerNoticeCount(delivered, incident, reservedHuman) >= dialogOwnerNoticeLimit || sent && (sentAt.IsZero() || now.Before(sentAt.Add(dialogOwnerReminderInterval))) {
+					continue
+				}
+				ownerAttempted[incident] = true
+				if err := deliver(problem, pair, false); err != nil {
+					failures = append(failures, err)
 				}
 			}
-			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
+			failures = retryModelErrors(ctx, plan, report.Model, modelRetryEvidence(problems), failures)
+		}
+		if plan.Obligations != nil {
+			for incident := range plan.Obligations.readinessRefusals {
+				if !active[incident] {
+					delete(plan.Obligations.readinessRefusals, incident)
+				}
+			}
 		}
 		if canPrune {
 			changed := false
@@ -412,7 +617,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			reconciliationUnknown := !reconciliationSourcesReady(report.Model, plan.Config, now)
 
 			for entry := range delivered {
-				if entry.Session != plan.Session {
+				owner := entry.Session
+				if origin, ok := origins[entry]; ok {
+					owner = origin.OriginSession
+				}
+				if owner != plan.Session {
 					continue
 				}
 				if reconciliationUnknown && strings.HasPrefix(entry.Incident, `["`+string(ProblemMergedPROpenBead)+`",`) {
@@ -425,13 +634,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					}
 					continue
 				}
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[dialogBaseIncident(entry.Incident)] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
 					delete(delivered, entry)
+					delete(origins, entry)
 					changed = true
 				}
 			}
 			if changed {
-				if err := plan.Store.writeDelivered(delivered); err != nil {
+				if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -456,6 +666,20 @@ func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
 	return plan.Recipients, false
 }
 
+// amqReviewRecipients delivers only to the reviewer named by the AMQ verdict.
+// A remote session is an explicit route, never a reason to address Lead as the reviewer.
+func (plan NotifyPlan) amqReviewRecipients(problem Problem) []string {
+	if problem.Handle == "" || problem.Handle == plan.Sender {
+		return nil
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == problem.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return nil
+}
+
 func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 	for _, seat := range problem.idleSeats {
 		if (seat.Session == "" || seat.Session == plan.Session) && !slices.Contains(plan.Recipients, seat.Handle) {
@@ -463,26 +687,6 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 		}
 	}
 	return false
-}
-
-func isSeatNotice(kind ProblemKind) bool {
-	switch kind {
-	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
-		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork,
-		ProblemSeatWakeDead:
-		return true
-	}
-	return false
-}
-
-func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
-	if problem.Kind == ProblemSeatWakeDead {
-		// A base-session (empty) wake incident still belongs to the seats'
-		// own base root: every named observer would otherwise alert on it.
-		// Only the observer running without --session owns that delivery.
-		return problem.Session == plan.Session
-	}
-	return problem.Session == "" || problem.Session == plan.Session
 }
 
 // newsOverdueRecipients drops any recipient who is the request's local sender
@@ -525,10 +729,46 @@ func githubSourceIncomplete(m Model) bool {
 	return false
 }
 
+func confirmReadinessHead(ctx context.Context, plan NotifyPlan, m Model, problem Problem) bool {
+	pr, ok := readinessProblemPR(m, problem)
+	if !ok || plan.PRHeadOpen == nil {
+		return false
+	}
+	if plan.Obligations == nil {
+		return plan.PRHeadOpen(ctx, pr.repo, pr.number, pr.head)
+	}
+	if plan.Obligations.readinessRefusals == nil {
+		plan.Obligations.readinessRefusals = map[string]readinessRefusal{}
+	}
+	// GeneratedAt is the projection clock, not source evidence: it advances
+	// even when a quiet pass reads identical source data.
+	observation := fmt.Sprintf("%d/%s", m.Generation, m.PublishedAt.UTC().Format(time.RFC3339Nano))
+	now := plan.now()
+	previous, refused := plan.Obligations.readinessRefusals[problem.Incident()]
+	if refused && previous.observation == observation && now.Sub(previous.at) < readinessNegativeProbeInterval {
+		return false
+	}
+	if plan.PRHeadOpen(ctx, pr.repo, pr.number, pr.head) {
+		delete(plan.Obligations.readinessRefusals, problem.Incident())
+		return true
+	}
+	plan.Obligations.readinessRefusals[problem.Incident()] = readinessRefusal{observation: observation, at: now}
+	return false
+}
+
+func readinessProblemPR(m Model, problem Problem) (radarPR, bool) {
+	for _, pr := range radarPRs(m) {
+		if fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head) == problem.CardID {
+			return pr, true
+		}
+	}
+	return radarPR{}, false
+}
+
 func openPRHeads(m Model) map[string]bool {
 	heads := map[string]bool{}
 	for _, pr := range radarPRs(m) {
-		if pr.mergedAt.IsZero() && pr.head != "" {
+		if !pr.terminal() && pr.head != "" {
 			heads[fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head)] = true
 		}
 	}
@@ -550,6 +790,20 @@ func prHeadNoticeRetained(incident string, openHeads map[string]bool, githubInco
 	default:
 		return false
 	}
+}
+
+// requesterRecipients delivers only to the local requester in the routed
+// session, never nudging the reviewer or escalating to the owner.
+func (plan NotifyPlan) requesterRecipients(problem Problem) []string {
+	if problem.Session != plan.Session || problem.Handle == "" || problem.Handle == plan.Sender {
+		return nil
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return nil
 }
 
 func (plan NotifyPlan) stackRecipients(problem Problem) []string {
@@ -581,8 +835,8 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	if seatTargeted {
 		switch problem.Kind {
-		case ProblemPRCIFailed:
-			// The mapped builder, not a guessed external account, receives
+		case ProblemPRCIFailed, ProblemPRUnreviewed:
+			// The mapped builder or earlier reviewer receives the exact PR text.
 			// this current-head failure with its concrete check and URL.
 			text = problem.Text
 		case ProblemIdleSeatReadyWork:
@@ -597,6 +851,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
 		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
+	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != "" && problem.Session != plan.Session {
+		argv = append(argv, "--session", problem.Session)
+	}
 	if recipient == reservedHuman && plan.Sender == reservedHuman {
 		// Only the owner-run floor self-copy needs the escape: board and
 		// owner on one host send to the same mailbox intentionally. Any
@@ -611,6 +868,32 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 
 func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry {
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
+}
+
+func deliveryKey(entry deliveredEntry) deliveredEntry {
+	entry.OriginSession = ""
+	entry.OriginSet = false
+	return entry
+}
+
+func deliveryOrigins(set map[deliveredEntry]time.Time) map[deliveredEntry]deliveredEntry {
+	origins := make(map[deliveredEntry]deliveredEntry)
+	for entry := range set {
+		if entry.OriginSet {
+			origins[deliveryKey(entry)] = entry
+		}
+	}
+	return origins
+}
+
+func (plan NotifyPlan) problemDeliveredPair(problem Problem, recipient string, seatTargeted bool) deliveredEntry {
+	pair := plan.deliveredPair(problem.Incident(), recipient)
+	if seatTargeted && problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != plan.Session {
+		pair.Session = problem.Session
+		pair.OriginSession = plan.Session
+		pair.OriginSet = true
+	}
+	return pair
 }
 
 // openSilentRequests uses open obligations, not the currently quiet subset.
@@ -727,9 +1010,13 @@ func (s Store) readDelivered() (map[deliveredEntry]time.Time, error) {
 	return set, nil
 }
 
-func (s Store) writeDelivered(set map[deliveredEntry]time.Time) error {
+func (s Store) writeDelivered(set map[deliveredEntry]time.Time, originIndex map[deliveredEntry]deliveredEntry) error {
 	entries := make([]deliveredEntry, 0, len(set))
 	for entry, sentAt := range set {
+		if origin, ok := originIndex[deliveryKey(entry)]; ok {
+			entry.OriginSession = origin.OriginSession
+			entry.OriginSet = true
+		}
 		entry.SentAt = sentAt
 		entries = append(entries, entry)
 	}

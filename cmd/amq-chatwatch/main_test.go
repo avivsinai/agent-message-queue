@@ -154,21 +154,37 @@ func TestChatWatchEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := func(packageName, name string) string {
-		t.Helper()
+	build := func(packageName, name string, errCh chan<- error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(bin, name), "./"+packageName)
 		cmd.Dir = repo
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("build %s: %v\n%s", packageName, err, output)
+			errCh <- fmt.Errorf("build %s: %v\n%s", packageName, err, output)
+			return
 		}
-		return filepath.Join(bin, name)
+		errCh <- nil
 	}
-	amqBin := build("cmd/amq", "amq")
-	chatBin := build("cmd/amq-chatwatch", "amq-chatwatch")
-	readerBin := build("cmd/amq-chatwatch/testdata/fake-reader", "fake-reader")
+	// Build the three binaries concurrently: sequential go build invocations
+	// dominated this end-to-end test's wall time.
+	bins := []struct{ pkg, name string }{
+		{"cmd/amq", "amq"},
+		{"cmd/amq-chatwatch", "amq-chatwatch"},
+		{"cmd/amq-chatwatch/testdata/fake-reader", "fake-reader"},
+	}
+	errCh := make(chan error, len(bins))
+	for _, b := range bins {
+		go build(b.pkg, b.name, errCh)
+	}
+	for range bins {
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	}
+	amqBin := filepath.Join(bin, "amq")
+	chatBin := filepath.Join(bin, "amq-chatwatch")
+	readerBin := filepath.Join(bin, "fake-reader")
 	queue := filepath.Join(home, "queue")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

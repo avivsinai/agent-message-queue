@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bufio"
 	"context"
 	"html/template"
 	"io"
@@ -18,7 +19,8 @@ const (
 )
 
 // ViewSpec binds a board selection to its three faces. Web views use the
-// partial named after their ID. The first primary view is the landing page.
+// partial named after their ID. The first primary work view is the landing page;
+// New team leads navigation without becoming the landing page.
 type ViewSpec struct {
 	ID, Title       string
 	nav             navPlacement
@@ -34,6 +36,10 @@ type ViewSpec struct {
 type viewRegistry []ViewSpec
 
 var boardViews = viewRegistry{
+	{
+		ID: "newteam", Title: "New team", nav: primaryNav,
+		page: newTeamViewPage, text: writeNewTeam, fields: newTeamFields,
+	},
 	{
 		ID: "inbox", Title: "Inbox", nav: primaryNav,
 		prepare: func(_ context.Context, s Snapshot, m *Model, bounded bool) error {
@@ -82,7 +88,7 @@ var boardViews = viewRegistry{
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.prepareCoders(m); return nil },
 	},
 	{
-		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
+		ID: "floor", Title: "Floor", nav: secondaryNav, page: floorViewPage,
 		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
 			s.AttachRemovableWorktrees(ctx, m)
 			return nil
@@ -122,9 +128,15 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
-		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
-		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
-		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
+		page: func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
+		text: func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
+		fields: func(m Model) map[string]any {
+			out := map[string]any{"requests": requestSummary(m.Requests)}
+			if m.ToolApprovals != nil {
+				out["tool_approvals"] = m.ToolApprovals
+			}
+			return out
+		},
 	},
 	{
 		ID: "orders", Title: "Standing orders", nav: secondaryNav,
@@ -291,7 +303,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		case "teams":
 			p.TeamsHook = true
 		}
-		if v.nav == primaryNav && p.DefaultView == "" {
+		if v.nav == primaryNav && v.ID != "newteam" && p.DefaultView == "" {
 			p.DefaultView = v.ID
 		}
 		if v.navHook != "" {
@@ -346,15 +358,21 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		}
 		sections = append(sections, section)
 	}
-	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {
+	// Templates emit many small fragments per card. Buffer them once so a
+	// large page does not turn every fragment into a separate file write.
+	out := bufio.NewWriterSize(w, 64*1024)
+	if err := t.ExecuteTemplate(out, "page-start", p); err != nil {
 		return err
 	}
 	for _, section := range sections {
-		if err := t.ExecuteTemplate(w, section.ID+".html", section); err != nil {
+		if err := t.ExecuteTemplate(out, section.ID+".html", section); err != nil {
 			return err
 		}
 	}
-	return t.ExecuteTemplate(w, "page-end", p)
+	if err := t.ExecuteTemplate(out, "page-end", p); err != nil {
+		return err
+	}
+	return out.Flush()
 }
 
 func floorViewPage(p *pageData, m Model) any {

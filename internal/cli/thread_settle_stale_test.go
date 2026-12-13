@@ -127,6 +127,25 @@ func TestThreadSettleStaleResolvedUsesBoardAuthority(t *testing.T) {
 	}
 }
 
+func TestThreadSettleStaleResolvedOwnerProofRejectsAgentSession(t *testing.T) {
+	for _, marker := range ownerProofAgentMarkers() {
+		t.Run(marker, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := initializedSendMailboxRoot(t, "requester", reservedHumanHandle)
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			before := threadSettleOwnerWriteSnapshot(t, root)
+			err := runThread([]string{"settle", "--stale-resolved", "--root", root, "--me", reservedHumanHandle, "--dry-run"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent stale settlement error = %v (exit %d)", err, GetExitCode(err))
+			}
+			if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
+				t.Fatalf("agent stale settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
+			}
+		})
+	}
+}
+
 // Review PR #2088: an explicit plan for s2 must not override the caller's
 // source pin, even when it otherwise passes normal requester/owner lookup.
 func TestThreadSettleStaleSettlementHonorsSourcePin(t *testing.T) {
@@ -168,6 +187,55 @@ func TestThreadSettleStaleSettlementHonorsSourcePin(t *testing.T) {
 		if replies, _ := filepath.Glob(filepath.Join(fsq.AgentOutboxSent(root, "worker"), "*.md")); len(replies) != 0 {
 			t.Fatalf("foreign settlement wrote a reply: %v", replies)
 		}
+	}
+}
+
+// The delivery guard compares physical roots, never path spelling or a
+// prefix. A later reply error is separate from this guard's root decision.
+func TestDeliverStaleSettlementRootIdentity(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "root")
+	prefix := root + "-suffix"
+	for _, dir := range []string{root, prefix} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name      string
+		caller    string
+		wantMatch bool
+	}{
+		{name: "prefix-only sibling", caller: prefix},
+		{name: "unresolvable root", caller: filepath.Join(base, "missing")},
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Logf("symlink row unavailable: %v", err)
+	} else {
+		tests = append(tests, struct {
+			name      string
+			caller    string
+			wantMatch bool
+		}{name: "raw symlinked root", caller: alias, wantMatch: true})
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := deliverStaleSettlement(&commonFlags{Root: test.caller}, &board.Settlement{Root: root, OwedBy: "worker", RequestID: "not-present"})
+			mismatch := err != nil && strings.Contains(err.Error(), "differs from caller root")
+			if test.wantMatch {
+				if mismatch {
+					t.Fatalf("same physical root refused: %v", err)
+				}
+				return
+			}
+			if GetExitCode(err) != ExitContextMismatch || !mismatch {
+				t.Fatalf("caller root guard error = %v (exit %d)", err, GetExitCode(err))
+			}
+		})
 	}
 }
 
@@ -289,11 +357,18 @@ func publishStaleSettleBoard(t *testing.T, root string, requests []struct{ from,
 
 func publishStaleSettleBoardAt(t *testing.T, root string, requests []struct{ from, to, thread, bead, subject string }, localSession, otherSession string, now time.Time) board.Store {
 	t.Helper()
+	scanRoot := root
 	boardRoot := root
 	if localSession != "" {
 		boardRoot = baseRootOf(root)
 	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = resolvedRoot
 	store := staleBoardStore(t, boardRoot)
+	boardRoot = store.BaseRoot
 	if requests != nil {
 		if err := store.Init(context.Background()); err != nil {
 			t.Fatal(err)
@@ -311,13 +386,13 @@ func publishStaleSettleBoardAt(t *testing.T, root string, requests []struct{ fro
 		{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "demo-remote"}, Title: "Other-session work", State: board.StateDone, UpdatedAt: now},
 	}
 	acquisition := board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Known: map[string]string{"demo-done": "closed", "demo-live": "in_progress", "demo-other": "closed", "demo-remote": "closed"}, Results: []board.NamedResult{
-		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{BaseRoot: root, Sessions: []board.SessionInfo{{Name: otherSession, Path: filepath.Join(baseRootOf(root), otherSession)}}}}},
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{BaseRoot: root, Sessions: []board.SessionInfo{{Name: otherSession, Path: filepath.Join(boardRoot, otherSession)}}}}},
 		{Name: "beads", Result: board.Result{Status: board.StatusOK, Namespace: filepath.Join(root, ".beads"), ObservedAt: now, Items: facts}},
 	}}}
-	scan := threadOpenScanRoot(root)
+	scan := threadOpenScanRoot(scanRoot)
 	roots := []thread.ScanRoot{scan}
 	if otherSession != "" {
-		roots = append(roots, thread.ScanRoot{Root: filepath.Join(baseRootOf(root), otherSession), Session: otherSession})
+		roots = append(roots, thread.ScanRoot{Root: filepath.Join(boardRoot, otherSession), Session: otherSession})
 	}
 	result, err := thread.CollectAll(roots, now.Add(-336*time.Hour), nil, nil)
 	if err != nil {
@@ -328,12 +403,12 @@ func publishStaleSettleBoardAt(t *testing.T, root string, requests []struct{ fro
 		atRoot := root
 		if entry.Thread == "work/other-session" {
 			session = otherSession
-			atRoot = filepath.Join(baseRootOf(root), otherSession)
+			atRoot = filepath.Join(boardRoot, otherSession)
 		}
 		for _, occurrence := range entry.Occurrences {
 			if occurrence.Session == otherSession {
 				session = otherSession
-				atRoot = filepath.Join(baseRootOf(root), otherSession)
+				atRoot = filepath.Join(boardRoot, otherSession)
 			}
 		}
 		copies := []board.MessageCopy{}
@@ -509,4 +584,151 @@ func ageStaleSettlePublication(store board.Store) error {
 		return err
 	}
 	return store.WriteFreshness(verified, verified.PublishedAt.Add(time.Nanosecond))
+}
+
+// Happy path + scope guard for agent-message-queue-7p97: a builder running
+// `amq thread settle --stale-resolved` settles its own exact merged-head
+// review_request, leaves an older-head review_request open, and does not gain
+// requester execution authority over an unrelated done todo.
+func TestThreadSettleStaleResolvedAllowsRequesterForMergedReviewOnly(t *testing.T) {
+	t.Setenv("AM_ME", "builder")
+	root := initializedSendMailboxRoot(t, "builder", "reviewer", "other-reviewer")
+	const mergedHead = "0393436255f87bf516415071514abb95aebbebbc"
+	const olderHead = "22803325564ee6118b76abe9a9ecd9b4150d7848"
+	const mergeSHA = "53b1bdf9a42d0b4c181a1bdf1055e744d7342a6d"
+
+	olderReq := runSendJSONForTest(t, "--root", root, "--me", "builder", "--to", "other-reviewer",
+		"--thread", "topic/older", "--kind", "review_request", "--subject", "Review older head",
+		"--context", `{"handoff":{"commit":"`+olderHead+`","reviewer":"other-reviewer"},"task_ref":"demo-zfuj"}`,
+		"--body", "older head", "--json")["id"].(string)
+	currentReq := runSendJSONForTest(t, "--root", root, "--me", "builder", "--to", "reviewer",
+		"--thread", "p2p/builder__reviewer", "--kind", "review_request", "--subject", "Review merged head",
+		"--context", `{"handoff":{"commit":"`+mergedHead+`","reviewer":"reviewer"},"task_ref":"demo-zfuj"}`,
+		"--body", "merged head", "--json")["id"].(string)
+	doneTodo := runSendJSONForTest(t, "--root", root, "--me", "builder", "--to", "reviewer",
+		"--thread", "work/unrelated", "--kind", "todo", "--subject", "Unrelated done todo",
+		"--context", `{"task_ref":"demo-done"}`, "--body", "done todo", "--json")["id"].(string)
+
+	now := time.Now().UTC()
+	store := staleBoardStore(t, root)
+	root = store.BaseRoot
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquisition := board.Acquisition{
+		ProjectID: initial.ProjectID,
+		Input: board.Input{
+			Now:   now,
+			Known: map[string]string{"demo-zfuj": "closed", "demo-done": "closed"},
+			Results: []board.NamedResult{
+				{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{BaseRoot: root}}},
+				{Name: "beads", Result: board.Result{
+					Status:     board.StatusOK,
+					Namespace:  filepath.Join(root, ".beads"),
+					ObservedAt: now,
+					BeadIDs:    map[string]string{"demo-zfuj": "closed", "demo-done": "closed"},
+					Items: []board.Item{
+						{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "demo-done"}, Title: "Done todo", State: board.StateDone, UpdatedAt: now},
+						{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "demo-zfuj"}, Title: "Merged bead", State: board.StateDone, UpdatedAt: now},
+					},
+				}},
+				{Name: "github", Result: board.Result{Status: board.StatusOK, ObservedAt: now, Items: []board.Item{{
+					Ref:    board.Ref{Kind: board.RefForge, ID: "github.com/example/project#2268"},
+					Source: "github",
+					State:  board.StateDone,
+					Evidence: []board.Evidence{
+						{Field: "type", Value: board.ForgePullRequest, URL: "https://github.com/example/project/pull/2268"},
+						{Field: "headRefOid", Value: mergedHead},
+						{Field: "merge_sha", Value: mergeSHA},
+						{Field: "baseRefName", Value: "main"},
+						{Field: "defaultBranch", Value: "main"},
+						{Field: "default_base_merge", Value: "true"},
+						{Field: "mergedAt", Value: now.Add(-10 * time.Minute).Format(time.RFC3339)},
+					},
+				}}}},
+			},
+		},
+	}
+	scan, err := thread.CollectAll([]thread.ScanRoot{{Root: root}}, time.Time{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range scan.Entries {
+		msg := board.MessageFromEntry(root, root, "", entry, "")
+		msg.Copies = []board.MessageCopy{{Root: root, Agents: append([]string{entry.From}, entry.To...)}}
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		msg.EvidenceHash = hex.EncodeToString(sum[:])
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+		acquisition.Messages = append(acquisition.Messages, msg)
+	}
+	if _, err := store.CommitState(context.Background(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	final, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFreshness(final, now); err != nil {
+		t.Fatal(err)
+	}
+	home, err := amqhome.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "board-host-id"), []byte("00000000000000000000000000000001"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr := captureOutput(t, func() error {
+		return runThread([]string{"settle", "--stale-resolved", "--root", root, "--me", "builder", "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("stderr: %s", stderr)
+	}
+	var res staleSettleResult
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("decode JSON: %v\n%s", err, stdout)
+	}
+	byOpener := map[string]staleSettleEntry{}
+	for _, entry := range res.Settled {
+		byOpener[entry.OpenerID] = entry
+	}
+	if got := byOpener[currentReq]; got.Status != "settled" || got.MessageID == "" {
+		t.Fatalf("merged review request not settled by requester: %+v (all=%+v)", got, res.Settled)
+	}
+	if got := byOpener[doneTodo]; got.Status != "not yours" || got.MessageID != "" {
+		t.Fatalf("unrelated done todo settled by requester: %+v", got)
+	}
+	if _, found := byOpener[olderReq]; found {
+		t.Fatalf("older-head review request appeared in stale-resolved candidates: %+v", res.Settled)
+	}
+
+	_, red, err := thread.ScanObligations([]thread.ScanRoot{{Root: root}}, time.Time{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openByID := map[string]bool{}
+	for _, ob := range red.Obligations {
+		openByID[ob.Opener.ID] = ob.Open()
+	}
+	if openByID[currentReq] {
+		t.Fatalf("merged review request %s still open after requester stale-resolved", currentReq)
+	}
+	if !openByID[olderReq] {
+		t.Fatalf("older-head review request %s was closed", olderReq)
+	}
+	if !openByID[doneTodo] {
+		t.Fatalf("unrelated done todo %s was closed by requester", doneTodo)
+	}
 }

@@ -44,6 +44,7 @@ func newWatchFixture(t *testing.T, opened *atomic.Int32) (*eventScheduler, board
 }
 
 func TestFailedSourcePassRetainsTheWatchedRoots(t *testing.T) {
+	t.Parallel()
 	var opened atomic.Int32
 	s, state := newWatchFixture(t, &opened)
 	ctx, cancel := context.WithCancel(context.Background())

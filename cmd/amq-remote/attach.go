@@ -35,7 +35,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // attachReadyTimeout bounds the wait for an endpoint that attach started.
@@ -54,7 +56,7 @@ func attach(args []string, stdout, stderr io.Writer, probe ...*jsonProbe) (int, 
 	c := addCommon(fs, probe...)
 	self := fs.Bool("self", false, "bind the session this command runs in")
 	nativeMode := fs.Bool("native", false, "drive the exact native session through amq-remote, not the AMQ mailbox")
-	me := fs.String("me", os.Getenv("AM_ME"), "AMQ handle of this session (default AM_ME)")
+	me := fs.String("me", os.Getenv(sessionpin.EnvMe), "AMQ handle of this session (default AM_ME)")
 	name := fs.String("name", "", "binding name (default <handle>-<project>-<session>, or the native target)")
 	linkName := fs.String("link", "", "share this session with the linked server of that name (implies --native)")
 	consent := fs.String("consent", "passkey", "with --link: passkey, or local to also confirm each task on this machine")
@@ -201,11 +203,19 @@ func attach(args []string, stdout, stderr io.Writer, probe ...*jsonProbe) (int, 
 	}
 	inspect := inspectOutsideLock(codexes)
 	var reused bool
+	publishIdentity := sessionRoot != "" && sessionguard.VerifyEnvPin(filepath.Clean(sessionRoot)) == nil && strings.TrimSpace(*me) != ""
+	if publishIdentity {
+		admission, gateErr := zapgate.Admit(sessionRoot)
+		if gateErr != nil {
+			return protocol.ExitActionRequired, gateErr
+		}
+		defer admission.Release()
+	}
 	if nb.Name, reused, err = writeBinding(nb, explicit, *linkName != "", inspect); err != nil {
 		return protocol.ExitActionRequired, err
 	}
 	pruneAfterAttach(inspect)
-	if err := sessionguard.VerifyEnvPin(filepath.Clean(sessionRoot)); err == nil {
+	if publishIdentity {
 		recordAttachIdentity(stderr, sessionRoot, strings.TrimSpace(*me), cand.Kind)
 	}
 	if *linkName != "" {
@@ -419,6 +429,11 @@ func bindMailbox(root, handle, name string, stderr io.Writer, fromHook bool, tra
 			return b, "", false, err
 		}
 	}
+	admission, gateErr := zapgate.Admit(root)
+	if gateErr != nil {
+		return b, "", false, gateErr
+	}
+	defer admission.Release()
 	if err := listBuzzInRoster(root); err != nil {
 		return b, "", false, err
 	}
@@ -1173,7 +1188,7 @@ func removeDetachedAdapters(names []string, stderr io.Writer) error {
 // handle off.
 func selfEnded(c *common, match func(binding.Binding) bool) func(binding.Binding) bool {
 	session := ""
-	if handle := strings.TrimSpace(os.Getenv("AM_ME")); handle != "" && c.root != "" {
+	if handle := strings.TrimSpace(os.Getenv(sessionpin.EnvMe)); handle != "" && c.root != "" {
 		h := detectHarness(newCodexView(), c.root, handle)
 		session = binding.Binding{Transcript: h.Transcript, HarnessSession: h.Session}.RecordedSession()
 	}
@@ -1197,7 +1212,7 @@ func selfMatch(c *common) (func(binding.Binding) bool, int, error) {
 			}
 		}
 	}
-	handle := strings.TrimSpace(os.Getenv("AM_ME"))
+	handle := strings.TrimSpace(os.Getenv(sessionpin.EnvMe))
 	mailbox := handle != "" && c.root != ""
 	mine := binding.Binding{Carrier: binding.CarrierMailbox, Root: c.root, Handle: handle}
 	native := func(binding.Binding) bool { return false }

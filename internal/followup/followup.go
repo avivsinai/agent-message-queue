@@ -550,6 +550,11 @@ func readTimer(root *fsq.DeliveryRoot, me, name string) (Timer, error) {
 	if err != nil {
 		return Timer{}, err
 	}
+	return DecodeTimer(name, data)
+}
+
+// DecodeTimer checks both the stored timer and its filename without firing it.
+func DecodeTimer(name string, data []byte) (Timer, error) {
 	var t Timer
 	if err := json.Unmarshal(data, &t); err != nil {
 		return Timer{}, &timerParseError{name: name, err: err}

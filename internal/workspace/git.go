@@ -21,7 +21,7 @@ func TopLevel(cwd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	top := strings.TrimSpace(string(output))
+	top := strings.TrimSuffix(string(output), "\n")
 	if top == "" {
 		return "", fmt.Errorf("git returned an empty worktree root")
 	}
@@ -40,7 +40,7 @@ func List(cwd string) ([]string, error) {
 		if !bytes.HasPrefix(field, []byte(prefix)) {
 			continue
 		}
-		path := strings.TrimSpace(string(field[len(prefix):]))
+		path := string(field[len(prefix):])
 		if path != "" {
 			worktrees = append(worktrees, path)
 		}

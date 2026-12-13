@@ -104,6 +104,7 @@ func runUpgrade(args []string, currentVersion string) error {
 		"When amq is installed via Homebrew or Scoop, amq upgrade delegates to the package manager instead of overwriting it; pass -y to run the delegate.",
 		"--all upgrades companion binaries in the raw or resolved executable directory of a direct-install amq, or in ~/.local/bin; a running amq-keepalive or amq-remote is never killed.",
 		"Retire live wakes started by the previous binary before its install directory is removed.",
+		"After an upgrade or skill version change, each live seat gets one passive status per version with its role's steps; repeats send nothing.",
 		"If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.",
 	)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -138,7 +139,24 @@ func runUpgrade(args []string, currentVersion string) error {
 			}
 			return fmt.Errorf("%s executable not found; refusing package-manager delegation; install the package manager or repoint amq to a direct install", packageManagerName(kind))
 		}
-		return runManagedUpgradeWithManager(kind, managerPath, *yesFlag, *allFlag)
+		if err := runManagedUpgradeWithManager(kind, managerPath, *yesFlag, *allFlag); err != nil {
+			return err
+		}
+		versionPath := path
+		if kind == update.InstallHomebrew {
+			// Use the matched prefix's stable package symlink. On Linux,
+			// os.Executable can remain bound to the deleted Cellar inode.
+			versionPath = homebrewBinaryPathForUpgrade(path, resolved, homebrewInstallations)
+		}
+		upgradedVersion, err := managedUpgradeRulesVersion(versionPath)
+		if err != nil {
+			_ = writeStderr("warning: rules-change notices: %v\n", err)
+		}
+		changed := true
+		if cmp, ok := update.CompareVersions(currentVersion, upgradedVersion); ok && cmp >= 0 {
+			changed = false
+		}
+		return finishUpgrade(upgradedVersion, changed)
 	}
 
 	destPath, err := selectUpgradeDestinationWithScoopRoots(
@@ -190,7 +208,7 @@ func runUpgrade(args []string, currentVersion string) error {
 				return err
 			}
 		}
-		return reportStaleWakesAfterUpgrade()
+		return finishUpgrade(latest, false)
 	}
 
 	if err := writeStdoutLine("Upgrading to", latest, "..."); err != nil {
@@ -234,7 +252,34 @@ func runUpgrade(args []string, currentVersion string) error {
 			return err
 		}
 	}
-	return reportStaleWakesAfterUpgrade()
+	return finishUpgrade(latest, true)
+}
+
+func homebrewBinaryPathForUpgrade(path, resolved string, installations []homebrewInstallation) string {
+	for _, candidate := range []string{resolved, path} {
+		if candidate == "" {
+			continue
+		}
+		for _, installation := range installations {
+			prefix := canonicalHomebrewPrefix(installation.prefix)
+			if homebrewInstallationMatchesPath(candidate, path, prefix) {
+				return filepath.Join(prefix, "bin", update.BinaryName)
+			}
+		}
+	}
+	return path
+}
+
+func managedUpgradeRulesVersion(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve upgraded executable %s: %w", path, err)
+	}
+	version, err := readEmbeddedVersionForUpgrade(resolved)
+	if err != nil {
+		return "", fmt.Errorf("read upgraded version from %s: %w", resolved, err)
+	}
+	return version, nil
 }
 
 func runManagedUpgradeWithManager(kind update.InstallKind, managerPath string, yes, all bool) error {
@@ -256,7 +301,7 @@ func runManagedUpgradeWithManager(kind update.InstallKind, managerPath string, y
 				return err
 			}
 		}
-		return reportStaleWakesAfterUpgrade()
+		return nil
 	}
 	return fmt.Errorf("%s", remedy)
 }

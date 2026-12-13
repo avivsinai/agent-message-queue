@@ -386,6 +386,14 @@ Supported releases and verification live in
 [Claude wake seams](remote-compat.md#claude-code-wake-seams). `claude -p` never
 runs the waiter.
 
+A new owner-bound Pi paste wake waits up to 5 seconds for Pi to report a
+model-ready native bridge or to draw its input editor. The screen probe reads
+text from the matching tmux pane only after its TTY matches the wake's bound
+terminal; it never reads terminal input or captures an image. If neither
+readiness signal arrives, the wake logs the timeout and pastes as before. The
+existing single re-ring still covers an undrained message. Later writes do not
+repeat the startup wait.
+
 ## Input guard (macOS)
 
 The input guard is off by default: the wake then uses the quiet window of
@@ -994,7 +1002,13 @@ same hold rules as above; a pi marker older than 10 minutes reads as
 closed. A session start or shutdown also removes
 the marker. The extension is the only writer of a pi agent's marker and
 removes only a marker it wrote. The guard runs only when the AMQ pi
-extension is loaded; without it pi gets the plain doorbell.
+extension is loaded; without it pi gets the plain doorbell. The marker
+carries its process, session generation and prompt ID. Fresh bridge liveness
+publishes the open-prompt count. `doctor --ops` retains an aged prompt as
+`unconfirmed` only while the same live process and generation report an open
+prompt; a closed prompt or replacement generation reads `none`. This
+diagnosis does not change the 10-minute delivery hold or 15-minute reminder
+bound.
 
 ## Live settings
 

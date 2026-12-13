@@ -10,9 +10,12 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 // runPut queues one locally authored message for a pinned remote peer. Unlike
@@ -78,12 +81,14 @@ func runPut(args []string) error {
 	if _, err := xferv3.ParseHandle(parsed.Header.From); err != nil {
 		return usageError("message from must be a valid local handle: %v", err)
 	}
-	me := strings.TrimSpace(os.Getenv("AM_ME"))
+	me := strings.TrimSpace(os.Getenv(sessionpin.EnvMe))
 	if me != "" && me != parsed.Header.From {
 		return usageError("message from %q does not match AM_ME %q", parsed.Header.From, me)
 	}
-	if parsed.Header.From == "user" && sessionguard.InAgentSession() {
-		return usageError("reserved owner handle %q cannot be used from an agent session; use an unpinned owner terminal", parsed.Header.From)
+	if parsed.Header.From == "user" {
+		if err := ownerproof.GuardWrite(*root, parsed.Header.From); err != nil {
+			return commandError{code: exitcode.ExitContextMismatch, err: err}
+		}
 	}
 	if len(parsed.Header.To) != 1 || parsed.Header.To[0] != dest.Alias() {
 		return usageError("message to must be exactly --dest-alias %q", dest.Alias())

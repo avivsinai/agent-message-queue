@@ -52,6 +52,19 @@ func TestReplyVerdictDerivesCommitAndEnforcesContract(t *testing.T) {
 		})
 	}
 
+	for _, args := range [][]string{
+		{"--verdict", "go", "--transfer-to", "agy"},
+		{"--verdict", "transferred"},
+		{"--verdict", "transferred", "--transfer-to", "carol"},
+		{"--verdict", "transferred", "--transfer-to", "user"},
+		{"--transfer-to", "agy"},
+	} {
+		call := append([]string{"--root", root, "--me", "carol", "--id", openerID, "--body", "pass review"}, args...)
+		if err := runReply(call); GetExitCode(err) != ExitUsage {
+			t.Fatalf("transfer arguments %v: err = %v (exit %d), want exit 2", args, err, GetExitCode(err))
+		}
+	}
+
 	// Opener without handoff.commit refuses --verdict (exit 2).
 	plainID := handoffSend(t, root, "bob", "carol", "review_request", "plain review")
 	if err := runReply([]string{"--root", root, "--me", "carol", "--id", plainID, "--verdict", "go", "--body", "ok"}); GetExitCode(err) != ExitUsage {
@@ -103,6 +116,42 @@ func TestReplyVerdictDerivesCommitAndEnforcesContract(t *testing.T) {
 	}
 	if !strings.Contains(reply.Body, "GO on frozen head") {
 		t.Fatalf("unexpected reply body %q", reply.Body)
+	}
+
+	// A transferred verdict names the new reviewer without claiming a GO.
+	if _, err := captureStdout(t, func() error {
+		return runHandoff([]string{"--root", root, "--me", "bob", "--bead", "demo-2", "--to", "carol", "--commit", commitSHA, "--body", "ready for transfer", "--json"})
+	}); err != nil {
+		t.Fatalf("transfer handoff: %v", err)
+	}
+	var transferRequest string
+	for _, m := range inboxMessages(t, root, "carol") {
+		commit, present, parseErr := format.ParseHandoffCommit(m.Header.Context)
+		if parseErr == nil && present && commit == commitSHA && m.Header.ID != openerID {
+			transferRequest = m.Header.ID
+		}
+	}
+	transferOut, err := captureStdout(t, func() error {
+		return runReply([]string{"--root", root, "--me", "carol", "--id", transferRequest, "--verdict", "transferred", "--transfer-to", "agy", "--body", "agy now owns this review", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("reply --verdict transferred: %v", err)
+	}
+	var transferResult struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(transferOut), &transferResult); err != nil || transferResult.ID == "" {
+		t.Fatalf("transfer reply json = %q, err = %v", transferOut, err)
+	}
+	var transferReply format.Message
+	for _, m := range inboxMessages(t, root, "bob") {
+		if m.Header.ID == transferResult.ID {
+			transferReply = m
+		}
+	}
+	transfer, present, err := format.ParseReviewVerdict(transferReply.Header.Context)
+	if err != nil || !present || transfer.Verdict != format.ReviewVerdictTransferred || transfer.TransferTo != "agy" || transfer.Commit != commitSHA {
+		t.Fatalf("persisted transfer = %+v, present=%v err=%v", transfer, present, err)
 	}
 
 	// Obligation closure behavior is unchanged: review_request from bob to carol is closed.

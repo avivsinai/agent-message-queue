@@ -13,6 +13,7 @@ import (
 )
 
 func TestWatchPassPublishesSelfRefreshCapability(t *testing.T) {
+	t.Parallel()
 	run, _ := watchFixture(t)
 	state, err := run.pass(context.Background())
 	if err != nil {
@@ -31,6 +32,7 @@ func TestWatchPassPublishesSelfRefreshCapability(t *testing.T) {
 }
 
 func TestServeDoesNotUseStaleDecisionDuringMinimumCheckGap(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1700000000, 0)
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
 	d := newServeRefreshDriver(ctrl, t.Logf)
@@ -48,6 +50,7 @@ func TestServeDoesNotUseStaleDecisionDuringMinimumCheckGap(t *testing.T) {
 }
 
 func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +103,7 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 }
 
 func TestOneShotPassLeavesPublisherCapabilityAbsent(t *testing.T) {
+	t.Parallel()
 	run, _ := watchFixture(t)
 	run.watch = false
 	state, err := run.pass(context.Background())
@@ -119,6 +123,7 @@ func TestOneShotPassLeavesPublisherCapabilityAbsent(t *testing.T) {
 }
 
 func TestInheritedListenerRefusesStandardIODescriptors(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"0 127.0.0.1:1234", "1 127.0.0.1:1234", "2 127.0.0.1:1234", "-1 127.0.0.1:1234"} {
 		if _, err := parseServeListenerFD(raw); err == nil {
 			t.Errorf("accepted standard/forged descriptor %q", raw)
@@ -127,6 +132,7 @@ func TestInheritedListenerRefusesStandardIODescriptors(t *testing.T) {
 }
 
 func TestWatchWaitCapsSlowAcquisitionAtRefreshTimer(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	s := &eventScheduler{nextPass: now.Add(watchSlowPass), nextFloor: now.Add(watchSlowPass), now: func() time.Time { return now.Add(time.Second) }}
 	d := newServeRefreshDriver(&recordingRefreshController{}, t.Logf)
@@ -138,6 +144,7 @@ func TestWatchWaitCapsSlowAcquisitionAtRefreshTimer(t *testing.T) {
 }
 
 func TestRefreshDriverSettlesOnce(t *testing.T) {
+	t.Parallel()
 	ctrl := &recordingRefreshController{}
 	d := newServeRefreshDriver(ctrl, t.Logf)
 	d.settle(time.Now())
@@ -148,6 +155,7 @@ func TestRefreshDriverSettlesOnce(t *testing.T) {
 }
 
 func TestShutdownDeadlineReturnsToServingWithoutArmOrReplace(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
