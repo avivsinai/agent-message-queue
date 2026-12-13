@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
 var launchdLabelPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+$`)
@@ -206,7 +208,7 @@ type Installed struct {
 // options: someone changed it by hand or another version wrote it. Writing
 // it again would drop that change.
 func (installed Installed) Edited() bool {
-	return !bytes.Equal(BuildPlist(installed.Options), installed.raw)
+	return !bytes.Equal(buildPlist(installed.Options, installed.PATH), installed.raw)
 }
 
 // ReadInstalled reads the plist at path. It refuses a plist that Install did
@@ -286,6 +288,10 @@ func Uninstall(ctx context.Context, label string, plistPath string, unload bool)
 }
 
 func BuildPlist(opts Options) []byte {
+	return buildPlist(opts, loginservice.PATH(opts.BinaryPath))
+}
+
+func buildPlist(opts Options, path string) []byte {
 	args := []string{
 		opts.BinaryPath,
 		"supervise",
@@ -306,7 +312,7 @@ func BuildPlist(opts Options) []byte {
 	writeKeyString(&buf, "StandardOutPath", opts.StdoutPath)
 	writeKeyString(&buf, "StandardErrorPath", opts.StderrPath)
 	writeKeyDict(&buf, "EnvironmentVariables", map[string]string{
-		"PATH": "/Applications/cmux.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH": path,
 	})
 	buf.WriteString("</dict>\n")
 	buf.WriteString("</plist>\n")
