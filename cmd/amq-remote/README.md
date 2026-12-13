@@ -1408,6 +1408,16 @@ and its default or reply time, if set. Reply in the thread of that post to
 send the agent an AMQ reply from `user`. The agent can keep working while
 the request is open.
 
+A question with a valid `context.decision` also shows its numbered options,
+any summaries, the recommended option, and its reason. Reply with a number or
+an option label. Label matching ignores case and Unicode normalization
+differences when the match is unique. The AMQ answer carries the exact canonical
+label and a digest of the question text shown in the post. Unknown text,
+an invalid number, a changed post, or a second pick is refused without an AMQ
+answer. An exact retry of the same signed event writes nothing new. A question
+without a valid decision keeps free-text replies. A numeric-looking label or
+a decision post over the text bound uses the plain-question form instead.
+
 The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 `→ Answered` for another AMQ answer from the owner, `→ Closed by <handle>`
 when the requester closes it, or `→ Expired` after 14 days.

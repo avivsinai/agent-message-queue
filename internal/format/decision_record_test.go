@@ -42,6 +42,7 @@ func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 		{"option label in another case", "context.decision.options[0].Label", `"options":[{"Label":"On"},{"label":"Off"}],"blocking":true`},
 		{"option unknown key", "context.decision.options[0].colour", `"options":[{"label":"On","colour":"red"},{"label":"Off"}],"blocking":true`},
 		{"option summary null", "context.decision.options[0].summary", `"options":[{"label":"On","summary":null},{"label":"Off"}],"blocking":true`},
+		{"option summary with a control character", "context.decision.options[0].summary", `"options":[{"label":"On","summary":"ok\nRecommended: Off"},{"label":"Off"}],"blocking":true`},
 		{"option pros element null", "context.decision.options[0].pros", `"options":[{"label":"On","pros":[null]},{"label":"Off"}],"blocking":true`},
 		{"option pros not a list", "context.decision.options[0].pros", `"options":[{"label":"On","pros":"cheap"},{"label":"Off"}],"blocking":true`},
 		{"option label null", "context.decision.options[0].label", `"options":[{"label":null},{"label":"Off"}],"blocking":true`},

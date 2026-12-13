@@ -93,6 +93,155 @@ func TestAskDecisionPostShowsOptions(t *testing.T) {
 	}
 }
 
+func postDecisionForTest(t *testing.T) (*standaloneFixture, string, format.Header, nostr.Event, askPost) {
+	t.Helper()
+	f, root, h := sessionDecisionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	records, err := readAskPosts(f.s.askDir(route.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, root, h, posts[0], records[h.ID]
+}
+
+func startAskOwner(t *testing.T, f *standaloneFixture) {
+	t.Helper()
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+}
+
+func replyToDecisionPost(t *testing.T, f *standaloneFixture, post nostr.Event, text string, at time.Time) nostr.Event {
+	t.Helper()
+	evt := f.ownerSignedAt(t, machineChanA, text, at, nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	return evt
+}
+
+func TestAskDecisionAnswersUseCanonicalLabelAndDigest(t *testing.T) {
+	for _, test := range []struct{ input, want string }{{"1", "Ship"}, {" ship ", "Ship"}, {"2", "Wait"}} {
+		t.Run(test.input, func(t *testing.T) {
+			f, root, h, post, record := postDecisionForTest(t)
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, test.input, time.Now())
+			ids := inboxPrompts(t, root)
+			if len(ids) != 1 {
+				t.Fatalf("answers = %v, want one", ids)
+			}
+			answer, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), ids[0]+".md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer.Body != test.want+"\n" || answer.Header.Context["question_digest"] != record.QuestionDigest {
+				t.Fatalf("answer body/context = %q / %#v", answer.Body, answer.Header.Context)
+			}
+		})
+	}
+}
+
+func TestAskDecisionLabelUsesGateFold(t *testing.T) {
+	decision := format.Decision{Options: []format.DecisionOption{{Label: "Café"}, {Label: "Straße"}}}
+	for _, test := range []struct{ input, want string }{{"CAFE\u0301", "Café"}, {"STRASSE", "Straße"}} {
+		if got, ok := askDecisionLabel(decision, test.input); !ok || got != test.want {
+			t.Fatalf("askDecisionLabel(%q) = %q, %t", test.input, got, ok)
+		}
+	}
+	ambiguous := format.Decision{Options: []format.DecisionOption{{Label: "Café"}, {Label: "Cafe\u0301"}}}
+	if _, ok := askDecisionLabel(ambiguous, "cafe"); ok {
+		t.Fatal("a folded label collision selected an option")
+	}
+	sigma := format.Decision{Options: []format.DecisionOption{{Label: "σ"}, {Label: "ς"}}}
+	if _, ok := askDecisionLabel(sigma, "σ"); ok {
+		t.Fatal("sigma collision selected an option")
+	}
+	if got, ok := askDecisionLabel(sigma, "1"); !ok || got != "σ" {
+		t.Fatalf("numeric pick after sigma collision = %q, %t", got, ok)
+	}
+}
+
+func TestAskDecisionRefusesUnknownTextAndNumber(t *testing.T) {
+	for _, input := range []string{"maybe", "3"} {
+		t.Run(input, func(t *testing.T) {
+			f, root, _, post, _ := postDecisionForTest(t)
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, input, time.Now())
+			if ids := inboxPrompts(t, root); len(ids) != 0 {
+				t.Fatalf("invalid answer was delivered: %v", ids)
+			}
+			if ack := f.lastAgentPost(machineChanA); !strings.Contains(ack, "Answer not sent") || !strings.Contains(ack, "1 (Ship)") {
+				t.Fatalf("refusal = %q", ack)
+			}
+		})
+	}
+}
+
+func TestAskDecisionFallsBackForNumericLabelAndLongPost(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		numeric    bool
+		bodyRepeat int
+	}{
+		{name: "numeric label", numeric: true},
+		{name: "over-limit post", bodyRepeat: dialogTextMax},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, h := sessionDecisionQuestion(t)
+			if test.numeric {
+				decision := h.Context["decision"].(map[string]any)
+				decision["options"].([]any)[0].(map[string]any)["label"] = "2"
+				h.Context["decision"] = decision
+			}
+			body := strings.Repeat("x", test.bodyRepeat)
+			text, decision := askDecisionText("A session", h, body)
+			if decision != nil || strings.Contains(text, "Options:") {
+				t.Fatalf("fallback decision = %#v, text = %q", decision, text)
+			}
+		})
+	}
+}
+
+func TestAskDecisionRefusesChangedDigest(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	record.Text += "changed"
+	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, text: "1"})
+	if err != nil || !strings.Contains(ack, "question record changed") {
+		t.Fatalf("changed digest ack = %q, %v", ack, err)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("changed digest delivered an answer: %v", ids)
+	}
+}
+
+func TestAskDecisionSecondPickAndExactRetryWriteNothingNew(t *testing.T) {
+	f, root, _, post, _ := postDecisionForTest(t)
+	startAskOwner(t, f)
+	first := replyToDecisionPost(t, f, post, "1", time.Now())
+	if got := f.lastAgentPost(machineChanA); got != "Answered." {
+		t.Fatalf("first acknowledgement = %q", got)
+	}
+	// The second reply arrives before the ask worker can move the post to done.
+	replyToDecisionPost(t, f, post, "2", time.Now().Add(time.Second))
+	if got := f.lastAgentPost(machineChanA); !strings.Contains(got, "Already answered") {
+		t.Fatalf("second acknowledgement = %q", got)
+	}
+	before := len(f.agentMessages(machineChanA))
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: first}))
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("answers after second pick and retry = %v", ids)
+	}
+	if after := len(f.agentMessages(machineChanA)); after != before {
+		t.Fatalf("exact retry posted again: %d -> %d", before, after)
+	}
+}
+
 // A connected mailbox posts an owner question once, with its deadline and reply instructions.
 func TestAskIsPostedOnce(t *testing.T) {
 	f, _, h := sessionQuestion(t)

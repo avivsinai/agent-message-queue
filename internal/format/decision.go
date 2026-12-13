@@ -541,6 +541,8 @@ func (d Decision) validate() error {
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
 		case utf8.RuneCountInString(o.Summary) > decisionSummaryMax:
 			return fmt.Errorf("%s.summary: longer than %d code points", field, decisionSummaryMax)
+		case strings.ContainsFunc(o.Summary, IsControl):
+			return fmt.Errorf("%s.summary: contains a control character", field)
 		}
 		labels[o.Label] = true
 		folded[strings.ToLower(o.Label)] = true

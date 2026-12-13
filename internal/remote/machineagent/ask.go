@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +36,7 @@ type askPost struct {
 	Text           string           `json:"text"`
 	Decision       *format.Decision `json:"decision,omitempty"`
 	QuestionDigest string           `json:"question_digest,omitempty"`
+	Answer         *askAnswer       `json:"answer,omitempty"`
 	Root           string           `json:"root"`
 	From           string           `json:"from"`
 	Thread         string           `json:"thread"`
@@ -48,9 +50,16 @@ type askPost struct {
 // bounded body excerpt, binding label and local path.
 const maxAskPostSize = 2*6*format.MaxMessageSize + 64*1024
 
+type askAnswer struct {
+	Label     string `json:"label"`
+	Event     string `json:"event"`
+	Delivered bool   `json:"delivered,omitempty"`
+}
+
 type askState struct {
 	quit    <-chan struct{}
 	release func()
+	mu      sync.Mutex
 	edits   map[string]mirrorBackoff
 	roots   map[string]askQuiet
 	pruneAt time.Time
@@ -162,6 +171,8 @@ func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time) boo
 // A claim, including one with an unknown event, prevents a second post.
 // Only a definite refusal allows the next scan to try again.
 func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
 	id := opener.ID
 	if fsq.ValidateMessageFilename(id+".md") != nil {
 		return true
@@ -239,6 +250,8 @@ func readAskPosts(dir string) (map[string]askPost, error) {
 }
 
 func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, now time.Time) bool {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
 	dir := s.askDir(t.name)
 	doneDir := filepath.Join(dir, "done")
 	posts, err := readAskPosts(dir)
@@ -279,6 +292,8 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 // A newly posted opener is at most DefaultObligationMaxAge old and thus
 // cannot need pruning in the next day.
 func (s *Agent) pruneAsks(now time.Time) time.Time {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
 	next := now.Add(24 * time.Hour)
 	root := filepath.Join(s.stateDir, "asks")
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
@@ -429,6 +444,7 @@ func askText(label string, h format.Header, body string, decision *format.Decisi
 type askReply struct {
 	post  askPost
 	id    string
+	dir   string
 	done  bool
 	text  string
 	event nostr.Event
@@ -470,12 +486,17 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 		return decision{}, false
 	}
 	a.text, a.event = unfetchedImages(m.event, text), m.event
+	a.dir = dir
 	return decision{kind: decidedAsk, ask: a}, true
 }
 
-func (a askReply) deliver() (string, error) {
+func (s *Agent) deliverAsk(a askReply) (string, error) {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
 	body := a.text
 	context := eventContext(a.event)
+	claimed := false
+	var claim askPost
 	if a.post.Decision != nil {
 		if a.done {
 			return "Already answered. No new answer was sent.", nil
@@ -487,6 +508,22 @@ func (a askReply) deliver() (string, error) {
 		if !ok {
 			return askDecisionRefusal(*a.post.Decision), nil
 		}
+		eventID := a.event.ID.Hex()
+		if answer := a.post.Answer; answer != nil {
+			if answer.Event == eventID && answer.Delivered {
+				return "Answered.", nil
+			}
+			if answer.Event == eventID {
+				return "Answer delivery is uncertain. No new answer was sent.", nil
+			}
+			return "Already answered. No new answer was sent.", nil
+		}
+		claim = a.post
+		claim.Answer = &askAnswer{Label: label, Event: eventID}
+		if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
+			return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+		}
+		claimed = true
 		body = label
 		context["question_digest"] = a.post.QuestionDigest
 	}
@@ -506,12 +543,31 @@ func (a askReply) deliver() (string, error) {
 			Refs: []string{a.id}, Context: context, Body: body})
 	}
 	if err != nil {
+		if claimed {
+			if clearErr := s.writeAskPostState(a.dir, a.id, a.post); clearErr != nil {
+				err = errors.Join(err, fmt.Errorf("clear answer claim: %w", clearErr))
+			}
+		}
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	if claimed {
+		claim.Answer.Delivered = true
+		if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
+			return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
+		}
 	}
 	if a.done {
 		return "Delivered. This request was already closed.", nil
 	}
 	return "Answered.", nil
+}
+
+func (s *Agent) writeAskPostState(dir, id string, record askPost) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return s.writeState(filepath.Join(dir, id+".json"), raw)
 }
 
 func askDecisionLabel(decision format.Decision, reply string) (string, bool) {
