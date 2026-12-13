@@ -58,6 +58,17 @@ func TestAwayStartReloadAndReturn(t *testing.T) {
 	}
 }
 
+func TestAwayHistoryIsBounded(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	periods := make([]AwayPeriod, maxAwayPeriods+1)
+	for i := range periods {
+		periods[i] = AwayPeriod{StartedAt: start.Add(time.Duration(i) * time.Hour), Until: start.Add(time.Duration(i+1) * time.Hour)}
+	}
+	if err := (Snapshot{AwayPeriods: periods}).validateAwayPeriods(); err == nil {
+		t.Fatal("unbounded away history passed")
+	}
+}
+
 func TestAwayRejectsInvalidWrites(t *testing.T) {
 	store := newLockTestStore(t)
 	now := time.Now().UTC()
