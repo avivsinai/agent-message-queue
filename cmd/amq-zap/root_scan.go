@@ -218,7 +218,7 @@ func queueDir(name string, mail map[string]bool) error {
 	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
 	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
 		mail[p[1]] = true
-	case fsq.MailboxFollowUps, fsq.MailboxReceipts, "receipts-pending", "dlq/locks", "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
 	default:
 		return unsupported(name)
 	}

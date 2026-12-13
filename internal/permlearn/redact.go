@@ -16,10 +16,9 @@ var (
 	ansiCSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 	ansiOSC = regexp.MustCompile(`\x1b\][^\x07]*(?:\x07|\x1b\\)`)
 
-	passValue              = regexp.MustCompile(`(?i)pass:[^\s;&|<>()"']+`)
-	secretJSONValuePattern = regexp.MustCompile(`(?i)(\\?"(?:authorization|token|secret|password|passwd|api[_-]?key|cookie|private[_-]?key|access[_-]?key|session[_-]?key|[a-z][a-z0-9]*[_-](?:token|secret|password|api[_-]?key|authorization|cookie))\\?"\s*:\s*)(\\?")(?:\\.|[^"\\])*?(\\?")(\s*[,}])`)
-	secretAssignment       = regexp.MustCompile(`(?i)((?:^|[\s"'])(?:-[A-Za-z])?|[^A-Za-z0-9])(authorization|bearer|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key|cookie|auth[_-]?token)(\s*[=:]\s*|\s+)((?i:bearer|basic|token|digest)\s+)?("[^"]*"|'[^']*'|[^\s"';&|<>()]+)`)
-	secretPatterns         = []*regexp.Regexp{
+	passValue        = regexp.MustCompile(`(?i)pass:[^\s;&|<>()"']+`)
+	secretAssignment = regexp.MustCompile(`(?i)((?:^|[\s"'])(?:-[A-Za-z])?|[^A-Za-z0-9])(authorization|bearer|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key|cookie|auth[_-]?token)(\s*[=:]\s*|\s+)((?i:bearer|basic|token|digest)\s+)?("[^"]*"|'[^']*'|[^\s"';&|<>()]+)`)
+	secretPatterns   = []*regexp.Regexp{
 		regexp.MustCompile(`\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}`),
 		regexp.MustCompile(`\b(ghp|gho|ghs|ghu|github_pat|glpat|xox[abposr])[-_][A-Za-z0-9_-]{8,}`),
 		regexp.MustCompile(`\bAKIA[0-9A-Z]{12,}`),
@@ -82,7 +81,6 @@ func sanitizeMode(text string, limit int, ellipsis bool, bash bool) string {
 		}
 		return r
 	}, text)
-	text = secretJSONValuePattern.ReplaceAllString(text, `${1}${2}***${3}${4}`)
 	text = passValue.ReplaceAllString(text, "pass:***")
 	if !bash {
 		text = assignmentAnywhere.ReplaceAllString(text, `${1}${2}***`)
