@@ -20,7 +20,11 @@ func runGateDeniedHook(home string, data []byte, in permissionInput) int {
 		return 0
 	}
 	defer scope.Close()
-	facts, err := gateHookFacts(in)
+	if scope.readErr != nil {
+		learningDiagnostic(scope.readErr)
+		return 0
+	}
+	facts, err := gateHookFacts(in, scope.policy)
 	if err != nil {
 		learningDiagnostic(err)
 		return 0
