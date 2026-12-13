@@ -18,7 +18,7 @@ func TestConsultantMainSplitPlanUsesLeadRowRatio(t *testing.T) {
 }
 
 func TestReconcileConsultantFallsBackWithoutRatioPlan(t *testing.T) {
-	for _, backendName := range []string{LauncherCommands, LauncherGhostty, LauncherCMux, LauncherRex} {
+	for _, backendName := range []string{LauncherCommands, LauncherCMux, LauncherRex} {
 		t.Run(backendName, func(t *testing.T) {
 			var backend Backend = &reconcileBackend{name: backendName, inspect: InspectAbsent}
 			if backendName == LauncherCommands {
@@ -62,6 +62,14 @@ func TestReconcileConsultantFallsBackWithoutRatioPlan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGhosttyConsultantPlacementUsesRatioPlan(t *testing.T) {
+	preview, err := ResolvePlacement(LauncherGhostty, &Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1, 2}})
+	if err != nil || !preview.Supported || preview.ReasonCode != "" || preview.Effective.Layout != PlacementLayoutMain ||
+		preview.Effective.Target != PlacementTargetNewWindow || !reflect.DeepEqual(preview.Effective.ConsultantNs, []int{1, 2}) {
+		t.Fatalf("Ghostty consultant placement = %#v, %v", preview, err)
 	}
 }
 

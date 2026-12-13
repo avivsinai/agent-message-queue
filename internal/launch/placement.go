@@ -163,7 +163,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		// main is the one placement that resolves against the real renderer.
 		// Backends without the requested ratio keep their ordinary layout.
 		switch {
-		case backend == LauncherCMux || requested.ConsultantCount() > 0 && backend != LauncherTMux:
+		case backend == LauncherCMux || requested.ConsultantCount() > 0 && backend != LauncherTMux && backend != LauncherGhostty:
 			preview.Effective.Layout = PlacementLayoutColumns
 			preview.Effective.ConsultantNs = nil
 			preview.ReasonCode = PlacementFallbackReason
