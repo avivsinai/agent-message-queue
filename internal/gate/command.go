@@ -596,6 +596,9 @@ repoFlags:
 		word := words[verbIndex]
 		switch {
 		case word == "-R" || word == "--repo":
+			if verbIndex+1 < len(words) && splittingExpansion(words[verbIndex+1]) {
+				return []match{{"unverified_shell", target}}
+			}
 			verbIndex += 2
 		case strings.HasPrefix(word, "-R") && !strings.HasPrefix(word, "--") || strings.HasPrefix(word, "--repo="):
 			verbIndex++
