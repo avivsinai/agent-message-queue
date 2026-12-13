@@ -729,29 +729,52 @@ const (
 )
 
 // ModeOf reports the mirror mode of the binding whose mirror directory is dir.
-// Off wins if a crash left both markers. No stored choice is off: remote
-// control is an explicit opt-in.
+// Positive on evidence is necessary but not sufficient: a concurrent off
+// decision may have installed an exclusion since that evidence was read.
+// Every missing or ambiguous exclusion read therefore defaults off.
 func ModeOf(dir string) Mode {
-	switch {
-	case marker(dir, offFile):
-		return ModeOff
-	case marker(dir, legacyPeopleFile):
-		return ModeOff
-	case marker(dir, onFile):
-		return ModeOn
-	default:
-		// Before the on marker existed, only an explicit on decision wrote
-		// switched. A binding that never chose a mode has no such file.
-		if _, err := switchedAt(dir); err == nil && marker(dir, switchedFile) {
-			return ModeOn
-		}
+	on, err := regularMarker(dir, onFile)
+	if err != nil {
 		return ModeOff
 	}
+	var legacyErr = os.ErrNotExist
+	if !on && marker(dir, switchedFile) {
+		// Before the on marker existed, only an explicit on decision wrote
+		// switched. A binding that never chose a mode has no such file.
+		_, legacyErr = switchedAt(dir)
+	}
+	if !on && legacyErr != nil {
+		return ModeOff
+	}
+	for _, exclusion := range []string{offFile, legacyPeopleFile} {
+		present, err := regularMarker(dir, exclusion)
+		if err != nil || present {
+			return ModeOff
+		}
+	}
+	if on || (!on && legacyErr == nil) {
+		return ModeOn
+	}
+	return ModeOff
+}
+
+func regularMarker(dir, name string) (bool, error) {
+	fi, err := os.Lstat(filepath.Join(dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("mirror marker %s is not a regular file", name)
+	}
+	return true, nil
 }
 
 func marker(dir, name string) bool {
-	fi, err := os.Lstat(filepath.Join(dir, name))
-	return err == nil && fi.Mode().IsRegular()
+	present, _ := regularMarker(dir, name)
+	return present
 }
 
 // switchedFile holds when the decision that set the current switch was
@@ -822,6 +845,11 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 		}
 		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), stamp, 0o600); err != nil {
 			return err
+		}
+		if mode == ModeOff {
+			// The protective off above already wrote the marker and removed on.
+			applied = true
+			return nil
 		}
 		if err := writeMode(dir, mode); err != nil {
 			return err

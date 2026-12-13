@@ -452,6 +452,33 @@ func TestMirrorModeReadsLegacyPeopleOffAndClearsItOnWrite(t *testing.T) {
 	}
 }
 
+// agent-message-queue-6yqj review: an off decision could install its marker
+// after ModeOf's exclusion reads, making legacy switched evidence look like on.
+func TestMirrorModeRechecksExclusionsAfterLegacyOn(t *testing.T) {
+	for _, exclusion := range []string{offFile, legacyPeopleFile} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, switchedFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMarker(dir, exclusion, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := ModeOf(dir); got != ModeOff {
+			t.Fatalf("legacy switched plus %s = %s; want off", exclusion, got)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, switchedFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, offFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ModeOf(dir); got != ModeOff {
+		t.Fatalf("unreadable exclusion marker = %s; want off", got)
+	}
+}
+
 // agent-message-queue-6yqj review: exposing on before its decision timestamp
 // was durable let the same signed decision enable the mirror after a retry.
 func TestFailedOnSwitchFencesItsDecision(t *testing.T) {
