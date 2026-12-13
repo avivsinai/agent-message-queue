@@ -520,7 +520,8 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 		Options: []dialog.Option{{N: 1, Label: "Allow once"}}})
 	resolve(req.ID, dialog.OutcomeAllowed, "Allow once", dialog.ByBuzz)
 
-	// The typed free-text answer to a question does not.
+	// A pre-upgrade free-text request without a typed Question stays unknown.
+	// Its typed answer does not survive.
 	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, OpenedAt: at.Add(-9 * time.Minute)})
 	resolve(q.ID, dialog.OutcomeAnswered, "the owner's own words", dialog.ByBuzz)
 
@@ -548,7 +549,7 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	for _, e := range history.Entries {
 		byID[e.ID] = e
 	}
-	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != dialog.HistoryKindQuestion ||
+	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != "" ||
 		byID[multi.ID].Kind != dialog.HistoryKindQuestion || byID[missingID].Kind != "" {
 		t.Fatalf("history kinds = %q, %q, multi=%q, missing=%q", byID[req.ID].Kind, byID[q.ID].Kind, byID[multi.ID].Kind, byID[missingID].Kind)
 	}

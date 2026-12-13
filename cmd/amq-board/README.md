@@ -1285,18 +1285,22 @@ list contains no message bodies. Text retro does not add these rows.
 
 `ask_routes` counts owner questions sent through AMQ and retained, resolved
 question dialogs left in chat, per session and seat. `amq_questions` uses the question's
-creation time; `dialog_questions` uses the dialog's resolution time. New history
-records have a typed `question` or `permission` kind. Permissions are excluded;
-older records without a kind add to `unknown_kind_dialogs`, never questions.
-Exact bindings and ready conversation records join a dialog to its seat. An
-ambiguous, reused, or proven on-board retired binding keeps its count with
-`seat_unresolved: true`; AMQ never guesses from display text. Dialogs outside the
+creation time and the sender's routing evidence, not a recipient copy's session;
+`dialog_questions` uses the dialog's resolution time. New history records have a
+typed `question` or `permission` kind. Permissions are excluded. Older records
+without a kind, including pre-upgrade free-text-only evidence, add to
+`unknown_kind_dialogs`, never questions.
+Exact bindings and ready conversation records join a dialog to its seat. Pi uses
+its seat root before endpoint filtering. An ambiguous, reused, or proven on-board
+retired binding keeps its count with `seat_unresolved: true`, even when its old
+seat is live again. AMQ never guesses from display text. Dialogs outside the
 board roots are skipped. Invalid names and names without usable root evidence
 are reported only as `invalid binding` or `binding unavailable`.
 Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`
 with a fixed, path-free `dialog_unavailable_cause`.
-`ask_route_facts` reports unavailable counts, retention lower bounds, malformed
-lines, and undated AMQ questions. The report contains counts and typed identities
+`ask_route_facts` reports unavailable counts, dialog retention lower bounds,
+`amq_lower_bound` for partial AMQ history, malformed lines, and undated AMQ questions.
+Any rotated dialog history makes dialog counts lower bounds. The report contains counts and typed identities
 only, never message bodies or dialog prompts. Comparison JSON names the rows
 `current_ask_routes` and `previous_ask_routes` and reads history once.
 

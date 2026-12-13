@@ -25,6 +25,7 @@ type retroAskRouteSeat = board.RetroAskRouteSeat
 type retroAskRouteFacts struct {
 	DialogUnavailable      string    `json:"dialog_unavailable,omitempty"`
 	DialogUnavailableCause string    `json:"dialog_unavailable_cause,omitempty"`
+	AMQLowerBound          bool      `json:"amq_lower_bound,omitempty"`
 	LowerBound             bool      `json:"lower_bound,omitempty"`
 	HistoryRotated         bool      `json:"history_rotated,omitempty"`
 	OldestRetained         time.Time `json:"oldest_retained,omitzero"`
@@ -83,7 +84,8 @@ func retroAskRoutesFromHistory(state board.Snapshot, since, until time.Time, his
 	result := retroAskRouteResult{routes: []retroAskRouteSeat{}}
 	result.facts = retroAskRouteFacts{
 		HistoryRotated: history.Rotated, OldestRetained: history.OldestRetained, SkippedLines: history.SkippedLines,
-		LowerBound: historyErr != nil || history.SkippedLines > 0 || history.Rotated && (history.OldestRetained.IsZero() || history.OldestRetained.After(since)),
+		AMQLowerBound: state.AMQHistoryPartial(),
+		LowerBound:    historyErr != nil || history.SkippedLines > 0 || history.Rotated,
 	}
 	if historyErr != nil {
 		result.facts.DialogUnavailable = "history_unavailable"
@@ -104,7 +106,11 @@ func retroAskRoutesFromHistory(state board.Snapshot, since, until time.Time, his
 		if created.Before(since) || !until.IsZero() && !created.Before(until) {
 			continue
 		}
-		key := retroAskSeatKey{session: message.Session, handle: message.From}
+		sender, ok := state.MessageSender(message)
+		if !ok || sender.Project != "" {
+			continue
+		}
+		key := retroAskSeatKey{session: sender.Session, handle: sender.Handle}
 		row := rows[key]
 		if row == nil {
 			row = &retroAskRouteSeat{Session: key.session, Handle: key.handle}
@@ -232,6 +238,7 @@ func retroAskSeatMaps(state board.Snapshot) (map[string]string, map[string]retro
 
 func retroAskDialogSeat(name string, roots map[string]string, native map[string]retroAskSeatKey, ambiguousRoots, ambiguousNative map[string]bool, bindingFacts retroAskBindingFacts) retroDialogBinding {
 	record, err := binding.ReadNamed(name)
+	retired := false
 	if errors.Is(err, binding.ErrNone) {
 		if !bindingFacts.tombstonesRead {
 			return retroDialogBinding{redact: true}
@@ -241,12 +248,20 @@ func retroAskDialogSeat(name string, roots map[string]string, native map[string]
 		if !ok {
 			return retroDialogBinding{redact: true}
 		}
+		retired = true
 	} else if err != nil {
 		return retroDialogBinding{redact: true}
 	}
-	rootKey := retroAskRootKey(record.Root)
+	recordRoot := record.Root
+	if record.Mailbox() || record.Seat.Handle != "" {
+		recordRoot, _ = record.PiSeat()
+	}
+	rootKey := retroAskRootKey(recordRoot)
 	if _, ok := roots[rootKey]; !ok {
 		return retroDialogBinding{skip: true}
+	}
+	if retired {
+		return retroDialogBinding{}
 	}
 	resolution := retroDialogBinding{native: !record.Mailbox() && record.Seat.Handle == ""}
 	if resolution.native {
@@ -320,6 +335,11 @@ func writeRetroAskRoutes(w io.Writer, result retroAskRouteResult, heading string
 			unavailable += " (" + result.facts.DialogUnavailableCause + ")"
 		}
 		if _, err := fmt.Fprintln(w, "Dialog counts unavailable: "+unavailable); err != nil {
+			return err
+		}
+	}
+	if result.facts.AMQLowerBound {
+		if _, err := fmt.Fprintln(w, "AMQ question counts are a lower bound (partial history)."); err != nil {
 			return err
 		}
 	}
