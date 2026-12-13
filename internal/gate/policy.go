@@ -41,15 +41,18 @@ type PushTarget struct {
 
 // Repository contains only verified Git facts discovered by the adapter.
 type Repository struct {
-	Worktree        string              `json:"worktree,omitempty"`
-	Remotes         map[string]string   `json:"remotes,omitempty"`
-	PushRemotes     map[string][]string `json:"push_remotes,omitempty"`
-	DefaultBranches map[string]string   `json:"default_branches,omitempty"`
-	RemotePushRefs  map[string]bool     `json:"remote_push_refs,omitempty"`
-	PushTarget      PushTarget          `json:"push_target,omitempty"`
-	CurrentBranch   string              `json:"current_branch,omitempty"`
-	Tags            map[string]bool     `json:"tags,omitempty"`
-	TagsComplete    bool                `json:"tags_complete,omitempty"`
+	Worktree            string              `json:"worktree,omitempty"`
+	CommonDir           string              `json:"common_dir,omitempty"`
+	GitIdentityResolved bool                `json:"git_identity_resolved,omitempty"`
+	NotGitRepository    bool                `json:"not_git_repository,omitempty"`
+	Remotes             map[string]string   `json:"remotes,omitempty"`
+	PushRemotes         map[string][]string `json:"push_remotes,omitempty"`
+	DefaultBranches     map[string]string   `json:"default_branches,omitempty"`
+	RemotePushRefs      map[string]bool     `json:"remote_push_refs,omitempty"`
+	PushTarget          PushTarget          `json:"push_target,omitempty"`
+	CurrentBranch       string              `json:"current_branch,omitempty"`
+	Tags                map[string]bool     `json:"tags,omitempty"`
+	TagsComplete        bool                `json:"tags_complete,omitempty"`
 }
 
 // Facts is one call from a harness, independent of callbacks or persistence.

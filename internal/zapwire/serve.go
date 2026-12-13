@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -18,13 +19,22 @@ import (
 // frame. Slot reservation and tracker reachability are supplied by the CLI
 // when the slot registry becomes available.
 type ServerConfig struct {
-	Versions         map[string]string
-	Root             string
-	Slot             zaptx.Slot
-	History          zaptx.History
-	Peer             string
-	Incarnation      string
-	AuthorizeHello   func(string, zaptx.Hello) error
+	Versions       map[string]string
+	Root           string
+	Slot           zaptx.Slot
+	History        zaptx.History
+	Peer           string
+	Incarnation    string
+	AuthorizeHello func(string, zaptx.Hello) error
+	// AuthorizePull validates the pinned peer, environment, expected
+	// destination slot against the last grant, local source binding and
+	// versions before any mutation. It returns the Hello this host sends
+	// as the source of the return transfer, or an error to refuse.
+	AuthorizePull func(string, zaptx.Pull) (zaptx.Hello, error)
+	// SourceServe runs the source transaction on the reversed connection
+	// after the destination answered hello_ok with matching versions.
+	// Both AuthorizePull and SourceServe are required to accept a pull.
+	SourceServe      func(context.Context, *Conn, zaptx.Hello) error
 	ProbeReservation func(zaptx.Probe) (reserved bool, err error)
 	TrackerReachable func(context.Context, string) bool
 	PreflightOffer   func(zaptx.Offer) error
@@ -38,6 +48,7 @@ type ServerConfig struct {
 
 // Serve exchanges frames after the authenticated peer handshake. Probe reads
 // gate and journal evidence without taking control.lock or writing a record.
+// A successful pull runs SourceServe inline on the reversed connection.
 func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) error {
 	tx := ""
 	var offerFailure error
@@ -54,6 +65,12 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 				return conn.Refuse("PROTO_MISMATCH", "probe is a one-shot read-only exchange")
 			}
 			return serveProbe(ctx, conn, peer, body, cfg)
+		}
+		if kind == framePull {
+			if tx != "" {
+				return conn.Refuse("PROTO_MISMATCH", "pull is a first-request role reversal")
+			}
+			return servePull(ctx, conn, peer, body, cfg)
 		}
 		if tx == "" {
 			if kind != frameHello {
@@ -155,6 +172,70 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 		answer.TrackerRemote = probe.TrackerRemote
 	}
 	return conn.Reply(frameProbeOK, answer)
+}
+
+// servePull reverses roles on the same authenticated connection. On success
+// this host becomes the source and sends its Hello first; the dialing side
+// enters the ordinary destination exchange. On failure the peer gets the
+// existing typed refusal and no local state changes.
+func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) error {
+	var pull zaptx.Pull
+	if err := decodeJSON(body, &pull); err != nil || pull.Proto != Protocol {
+		return refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
+	}
+	if !validSlotLabel(pull.DstSlot) {
+		return conn.Refuse("PROTO_MISMATCH", "invalid pull destination slot")
+	}
+	if cfg.AuthorizePull == nil || cfg.SourceServe == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
+		return conn.Refuse("NOT_AUTHORIZED", "this amq-zap does not accept pull requests")
+	}
+	hello, err := cfg.AuthorizePull(peer.String(), pull)
+	if err != nil {
+		return refuseOrError(conn, "NOT_AUTHORIZED", "pull does not match the local source binding", err)
+	}
+	// The authorized Hello is authoritative: check it agrees with the pull
+	// request and this host's advertised versions instead of rewriting it.
+	// The source Hello must advance the destination's own reserved epoch by
+	// exactly one, and neither side may advertise a different protocol set.
+	if hello.Proto != Protocol || hello.Env != pull.Env || hello.DstSlot != pull.DstSlot ||
+		hello.SrcSlot != cfg.Incarnation || hello.Role != zaptx.Source {
+		return conn.Refuse("NOT_AUTHORIZED", "pull source hello does not match the request")
+	}
+	if pull.Epoch == ^uint64(0) || hello.Epoch != pull.Epoch+1 {
+		return conn.Refuse("NOT_AUTHORIZED", "pull source hello does not advance the destination epoch")
+	}
+	if !maps.Equal(hello.Versions, cfg.Versions) || !maps.Equal(pull.Versions, cfg.Versions) {
+		return conn.Refuse("VERSION_MISMATCH", "peer changed during transfer")
+	}
+	if err := conn.Reply(frameHello, hello); err != nil {
+		return err
+	}
+	kind, body, err := conn.ReadRequest()
+	if err != nil {
+		return err
+	}
+	if kind == frameRefuse {
+		var refusal Refusal
+		if err := decodeJSON(body, &refusal); err != nil {
+			return err
+		}
+		return errors.New("pull destination refused: " + refusal.Error())
+	}
+	if kind != frameHelloOK {
+		return conn.Refuse("PROTO_MISMATCH", "pull destination must answer hello_ok")
+	}
+	var ok zaptx.HelloOK
+	if err := decodeJSON(body, &ok); err != nil {
+		return err
+	}
+	if !maps.Equal(ok.Versions, cfg.Versions) {
+		return conn.Refuse("VERSION_MISMATCH", "peer changed during transfer")
+	}
+	// Honor cancellation before the source starts any mutation.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return cfg.SourceServe(ctx, conn, hello)
 }
 
 func refuseOrError(conn *Conn, code, line string, err error) error {
