@@ -537,7 +537,11 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	defer func() { _ = stderrWriter.Close() }()
 	var stdinReader, stdinWriter *os.File
 	var stdinCopyResult chan error
-	if r.stdin != nil {
+	pipeStdin := r.stdin != nil
+	if _, direct := r.stdin.(*os.File); direct {
+		pipeStdin = false
+	}
+	if pipeStdin {
 		stdinReader, stdinWriter, err = os.Pipe()
 		if err != nil {
 			return nil, err
@@ -557,15 +561,21 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	_ = stdoutWriter.Close()
 	_ = stderrWriter.Close()
 	closeInput := func() {}
-	if r.stdin != nil {
+	if pipeStdin {
 		_ = stdinReader.Close()
 		closeInput = func() {
 			_ = stdinReader.Close()
 			_ = stdinWriter.Close()
 		}
 		stdinCopyResult = make(chan error, 1)
+		// SHORTCUT: a reader that never reaches EOF keeps this goroutine alive;
+		// current callers use in-memory readers. Use an interruptible reader
+		// before adding streaming input.
 		go func() {
 			_, err := io.Copy(stdinWriter, r.stdin)
+			if ignoreStdinCopyError(err) {
+				err = nil
+			}
 			_ = stdinWriter.Close()
 			stdinCopyResult <- err
 		}()

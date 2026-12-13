@@ -265,6 +265,19 @@ exit 0`, "sh", ready}, 1<<20)
 	}
 }
 
+func TestRunLimitedIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	input := strings.Repeat("x", 4<<20)
+	for range 40 {
+		out, err := (execRunner{stdin: strings.NewReader(input)}).runLimited(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 0"}, 1<<20, 20*time.Millisecond)
+		if err != nil || len(out) != 0 {
+			t.Fatalf("RunLimited = %q, %v; want successful empty output", out, err)
+		}
+	}
+}
+
 // Review #2476: an inherited stdin whose writer stays open must not keep
 // cmd.Wait blocked before the successful-output grace starts.
 func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
