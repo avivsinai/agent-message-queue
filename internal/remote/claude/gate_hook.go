@@ -102,6 +102,12 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
 	}
 	result, _ := gate.Decide(scope.policy, facts)
+	if result.PullRequestHeadError != "" {
+		return writeDecision(result)
+	}
+	if result.PullRequest != nil {
+		facts.PullRequestHead = result.PullRequest.Head
+	}
 	if result.Decision == gate.Allow {
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)

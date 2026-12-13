@@ -11,6 +11,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
+const testGateMergeCommand = "gh pr merge 11 --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+
 func gateCall(cwd, tool string, input any) string {
 	data, err := json.Marshal(gateInput{Cwd: cwd, ToolName: tool, ToolInput: mustRawJSON(input)})
 	if err != nil {
@@ -61,7 +63,7 @@ func checkGateForTest(t *testing.T, call string, ownerChannel string) gate.Resul
 func TestGateCheckUsesTheNativePolicy(t *testing.T) {
 	cwd := t.TempDir()
 	nativeGatePolicy(t, `{"enabled":true}`)
-	result := checkGateForTest(t, gateCall(cwd, "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
+	result := checkGateForTest(t, gateCall(cwd, "Bash", map[string]string{"command": testGateMergeCommand}), "terminal")
 	if result.Decision != gate.Ask || result.Action != "pr_merge" {
 		t.Fatalf("merge = %+v, want ask", result)
 	}
@@ -69,11 +71,11 @@ func TestGateCheckUsesTheNativePolicy(t *testing.T) {
 	if result.Decision != gate.Allow {
 		t.Fatalf("ordinary command = %+v, want allow", result)
 	}
-	result = checkGateForTest(t, gateCall(cwd, "Bash", map[string]string{"command": "gh pr merge 11"}), "")
+	result = checkGateForTest(t, gateCall(cwd, "Bash", map[string]string{"command": testGateMergeCommand}), "")
 	if result.Decision != gate.Deny {
 		t.Fatalf("merge without an owner channel = %+v, want deny", result)
 	}
-	result = checkGateForTest(t, gateCall(cwd, "Bash", map[string]string{"command": "gh pr merge 11", "owner_approval": "yes"}), "terminal")
+	result = checkGateForTest(t, gateCall(cwd, "Bash", map[string]string{"command": testGateMergeCommand, "owner_approval": "yes"}), "terminal")
 	if result.Decision != gate.Ask {
 		t.Fatalf("agent text was read as a decision: %+v", result)
 	}
@@ -127,7 +129,7 @@ func TestGateCheckAsksForAddedDefaultRules(t *testing.T) {
 
 func TestGateCheckEmitsRedactedDisplayInput(t *testing.T) {
 	nativeGatePolicy(t, `{"enabled":true}`)
-	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "GH_TOKEN=fixture-cli-secret gh pr merge 11"}), "terminal")
+	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "GH_TOKEN=fixture-cli-secret " + testGateMergeCommand}), "terminal")
 	if result.Decision != gate.Ask || strings.Contains(result.DisplayInput, "fixture-cli-secret") || !strings.Contains(result.DisplayInput, "GH_TOKEN=***") {
 		t.Fatalf("display input = %q", result.DisplayInput)
 	}
@@ -154,7 +156,7 @@ func TestGateCheckLogFailureKeepsDecisions(t *testing.T) {
 		decision string
 	}{
 		{command: "make test", decision: gate.Allow},
-		{command: "gh pr merge 11", decision: gate.Ask},
+		{command: testGateMergeCommand, decision: gate.Ask},
 	} {
 		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": test.command}), "terminal")
 		if result.Decision != test.decision {

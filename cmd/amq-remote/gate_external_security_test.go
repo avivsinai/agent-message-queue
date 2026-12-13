@@ -236,7 +236,7 @@ func TestExternalApprovalIdleRetryRefusesModeSwitch(t *testing.T) {
 	f.call(t, "toolu_external_2", "gh pr merge 42", "PostToolUseFailure")
 	raw, err := json.Marshal(map[string]any{
 		"hook_event_name": "PreToolUse", "session_id": "gate-external-session", "permission_mode": "dontAsk", "cwd": f.cwd,
-		"tool_use_id": "toolu_external_3", "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+		"tool_use_id": "toolu_external_3", "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -67,6 +67,15 @@ install-approval-hook` can mirror a terminal dialog to Buzz. A match without
 an available owner channel is denied. Agent text claiming that the owner
 approved does not count as a decision or a channel.
 
+A GitHub pull-request merge must use literal arguments and include
+`--match-head-commit` with exactly one 40-character lowercase commit SHA.
+Unquoted shell expansions after `merge` are denied because word splitting could
+replace the target or flag. A missing, malformed, or duplicated flag is also
+denied before AMQ creates an approval request. The approval names the PR target
+and head SHA. A different SHA is a different approval and asks again. GitHub
+checks that SHA when the merge runs, including with `--auto` or `--admin`, so a
+later push cannot make an approved command merge a different head.
+
 Limit: in `default` or `acceptEdits`, a mod can still skip the hook's `ask`
 unless managed settings or a Team/Enterprise login applies. In that
 configuration, started-failure evidence can reflect a mod decision rather
@@ -434,7 +443,7 @@ separately; do not write approval text into the call.
 
 ```sh
 amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
-{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42"}}
+{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
 JSON
 ```
 

@@ -128,6 +128,7 @@ func externalGateFixture(t *testing.T) (string, string) {
 
 func approvalFixture(t *testing.T, cwd, command string) (string, string, string, string) {
 	t.Helper()
+	command = withTestMergeHead(command)
 	home, dir := externalGateFixture(t)
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")
 	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
@@ -179,6 +180,9 @@ func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 		close(done)
 	}()
 	request := openRequest(t, dir)
+	if !strings.Contains(request.Text, "PR #42 head: "+testPullRequestHead) {
+		t.Fatalf("approval text does not bind the PR head: %q", request.Text)
+	}
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +769,7 @@ func TestGateTranscriptFailureDoesNotReleaseApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer scope.Close()
-	input := []byte(`{"command":"gh pr merge 42"}`)
+	input := []byte(testMergeInput())
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
 		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: input}
 	text, complete := dialogText("Bash", cwd, input)
@@ -973,17 +977,17 @@ func TestGatePermissionCannotApplySessionGrant(t *testing.T) {
 
 func TestToolWatchSeesExactResultAlreadyInTranscript(t *testing.T) {
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")
-	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":` + string(testMergeInput()) + `}]}}` + "\n" +
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	locate := func() (string, error) { return transcript, nil }
-	watch := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_fixture")
+	watch := newToolWatch(locate, false, "Bash", testMergeInput(), "toolu_fixture")
 	if !watch.completed || !watch.answered() {
 		t.Fatalf("initial result was lost: %+v", watch)
 	}
-	other := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_other")
+	other := newToolWatch(locate, false, "Bash", testMergeInput(), "toolu_other")
 	if other.completed || other.answered() {
 		t.Fatalf("different tool call completed this watch: %+v", other)
 	}
@@ -994,7 +998,7 @@ func TestGateNativeResultSpendsOnlyOnce(t *testing.T) {
 	home, dir, transcript, input := approvalFixture(t, cwd, "gh pr merge 42")
 	wait := runHook(t, input)
 	_ = openRequest(t, dir)
-	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":` + string(testMergeInput()) + `}]}}` + "\n" +
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)

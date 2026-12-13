@@ -22,12 +22,12 @@ func classify(policy Policy, facts Facts) (match, error) {
 			}
 		}
 		if externalWrite(facts.ToolName) {
-			matches = append(matches, match{"external_message", facts.ToolName})
+			matches = append(matches, match{action: "external_message", target: facts.ToolName})
 		}
 		if action, err := protectedConfigWrite(facts); err != nil {
 			return match{}, err
 		} else if action != "" {
-			matches = append(matches, match{action, facts.ToolName})
+			matches = append(matches, match{action: action, target: facts.ToolName})
 		}
 		if deletionCall(facts) {
 			outside, err := deletionOutside(facts)
@@ -35,7 +35,7 @@ func classify(policy Policy, facts Facts) (match, error) {
 				return match{}, err
 			}
 			if outside {
-				matches = append(matches, match{"file_delete_outside_worktree", facts.ToolName})
+				matches = append(matches, match{action: "file_delete_outside_worktree", target: facts.ToolName})
 			}
 		}
 	}
@@ -45,18 +45,25 @@ func classify(policy Policy, facts Facts) (match, error) {
 			matched = command == rule.CommandPrefix || strings.HasPrefix(command, rule.CommandPrefix+" ")
 		}
 		if matched {
-			matches = append(matches, match{"custom_rule", facts.ToolName})
+			matches = append(matches, match{action: "custom_rule", target: facts.ToolName})
 		}
 	}
 	if len(matches) == 0 {
 		return match{}, nil
 	}
 	var actions, targets []string
+	var pullRequest *PullRequestMerge
+	pullRequestMerges := 0
 	for _, item := range matches {
 		actions = appendUnique(actions, item.action)
 		targets = appendUnique(targets, item.target)
+		if item.pullRequest != nil {
+			pullRequest = item.pullRequest
+			pullRequestMerges++
+		}
 	}
-	return match{strings.Join(actions, ","), strings.Join(targets, ",")}, nil
+	return match{action: strings.Join(actions, ","), target: strings.Join(targets, ","),
+		pullRequest: pullRequest, pullRequestMerges: pullRequestMerges}, nil
 }
 
 func bashCommand(facts Facts) (string, bool, error) {
@@ -83,21 +90,21 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 	var out []match
 	for _, word := range words {
 		if strings.Contains(word, opaqueCommand) || strings.Contains(word, opaqueBacktick) {
-			out = append(out, match{"unverified_shell", words[0]})
+			out = append(out, match{action: "unverified_shell", target: words[0]})
 			break
 		}
 	}
 	direct := func(words []string) {
 		part, known := commandArgs(words)
 		if !known {
-			out = append(out, match{"unverified_shell", words[0]})
+			out = append(out, match{action: "unverified_shell", target: words[0]})
 			return
 		}
 		if len(part) == 0 {
 			return
 		}
 		if parameterExpansion(part[:1]) || strings.Contains(part[0], opaqueArgument) {
-			out = append(out, match{"unverified_shell", part[0]})
+			out = append(out, match{action: "unverified_shell", target: part[0]})
 		}
 		part = append([]string{program(part[0])}, part[1:]...)
 		switch part[0] {
@@ -106,38 +113,38 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		case "git":
 			command := parseGit(part)
 			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
-				out = append(out, match{"unverified_git_context", "git"})
+				out = append(out, match{action: "unverified_git_context", target: "git"})
 			}
 			out = append(out, gitRoutingChanges(command)...)
 			out = append(out, gitLocalDeletes(command)...)
 			if push, target := gitPush(command, policy, facts); target != "" {
-				out = append(out, match{push, target})
+				out = append(out, match{action: push, target: target})
 			}
 			if command.name == "branch" && branchDelete(command.args, facts) {
-				out = append(out, match{"branch_delete_outside_worktree", "git branch"})
+				out = append(out, match{action: "branch_delete_outside_worktree", target: "git branch"})
 			}
 			if command.name == "rm" {
 				if outside, err := deletionPaths(command.args, facts); err != nil || outside {
-					out = append(out, match{"file_delete_outside_worktree", "git rm"})
+					out = append(out, match{action: "file_delete_outside_worktree", target: "git rm"})
 				}
 			}
 		case "rm", "unlink":
 			if parameterExpansion(part[1:]) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 			if outside, err := deletionPaths(part[1:], facts); err != nil || outside {
-				out = append(out, match{"file_delete_outside_worktree", part[0]})
+				out = append(out, match{action: "file_delete_outside_worktree", target: part[0]})
 			}
 		case "curl", "wget":
 			if parameterExpansion(part[1:]) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 			if externalCommand(part) {
-				out = append(out, match{"external_message", part[0]})
+				out = append(out, match{action: "external_message", target: part[0]})
 			}
 		case "make":
 			if streamedMakefile(part) || containsGatedProgram(part[1:]) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 		case "echo", "printf", "grep":
 			// These forms consume their arguments as data. Command
@@ -146,30 +153,30 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			for _, arg := range part[1:] {
 				if arg == "--pre" || strings.HasPrefix(arg, "--pre=") || arg == "--hostname-bin" || strings.HasPrefix(arg, "--hostname-bin=") {
 					if containsGatedProgram(part[1:]) {
-						out = append(out, match{"unverified_shell", part[0]})
+						out = append(out, match{action: "unverified_shell", target: part[0]})
 					}
 					break
 				}
 			}
 		case "cd", "pushd":
 			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsidePath(part[1], facts)) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 		case "eval":
 			for _, arg := range part[1:] {
 				if strings.Contains(arg, "$") || parameterExpansion([]string{arg}) {
-					out = append(out, match{"unverified_shell", part[0]})
+					out = append(out, match{action: "unverified_shell", target: part[0]})
 					break
 				}
 			}
 			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
 		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
 			if parameterExpansion(part[1:]) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 			payloads, hasCode := inlineScripts(part)
 			if !hasCode && nonFileCodeInput(part) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 			var nested []match
 			for _, script := range payloads {
@@ -177,11 +184,11 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			}
 			out = append(out, nested...)
 			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 		default:
 			if containsGatedProgram(part[1:]) {
-				out = append(out, match{"unverified_shell", part[0]})
+				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 		}
 	}
@@ -195,7 +202,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			start += marker
 			seen++
 			if seen > maxOpaqueCommands {
-				return append(out, match{"unverified_shell", words[0]})
+				return append(out, match{action: "unverified_shell", target: words[0]})
 			}
 			part := append([]string{word[start+len(opaqueCommand):]}, words[index+1:]...)
 			if len(part) > 0 && strings.ContainsAny(part[0], " \t\r\n") {
@@ -221,7 +228,7 @@ const maxInlineNesting = 4
 // a bound.
 func classifyInline(script, tool string, depth int, policy Policy, facts Facts) []match {
 	if depth >= maxInlineNesting || strings.Contains(script, opaqueArgument) {
-		return []match{{"unverified_shell", tool}}
+		return []match{{action: "unverified_shell", target: tool}}
 	}
 	var out []match
 	for _, words := range splitCommands(script) {
@@ -551,9 +558,78 @@ func forgeAPI(words []string) []match {
 		return nil
 	}
 	if data || methodSet {
-		return []match{{"forge_write_api", words[0] + " api"}}
+		return []match{{action: "forge_write_api", target: words[0] + " api"}}
 	}
 	return nil
+}
+
+// ValidPullRequestHead reports whether head is one lowercase Git commit SHA.
+func ValidPullRequestHead(head string) bool {
+	if len(head) != 40 {
+		return false
+	}
+	for _, char := range head {
+		if char < '0' || char > '9' && char < 'a' || char > 'f' {
+			return false
+		}
+	}
+	return true
+}
+
+// parsePullRequestMerge reads only typed merge facts. Merge strategy, admin,
+// and auto-merge flags do not change the head GitHub is asked to enforce.
+func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
+	merge := &PullRequestMerge{}
+	seenHead := false
+	valueFlags := map[string]bool{
+		"-A": true, "--author-email": true, "-b": true, "--body": true,
+		"-F": true, "--body-file": true, "-R": true, "--repo": true,
+		"-t": true, "--subject": true,
+	}
+	for _, word := range words[verbIndex+1:] {
+		if strings.Contains(word, opaqueArgument) || splittingExpansion(word) || strings.Contains(word, opaqueBacktick) {
+			merge.Head = ""
+			return merge
+		}
+	}
+	operands := false
+	for index := verbIndex + 1; index < len(words); index++ {
+		word := words[index]
+		if !operands && word == "--match-head-commit" {
+			if seenHead || index+1 == len(words) {
+				merge.Head = ""
+			} else {
+				index++
+				merge.Head = words[index]
+			}
+			seenHead = true
+			continue
+		}
+		if !operands && strings.HasPrefix(word, "--match-head-commit=") {
+			if seenHead {
+				merge.Head = ""
+			} else {
+				merge.Head = strings.TrimPrefix(word, "--match-head-commit=")
+			}
+			seenHead = true
+			continue
+		}
+		if !operands && word == "--" {
+			operands = true
+			continue
+		}
+		if !operands && valueFlags[word] {
+			index++
+			continue
+		}
+		if !operands && strings.HasPrefix(word, "-") {
+			continue
+		}
+		if merge.Target == "" {
+			merge.Target = word
+		}
+	}
+	return merge
 }
 
 func knownGhCommand(command string) bool {
@@ -574,14 +650,14 @@ func forge(words []string) []match {
 	target := strings.Join(words[:min(3, len(words))], " ")
 	unit, noun := words[0], words[1]
 	if (unit == "gh" || unit == "glab") && shellOpaque(noun) {
-		return []match{{"unverified_shell", target}}
+		return []match{{action: "unverified_shell", target: target}}
 	}
 	if unit == "gh" {
 		if !knownGhCommand(noun) {
-			return []match{{"repository_routing_change", target}}
+			return []match{{action: "repository_routing_change", target: target}}
 		}
 		if len(words) >= 3 && (noun == "alias" && (words[2] == "set" || words[2] == "import") || noun == "extension" && words[2] == "install") {
-			return []match{{"repository_routing_change", target}}
+			return []match{{action: "repository_routing_change", target: target}}
 		}
 	}
 	if len(words) < 3 {
@@ -597,12 +673,12 @@ repoFlags:
 		switch {
 		case word == "-R" || word == "--repo":
 			if verbIndex+1 < len(words) && splittingExpansion(words[verbIndex+1]) {
-				return []match{{"unverified_shell", target}}
+				return []match{{action: "unverified_shell", target: target}}
 			}
 			verbIndex += 2
 		case strings.HasPrefix(word, "-R") && !strings.HasPrefix(word, "--") || strings.HasPrefix(word, "--repo="):
 			if splittingExpansion(word) {
-				return []match{{"unverified_shell", target}}
+				return []match{{action: "unverified_shell", target: target}}
 			}
 			verbIndex++
 		default:
@@ -611,35 +687,38 @@ repoFlags:
 	}
 	if verbIndex >= len(words) {
 		if pullRequestGroup(unit, noun) {
-			return []match{{"unverified_shell", target}}
+			return []match{{action: "unverified_shell", target: target}}
 		}
 		return nil
 	}
 	verb := words[verbIndex]
 	target = unit + " " + noun + " " + verb
 	if (noun == "pr" || noun == "mr" || noun == "release" || noun == "issue") && shellOpaque(verb) {
-		return []match{{"unverified_shell", target}}
+		return []match{{action: "unverified_shell", target: target}}
 	}
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
-		return []match{{"pr_" + verb, target}}
+		if verb == "merge" {
+			return []match{{action: "pr_merge", target: target, pullRequest: parsePullRequestMerge(words, verbIndex)}}
+		}
+		return []match{{action: "pr_" + verb, target: target}}
 	}
 	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen") {
-		return []match{{"mr_" + verb, target}}
+		return []match{{action: "mr_" + verb, target: target}}
 	}
 	if noun == "pr" && verb == "review" {
 		return forgeReview(words[verbIndex+1:], target)
 	}
 	if noun == "pr" && verb == "comment" || noun == "issue" && verb == "comment" {
-		return []match{{"external_message", target}}
+		return []match{{action: "external_message", target: target}}
 	}
 	if noun == "release" {
 		switch verb {
 		case "create", "delete", "edit", "upload", "delete-asset":
-			return []match{{"release_" + verb, target}}
+			return []match{{action: "release_" + verb, target: target}}
 		}
 	}
 	if pullRequestGroup(unit, noun) && !knownForgeVerb(unit, noun, verb) {
-		return []match{{"unverified_shell", target}}
+		return []match{{action: "unverified_shell", target: target}}
 	}
 	return nil
 }
@@ -682,7 +761,7 @@ func forgeReview(args []string, target string) []match {
 			continue
 		case strings.HasPrefix(word, "--approve="):
 			if splittingExpansion(word) {
-				return []match{{"unverified_shell", target}}
+				return []match{{action: "unverified_shell", target: target}}
 			}
 			approve = optionalBool(strings.TrimPrefix(word, "--approve="))
 			continue
@@ -691,13 +770,13 @@ func forgeReview(args []string, target string) []match {
 			if index+1 < len(args) {
 				index++
 				if splittingExpansion(args[index]) {
-					return []match{{"unverified_shell", target}}
+					return []match{{action: "unverified_shell", target: target}}
 				}
 			}
 			continue
 		case strings.HasPrefix(word, "--body=") || strings.HasPrefix(word, "--body-file="):
 			if splittingExpansion(word) {
-				return []match{{"unverified_shell", target}}
+				return []match{{action: "unverified_shell", target: target}}
 			}
 			body = true
 			continue
@@ -705,18 +784,18 @@ func forgeReview(args []string, target string) []match {
 			if index+1 < len(args) {
 				index++
 				if splittingExpansion(args[index]) {
-					return []match{{"unverified_shell", target}}
+					return []match{{action: "unverified_shell", target: target}}
 				}
 			}
 			continue
 		case strings.HasPrefix(word, "--repo="):
 			if splittingExpansion(word) {
-				return []match{{"unverified_shell", target}}
+				return []match{{action: "unverified_shell", target: target}}
 			}
 			continue
 		}
 		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
-			return []match{{"unverified_shell", target}}
+			return []match{{action: "unverified_shell", target: target}}
 		}
 		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
 			continue
@@ -724,7 +803,7 @@ func forgeReview(args []string, target string) []match {
 	short:
 		for offset := 1; offset < len(word); offset++ {
 			if shellMarker(word[offset]) {
-				return []match{{"unverified_shell", target}}
+				return []match{{action: "unverified_shell", target: target}}
 			}
 			switch word[offset] {
 			case 'a':
@@ -736,23 +815,23 @@ func forgeReview(args []string, target string) []match {
 			case 'b', 'F':
 				body = true
 				if splittingExpansion(word[offset+1:]) {
-					return []match{{"unverified_shell", target}}
+					return []match{{action: "unverified_shell", target: target}}
 				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 					if splittingExpansion(args[index]) {
-						return []match{{"unverified_shell", target}}
+						return []match{{action: "unverified_shell", target: target}}
 					}
 				}
 				break short
 			case 'R':
 				if splittingExpansion(word[offset+1:]) {
-					return []match{{"unverified_shell", target}}
+					return []match{{action: "unverified_shell", target: target}}
 				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 					if splittingExpansion(args[index]) {
-						return []match{{"unverified_shell", target}}
+						return []match{{action: "unverified_shell", target: target}}
 					}
 				}
 				break short
@@ -760,10 +839,10 @@ func forgeReview(args []string, target string) []match {
 		}
 	}
 	if approve {
-		return []match{{"pr_approve", target}}
+		return []match{{action: "pr_approve", target: target}}
 	}
 	if body {
-		return []match{{"pr_review", target}}
+		return []match{{action: "pr_review", target: target}}
 	}
 	return nil
 }
@@ -824,7 +903,7 @@ func gitLocalDeletes(command gitCommand) []match {
 		}
 		verb := command.args[0]
 		if !knownWorktreeVerb(verb) {
-			return []match{{"unverified_shell", "git worktree"}}
+			return []match{{action: "unverified_shell", target: "git worktree"}}
 		}
 		if verb != "remove" {
 			return nil
@@ -834,15 +913,15 @@ func gitLocalDeletes(command gitCommand) []match {
 				break
 			}
 			if shellOpaque(word) {
-				return []match{{"unverified_shell", "git worktree remove"}}
+				return []match{{action: "unverified_shell", target: "git worktree remove"}}
 			}
 			if longOption(word, "--force") || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
-				return []match{{"worktree_remove_force", "git worktree remove"}}
+				return []match{{action: "worktree_remove_force", target: "git worktree remove"}}
 			}
 		}
 	case "clean":
 		if action := destructiveClean(command.args); action != "" {
-			return []match{{action, "git clean"}}
+			return []match{{action: action, target: "git clean"}}
 		}
 	}
 	return nil
@@ -942,7 +1021,7 @@ func gitRoutingChanges(command gitCommand) []match {
 			}
 			switch word {
 			case "add", "set-url", "rename":
-				return []match{{"repository_routing_change", "git remote"}}
+				return []match{{action: "repository_routing_change", target: "git remote"}}
 			}
 		}
 	case "config":
@@ -969,7 +1048,7 @@ func gitRoutingChanges(command gitCommand) []match {
 		}
 		if len(operands) == 0 {
 			if write {
-				return []match{{"repository_routing_change", "git config"}}
+				return []match{{action: "repository_routing_change", target: "git config"}}
 			}
 			return nil
 		}
@@ -978,7 +1057,7 @@ func gitRoutingChanges(command gitCommand) []match {
 		}
 		for _, word := range operands {
 			if pushRoutingKey(word) {
-				return []match{{"repository_routing_change", "git config"}}
+				return []match{{action: "repository_routing_change", target: "git config"}}
 			}
 		}
 	}

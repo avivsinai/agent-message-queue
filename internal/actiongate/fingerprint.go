@@ -76,6 +76,9 @@ func fingerprintParts(policy gate.Policy, seat string, scope RootScope, facts ga
 	if err := validateRepository(facts.Repository); err != nil {
 		return "", "", "", err
 	}
+	if facts.PullRequestHead != "" && !gate.ValidPullRequestHead(facts.PullRequestHead) {
+		return "", "", "", errors.New("invalid pull request head")
+	}
 	canonicalInput, err := canonicalObject(facts.ToolInput)
 	if err != nil {
 		return "", "", "", err
@@ -92,7 +95,8 @@ func fingerprintParts(policy gate.Policy, seat string, scope RootScope, facts ga
 		Tool             string          `json:"tool_name"`
 		Input            json.RawMessage `json:"tool_input"`
 		Destination      gate.Repository `json:"verified_destination"`
-	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository}
+		PullRequestHead  string          `json:"pull_request_head,omitempty"`
+	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.PullRequestHead}
 	canonical, err := json.Marshal(payload)
 	if err != nil {
 		return "", "", "", err

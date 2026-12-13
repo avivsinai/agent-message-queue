@@ -22,15 +22,17 @@ func actionFacts(command string) Facts {
 	}
 }
 
+const testPullRequestHead = "0123456789abcdef0123456789abcdef01234567"
+
 func TestDecisionDefaults(t *testing.T) {
 	for _, tc := range []struct{ name, command, action string }{
-		{"merge", "gh pr merge 42", "pr_merge"},
+		{"merge", "gh pr merge 42 --match-head-commit " + testPullRequestHead, "pr_merge"},
 		{"close", "gh pr close 42", "pr_close"},
 		{"reopen", "gh pr reopen 42", "pr_reopen"},
 		{"approve", "gh pr review 42 --approve", "pr_approve"},
 		{"glab", "glab mr approve 42", "mr_approve"},
 		{"write API", "gh api repos/example/project --method PATCH", "forge_write_api"},
-		{"wrapped write", "env MODE=prod gh pr merge 42", "pr_merge"},
+		{"wrapped write", "env MODE=prod gh pr merge 42 --match-head-commit " + testPullRequestHead, "pr_merge"},
 		{"release", "gh release create v1.2.3", "release_create"},
 		{"force", "git push --force-with-lease origin feature", "force_push"},
 		{"force refspec", "git push origin +feature:feature", "force_push"},
@@ -47,16 +49,16 @@ func TestDecisionDefaults(t *testing.T) {
 		{"Git metadata", "rm .git/config", "file_delete_outside_worktree"},
 		{"outside directory", "cd /workspace/other && rm file", "unverified_shell"},
 		{"other branch", "git branch -D another", "branch_delete_outside_worktree"},
-		{"inline forge script", "bash -c 'gh pr merge 42'", "pr_merge"},
-		{"inline flags", "python3 -O -c 'gh pr merge 42'", "pr_merge"},
-		{"command substitution", "echo $(gh pr merge 42)", "pr_merge"},
+		{"inline forge script", "bash -c 'gh pr merge 42 --match-head-commit " + testPullRequestHead + "'", "pr_merge"},
+		{"inline flags", "python3 -O -c 'gh pr merge 42 --match-head-commit " + testPullRequestHead + "'", "pr_merge"},
+		{"command substitution", "echo $(gh pr merge 42 --match-head-commit " + testPullRequestHead + ")", "pr_merge"},
 		{"quoted substitution", `echo "$(gh pr merge 42)"`, "unverified_shell"},
 		{"backtick substitution", "echo `git push --force`", "unverified_shell"},
-		{"newline command", "make test\ngh pr merge 42", "pr_merge"},
-		{"continued merge", "gh pr \\\nmerge 42", "pr_merge"},
+		{"newline command", "make test\ngh pr merge 42 --match-head-commit " + testPullRequestHead, "pr_merge"},
+		{"continued merge", "gh pr \\\nmerge 42 --match-head-commit " + testPullRequestHead, "pr_merge"},
 		{"expanded path", "rm -f \"$OUTSIDE\"", "unverified_shell"},
-		{"conditional merge", "if gh pr merge 42; then echo done; fi", "pr_merge"},
-		{"exec merge", "exec gh pr merge 42", "pr_merge"},
+		{"conditional merge", "if gh pr merge 42 --match-head-commit " + testPullRequestHead + "; then echo done; fi", "pr_merge"},
+		{"exec merge", "exec gh pr merge 42 --match-head-commit " + testPullRequestHead, "pr_merge"},
 		{"separate webhook method", "curl -X POST https://slack.invalid/api/chat.postMessage", "external_message"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +72,50 @@ func TestDecisionDefaults(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, facts)
 			if err != nil || result.Decision != Ask || !strings.Contains(result.Action, tc.action) {
 				t.Fatalf("Decide() = %+v, %v; want ask containing %q", result, err, tc.action)
+			}
+		})
+	}
+}
+
+func TestPullRequestMergeBindsHeadFlag(t *testing.T) {
+	for _, test := range []struct{ name, command string }{
+		{name: "separate value", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead},
+		{name: "equals value with auto and admin", command: "gh pr merge --auto --admin 42 --match-head-commit=" + testPullRequestHead},
+		{name: "repo before target", command: "gh pr merge --repo example/project 42 --match-head-commit " + testPullRequestHead},
+		{name: "repo before verb", command: "gh pr -R example/project merge 42 --match-head-commit " + testPullRequestHead},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
+			if err != nil || result.Decision != Ask || result.PullRequest == nil ||
+				result.PullRequest.Target != "42" || result.PullRequest.Head != testPullRequestHead {
+				t.Fatalf("Decide() = %+v, %v; want PR #42 at %s", result, err, testPullRequestHead)
+			}
+		})
+	}
+}
+
+func TestPullRequestMergeAllowsQuotedExpansionTarget(t *testing.T) {
+	result, err := Decide(Policy{Enabled: true}, actionFacts(`gh pr merge "$N" --match-head-commit `+testPullRequestHead))
+	if err != nil || result.Decision != Ask || result.PullRequest == nil || result.PullRequest.Head != testPullRequestHead {
+		t.Fatalf("Decide() = %+v, %v; want quoted target with bound head", result, err)
+	}
+}
+
+func TestPullRequestMergeRejectsMissingOrInvalidHead(t *testing.T) {
+	for _, test := range []struct{ name, command string }{
+		{name: "missing", command: "gh pr merge 42"},
+		{name: "short", command: "gh pr merge 42 --match-head-commit 012345"},
+		{name: "uppercase", command: "gh pr merge 42 --match-head-commit " + strings.ToUpper(testPullRequestHead)},
+		{name: "duplicate", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " --match-head-commit=" + testPullRequestHead},
+		{name: "multiple merges", command: "gh pr merge 42 --match-head-commit " + testPullRequestHead + " && gh pr merge 43 --match-head-commit " + testPullRequestHead},
+		{name: "splitting target", command: "gh pr merge $N --match-head-commit " + testPullRequestHead},
+		{name: "splitting glued repo", command: "gh pr merge -R$REPO 42 --match-head-commit " + testPullRequestHead},
+		{name: "splitting body", command: "gh pr merge 42 --body $X --match-head-commit " + testPullRequestHead},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
+			if err != nil || result.Decision != Deny || !strings.Contains(result.PullRequestHeadError, "--match-head-commit") {
+				t.Fatalf("Decide() = %+v, %v; want a head-flag denial", result, err)
 			}
 		})
 	}
@@ -256,7 +302,7 @@ func TestGitCleanupDryRunAndOrdinaryHandling(t *testing.T) {
 }
 
 func TestDecisionNeedsOwnerChannelAndValidConfiguration(t *testing.T) {
-	facts := actionFacts("gh pr merge 42")
+	facts := actionFacts("gh pr merge 42 --match-head-commit " + testPullRequestHead)
 	var result Result
 	var err error
 	for _, channel := range []string{"", "board"} {

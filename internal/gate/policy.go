@@ -54,22 +54,32 @@ type Repository struct {
 
 // Facts is one call from a harness, independent of callbacks or persistence.
 type Facts struct {
-	Session      string
-	Harness      string
-	Cwd          string
-	OwnerChannel string
-	ToolName     string
-	ToolInput    json.RawMessage
-	Repository   Repository
+	Session         string
+	Harness         string
+	Cwd             string
+	OwnerChannel    string
+	ToolName        string
+	ToolInput       json.RawMessage
+	Repository      Repository
+	PullRequestHead string
+}
+
+// PullRequestMerge identifies the owner-visible target and head enforced by
+// GitHub's --match-head-commit flag.
+type PullRequestMerge struct {
+	Target string `json:"target,omitempty"`
+	Head   string `json:"head"`
 }
 
 // Result explains why a call is allowed, asked, or denied.
 type Result struct {
-	Decision     string `json:"decision"`
-	Action       string `json:"action,omitempty"`
-	Target       string `json:"target,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	DisplayInput string `json:"display_input,omitempty"`
+	Decision             string            `json:"decision"`
+	Action               string            `json:"action,omitempty"`
+	Target               string            `json:"target,omitempty"`
+	Reason               string            `json:"reason,omitempty"`
+	DisplayInput         string            `json:"display_input,omitempty"`
+	PullRequest          *PullRequestMerge `json:"-"`
+	PullRequestHeadError string            `json:"-"`
 }
 
 // Normalize validates configuration without reading or changing its source.
@@ -126,6 +136,15 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 	detail := actionDetail(match.action, facts.ToolInput)
 	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
+	if match.pullRequestMerges > 0 {
+		if match.pullRequestMerges != 1 || match.pullRequest == nil || !ValidPullRequestHead(match.pullRequest.Head) {
+			result.Decision = Deny
+			result.Reason = "gh pr merge requires literal arguments (no unquoted $ expansion) and exactly one --match-head-commit with a 40-character lowercase commit SHA; retry with the PR's current head"
+			result.PullRequestHeadError = result.Reason
+			return result, nil
+		}
+		result.PullRequest = match.pullRequest
+	}
 	switch facts.OwnerChannel {
 	case "terminal", "buzz":
 		return result, nil
@@ -136,7 +155,11 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 }
 
-type match struct{ action, target string }
+type match struct {
+	action, target    string
+	pullRequest       *PullRequestMerge
+	pullRequestMerges int
+}
 
 func actionDetail(action string, input json.RawMessage) string {
 	var fields struct {

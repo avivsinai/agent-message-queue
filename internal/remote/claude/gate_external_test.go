@@ -40,10 +40,12 @@ func TestExternalApprovalPairingCheckedAtSignatureReceiptAndRetry(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := actiongate.Request{OwnerPubKey: credential.Tag.OwnerPubKey, AgentPubKey: agent}
+	request := actiongate.Request{OwnerPubKey: credential.Tag.OwnerPubKey, AgentPubKey: agent,
+		PullRequestTarget: "42", PullRequestHead: testPullRequestHead}
 	dialogRequest := dialog.Request{ID: dialog.NewID(), ApprovalRequest: "g-0123456789abcdef0123456789abcdef"}
-	input := permissionInput{ToolName: "Bash", Cwd: t.TempDir(), ToolInput: []byte(`{"command":"gh pr merge 42"}`)}
+	input := permissionInput{ToolName: "Bash", Cwd: t.TempDir(), ToolInput: testMergeInput()}
 	text, complete := dialogText(input.ToolName, input.Cwd, input.ToolInput)
+	text = pullRequestApprovalText(text, request)
 	if !complete {
 		t.Fatal("test input is incomplete")
 	}

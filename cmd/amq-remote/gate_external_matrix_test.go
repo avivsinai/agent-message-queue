@@ -37,7 +37,7 @@ func externalInterrupt(t *testing.T, f *externalGateProofFixture, callID string)
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"hook_event_name": "PostToolUseFailure", "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": f.cwd,
-		"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}, "is_interrupt": true,
+		"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand}, "is_interrupt": true,
 	})
 	if err != nil {
 		t.Fatal(err)

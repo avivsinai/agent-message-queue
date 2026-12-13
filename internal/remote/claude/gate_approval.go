@@ -44,6 +44,9 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		}
 		facts.Repository = repository
 		match, _ := gate.Decide(policy, facts)
+		if match.PullRequest != nil {
+			facts.PullRequestHead = match.PullRequest.Head
+		}
 		if match.Decision == gate.Allow {
 			return nil, nil
 		}
@@ -96,6 +99,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, fmt.Errorf("gate root has no authenticated queue scope")
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+	req.Text = pullRequestApprovalText(req.Text, request)
 	if name != "" && request.Status != actiongate.Expired {
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
 			return g, err
