@@ -1285,13 +1285,18 @@ list contains no message bodies. Text retro does not add these rows.
 
 `ask_routes` counts owner questions sent through AMQ and retained, resolved
 question dialogs left in chat, per session and seat. `amq_questions` uses the question's
-creation time; `dialog_questions` uses the dialog's resolution time. Exact
-bindings and ready conversation records join a dialog to its seat. A missing
-or ambiguous seat keeps the count in a row with `binding` and
-`seat_unresolved: true`; AMQ never guesses from display text. The report
-contains counts and typed identities only, never message bodies or dialog
-prompts. Text prints the same counts. Comparison JSON names them
-`current_ask_routes` and `previous_ask_routes`.
+creation time; `dialog_questions` uses the dialog's resolution time. New history
+records have a typed `question` or `permission` kind. Permissions are excluded;
+older records without a kind add to `unknown_kind_dialogs`, never questions.
+Exact bindings and ready conversation records join a dialog to its seat. A missing,
+ambiguous, or reused binding keeps the count in a row with `binding` and
+`seat_unresolved: true`; AMQ never guesses from display text. Dialogs outside the
+board roots are skipped. An invalid binding is reported only as `invalid binding`.
+Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`.
+`ask_route_facts` reports unavailable counts, retention lower bounds, malformed
+lines, and undated AMQ questions. The report contains counts and typed identities
+only, never message bodies or dialog prompts. Comparison JSON names the rows
+`current_ask_routes` and `previous_ask_routes` and reads history once.
 
 ### Delivery outcomes
 

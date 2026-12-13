@@ -49,12 +49,14 @@ type RetroOwnerWait struct {
 // resolved question dialogs for one seat. An unresolved binding keeps its
 // count without being assigned to a guessed session or handle.
 type RetroAskRouteSeat struct {
-	Session         string `json:"session,omitempty"`
-	Handle          string `json:"handle,omitempty"`
-	Binding         string `json:"binding,omitempty"`
-	SeatUnresolved  bool   `json:"seat_unresolved,omitempty"`
-	AMQQuestions    int    `json:"amq_questions"`
-	DialogQuestions int    `json:"dialog_questions"`
+	Session            string `json:"session,omitempty"`
+	Handle             string `json:"handle,omitempty"`
+	Binding            string `json:"binding,omitempty"`
+	SeatUnresolved     bool   `json:"seat_unresolved,omitempty"`
+	AMQQuestions       int    `json:"amq_questions"`
+	DialogQuestions    int    `json:"dialog_questions,omitempty"`
+	UnknownKindDialogs int    `json:"unknown_kind_dialogs,omitempty"`
+	DialogUnavailable  bool   `json:"dialog_unavailable,omitempty"`
 }
 
 // RetroView is the measured request history since a time.

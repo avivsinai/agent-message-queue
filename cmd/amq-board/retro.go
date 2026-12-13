@@ -116,12 +116,7 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 	}
 	if compare {
 		comparison := state.RetroComparison(now.Add(-period), now, cfg.Board)
-		currentRoutes, currentErr := retroAskRoutes(state, comparison.Current.Since, comparison.Current.Until)
-		previousRoutes, previousErr := retroAskRoutes(state, comparison.Previous.Since, comparison.Previous.Until)
-		if currentErr != nil || previousErr != nil {
-			fmt.Fprintln(os.Stderr, "amq-board retro:", errors.Join(currentErr, previousErr))
-			return exitGeneral
-		}
+		currentRoutes, previousRoutes := retroAskRoutesForCompare(state, comparison.Current, comparison.Previous)
 		if asJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -139,11 +134,14 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 				GeneratedAt time.Time `json:"generated_at"`
 				PublishedAt time.Time `json:"published_at"`
 				board.RetroComparison
-				CurrentAskRoutes  []retroAskRouteSeat `json:"current_ask_routes"`
-				PreviousAskRoutes []retroAskRouteSeat `json:"previous_ask_routes"`
+				CurrentAskRoutes      []retroAskRouteSeat `json:"current_ask_routes"`
+				PreviousAskRoutes     []retroAskRouteSeat `json:"previous_ask_routes"`
+				CurrentAskRouteFacts  retroAskRouteFacts  `json:"current_ask_route_facts"`
+				PreviousAskRouteFacts retroAskRouteFacts  `json:"previous_ask_route_facts"`
 			}{
 				Schema: board.RetroComparisonSchema, GeneratedAt: now, PublishedAt: state.SourceObservedAt(fresh),
-				RetroComparison: comparison, CurrentAskRoutes: currentRoutes, PreviousAskRoutes: previousRoutes,
+				RetroComparison: comparison, CurrentAskRoutes: currentRoutes.routes, PreviousAskRoutes: previousRoutes.routes,
+				CurrentAskRouteFacts: currentRoutes.facts, PreviousAskRouteFacts: previousRoutes.facts,
 			})
 		} else {
 			err = state.WriteRetroComparison(os.Stdout, comparison, since)
@@ -171,11 +169,7 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 		return 0
 	}
 	view := state.Retro(now.Add(-period), now, cfg.Board)
-	askRoutes, askErr := retroAskRoutes(state, view.Since, now)
-	if askErr != nil {
-		fmt.Fprintln(os.Stderr, "amq-board retro:", askErr)
-		return exitGeneral
-	}
+	askRoutes := retroAskRoutes(state, view.Since, now)
 	if asJSON {
 		view.OwnerAudits = state.ProjectOwnerAudits()
 		if reviews {
@@ -192,10 +186,11 @@ func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since s
 			GeneratedAt time.Time `json:"generated_at"`
 			PublishedAt time.Time `json:"published_at"`
 			board.RetroView
-			AskRoutes []retroAskRouteSeat `json:"ask_routes"`
+			AskRoutes     []retroAskRouteSeat `json:"ask_routes"`
+			AskRouteFacts retroAskRouteFacts  `json:"ask_route_facts"`
 		}{
 			Schema: board.RetroSchema, GeneratedAt: now, PublishedAt: state.SourceObservedAt(fresh),
-			RetroView: view, AskRoutes: askRoutes,
+			RetroView: view, AskRoutes: askRoutes.routes, AskRouteFacts: askRoutes.facts,
 		})
 	} else {
 		err = state.WriteRetroText(os.Stdout, view, since)

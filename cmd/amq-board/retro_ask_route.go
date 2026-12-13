@@ -5,6 +5,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -18,14 +19,54 @@ import (
 
 type retroAskRouteSeat = board.RetroAskRouteSeat
 
+type retroAskRouteFacts struct {
+	DialogUnavailable string    `json:"dialog_unavailable,omitempty"`
+	LowerBound        bool      `json:"lower_bound,omitempty"`
+	HistoryRotated    bool      `json:"history_rotated,omitempty"`
+	OldestRetained    time.Time `json:"oldest_retained,omitzero"`
+	SkippedLines      int       `json:"skipped_lines,omitempty"`
+	UndatedQuestions  int       `json:"undated_questions,omitempty"`
+}
+
+type retroAskRouteResult struct {
+	routes []retroAskRouteSeat
+	facts  retroAskRouteFacts
+}
+
 type retroAskSeatKey struct {
 	session, handle string
+}
+
+type retroDialogBinding struct {
+	seat    retroAskSeatKey
+	boundAt time.Time
+	ok      bool
+	skip    bool
 }
 
 // retroAskRoutes compares owner questions sent through AMQ with resolved
 // question dialogs left in chat. It reads only typed identities and counts;
 // message bodies and dialog labels never enter the report.
-func retroAskRoutes(state board.Snapshot, since, until time.Time) ([]retroAskRouteSeat, error) {
+func retroAskRoutes(state board.Snapshot, since, until time.Time) retroAskRouteResult {
+	history, err := dialog.History(since)
+	return retroAskRoutesFromHistory(state, since, until, history, err)
+}
+
+func retroAskRoutesForCompare(state board.Snapshot, current, previous board.RetroWindow) (retroAskRouteResult, retroAskRouteResult) {
+	history, err := dialog.History(previous.Since)
+	return retroAskRoutesFromHistory(state, current.Since, current.Until, history, err),
+		retroAskRoutesFromHistory(state, previous.Since, previous.Until, history, err)
+}
+
+func retroAskRoutesFromHistory(state board.Snapshot, since, until time.Time, history dialog.HistoryReport, historyErr error) retroAskRouteResult {
+	result := retroAskRouteResult{routes: []retroAskRouteSeat{}}
+	result.facts = retroAskRouteFacts{
+		HistoryRotated: history.Rotated, OldestRetained: history.OldestRetained, SkippedLines: history.SkippedLines,
+		LowerBound: historyErr != nil || history.SkippedLines > 0 || history.Rotated && (history.OldestRetained.IsZero() || history.OldestRetained.After(since)),
+	}
+	if historyErr != nil {
+		result.facts.DialogUnavailable = "history_unavailable"
+	}
 	rootSessions, nativeSeats, ambiguousRoots, ambiguousNative := retroAskSeatMaps(state)
 	rows := map[retroAskSeatKey]*retroAskRouteSeat{}
 	unresolved := map[string]*retroAskRouteSeat{}
@@ -35,7 +76,8 @@ func retroAskRoutes(state board.Snapshot, since, until time.Time) ([]retroAskRou
 		}
 		created, err := time.Parse(time.RFC3339Nano, message.Created)
 		if err != nil {
-			return nil, fmt.Errorf("owner question %s has an invalid creation time", message.ID)
+			result.facts.UndatedQuestions++
+			continue
 		}
 		if created.Before(since) || !until.IsZero() && !created.Before(until) {
 			continue
@@ -48,39 +90,62 @@ func retroAskRoutes(state board.Snapshot, since, until time.Time) ([]retroAskRou
 		}
 		row.AMQQuestions++
 	}
-	entries, err := dialog.History(since)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		if !until.IsZero() && !entry.At.Before(until) {
-			continue
-		}
-		seat, ok := retroAskDialogSeat(entry.Binding, rootSessions, nativeSeats, ambiguousRoots, ambiguousNative)
-		if !ok {
-			row := unresolved[entry.Binding]
-			if row == nil {
-				row = &retroAskRouteSeat{Binding: entry.Binding, SeatUnresolved: true}
-				unresolved[entry.Binding] = row
+	bindings := map[string]retroDialogBinding{}
+	if historyErr == nil {
+		for _, entry := range history.Entries {
+			if entry.At.Before(since) || !until.IsZero() && !entry.At.Before(until) || entry.Kind == dialog.HistoryKindPermission {
+				continue
 			}
-			row.DialogQuestions++
-			continue
+			var row *retroAskRouteSeat
+			if entry.Binding != binding.LegacyName && binding.ValidName(entry.Binding) != nil {
+				row = unresolved["invalid binding"]
+				if row == nil {
+					row = &retroAskRouteSeat{Binding: "invalid binding", SeatUnresolved: true}
+					unresolved["invalid binding"] = row
+				}
+			} else {
+				resolution, cached := bindings[entry.Binding]
+				if !cached {
+					resolution = retroAskDialogSeat(entry.Binding, rootSessions, nativeSeats, ambiguousRoots, ambiguousNative)
+					bindings[entry.Binding] = resolution
+				}
+				if resolution.skip {
+					continue
+				}
+				if resolution.ok && !resolution.boundAt.After(entry.OpenedAt) {
+					row = rows[resolution.seat]
+					if row == nil {
+						row = &retroAskRouteSeat{Session: resolution.seat.session, Handle: resolution.seat.handle}
+						rows[resolution.seat] = row
+					}
+				} else {
+					row = unresolved[entry.Binding]
+					if row == nil {
+						row = &retroAskRouteSeat{Binding: entry.Binding, SeatUnresolved: true}
+						unresolved[entry.Binding] = row
+					}
+				}
+			}
+			if entry.Kind == dialog.HistoryKindQuestion {
+				row.DialogQuestions++
+			} else {
+				row.UnknownKindDialogs++
+			}
 		}
-		row := rows[seat]
-		if row == nil {
-			row = &retroAskRouteSeat{Session: seat.session, Handle: seat.handle}
-			rows[seat] = row
-		}
-		row.DialogQuestions++
 	}
-	result := make([]retroAskRouteSeat, 0, len(rows)+len(unresolved))
 	for _, row := range rows {
-		result = append(result, *row)
+		if result.facts.DialogUnavailable != "" {
+			row.DialogUnavailable = true
+		}
+		result.routes = append(result.routes, *row)
 	}
 	for _, row := range unresolved {
-		result = append(result, *row)
+		if result.facts.DialogUnavailable != "" {
+			row.DialogUnavailable = true
+		}
+		result.routes = append(result.routes, *row)
 	}
-	slices.SortFunc(result, func(a, b retroAskRouteSeat) int {
+	slices.SortFunc(result.routes, func(a, b retroAskRouteSeat) int {
 		if a.SeatUnresolved != b.SeatUnresolved {
 			if a.SeatUnresolved {
 				return 1
@@ -95,7 +160,7 @@ func retroAskRoutes(state board.Snapshot, since, until time.Time) ([]retroAskRou
 		}
 		return strings.Compare(a.Handle, b.Handle)
 	})
-	return result, nil
+	return result
 }
 
 func retroAskSeatMaps(state board.Snapshot) (map[string]string, map[string]retroAskSeatKey, map[string]bool, map[string]bool) {
@@ -137,19 +202,36 @@ func retroAskSeatMaps(state board.Snapshot) (map[string]string, map[string]retro
 	return roots, native, ambiguousRoots, ambiguousNative
 }
 
-func retroAskDialogSeat(name string, roots map[string]string, native map[string]retroAskSeatKey, ambiguousRoots, ambiguousNative map[string]bool) (retroAskSeatKey, bool) {
+func retroAskDialogSeat(name string, roots map[string]string, native map[string]retroAskSeatKey, ambiguousRoots, ambiguousNative map[string]bool) retroDialogBinding {
 	record, err := binding.ReadNamed(name)
 	if err != nil {
-		return retroAskSeatKey{}, false
+		return retroDialogBinding{}
+	}
+	rootKey := retroAskRootKey(record.Root)
+	if _, ok := roots[rootKey]; !ok {
+		return retroDialogBinding{skip: true}
+	}
+	resolution := retroDialogBinding{}
+	resolution.boundAt, err = time.Parse(time.RFC3339, record.BoundAt)
+	if err != nil {
+		return resolution
 	}
 	if record.Mailbox() || record.Seat.Handle != "" {
 		root, handle := record.PiSeat()
-		rootKey := retroAskRootKey(root)
-		session, ok := roots[rootKey]
-		if !ok || ambiguousRoots[rootKey] || handle == "" {
-			return retroAskSeatKey{}, false
+		seatRoot := retroAskRootKey(root)
+		session, ok := roots[seatRoot]
+		if !ok {
+			return retroDialogBinding{skip: true}
 		}
-		return retroAskSeatKey{session: session, handle: handle}, true
+		if ambiguousRoots[seatRoot] || handle == "" {
+			return resolution
+		}
+		resolution.seat = retroAskSeatKey{session: session, handle: handle}
+		resolution.ok = true
+		return resolution
+	}
+	if ambiguousRoots[rootKey] {
+		return resolution
 	}
 	provider := record.Harness
 	if provider == "" {
@@ -158,9 +240,11 @@ func retroAskDialogSeat(name string, roots map[string]string, native map[string]
 	key := provider + "\x00" + record.NativeSession
 	seat, ok := native[key]
 	if !ok || ambiguousNative[key] || record.NativeSession == "" {
-		return retroAskSeatKey{}, false
+		return resolution
 	}
-	return seat, true
+	resolution.seat = seat
+	resolution.ok = true
+	return resolution
 }
 
 func retroAskRootKey(root string) string {
@@ -174,15 +258,40 @@ func retroAskRootKey(root string) string {
 	return root
 }
 
-func writeRetroAskRoutes(w io.Writer, routes []retroAskRouteSeat, heading string) error {
+func writeRetroAskRoutes(w io.Writer, result retroAskRouteResult, heading string) error {
 	if _, err := fmt.Fprintln(w, heading); err != nil {
 		return err
 	}
+	if result.facts.DialogUnavailable != "" {
+		if _, err := fmt.Fprintln(w, "Dialog counts unavailable: "+result.facts.DialogUnavailable); err != nil {
+			return err
+		}
+	}
+	if result.facts.LowerBound {
+		if _, err := fmt.Fprintln(w, "Dialog counts are a lower bound."); err != nil {
+			return err
+		}
+	}
+	if !result.facts.OldestRetained.IsZero() {
+		if _, err := fmt.Fprintln(w, "Oldest retained dialog: "+result.facts.OldestRetained.UTC().Format(time.RFC3339)); err != nil {
+			return err
+		}
+	}
+	if result.facts.SkippedLines > 0 {
+		if _, err := fmt.Fprintf(w, "Malformed history lines skipped: %d\n", result.facts.SkippedLines); err != nil {
+			return err
+		}
+	}
+	if result.facts.UndatedQuestions > 0 {
+		if _, err := fmt.Fprintf(w, "Undated owner questions: %d\n", result.facts.UndatedQuestions); err != nil {
+			return err
+		}
+	}
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(table, "SEAT\tAMQ QUESTIONS\tCHAT DIALOGS"); err != nil {
+	if _, err := fmt.Fprintln(table, "SEAT\tAMQ QUESTIONS\tCHAT DIALOGS\tUNKNOWN KIND"); err != nil {
 		return err
 	}
-	for _, row := range routes {
+	for _, row := range result.routes {
 		seat := row.Handle
 		if row.Session != "" {
 			seat = row.Session + "/" + row.Handle
@@ -190,7 +299,11 @@ func writeRetroAskRoutes(w io.Writer, routes []retroAskRouteSeat, heading string
 		if row.SeatUnresolved {
 			seat = row.Binding + " (seat unresolved)"
 		}
-		if _, err := fmt.Fprintf(table, "%s\t%d\t%d\n", seat, row.AMQQuestions, row.DialogQuestions); err != nil {
+		dialogs := strconv.Itoa(row.DialogQuestions)
+		if row.DialogUnavailable {
+			dialogs = "unavailable"
+		}
+		if _, err := fmt.Fprintf(table, "%s\t%d\t%s\t%d\n", seat, row.AMQQuestions, dialogs, row.UnknownKindDialogs); err != nil {
 			return err
 		}
 	}

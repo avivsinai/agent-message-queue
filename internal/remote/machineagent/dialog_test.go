@@ -388,11 +388,11 @@ func TestPrunedDialogLeavesHistory(t *testing.T) {
 	if _, found, err := dialog.ReadOwnerDecision(dir, req.ID); err != nil || found {
 		t.Fatalf("decision after pruning: found=%v err=%v", found, err)
 	}
-	entries, err := dialog.History(req.OpenedAt)
-	want := dialog.HistoryEntry{ID: req.ID, Binding: "alpha", Harness: req.Harness, Tool: req.Tool,
+	history, err := dialog.History(req.OpenedAt)
+	want := dialog.HistoryEntry{ID: req.ID, Binding: "alpha", Kind: dialog.HistoryKindPermission, Harness: req.Harness, Tool: req.Tool,
 		OpenedAt: req.OpenedAt, At: at, Outcome: res.Outcome, By: res.By, Label: res.Label}
-	if err != nil || len(entries) != 1 || entries[0] != want {
-		t.Fatalf("history = %+v, %v; want [%+v]", entries, err, want)
+	if err != nil || len(history.Entries) != 1 || history.Entries[0] != want {
+		t.Fatalf("history = %+v, %v; want [%+v]", history.Entries, err, want)
 	}
 }
 
@@ -528,13 +528,16 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	e2 := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "Bash", OpenedAt: at.Add(-8 * time.Minute)})
 	resolve(e2.ID, dialog.OutcomeExpired, "the asking agent ended", dialog.ByTimeout)
 
-	entries, err := dialog.History(req.OpenedAt)
-	if err != nil || len(entries) != 3 {
-		t.Fatalf("history = %+v, %v", entries, err)
+	history, err := dialog.History(req.OpenedAt)
+	if err != nil || len(history.Entries) != 3 {
+		t.Fatalf("history = %+v, %v", history.Entries, err)
 	}
 	byID := map[string]dialog.HistoryEntry{}
-	for _, e := range entries {
+	for _, e := range history.Entries {
 		byID[e.ID] = e
+	}
+	if byID[req.ID].Kind != dialog.HistoryKindPermission || byID[q.ID].Kind != dialog.HistoryKindQuestion {
+		t.Fatalf("history kinds = %q, %q", byID[req.ID].Kind, byID[q.ID].Kind)
 	}
 	if e := byID[req.ID]; e.Label != "Allow once" {
 		t.Fatalf("approval label = %q; want Allow once", e.Label)
