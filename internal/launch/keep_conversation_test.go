@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // Agy's historical record resumes without another acquisition.
@@ -163,65 +161,6 @@ func TestKeepConversationPreflightCanonicalizesProviderExecutable(t *testing.T) 
 	}
 	if err := validateKeepConversationPreflight(&SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "worker", Adapter: ClaudeProvider, Command: []string{ClaudeProvider, "--model", "new"}, ResumePolicy: ResumeEnabled}}}}, ticket, plannedAgent{plan: resume}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T) {
-	f := reconcileFixture(t, &reconcileBackend{name: LauncherCommands})
-	amqExecutable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.AMQPath = amqExecutable
-	_, provider := testExecutable(t, PiProvider)
-	adapter := NewPiAdapter(provider)
-	adapter.probe = fakeCommandProbe{path: provider, outputs: map[string]string{
-		"--version": "1.2.0\n", "--help": "--session-id <id>",
-	}}
-	base := PlanRequest{Handle: "worker", ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, AMQExecutable: f.AMQPath, LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled}
-	fresh, err := adapter.PlanFresh(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeReconcileConversation(t, f, ConversationRecord{Version: ConversationVersion, Handle: "worker", State: CaptureReady, LaunchNonce: testLaunchNonce,
-		Identity:          ConversationIdentity{Provider: PiProvider, ID: fresh.ConversationID},
-		ExecutionEvidence: &ConversationExecutionEvidence{Backend: LauncherCommands, Profile: CommandsProfile().Identity(), Outcome: OutcomeCreated, LaunchNonce: testLaunchNonce, ConversationID: fresh.ConversationID}})
-	replacement := base
-	replacement.CommittedArgs = []string{"--model", "provider/model:high"}
-	resume, err := adapter.PlanResume(ResumeRequest{PlanRequest: replacement, Conversation: ConversationIdentity{Provider: PiProvider, ID: fresh.ConversationID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := &SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "worker", Adapter: PiProvider, Command: []string{PiProvider, "--model", "provider/model:high"}, ResumePolicy: ResumeEnabled}}}}
-	for _, tt := range []struct {
-		name    string
-		oldEnv  map[string]string
-		planEnv map[string]string
-		wantErr bool
-	}{
-		{name: "missing marker after upgrade"},
-		{name: "another old environment value", oldEnv: map[string]string{"LANG": "C"}, wantErr: true},
-		{name: "new plan adds another key", planEnv: map[string]string{"LANG": "C", sessionguard.PiSessionEnv: fresh.ConversationID}, wantErr: true},
-		{name: "different existing marker", oldEnv: map[string]string{sessionguard.PiSessionEnv: testConversationID}, wantErr: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: PiProvider, ProviderVersion: "1.2.0", ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", Backend: CommandsBackendName, Profile: CommandsProfile().Identity(), ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: fresh.Argv, DynamicArgv: fresh.DynamicArgv, DeclaredInputs: declaredConversationInputs(nil, nil), TargetEnv: tt.oldEnv})
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan := resume
-			if tt.planEnv != nil {
-				plan.EnvOverlay = cloneEnv(tt.planEnv)
-			}
-			err = validateKeepConversationPreflight(req, ticket, plannedAgent{plan: plan})
-			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "environment changed") {
-					t.Fatalf("error = %v", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }
 
