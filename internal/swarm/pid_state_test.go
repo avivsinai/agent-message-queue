@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,26 +49,43 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: root, Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond}
 	completed := make(chan struct{})
 	ready := make(chan struct{})
 	refresh := &settleEventRefresher{bridgeRefresher: newBridgeRefresher(cfg), ready: ready, completed: completed, cancel: cancel}
 	bridgeDone := make(chan error, 1)
+	var bridgeSync sync.WaitGroup
+	bridgeSync.Add(1)
 	go func() {
+		defer bridgeSync.Done()
 		bridgeDone <- runBridge(ctx, cfg, refresh)
 	}()
+	// Join on every failure, including CompleteTask, before TempDir cleanup.
+	defer func() {
+		cancel()
+		bridgeSync.Wait()
+	}()
+	// This timer bounds failure waits only. Delivery events stop the bridge.
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
 	select {
 	case <-ready:
 	case err := <-bridgeDone:
 		t.Fatalf("bridge stopped before its first refresh: %v", err)
+	case <-timeout.C:
+		t.Fatal("bridge did not reach its first refresh within 5s")
 	}
 	if err := CompleteTask(t.Name(), "one", "codex", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	close(completed)
-	if err := <-bridgeDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("runBridge = %v, want stop after delivery despite self-refresh directory refusal", err)
+	select {
+	case err := <-bridgeDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("runBridge = %v, want stop after delivery despite self-refresh directory refusal", err)
+		}
+	case <-timeout.C:
+		t.Fatal("bridge did not deliver the completed task within 5s")
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "agents", "codex", "inbox", "new"))
 	if err != nil {
