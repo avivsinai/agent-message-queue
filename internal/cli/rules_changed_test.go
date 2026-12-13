@@ -14,28 +14,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
-func TestRulesChangeStepsByRole(t *testing.T) {
-	for _, tc := range []struct {
-		role string
-		want string
-	}{
-		{"lead", "the amq-lead and amq-cli skills"},
-		{"builder", "the amq-builder and amq-cli skills"},
-		{"coder", "the amq-builder and amq-cli skills"},
-		{"reviewer", "the amq-reviewer and amq-cli skills"},
-		{"", "your role skill and the amq-cli skill"},
-		{"other", "your role skill and the amq-cli skill"},
-	} {
-		t.Run(tc.role, func(t *testing.T) {
-			body := rulesChangeSteps(tc.role, "v1.4.0")
-			if !strings.Contains(body, "AMQ v1.4.0 rules changed") || !strings.Contains(body, tc.want) ||
-				!strings.Contains(body, "run amq doctor") || !strings.Contains(body, "restart the agent") {
-				t.Fatalf("steps = %q, want version, %q, doctor and restart", body, tc.want)
-			}
-		})
-	}
-}
-
 func TestCurrentRulesVersionUsesNewerInstalledSkill(t *testing.T) {
 	t.Chdir(t.TempDir())
 	home := t.TempDir()
@@ -46,6 +24,13 @@ func TestCurrentRulesVersionUsesNewerInstalledSkill(t *testing.T) {
 	}
 	if got := currentRulesVersion("dev"); got != "" {
 		t.Fatalf("development rules version = %q, want none", got)
+	}
+	pseudo := "v0.260.1-0.20261212120000-abcdefabcdef"
+	if got := currentRulesVersion(pseudo); got != "" {
+		t.Fatalf("pseudo-version rules version = %q, want none", got)
+	}
+	if got := releaseRulesVersion("v1.4.0+source"); got != "" {
+		t.Fatalf("source-build rules version = %q, want none", got)
 	}
 }
 

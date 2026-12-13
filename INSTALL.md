@@ -392,7 +392,9 @@ After an upgrade or upgrade check, AMQ sends one passive status to each live
 seat per rules version. The notice names the role skill to re-read and the
 update and restart steps. A repeated version sends nothing. The next
 SessionStart after a skill-only update also notifies live seats. A seat's first
-SessionStart records the current version silently as its baseline.
+SessionStart records the current version silently as its baseline. These seat
+notices are separate from update checks; `AMQ_NO_UPDATE_CHECK=1` does not
+disable them.
 
 Disable upgrade notifications for one command or the environment:
 

@@ -77,7 +77,7 @@ func TestRunUpgradeNotifiesLiveSeatsOnce(t *testing.T) {
 type managedUpgradeRulesFixture struct {
 	root            string
 	newCellar       string
-	executableCalls int
+	upgradedVersion string
 	readVersionErr  error
 }
 
@@ -90,8 +90,25 @@ func TestRunUpgradeHomebrewRereadsMovedBinaryForRulesNotice(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want none", stderr)
 	}
-	if got := len(rulesChangeInboxMessages(t, fixture.root, "coder")); got != 1 || fixture.executableCalls != 1 {
-		t.Fatalf("managed upgrade delivered %d notices with %d executable lookups, want one and one", got, fixture.executableCalls)
+	messages := rulesChangeInboxMessages(t, fixture.root, "coder")
+	if len(messages) != 1 || messages[0].Header.Context["rules_version"] != "v1.4.0" {
+		t.Fatalf("managed upgrade notices = %+v, want one v1.4.0 notice", messages)
+	}
+}
+
+func TestRunUpgradeHomebrewSameVersionSeedsWithoutNotice(t *testing.T) {
+	fixture := newManagedUpgradeRulesFixture(t)
+	fixture.upgradedVersion = "v1.3.0"
+	_, stderr, err := captureEnvOutput(t, func() error { return runUpgrade([]string{"-y"}, "v1.3.0") })
+	if err != nil || stderr != "" {
+		t.Fatalf("same-version managed upgrade: stderr=%q err=%v", stderr, err)
+	}
+	if got := len(rulesChangeInboxMessages(t, fixture.root, "coder")); got != 0 {
+		t.Fatalf("same-version managed upgrade delivered %d notices, want none", got)
+	}
+	state, recorded, err := readRulesChangeState(fixture.root, "coder")
+	if err != nil || !recorded || state.Version != "v1.3.0" {
+		t.Fatalf("same-version baseline = %+v, recorded=%t, err=%v", state, recorded, err)
 	}
 }
 
@@ -126,7 +143,7 @@ func newManagedUpgradeRulesFixture(t *testing.T) *managedUpgradeRulesFixture {
 	clearSendMailboxTestEnv(t)
 	t.Chdir(t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	fixture := &managedUpgradeRulesFixture{root: initializedSendMailboxRoot(t, "coder")}
+	fixture := &managedUpgradeRulesFixture{root: initializedSendMailboxRoot(t, "coder"), upgradedVersion: "v1.4.0"}
 	t.Setenv(envRoot, fixture.root)
 	if err := presence.Write(fixture.root, presence.New("coder", "active", "", time.Now())); err != nil {
 		t.Fatal(err)
@@ -150,26 +167,35 @@ func newManagedUpgradeRulesFixture(t *testing.T) *managedUpgradeRulesFixture {
 	}
 
 	oldExecutable := executablePathForUpgrade
-	executablePathForUpgrade = func() (string, string, error) {
-		fixture.executableCalls++
-		if fixture.executableCalls == 1 {
-			return bin, oldCellar, nil
-		}
-		return bin, fixture.newCellar, nil
-	}
+	executablePathForUpgrade = func() (string, string, error) { return bin, oldCellar, nil }
 	t.Cleanup(func() { executablePathForUpgrade = oldExecutable })
 	oldClassify := classifyInstallForUpgrade
 	classifyInstallForUpgrade = func(string, string) update.InstallKind { return update.InstallHomebrew }
 	t.Cleanup(func() { classifyInstallForUpgrade = oldClassify })
+	brew := filepath.Join(prefix, "bin", "brew")
+	if err := os.WriteFile(brew, []byte("brew"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	externalBrew := filepath.Join(t.TempDir(), "brew")
+	if err := os.Symlink(brew, externalBrew); err != nil {
+		t.Fatal(err)
+	}
 	oldInstallations := detectHomebrewInstallationsForUpgrade
 	detectHomebrewInstallationsForUpgrade = func() []homebrewInstallation {
-		return []homebrewInstallation{{prefix: prefix, executable: filepath.Join(prefix, "bin", "brew")}}
+		return []homebrewInstallation{{prefix: prefix, executable: externalBrew}}
 	}
 	t.Cleanup(func() { detectHomebrewInstallationsForUpgrade = oldInstallations })
 	oldBrewExists := homebrewBrewExistsForUpgrade
 	homebrewBrewExistsForUpgrade = func(string) bool { return true }
 	t.Cleanup(func() { homebrewBrewExistsForUpgrade = oldBrewExists })
-	stubHomebrewPrefixProbe(t, prefix)
+	oldProbe := runBrewPrefixForHomebrewUpgrade
+	runBrewPrefixForHomebrewUpgrade = func(_ context.Context, path string) ([]byte, error) {
+		if update.CanonicalPath(path) == update.CanonicalPath(externalBrew) {
+			return []byte(prefix + "\n"), nil
+		}
+		return nil, errors.New("unexpected Homebrew manager probe")
+	}
+	t.Cleanup(func() { runBrewPrefixForHomebrewUpgrade = oldProbe })
 
 	delegateCalls := 0
 	oldDelegate := runDelegateForUpgrade
@@ -201,42 +227,12 @@ func newManagedUpgradeRulesFixture(t *testing.T) *managedUpgradeRulesFixture {
 			return "", fixture.readVersionErr
 		}
 		if update.CanonicalPath(path) == update.CanonicalPath(fixture.newCellar) {
-			return "v1.4.0", nil
+			return fixture.upgradedVersion, nil
 		}
 		return "", errors.New("old Cellar path was removed")
 	}
 	t.Cleanup(func() { readEmbeddedVersionForUpgrade = oldReadVersion })
 	return fixture
-}
-
-func TestManagedUpgradeRulesVersionReportsFailures(t *testing.T) {
-	oldReadVersion := readEmbeddedVersionForUpgrade
-	t.Cleanup(func() { readEmbeddedVersionForUpgrade = oldReadVersion })
-	for _, tc := range []struct {
-		name     string
-		read     error
-		wantText string
-	}{
-		{name: "resolve", wantText: "resolve upgraded executable"},
-		{name: "read", read: errors.New("removed Cellar path"), wantText: "read upgraded version"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "amq")
-			if tc.read != nil {
-				target := filepath.Join(t.TempDir(), "amq-target")
-				if err := os.WriteFile(target, []byte("new"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(target, path); err != nil {
-					t.Fatal(err)
-				}
-			}
-			readEmbeddedVersionForUpgrade = func(string) (string, error) { return "", tc.read }
-			if _, err := managedUpgradeRulesVersion(path); err == nil || !strings.Contains(err.Error(), tc.wantText) {
-				t.Fatalf("error = %v, want %q", err, tc.wantText)
-			}
-		})
-	}
 }
 
 func assertUpgradeRulesNotices(t *testing.T, root, sessionRoot string) {

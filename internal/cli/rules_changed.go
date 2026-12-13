@@ -89,7 +89,7 @@ func currentRulesVersion(binaryVersion string) string {
 
 func releaseRulesVersion(version string) string {
 	version = update.NormalizeVersion(version)
-	if version == "" || update.IsUnpublishedTestVersion(version) {
+	if version == "" || update.IsUnpublishedTestVersion(version) || strings.ContainsAny(version, "-+") {
 		return ""
 	}
 	if _, ok := update.CompareVersions(version, version); !ok {
@@ -155,7 +155,7 @@ func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin, notifyO
 		if recorded {
 			cmp, ok := update.CompareVersions(state.Version, version)
 			if !ok {
-				return fmt.Errorf("invalid rules-change record version %q", state.Version)
+				return fmt.Errorf("invalid rules-change record version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile))
 			}
 			// Never re-announce the same or an older release after a downgrade.
 			if cmp >= 0 {
@@ -187,10 +187,10 @@ func readRulesChangeState(root, seat string) (rulesChangeState, bool, error) {
 	}
 	var state rulesChangeState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return rulesChangeState{}, false, fmt.Errorf("invalid rules-change record: %w", err)
+		return rulesChangeState{}, false, fmt.Errorf("invalid rules-change record %s: %w", path, err)
 	}
 	if state.Schema != 1 {
-		return rulesChangeState{}, false, fmt.Errorf("invalid rules-change record schema %d", state.Schema)
+		return rulesChangeState{}, false, fmt.Errorf("invalid rules-change record schema %d in %s", state.Schema, path)
 	}
 	return state, true, nil
 }

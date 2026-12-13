@@ -144,15 +144,19 @@ func runUpgrade(args []string, currentVersion string) error {
 		}
 		versionPath := path
 		if kind == update.InstallHomebrew {
-			// Use the stable package symlink. On Linux, os.Executable can
-			// remain bound to the deleted Cellar inode after the delegate.
-			versionPath = filepath.Join(filepath.Dir(managerPath), update.BinaryName)
+			// Use the matched prefix's stable package symlink. On Linux,
+			// os.Executable can remain bound to the deleted Cellar inode.
+			versionPath = homebrewBinaryPathForUpgrade(path, resolved, homebrewInstallations)
 		}
 		upgradedVersion, err := managedUpgradeRulesVersion(versionPath)
 		if err != nil {
 			_ = writeStderr("warning: rules-change notices: %v\n", err)
 		}
-		return finishUpgrade(upgradedVersion, true)
+		changed := true
+		if cmp, ok := update.CompareVersions(currentVersion, upgradedVersion); ok && cmp >= 0 {
+			changed = false
+		}
+		return finishUpgrade(upgradedVersion, changed)
 	}
 
 	destPath, err := selectUpgradeDestinationWithScoopRoots(
@@ -249,6 +253,21 @@ func runUpgrade(args []string, currentVersion string) error {
 		}
 	}
 	return finishUpgrade(latest, true)
+}
+
+func homebrewBinaryPathForUpgrade(path, resolved string, installations []homebrewInstallation) string {
+	for _, candidate := range []string{resolved, path} {
+		if candidate == "" {
+			continue
+		}
+		for _, installation := range installations {
+			prefix := canonicalHomebrewPrefix(installation.prefix)
+			if homebrewInstallationMatchesPath(candidate, path, prefix) {
+				return filepath.Join(prefix, "bin", update.BinaryName)
+			}
+		}
+	}
+	return path
 }
 
 func managedUpgradeRulesVersion(path string) (string, error) {
