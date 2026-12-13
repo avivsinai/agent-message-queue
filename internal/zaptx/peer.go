@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
@@ -38,6 +39,21 @@ type ProbeGate struct {
 	Reason string `json:"reason"`
 }
 
+type ProbeTransfer struct {
+	ID  string        `json:"id"`
+	Age time.Duration `json:"age"`
+}
+
+type ProbeTransferPage struct {
+	After string `json:"after,omitempty"`
+}
+
+type ProbeTransfers struct {
+	Count     int             `json:"count"`
+	Transfers []ProbeTransfer `json:"transfers"`
+	More      bool            `json:"more,omitempty"`
+}
+
 type ProbeOK struct {
 	Versions           map[string]string `json:"versions"`
 	DstSlotReserved    bool              `json:"dst_slot_reserved"`
@@ -47,6 +63,7 @@ type ProbeOK struct {
 	Activated          bool              `json:"activated"`
 	Surrendered        bool              `json:"surrendered"`
 	TrackerRemote      string            `json:"tracker_remote,omitempty"`
+	PendingTransfers   *ProbeTransfers   `json:"pending_transfers,omitempty"`
 }
 
 type Hello struct {

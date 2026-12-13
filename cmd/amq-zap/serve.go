@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -70,6 +72,38 @@ func zapServe(ctx context.Context, root string, input io.Reader, output io.Write
 		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: slot.PeerHostID, Peer: slot.PeerHostID, Role: zaptx.Destination},
 		Peer: slot.PeerHostID, Incarnation: slot.Incarnation,
 		TrackerReachable: trackerReachable(slot.Workspace),
+		PendingTransfers: func(source, after string) (*zaptx.ProbeTransfers, error) {
+			host, err := xferv3.ParseHost(source)
+			if err != nil {
+				return nil, err
+			}
+			owed, err := xferv3.ListTxForInspection(root, host)
+			if err != nil {
+				return nil, err
+			}
+			now := time.Now()
+			report := &zaptx.ProbeTransfers{Count: len(owed), Transfers: make([]zaptx.ProbeTransfer, 0, min(len(owed), 100))}
+			for _, item := range owed {
+				id := item.Signed.ID().String()
+				if id <= after {
+					continue
+				}
+				if len(report.Transfers) == 100 {
+					report.More = true
+					break
+				}
+				info, err := os.Lstat(item.Path)
+				if err != nil {
+					return nil, err
+				}
+				age := now.Sub(info.ModTime())
+				if age < 0 {
+					age = 0
+				}
+				report.Transfers = append(report.Transfers, zaptx.ProbeTransfer{ID: id, Age: age})
+			}
+			return report, nil
+		},
 		AuthorizeHello: func(peer string, request zaptx.Hello) error {
 			current, err := zapslot.Load(request.Env)
 			if err != nil || current != slot {

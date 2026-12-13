@@ -26,6 +26,7 @@ const (
 const (
 	frameProbe byte = 20 + iota
 	frameProbeOK
+	frameProbeTransfers
 	frameHello
 	frameHelloOK
 	frameOffer
@@ -140,7 +141,34 @@ func (c *Conn) Probe(_ context.Context, probe zaptx.Probe) (zaptx.ProbeOK, error
 	if err != nil {
 		return answer, err
 	}
-	return answer, decodeJSON(body, &answer)
+	if err := decodeJSON(body, &answer); err != nil || answer.PendingTransfers == nil {
+		return answer, err
+	}
+	count := answer.PendingTransfers.Count
+	for answer.PendingTransfers.More {
+		last := answer.PendingTransfers.Transfers
+		if len(last) == 0 || count < len(answer.PendingTransfers.Transfers) {
+			return answer, errors.New("PROTO_MISMATCH: invalid pending transfer page")
+		}
+		body, err = c.request(frameProbeTransfers, zaptx.ProbeTransferPage{After: last[len(last)-1].ID}, frameProbeOK)
+		if err != nil {
+			return answer, err
+		}
+		var page zaptx.ProbeTransfers
+		if err := decodeJSON(body, &page); err != nil {
+			return answer, err
+		}
+		if page.Count != count || len(page.Transfers) == 0 || page.Transfers[0].ID <= last[len(last)-1].ID {
+			return answer, errors.New("PROTO_MISMATCH: pending transfers changed during enumeration")
+		}
+		answer.PendingTransfers.Transfers = append(answer.PendingTransfers.Transfers, page.Transfers...)
+		answer.PendingTransfers.More = page.More
+	}
+	if len(answer.PendingTransfers.Transfers) != count {
+		return answer, errors.New("PROTO_MISMATCH: pending transfer count does not match pages")
+	}
+	answer.PendingTransfers.More = false
+	return answer, nil
 }
 
 func (c *Conn) Hello(_ context.Context, hello zaptx.Hello) (zaptx.HelloOK, error) {

@@ -3,10 +3,12 @@ package xferv3
 import (
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -18,6 +20,16 @@ type Owed struct {
 }
 
 func ListTx(root string, peer Host) ([]Owed, error) {
+	return listTx(root, peer, false)
+}
+
+// ListTxForInspection reports malformed or unreadable pending evidence
+// instead of silently presenting an incomplete outbox.
+func ListTxForInspection(root string, peer Host) ([]Owed, error) {
+	return listTx(root, peer, true)
+}
+
+func listTx(root string, peer Host, strict bool) ([]Owed, error) {
 	dir := filepath.Join(root, "bridge", txDirName, peer.s)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -32,8 +44,16 @@ func ListTx(root string, peer Host) ([]Owed, error) {
 		if entry.IsDir() || name == "tmp" {
 			continue
 		}
+		if strings.HasSuffix(name, ".no") {
+			if _, err := ParseID(strings.TrimSuffix(name, ".no")); err == nil {
+				continue
+			}
+		}
 		id, err := ParseID(name)
 		if err != nil {
+			if strict {
+				return nil, fmt.Errorf("invalid pending transfer name %q", name)
+			}
 			continue
 		}
 		path := filepath.Join(dir, name)
@@ -50,6 +70,9 @@ func ListTx(root string, peer Host) ([]Owed, error) {
 		}
 		signed, payload, err := ParseBundle(raw)
 		if err != nil || signed.ID() != id {
+			if strict {
+				return nil, fmt.Errorf("invalid pending transfer %q", name)
+			}
 			continue
 		}
 		owed = append(owed, Owed{Signed: signed, Payload: payload, Path: path})
