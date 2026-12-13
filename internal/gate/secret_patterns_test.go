@@ -6,6 +6,28 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
+func TestRedactJSONSecretValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{name: "double-quoted body", input: `curl -d "{\"password\":\"V\"}"`, want: `curl -d "{\"password\":\"***\"}"`},
+		{name: "single-quoted shell body", input: `curl -d '{"password":"V"}'`, want: `curl -d '{"password":"***"}'`},
+		{name: "spaces after colon", input: `curl -d '{"password": "V"}'`, want: `curl -d '{"password": "***"}'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Redact(tc.input); got != tc.want {
+				t.Errorf("Redact() = %q, want %q", got, tc.want)
+			}
+			if got := RedactSharedSecrets(tc.input, "***"); got != tc.want {
+				t.Errorf("RedactSharedSecrets() = %q, want %q", got, tc.want)
+			}
+			if kind, line, ok := FindSharedSecret(tc.input); !ok || kind != "JSON secret" || line != 1 {
+				t.Errorf("FindSharedSecret() = %q, %d, %v; want JSON secret, 1, true", kind, line, ok)
+			}
+		})
+	}
+}
+
 func TestFindSharedSecret(t *testing.T) {
 	privateKey := "-----BEGIN " + "PRIVATE KEY-----\nvalue\n-----END " + "PRIVATE KEY-----"
 	jwt := testenv.FakeToken("eyJ", 12) + "." + testenv.FakeToken("", 8) + "." + testenv.FakeToken("", 12)
