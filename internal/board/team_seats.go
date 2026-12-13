@@ -122,7 +122,8 @@ func readTeamWithRecords(roster []RosterSession, stations []Station, usage *Usag
 				hasTeamRole = true
 			}
 		}
-		if !hasTeamRole {
+		record, recorded := records[group.Session]
+		if !hasTeamRole && (!recorded || record.closed) {
 			for _, seat := range session.Agents {
 				if seat.Role != "coordinator" {
 					out.NotOnTeam = append(out.NotOnTeam, seat)

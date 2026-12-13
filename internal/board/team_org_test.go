@@ -161,7 +161,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`,
 		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
 		"record unreadable; hierarchy unavailable.", "data-team-org-error>", `href="#` + inboxAnchor("q1") + `"`,
-		".team-org-tree li li::before", ".team-org-root::before", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
+		".team-org-tree li li::before", ".team-org-root::before", ".team-org-team::after", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("served page lacks %q", want)
@@ -286,6 +286,39 @@ func TestTeamOrgFillTeamKeepsRecordOnlyOpenAndBrokenTeams(t *testing.T) {
 	for _, want := range []string{`data-team-org-session="broken"`, `data-team-org-session="empty"`, "data-team-org-error>", "no seats", "no lead recorded"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("record-only page lacks %q", want)
+		}
+	}
+}
+
+func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
+	m := Model{
+		BaseRoot: root, GeneratedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
+		Roster: []RosterSession{{Session: "omega", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
+			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+		}}},
+		Stations: []Station{
+			{Session: "omega", Handle: "omega-lead", State: StationWorking},
+			{Session: "omega", Handle: "omega-1", State: StationWorking},
+		},
+	}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if len(m.TeamPage.Sessions) != 1 || len(m.TeamPage.Sessions[0].Agents) != 2 {
+		t.Fatalf("role-less team seats = %+v", m.TeamPage.Sessions)
+	}
+	org := m.TeamPage.Org
+	if org == nil || len(org.Teams) != 1 {
+		t.Fatalf("role-less team chart = %+v", org)
+	}
+	team := org.Teams[0]
+	if team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 2 || len(team.Coders) != 0 {
+		t.Fatalf("role-less team classification = %+v", team)
+	}
+	for _, seat := range team.Others {
+		if seat.Target != stationPlateID("omega", seat.Handle) {
+			t.Fatalf("role-less seat target = %+v", seat)
 		}
 	}
 }
@@ -457,8 +490,10 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 	compact := string(css)
 	media := strings.Index(compact, "@media (max-width: 600px)")
 	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||
-		!strings.Contains(compact[media:], ".team-org-leads, .team-org-consultants { flex: 0 0 auto;") {
-		t.Fatal("390 px CSS does not keep one stacked lead and consultant tree")
+		!strings.Contains(compact[media:], ".team-org-leads, .team-org-consultants { flex: 0 0 auto;") ||
+		!strings.Contains(compact[media:], ".team-org-team::before { top: -28px; bottom: -28px; height: auto;") ||
+		!strings.Contains(compact[media:], ".team-org-team:last-child::before { bottom: 0;") {
+		t.Fatal("390 px CSS does not keep one stacked lead and consultant tree with a joined trunk")
 	}
 	for _, forbidden := range []string{"innerHTML", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {
 		if strings.Contains(source, forbidden) {
