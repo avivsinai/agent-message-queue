@@ -1416,8 +1416,10 @@ The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 `→ Answered` for another AMQ answer from the owner, `→ settled in chat`
 when an owner settlement cites a newer owner message, `→ Closed by <handle>`
 when the requester closes it, or `→ Expired` after 14 days. A reply to a
-closed post is not delivered as an answer; Buzz says that the request was
-already closed.
+closed post is delivered once as ordinary owner mail, with no answer link
+or reply command. Buzz says it was delivered as an ordinary message.
+Settlement and answer publication are serialized per request: whichever
+publishes first determines the request history.
 
 Reactions do not answer these requests. Each post belongs to the requesting
 session's channel. There is no machine-wide channel, and requests from other
