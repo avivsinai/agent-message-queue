@@ -137,7 +137,7 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 			t.Run("replay after "+step, func(t *testing.T) {
 				mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), oldSlot, 0600))
 				mustOK(t, os.WriteFile(zapgate.BindingPath(root), oldMarker, 0600))
-				var gateFixture []byte = oldGate
+				gateFixture := oldGate
 				if reason == zapgate.ReasonSurrendered {
 					var surrendered zapgate.Gate
 					mustOK(t, json.Unmarshal(oldGate, &surrendered))

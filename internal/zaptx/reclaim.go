@@ -119,7 +119,7 @@ func loadReclaimJournal(c *fsq.DeliveryRoot, tx string) (state, error) {
 	}
 	for _, line := range lines[:len(lines)-1] {
 		var e entry
-		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.Record.At.IsZero() || e.Record.At.Location() != time.UTC || s.advance(e.Record) != nil {
+		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.At.IsZero() || e.At.Location() != time.UTC || s.advance(e.Record) != nil {
 			return state{}, ErrJournal
 		}
 		if e.Phase == "begin" && e.Prior != nil && e.Prior.Generation != e.Generation {
