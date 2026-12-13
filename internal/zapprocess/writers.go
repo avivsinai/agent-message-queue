@@ -65,14 +65,17 @@ func checkWriters(processes []process, created time.Time) error {
 		if p.startKnown && p.started.Truncate(time.Second).After(created.Truncate(time.Second)) {
 			continue
 		}
+		if executable == "amq-keepalive" {
+			continue
+		}
 		if !safeCommandName.MatchString(executable) {
 			return &WritersUnresolvedError{PID: p.pid, Executable: "unknown"}
 		}
-		subcommand, recognized := firstSubcommand(p.args)
+		subcommand, tail, recognized := firstSubcommand(p.args)
 		if !recognized {
 			return &WritersUnresolvedError{PID: p.pid, Executable: executable}
 		}
-		if longRunningWriter(executable, subcommand, commandArgs(p.args, subcommand)) {
+		if longRunningWriter(executable, subcommand, tail) {
 			continue
 		}
 		return &WritersUnresolvedError{PID: p.pid, Executable: executable, Subcommand: subcommand}
@@ -91,30 +94,43 @@ func amqFamily(executable string) bool {
 // firstSubcommand skips known global options and their separate values. It
 // reports an unrecognized command, including an option-looking or malformed
 // word, rather than allowing argv text to hide a writer or enter an error.
-func firstSubcommand(args []string) (string, bool) {
+func firstSubcommand(args []string) (string, []string, bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			if i+1 < len(args) && safeCommandName.MatchString(args[i+1]) {
-				return args[i+1], true
+				return args[i+1], args[i+2:], true
 			}
-			return "", false
+			return "", nil, false
 		}
-		if strings.HasPrefix(arg, "--") && !strings.Contains(arg, "=") && globalOptionTakesValue(arg) {
+		if !strings.Contains(arg, "=") && globalOptionTakesValue(arg) {
+			if i+1 >= len(args) {
+				return "", nil, false
+			}
 			i++
 			continue
 		}
-		if strings.HasPrefix(arg, "--") && strings.Contains(arg, "=") {
+		if globalBooleanOption(arg) {
 			continue
 		}
 		if !strings.HasPrefix(arg, "-") && safeCommandName.MatchString(arg) {
-			return arg, true
+			return arg, args[i+1:], true
 		}
-		return "", false
+		return "", nil, false
 	}
 	// Only the bare amq wake loop is recognized without arguments. Other
 	// bare invocations remain unresolved, not silently certified read-only.
-	return "", false
+	return "", nil, false
+}
+
+func globalBooleanOption(arg string) bool {
+	switch arg {
+	case "--no-update-check", "--json", "--strict",
+		"--no-update-check=true", "--no-update-check=false",
+		"--json=true", "--json=false", "--strict=true", "--strict=false":
+		return true
+	}
+	return false
 }
 
 func globalOptionTakesValue(arg string) bool {
@@ -131,8 +147,6 @@ func globalOptionTakesValue(arg string) bool {
 // copy an unresolved writer. Wake one-shot subcommands are not wake loops.
 func longRunningWriter(executable, subcommand string, args []string) bool {
 	switch executable {
-	case "amq-keepalive":
-		return true
 	case "amq":
 		if subcommand == "monitor" {
 			return true
@@ -142,15 +156,6 @@ func longRunningWriter(executable, subcommand string, args []string) bool {
 		return subcommand == "serve" || subcommand == "sync" && hasArg(args, "--watch")
 	}
 	return false
-}
-
-func commandArgs(args []string, subcommand string) []string {
-	for i, arg := range args {
-		if arg == subcommand {
-			return args[i+1:]
-		}
-	}
-	return nil
 }
 
 func hasArg(args []string, want string) bool {
