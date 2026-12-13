@@ -15,6 +15,45 @@ func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
+	rosterSeats := make(map[usage.RosterKey]bool)
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			rosterSeats[usage.RosterKey{Session: agent.Session, Handle: agent.Handle}] = true
+		}
+	}
+	sessionIndex := make(map[string]int, len(seats.Sessions))
+	for i, session := range seats.Sessions {
+		sessionIndex[session.Session] = i
+	}
+	// Team-only recovery: an open record keeps its exact role-less roster
+	// seats on Team. The shared Coders projection remains unchanged.
+	notOnTeam := make([]TeamSeat, 0, len(seats.NotOnTeam))
+	for _, seat := range seats.NotOnTeam {
+		record, recorded := records[seat.Session]
+		key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
+		if recorded && !record.closed && seat.Role == "" && rosterSeats[key] {
+			i, exists := sessionIndex[seat.Session]
+			if !exists {
+				i = len(seats.Sessions)
+				sessionIndex[seat.Session] = i
+				seats.Sessions = append(seats.Sessions, TeamSession{Session: seat.Session, Agents: []TeamSeat{}})
+			}
+			seats.Sessions[i].Agents = append(seats.Sessions[i].Agents, seat)
+			continue
+		}
+		notOnTeam = append(notOnTeam, seat)
+	}
+	seats.NotOnTeam = notOnTeam
+	var recordOnly []string
+	for session, record := range records {
+		if _, exists := sessionIndex[session]; !exists && !record.closed {
+			recordOnly = append(recordOnly, session)
+		}
+	}
+	slices.Sort(recordOnly)
+	for _, session := range recordOnly {
+		seats.Sessions = append(seats.Sessions, TeamSession{Session: session, Agents: []TeamSeat{}})
+	}
 	var members []teamMemberRef
 	for _, session := range seats.Sessions {
 		for _, seat := range session.Agents {
@@ -29,20 +68,6 @@ func (s Snapshot) fillTeam(m *Model) {
 				members = append(members, teamMemberRef{Session: agent.Session, Handle: agent.Handle, Role: agent.Role})
 			}
 		}
-	}
-	present := make(map[string]bool, len(seats.Sessions))
-	for _, session := range seats.Sessions {
-		present[session.Session] = true
-	}
-	var recordOnly []string
-	for session, record := range records {
-		if !present[session] && !record.closed {
-			recordOnly = append(recordOnly, session)
-		}
-	}
-	slices.Sort(recordOnly)
-	for _, session := range recordOnly {
-		seats.Sessions = append(seats.Sessions, TeamSession{Session: session, Agents: []TeamSeat{}})
 	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0}
 	if err != nil {

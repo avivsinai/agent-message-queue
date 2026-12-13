@@ -293,27 +293,48 @@ func TestTeamOrgFillTeamKeepsRecordOnlyOpenAndBrokenTeams(t *testing.T) {
 func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, root, "psi", "", "2026-12-01T09:00:00Z")
+	setTeamRecordState(t, root, "psi", "closed")
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
 	m := Model{
 		BaseRoot: root, GeneratedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
-		Roster: []RosterSession{{Session: "omega", Agents: []RosterAgent{
-			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
-			{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
-		}}},
+		Roster: []RosterSession{
+			{Session: "omega", Agents: []RosterAgent{
+				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
+				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+			}},
+			{Session: "psi", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "psi", Handle: "psi-lead"}}}},
+			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder"}}}},
+		},
 		Stations: []Station{
 			{Session: "omega", Handle: "omega-lead", State: StationWorking},
 			{Session: "omega", Handle: "omega-1", State: StationWorking},
+			{Session: "psi", Handle: "psi-lead", State: StationWorking},
+			{Session: "alpha", Handle: "alpha-1", State: StationWorking},
 		},
 	}
-	(Snapshot{BaseRoot: root}).fillTeam(&m)
-	if len(m.TeamPage.Sessions) != 1 || len(m.TeamPage.Sessions[0].Agents) != 2 {
-		t.Fatalf("role-less team seats = %+v", m.TeamPage.Sessions)
+	snapshot := Snapshot{BaseRoot: root}
+	snapshot.prepareCoders(&m)
+	if m.Coders == nil || len(m.Coders.Rows) != 1 || m.Coders.Rows[0].Handle != "alpha-1" {
+		t.Fatalf("Coders page changed with Team role recovery: %+v", m.Coders)
 	}
-	org := m.TeamPage.Org
-	if org == nil || len(org.Teams) != 1 {
-		t.Fatalf("role-less team chart = %+v", org)
+	snapshot.fillTeam(&m)
+	if len(m.TeamPage.Sessions) != 2 {
+		t.Fatalf("open and closed role-less records = %+v", m.TeamPage.Sessions)
 	}
-	team := org.Teams[0]
-	if team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 2 || len(team.Coders) != 0 {
+	if m.TeamPage.Org == nil {
+		t.Fatal("open role-less records have no chart")
+	}
+	var team *TeamOrgTeam
+	for i := range m.TeamPage.Org.Teams {
+		if m.TeamPage.Org.Teams[i].Session == "psi" {
+			t.Fatal("closed role-less record entered Team chart")
+		}
+		if m.TeamPage.Org.Teams[i].Session == "omega" {
+			team = &m.TeamPage.Org.Teams[i]
+		}
+	}
+	if team == nil || team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 2 || len(team.Coders) != 0 {
 		t.Fatalf("role-less team classification = %+v", team)
 	}
 	for _, seat := range team.Others {
@@ -492,7 +513,9 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||
 		!strings.Contains(compact[media:], ".team-org-leads, .team-org-consultants { flex: 0 0 auto;") ||
 		!strings.Contains(compact[media:], ".team-org-team::before { top: -28px; bottom: -28px; height: auto;") ||
-		!strings.Contains(compact[media:], ".team-org-team:last-child::before { bottom: 0;") {
+		!strings.Contains(compact[media:], ".team-org-team:last-child::before { bottom: auto; height: 44px;") ||
+		!strings.Contains(compact, ".team-org-name { display: block; padding-left: 16px;") ||
+		!strings.Contains(compact, ".team-org-team > .read-error { padding-left: 16px;") {
 		t.Fatal("390 px CSS does not keep one stacked lead and consultant tree with a joined trunk")
 	}
 	for _, forbidden := range []string{"innerHTML", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {
