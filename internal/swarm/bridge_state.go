@@ -143,12 +143,8 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 		if err != nil || len(data)+1 <= maxBridgeStateBytes || len(s.pending) == 0 {
 			break
 		}
-		drop := len(s.pending) / 2
-		if drop == 0 {
-			drop = 1
-		}
-		s.pending = s.pending[drop:]
-		s.dropped += drop
+		s.pending = s.pending[1:]
+		s.dropped++
 	}
 	if s.dropped > droppedBefore {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)

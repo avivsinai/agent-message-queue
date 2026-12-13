@@ -248,15 +248,11 @@ func TestBridgePendingBoundDropsOldestAndSummarizesOnce(t *testing.T) {
 	for i := range 1005 {
 		store.pending = append(store.pending, BridgeEvent{
 			Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", i), Title: "pending", Status: TaskStatusInProgress,
-			Evidence: map[string]any{"payload": strings.Repeat("x", 2048)},
 		})
 	}
 	store.save(map[string]string{}, map[string]bool{})
-	if len(store.pending) > 1000 {
-		t.Fatalf("pending events = %d, want at most 1000", len(store.pending))
-	}
-	if store.dropped < 5 {
-		t.Fatalf("dropped events = %d, want at least 5", store.dropped)
+	if len(store.pending) != 1000 || store.dropped != 5 {
+		t.Fatalf("pending = %d, dropped = %d; want exactly 1000 and 5", len(store.pending), store.dropped)
 	}
 	info, err := os.Stat(store.path)
 	if err != nil {
@@ -265,23 +261,36 @@ func TestBridgePendingBoundDropsOldestAndSummarizesOnce(t *testing.T) {
 	if info.Size() >= 2<<20 {
 		t.Fatalf("state file = %d bytes, want under 2 MiB", info.Size())
 	}
-	if first := store.pending[0].TaskID; first != fmt.Sprintf("task-%04d", store.dropped) {
-		t.Fatalf("first retained event = %s after %d drops; oldest events were not dropped first", first, store.dropped)
+	if first := store.pending[0].TaskID; first != "task-0005" {
+		t.Fatalf("first retained event = %s, want task-0005 after oldest-first drops", first)
 	}
-	dropped := store.dropped
 	// The cap and file-size checks above cover the full queue. Deliver one
 	// retained row here so this recovery test does not fsync 1000 messages.
 	store.pending = store.pending[:1]
 	store.save(map[string]string{}, map[string]bool{})
-	retained := len(store.pending)
 
-	cfg.state = store
-	processPollEvents(cfg, map[string]string{}, map[string]bool{})
-	messages := bridgeMessagesForTest(t, root, "codex")
-	if len(messages) != retained+1 {
-		t.Fatalf("recovered messages = %d, want %d retained notices and one summary", len(messages), retained+1)
+	store, states, deps, resume, err := openBridgeState(cfg)
+	if err != nil || !resume || store.dropped != 5 || len(store.pending) != 1 {
+		t.Fatalf("reload pending bound: resume = %v, dropped = %d, pending = %d, err = %v", resume, store.dropped, len(store.pending), err)
 	}
-	wantSummary := fmt.Sprintf("%d task notices were dropped while delivery was failing: check the task list", dropped)
+	t.Setenv(sessionpin.EnvBaseRoot, t.TempDir())
+	t.Setenv(sessionpin.EnvSession, "outside")
+	cfg.state = store
+	processPollEvents(cfg, states, deps)
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 0 {
+		t.Fatalf("failed summary delivery produced messages: %q", messages)
+	}
+
+	if store.dropped != 5 {
+		t.Fatalf("failed summary cleared the drop count: %d", store.dropped)
+	}
+	clearBridgeSessionPinForTest(t)
+	processPollEvents(cfg, states, deps)
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != 2 {
+		t.Fatalf("recovered messages = %d, want one retained notice and one summary", len(messages))
+	}
+	const wantSummary = "5 task notices were dropped while delivery was failing: check the task list"
 	summaries := 0
 	for _, message := range messages {
 		if strings.Contains(message, "bridge_notices_dropped") {
@@ -297,6 +306,38 @@ func TestBridgePendingBoundDropsOldestAndSummarizesOnce(t *testing.T) {
 	resumeBridgeForTest(t, cfg)
 	if after := bridgeMessagesForTest(t, root, "codex"); len(after) != len(messages) {
 		t.Fatalf("restart added notices: before = %d, after = %d", len(messages), len(after))
+	}
+}
+
+func TestBridgePendingByteBudgetDropsOnlyOldestOverflow(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1000 {
+		store.pending = append(store.pending, BridgeEvent{
+			Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", i), Title: "pending", Status: TaskStatusInProgress,
+			Evidence: map[string]any{"payload": strings.Repeat("x", 1950)},
+		})
+	}
+	store.save(map[string]string{}, map[string]bool{})
+	if store.dropped == 0 || store.dropped >= 100 {
+		t.Fatalf("byte budget dropped %d events, want between 1 and 99", store.dropped)
+	}
+	if len(store.pending)+store.dropped != 1000 {
+		t.Fatalf("pending = %d, dropped = %d; want 1000 total", len(store.pending), store.dropped)
+	}
+	if first := store.pending[0].TaskID; first != fmt.Sprintf("task-%04d", store.dropped) {
+		t.Fatalf("first retained event = %s after %d drops", first, store.dropped)
+	}
+	info, err := os.Stat(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() >= 2<<20 {
+		t.Fatalf("state file = %d bytes, want under 2 MiB", info.Size())
 	}
 }
 
