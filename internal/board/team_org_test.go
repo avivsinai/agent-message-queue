@@ -1,0 +1,320 @@
+package board
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
+	root := t.TempDir()
+	const created = "2026-12-01T09:00:00Z"
+	writeTeamRecordAt(t, root, "alpha", "", created)
+	writeTeamRecordAt(t, root, "beta", "", created)
+	setTeamRecordState(t, root, "beta", "closed")
+	if err := os.WriteFile(filepath.Join(root, "extensions", "amq-team", "teams", "broken.json"), []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := launch.ParseProjectConfig(filepath.Join(root, ".amq", "launch.json"), []byte(`{
+		"schema":1,
+		"default_session":"alpha",
+		"agents":[
+			{"handle":"alpha-lead","command":["pi","--model","lead-model"]},
+			{"handle":"alpha-1","command":["pi","--model","coder-one-model"]},
+			{"handle":"alpha-2","command":["pi","--model","coder-two-model"]},
+			{"handle":"alpha-coordinator","command":["claude","--model","coordinator-model"]}
+		],
+		"consultants":[
+			{"n":1,"program":"claude","model":"consultant-one-model"},
+			{"n":2,"program":"codex","model":"consultant-two-model"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	m := Model{Project: "demo", BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}
+	var alphaAgents []RosterAgent
+	for _, declared := range parsed.Agents {
+		model := ""
+		for i := 0; i+1 < len(declared.Command); i++ {
+			if declared.Command[i] == "--model" {
+				model = declared.Command[i+1]
+			}
+		}
+		role := declared.Role
+		switch declared.Handle {
+		case "alpha-lead":
+			role = "lead"
+		case "alpha-1", "alpha-2":
+			role = "coder"
+		case "alpha-coordinator":
+			role = "coordinator"
+		}
+		alphaAgents = append(alphaAgents, RosterAgent{RosterEntry: RosterEntry{
+			Session: "alpha", Handle: declared.Handle, Role: role, Model: model, Harness: declared.Adapter,
+			ValidHandle: true, Counted: true, PresenceStatus: "running", PresenceSource: "terminal", PresenceAt: now,
+			LastReadAt: now, LastSentAt: now,
+		}})
+	}
+	m.Roster = []RosterSession{
+		{Session: "alpha", Agents: alphaAgents},
+		{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "beta-lead", Role: "lead", Model: "beta-model", ValidHandle: true}}}},
+		{Session: "broken", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "broken", Handle: "broken-lead", Role: "lead", Model: "broken-model", ValidHandle: true}}}},
+	}
+	for _, group := range m.Roster {
+		for _, agent := range group.Agents {
+			m.Stations = append(m.Stations, newStation(&m, agent, false, now, m.Config, now))
+		}
+	}
+	m.Asks = []Ask{{
+		Key: "q1", Kind: "question", Human: true, Subject: "Need a decision", Opened: now.Add(-time.Minute),
+		From: Participant{Session: "alpha", Handle: "alpha-consultant-2"}, Owner: Participant{Handle: "user"},
+	}}
+	m.Inbox.Items = []OwnerItem{{ID: "q1", Kind: "question", Title: "Need a decision"}}
+	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
+		"q1": {Key: "q1", ID: "q1", Session: "alpha", From: "alpha-consultant-2", Kind: "question", Subject: "Need a decision"},
+	}}
+	snapshot.fillTeam(&m)
+	org := m.TeamPage.Org
+	if org == nil || len(org.Teams) != 2 {
+		t.Fatalf("open and broken chart teams = %+v", org)
+	}
+	var alpha *TeamOrgTeam
+	for i := range org.Teams {
+		if org.Teams[i].Session == "alpha" {
+			alpha = &org.Teams[i]
+		}
+		if org.Teams[i].Session == "beta" {
+			t.Fatal("closed team entered the chart")
+		}
+	}
+	if alpha == nil || alpha.Root == nil || alpha.Root.Handle != "alpha-coordinator" || alpha.Root.Model != "coordinator-model" {
+		t.Fatalf("alpha coordinator = %+v", alpha)
+	}
+	if len(alpha.Leads) != 1 || len(alpha.Consultants) != 2 || len(alpha.Coders) != 2 {
+		t.Fatalf("alpha hierarchy = %+v", alpha)
+	}
+	if alpha.Consultants[0].Handle != "alpha-consultant-1" || alpha.Consultants[1].Handle != "alpha-consultant-2" {
+		t.Fatalf("consultant declaration order = %+v", alpha.Consultants)
+	}
+	waiting := alpha.Consultants[1]
+	if waiting.WaitingCount != 1 || waiting.State != "waits" || waiting.StateWord != "waits for you" || waiting.Target != inboxAnchor("q1") {
+		t.Fatalf("waiting consultant = %+v", waiting)
+	}
+	if alpha.Root.Target != stationPlateID("alpha", "alpha-coordinator") {
+		t.Fatalf("coordinator target = %q", alpha.Root.Target)
+	}
+	before, err := json.Marshal(buildTeamOrg(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(buildTeamOrg(m))
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("projection is not idempotent: %s != %s, %v", before, after, err)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if got := strings.Count(html, `aria-label="Team chart" data-team-org-tree`); got != 1 {
+		t.Fatalf("chart tree count = %d", got)
+	}
+	if got := strings.Count(html, "data-team-org-node "); got != 6 {
+		t.Fatalf("chart node count = %d, want coordinator + lead + two consultants + two coders", got)
+	}
+	for _, want := range []string{
+		`data-team-org-session="alpha"`, `data-team-org-session="broken"`,
+		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 questions",
+		"record unreadable; hierarchy unavailable.", `href="#` + inboxAnchor("q1") + `"`,
+		".team-org-tree li li::before", "@media (max-width: 600px)",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("served page lacks %q", want)
+		}
+	}
+	if strings.Contains(html, `data-team-org-session="beta"`) {
+		t.Error("closed team has a chart entry")
+	}
+	fields, err := json.Marshal(teamViewFields(m))
+	if err != nil || !strings.Contains(string(fields), `"waiting_count":1`) || !strings.Contains(string(fields), `"state_word":"waits for you"`) {
+		t.Fatalf("JSON chart does not agree: %s, %v", fields, err)
+	}
+	var text strings.Builder
+	writeTeam(&text, m.TeamPage)
+	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model — waits for you — 1 questions") {
+		t.Fatalf("text chart does not agree: %s", text.String())
+	}
+}
+
+func TestTeamOrgRepeatsRecordedRootForEachSession(t *testing.T) {
+	m := Model{Roster: []RosterSession{{Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "hub", Role: "coordinator", Model: "opus"}}}}},
+		Stations: []Station{{Handle: "hub", State: StationWorking}},
+		TeamPage: TeamViewPage{recordsPresent: true},
+	}
+	for _, session := range []string{"alpha", "beta"} {
+		m.TeamPage.Sessions = append(m.TeamPage.Sessions, TeamSessionPage{
+			Session: session, Conversation: TeamConversation{Coordinator: "hub", CoordinatorStatus: "recorded", CoordinatorCount: 1},
+			Agents: []teamAgentFace{{Handle: session + "-lead", Role: "lead", State: "quiet"}},
+		})
+	}
+	org := buildTeamOrg(m)
+	if org == nil || len(org.Teams) != 2 {
+		t.Fatalf("chart = %+v", org)
+	}
+	for _, team := range org.Teams {
+		if team.Root == nil || team.Root.Handle != "hub" || team.Root.Target != stationPlateID("", "hub") {
+			t.Fatalf("%s root = %+v", team.Session, team.Root)
+		}
+	}
+}
+
+func TestTeamOrgMissingCoordinatorRetainsEverySeat(t *testing.T) {
+	for _, status := range []string{"missing", "ambiguous"} {
+		t.Run(status, func(t *testing.T) {
+			m := Model{TeamPage: TeamViewPage{recordsPresent: true, Sessions: []TeamSessionPage{{
+				Session: "alpha", Conversation: TeamConversation{CoordinatorStatus: status},
+				Agents: []teamAgentFace{
+					{Handle: "lead", Role: "lead", State: "quiet"},
+					{Handle: "consultant", Role: "consultant", State: "working"},
+					{Handle: "alpha-consultant-99", Role: "coder", State: "off"},
+				},
+			}}}}
+			org := buildTeamOrg(m)
+			if org == nil || len(org.Teams) != 1 {
+				t.Fatalf("chart = %+v", org)
+			}
+			team := org.Teams[0]
+			if team.Root != nil || team.CoordinatorNote != "no coordinator recorded" {
+				t.Fatalf("coordinator = %+v, note = %q", team.Root, team.CoordinatorNote)
+			}
+			if len(team.Leads) != 1 || len(team.Consultants) != 1 || len(team.Coders) != 1 {
+				t.Fatalf("a seat was dropped: %+v", team)
+			}
+			if team.Coders[0].Handle != "alpha-consultant-99" {
+				t.Fatalf("handle text overrode the declared role: %+v", team.Coders)
+			}
+		})
+	}
+}
+
+func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
+	root := t.TempDir()
+	m := Model{BaseRoot: root, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{
+		RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead"},
+	}}}}}
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if m.TeamPage.Org != nil {
+		t.Fatal("roster-only team created a chart without a team record")
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	teamStart := strings.Index(html, `<section class="view view-team"`)
+	if teamStart < 0 {
+		t.Fatal("Team section is absent")
+	}
+	teamEnd := strings.Index(html[teamStart:], "</section>")
+	if teamEnd < 0 || strings.Contains(html[teamStart:teamStart+teamEnd], "data-team-org") {
+		t.Fatal("zero-record Team section gained chart markup")
+	}
+	const modelOpen = `<script type="application/json" id="model">`
+	modelStart := strings.Index(html, modelOpen)
+	if modelStart < 0 {
+		t.Fatal("embedded model is absent")
+	}
+	modelEnd := strings.Index(html[modelStart+len(modelOpen):], "</script>")
+	if modelEnd < 0 || strings.Contains(html[modelStart+len(modelOpen):modelStart+len(modelOpen)+modelEnd], `"team_org"`) {
+		t.Fatal("zero-record page gained chart model data")
+	}
+	large := Model{TeamPage: TeamViewPage{recordsPresent: true}}
+	for team := 0; team < 6; team++ {
+		session := TeamSessionPage{Session: "team-" + strconv.Itoa(team), Conversation: TeamConversation{CoordinatorStatus: "missing"}}
+		for coder := 0; coder < 20; coder++ {
+			session.Agents = append(session.Agents, teamAgentFace{Handle: "coder-" + strconv.Itoa(coder), Role: "coder", State: "working"})
+		}
+		large.TeamPage.Sessions = append(large.TeamPage.Sessions, session)
+	}
+	org := buildTeamOrg(large)
+	if org == nil || len(org.Teams) != 6 {
+		t.Fatalf("large fleet teams = %+v", org)
+	}
+	for _, team := range org.Teams {
+		if len(team.Coders) != 20 {
+			t.Fatalf("large fleet team %s has %d coders", team.Session, len(team.Coders))
+		}
+	}
+}
+
+func TestTeamOrgDOMKeepsOneKeyboardTreeAtBothWidths(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("Node.js is required to exercise the chart DOM")
+	}
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(js)
+	for _, forbidden := range []string{"innerHTML", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {
+		if strings.Contains(source, forbidden) {
+			t.Fatalf("chart script contains forbidden %q", forbidden)
+		}
+	}
+	harness := `
+const vm = require("vm");
+function element(tag) {
+  return {tag:tag, className:"", attrs:{}, children:[], _text:"",
+    set textContent(value) { this._text = String(value); this.children = []; },
+    get textContent() { return this._text + this.children.map(text).join(""); },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    append(...nodes) { this.children.push(...nodes); }
+  };
+}
+function text(node) { return node.nodeType === 3 ? node.value : node.textContent; }
+function walk(node, visit) { visit(node); (node.children || []).forEach(child => { if (child.tag) walk(child, visit); }); }
+function shape(node) { return {tag:node.tag, attrs:node.attrs, children:node.children.filter(child => child.tag).map(shape)}; }
+const tree = element("ul");
+const view = {querySelector(selector) { return selector === "[data-team-org-tree]" ? tree : null; }};
+const model = {teams:[{session:"alpha", name:"alpha", root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"working",waiting_count:0,target:"station-coord"},
+  leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"quiet",waiting_count:0}],
+  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:1,target:"inbox-q"}],
+  coders:Array.from({length:20}, (_,i) => ({session:"alpha",handle:"coder-"+i,model:"pi",state:"working",state_word:"working",waiting_count:0}))}]};
+const context = {snapshot:{team_org:model}, window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }}};
+vm.createContext(context);
+vm.runInContext(SCRIPT, context);
+context.window.amqRenderTeamOrg(view);
+const first = JSON.stringify(shape(tree));
+context.window.amqRenderTeamOrg(view);
+if (JSON.stringify(shape(tree)) !== first) throw new Error("refresh duplicated or changed the tree");
+let teams = 0, lists = 0, nodes = [], links = [];
+walk(tree, node => {
+  if (node.attrs["data-team-org-session"] !== undefined) teams++;
+  if (node.tag === "ul") lists++;
+  if (node.attrs["data-team-org-node"] !== undefined) nodes.push(node);
+  if (node.tag === "a") links.push(node);
+});
+if (teams !== 1 || nodes.length !== 23 || links.length !== 2) throw new Error("wrong tree, nodes, or links: " + teams + "/" + nodes.length + "/" + links.length);
+if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
+if (text(tree).indexOf("consultant · gpt — waits for you — 1 questions") < 0) throw new Error("seat line is incomplete");
+if (tree.children.length !== 1 || lists < 4) throw new Error("chart is not one nested list tree");
+context.window.innerWidth = 390;
+context.window.amqRenderTeamOrg(view);
+if (JSON.stringify(shape(tree)) !== first) throw new Error("390px created a second structure");
+`
+	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
+	cmd := exec.Command(node, "-e", harness)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("chart DOM: %v\n%s", err, out)
+	}
+}

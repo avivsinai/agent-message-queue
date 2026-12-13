@@ -112,6 +112,14 @@ Floor sits under More. More also lists each declared team by session. `/<token>/
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
+The Team page also shows a read-only chart from the same team records and
+seat projection. Each open team has its coordinator root, declared lead,
+consultants, and coders. A missing or ambiguous coordinator is named without
+hiding seats. Nodes use the existing Floor state and owner-question wait count;
+links go only to an existing Floor seat or waiting Inbox item. The same nested
+list works at desktop and phone widths, without execution controls or another
+data read.
+
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:

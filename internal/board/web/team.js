@@ -72,6 +72,7 @@
   function restore(view) {
     if (!view) { return; }
     selectTeam(view);
+    if (window.amqRenderTeamOrg) { window.amqRenderTeamOrg(view); }
     syncDisclosures(view);
     panes(view).forEach(function (pane) {
       if (pane.closest(".team-session").hidden) { return; }

@@ -29,7 +29,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 	}
-	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions))}
+	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0}
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out
@@ -108,6 +108,7 @@ func (s Snapshot) fillTeam(m *Model) {
 		}
 	}
 	m.TeamPage = out
+	m.TeamPage.Org = buildTeamOrg(*m)
 }
 
 func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {
@@ -232,5 +233,9 @@ func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
 }
 
 func teamViewFields(m Model) map[string]any {
-	return map[string]any{"teams": openTeamSessions(m.TeamPage.Sessions)}
+	fields := map[string]any{"teams": openTeamSessions(m.TeamPage.Sessions)}
+	if m.TeamPage.Org != nil {
+		fields["org"] = m.TeamPage.Org
+	}
+	return fields
 }
