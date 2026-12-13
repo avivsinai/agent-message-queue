@@ -47,16 +47,16 @@ func TestParseTriageRefusesInvalidBlock(t *testing.T) {
 		{"unknown key", `{"triage":{"blocks":2}}`, "context.triage.blocks: unknown field"},
 		{"look for over 120 code points", `{"triage":{"look_for":"` + strings.Repeat("x", 121) + `"}}`, "context.triage.look_for"},
 		{"look for has a newline", `{"triage":{"look_for":"first\nsecond"}}`, "context.triage.look_for"},
-		// Builder review F2: bidi controls reorder owner-facing text.
+		// bidi controls reorder owner-facing text.
 		{"look for has a bidi control", `{"triage":{"look_for":"first\u202esecond"}}`, "context.triage.look_for"},
 		{"unknown effort", `{"triage":{"effort":"soon"}}`, "want glance, minutes or deep"},
 		{"too many links", `{"triage":{"links":[{"label":"1","url":"https://example.com"},{"label":"2","url":"https://example.com"},{"label":"3","url":"https://example.com"},{"label":"4","url":"https://example.com"}]}}`, "context.triage.links"},
 		{"link label over 40 code points", `{"triage":{"links":[{"label":"` + strings.Repeat("x", 41) + `","url":"https://example.com"}]}}`, "context.triage.links[0].label"},
 		{"link without a label", `{"triage":{"links":[{"url":"https://example.com"}]}}`, "context.triage.links[0].label: required"},
 		{"javascript link", `{"triage":{"links":[{"label":"Preview","url":"javascript:alert(1)"}]}}`, "context.triage.links[0].url"},
-		// Builder review F2: a URL is owner-facing text too.
+		// a URL is owner-facing text too.
 		{"url with a bidi control", `{"triage":{"links":[{"label":"Preview","url":"https://example.com/\u202e"}]}}`, "context.triage.links[0].url"},
-		// Builder review F1: userinfo can mislead and can retain a password.
+		// userinfo can mislead and can retain a password.
 		{"url with a misleading user name", `{"triage":{"links":[{"label":"Preview","url":"https://github.com@evil.example/x"}]}}`, "must not carry a user name or password"},
 		{"url with a password", `{"triage":{"links":[{"label":"Preview","url":"https://user:TOKEN@example.com/x"}]}}`, "must not carry a user name or password"},
 		{"https without a hostname", `{"triage":{"links":[{"label":"Preview","url":"https://:443"}]}}`, "want an absolute URL with a host"},
