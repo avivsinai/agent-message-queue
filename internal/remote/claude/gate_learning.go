@@ -11,7 +11,7 @@ import (
 
 // recordGateLearning is deliberately separate from the gate result. Learning
 // failures are local diagnostics only and never change permission behavior.
-func recordGateLearning(scope *gateScope, data []byte, result gate.Result) {
+func recordGateLearning(scope *gateScope, data []byte, result gate.Result, projectRoot string) {
 	defer func() {
 		if recover() != nil {
 			fmt.Fprintln(os.Stderr, "permission learning: internal error")
@@ -21,7 +21,7 @@ func recordGateLearning(scope *gateScope, data []byte, result gate.Result) {
 		fmt.Fprintln(os.Stderr, "permission learning: input exceeds 64 KiB")
 		return
 	}
-	event, err := permlearn.Parse(data, time.Now())
+	event, err := permlearn.ParseAtRoot(data, time.Now(), projectRoot)
 	if err == nil {
 		event.Denied = result.Decision == gate.Deny
 		if scope == nil {

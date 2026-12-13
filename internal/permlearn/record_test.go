@@ -33,18 +33,90 @@ func openRecordRoot(t *testing.T) *fsq.DeliveryRoot {
 
 func recordedEvent(t *testing.T, project string) Event {
 	t.Helper()
+	return recordedEventAt(t, "/work/"+project)
+}
+
+func recordedEventAt(t *testing.T, cwd string) Event {
+	t.Helper()
+	event, err := Parse(recordedPayload(t, cwd), time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
+
+func recordedPayload(t *testing.T, cwd string) []byte {
+	t.Helper()
 	payload, err := json.Marshal(map[string]any{
-		"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/work/" + project,
+		"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
 		"tool_input": map[string]any{"command": "go test ./..."},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	event, err := Parse(payload, time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	return payload
+}
+
+func TestParseAtRootSharesSubfolderAndSymlink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "shared")
+	subfolder := filepath.Join(root, "cmd", "tool")
+	if err := os.MkdirAll(subfolder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	fromSubfolder, err := ParseAtRoot(recordedPayload(t, subfolder), now, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return event
+	fromAlias, err := ParseAtRoot(recordedPayload(t, alias), now, alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Key(fromSubfolder) != Key(fromAlias) || fromSubfolder.ProjectID != fromAlias.ProjectID {
+		t.Fatalf("same project split: %+v != %+v", fromSubfolder, fromAlias)
+	}
+}
+
+func TestProjectIdentityRefusesUncertainSymlink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink("loop", root); err != nil {
+		t.Fatal(err)
+	}
+	payload := recordedPayload(t, root)
+	if _, err := ParseAtRoot(payload, time.Now(), root); err == nil {
+		t.Fatal("uncertain project root produced a learning identity")
+	}
+}
+
+func TestProjectIdentitySeparatesSameBasenameRoots(t *testing.T) {
+	base := t.TempDir()
+	firstRoot := filepath.Join(base, "alice", "shared")
+	secondRoot := filepath.Join(base, "bob", "shared")
+	for _, root := range []string{firstRoot, secondRoot} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := recordedEventAt(t, firstRoot)
+	second := recordedEventAt(t, secondRoot)
+	if Key(first) == Key(second) {
+		t.Fatalf("same-basename projects share key %q", Key(first))
+	}
+	storeRoot := openRecordRoot(t)
+	if err := RecordEvent(storeRoot, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordEvent(storeRoot, second); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readRecordedState(storeRoot)
+	if err != nil || len(state.Records) != 2 {
+		t.Fatalf("records = %d, %v", len(state.Records), err)
+	}
 }
 
 func TestRecordEventCoalescesSources(t *testing.T) {

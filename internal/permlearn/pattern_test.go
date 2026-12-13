@@ -27,6 +27,7 @@ type sharedCorpus struct {
 		Error       bool            `json:"error"`
 		Denied      *bool           `json:"denied,omitempty"`
 		Project     string          `json:"project,omitempty"`
+		Root        string          `json:"root,omitempty"`
 	} `json:"cases"`
 }
 
@@ -90,13 +91,18 @@ func TestSharedCorpus(t *testing.T) {
 				t.Fatalf("denied = %t, want %t", event.Denied, *tc.Denied)
 			}
 			gotKey := Key(event)
-			if tc.Key != "" && gotKey != tc.Key {
-				t.Fatalf("key = %q, want %q (shape %q)", gotKey, tc.Key, event.Shape)
+			root := "/work/project"
+			if tc.Root != "" {
+				root = tc.Root
+			}
+			wantKey := PatternKey(projectDigest(root) + strings.TrimPrefix(string(tc.Key), "project"))
+			if tc.Key != "" && gotKey != wantKey {
+				t.Fatalf("key = %q, want %q (shape %q)", gotKey, wantKey, event.Shape)
 			}
 			if tc.Key == "" && !strings.HasSuffix(string(gotKey), " | "+string(tc.Class)) {
 				t.Fatalf("key %q does not include class %q", gotKey, tc.Class)
 			}
-			if tc.Prefix != "" && !strings.HasPrefix(string(gotKey), "project | Bash "+tc.Prefix+" | ") {
+			if tc.Prefix != "" && !strings.Contains(string(gotKey), " | Bash "+tc.Prefix+" | ") {
 				t.Fatalf("key = %q, want risky prefix %q", gotKey, tc.Prefix)
 			}
 			if got := Class(event); got != tc.Class {
