@@ -42,7 +42,7 @@ func ask(ctx context.Context, title, body string, buttons []string, giveUpAfter 
 	script := "set dialogResult to display dialog " + appleScriptString(body) +
 		" with title " + appleScriptString(title) +
 		" buttons {" + strings.Join(quoted, ", ") + "}" +
-		" default button " + appleScriptString(buttons[0]) +
+		" default button 1" +
 		" giving up after " + strconv.FormatInt(seconds, 10) +
 		"\nreturn button returned of dialogResult"
 	ctx, cancel := context.WithTimeout(ctx, giveUpAfter+5*time.Second)
@@ -58,12 +58,7 @@ func ask(ctx context.Context, title, body string, buttons []string, giveUpAfter 
 		}
 		return 0, false, fmt.Errorf("osascript: %w", err)
 	}
-	result := strings.TrimSpace(string(out))
-	label, ok := strings.CutPrefix(result, "button returned:")
-	if !ok {
-		return 0, false, fmt.Errorf("osascript returned an invalid result %q", result)
-	}
-	label = strings.TrimSpace(label)
+	label := strings.TrimSpace(string(out))
 	if label == "" {
 		return 0, false, nil
 	}

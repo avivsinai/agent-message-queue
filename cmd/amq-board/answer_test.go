@@ -168,9 +168,6 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		if scenario == "blocking" {
 			decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
 		}
-		if scenario == "blocking_door" {
-			decisionContext = `{"decision":{"blocking":true,"door":"one-way","options":[{"label":"Today"},{"label":"Later"}]}}`
-		}
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 	}
 	if scenario == "single_launch_worker" {

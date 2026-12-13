@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +22,12 @@ const (
 type popupAsk func(context.Context, string, string, []string, time.Duration) (int, bool, error)
 
 type questionPopup struct {
-	run    *syncRun
-	log    func(string, ...any)
-	ask    popupAsk
-	answer board.SubmitAnswer
-	open   func(context.Context) error
+	run      *syncRun
+	platform string
+	log      func(string, ...any)
+	ask      popupAsk
+	answer   board.SubmitAnswer
+	open     func(context.Context) error
 
 	start sync.Once
 	wake  chan struct{}
@@ -36,26 +37,40 @@ type questionPopup struct {
 	seen    map[string]bool
 	pending []board.OwnerItem
 	cancel  context.CancelFunc
+	view    board.Snapshot
 }
 
 func newQuestionPopup(run *syncRun, log func(string, ...any)) *questionPopup {
-	return &questionPopup{run: run, log: log, wake: make(chan struct{}, 1), seen: map[string]bool{}}
+	return &questionPopup{run: run, platform: runtime.GOOS, log: log, wake: make(chan struct{}, 1), seen: map[string]bool{}}
 }
 
 func (p *questionPopup) pass(ctx context.Context, state board.Snapshot, passErr error, cfg board.Config) {
-	enabled := passErr == nil && cfg.Notifications.Popup == board.NotificationPopupBlocking && popupSourcesHealthy(state)
-	if !enabled {
+	if p.platform != "darwin" {
+		return
+	}
+	if cfg.Notifications.Popup != board.NotificationPopupBlocking {
 		p.offer(ctx, nil, false)
 		return
 	}
-	// A watch-held snapshot is bodyless; owner questions need the verified view.
+	// A bad pass adds nothing and leaves active and queued dialogs unchanged.
+	if passErr != nil || !popupSourcesHealthy(state) {
+		return
+	}
+	held := state
+	if p.view.Generation == state.Generation {
+		held = p.view
+	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	view, err := p.run.store.ReadView(readCtx)
+	view, err := p.run.store.ReadHeldView(readCtx, held)
 	cancel()
 	if err != nil {
 		p.report("amq-board: popup question view: %v\n", err)
 		return
 	}
+	if view.Generation != state.Generation || !popupSourcesHealthy(view) {
+		return
+	}
+	p.view = view
 	model := view.ProjectFresh(cfg, p.run.loader.Now(), version, p.run.store.Freshness())
 	items := append([]board.OwnerItem(nil), model.Inbox.Items...)
 	if model.Inbox.Older != nil {
@@ -89,6 +104,11 @@ func popupCandidates(items []board.OwnerItem, seen map[string]bool) []board.Owne
 func popupButtons(item board.OwnerItem) []string {
 	buttons := []string{popupOpenBoard}
 	if item.Door == "" && len(item.Options) > 0 && len(item.Options) <= 2 {
+		for _, option := range item.Options {
+			if strings.EqualFold(strings.TrimSpace(option.Label), popupOpenBoard) {
+				return buttons
+			}
+		}
 		for _, option := range item.Options {
 			buttons = append(buttons, option.Label)
 		}
@@ -215,11 +235,10 @@ func openPopupBoard(ctx context.Context, storeDir string) error {
 	if !ok || record.StoreDigest != storeDigest(storeDir) || !pidAlive(record.PID) {
 		return errors.New("no live board serves this project")
 	}
-	u, err := url.Parse(record.URL)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || record.Token == "" {
+	target := boardServeStatusURL(record)
+	if target == "" {
 		return errors.New("the board serve record has an invalid local URL")
 	}
-	target := strings.TrimRight(record.URL, "/") + "/" + record.Token + "/"
 	if out, err := exec.CommandContext(ctx, "/usr/bin/open", target).CombinedOutput(); err != nil {
 		return fmt.Errorf("open board: %w: %s", err, strings.TrimSpace(string(out)))
 	}

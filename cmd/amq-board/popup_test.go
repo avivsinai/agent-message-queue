@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ func TestPopupButtonsAlwaysDefaultToOpenBoard(t *testing.T) {
 		{name: "three options", item: board.OwnerItem{Options: []board.OwnerOption{{Label: "A"}, {Label: "B"}, {Label: "C"}}}, want: []string{"Open board"}},
 		{name: "no options", item: board.OwnerItem{}, want: []string{"Open board"}},
 		{name: "one-way door", item: board.OwnerItem{Door: "one-way", Options: []board.OwnerOption{{Label: "Ship"}}}, want: []string{"Open board"}},
+		{name: "option duplicates default", item: board.OwnerItem{Options: []board.OwnerOption{{Label: "open board"}, {Label: "Ship"}}}, want: []string{"Open board"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := popupButtons(tc.item); !reflect.DeepEqual(got, tc.want) || got[0] != popupOpenBoard {
@@ -47,11 +49,57 @@ func TestPopupCandidatesFilterAndNeverRepeat(t *testing.T) {
 	}
 }
 
+func TestPopupPassBadPassPreservesQueueAndOffCancels(t *testing.T) {
+	cfg := board.DefaultConfig()
+	cfg.Notifications.Popup = board.NotificationPopupBlocking
+	for _, tc := range []struct {
+		name    string
+		passErr error
+		state   board.Snapshot
+	}{
+		{name: "failed pass", passErr: errors.New("degraded")},
+		{name: "degraded history", state: board.Snapshot{Input: board.Input{Results: []board.NamedResult{
+			{Name: "amq", Result: board.Result{Status: board.StatusOK}},
+			{Name: "amq-history", Result: board.Result{Status: board.StatusDegraded, ReadFailed: true}},
+		}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newQuestionPopup(nil, nil)
+			p.platform = "darwin"
+			p.enabled = true
+			p.pending = []board.OwnerItem{{ID: "q2"}}
+			p.seen = map[string]bool{"q1": true, "q2": true}
+			cancelled := 0
+			p.cancel = func() { cancelled++ }
+			p.pass(context.Background(), tc.state, tc.passErr, cfg)
+			if len(p.pending) != 1 || cancelled != 0 || !p.enabled || !p.seen["q1"] || !p.seen["q2"] {
+				t.Fatalf("bad pass changed popup state: pending=%v cancelled=%d enabled=%v seen=%v", p.pending, cancelled, p.enabled, p.seen)
+			}
+		})
+	}
+	p := newQuestionPopup(nil, nil)
+	p.platform = "darwin"
+	p.enabled = true
+	p.pending = []board.OwnerItem{{ID: "q2"}}
+	cancelled := 0
+	p.cancel = func() { cancelled++ }
+	cfg.Notifications.Popup = "off"
+	p.pass(context.Background(), board.Snapshot{}, nil, cfg)
+	if len(p.pending) != 0 || cancelled != 1 || p.enabled {
+		t.Fatalf("off did not cancel: pending=%v cancelled=%d enabled=%v", p.pending, cancelled, p.enabled)
+	}
+	p = newQuestionPopup(nil, nil)
+	p.platform = "linux"
+	cfg.Notifications.Popup = board.NotificationPopupBlocking
+	p.pass(context.Background(), board.Snapshot{}, nil, cfg) // nil run proves no projection or version read
+}
+
 func TestQuestionPopupRunsOneAtATimeAndOffCancels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan string, 2)
 	release := make(chan struct{})
+	cancelled := make(chan struct{}, 1)
 	var mu sync.Mutex
 	active, maximum := 0, 0
 	p := newQuestionPopup(nil, nil)
@@ -66,6 +114,7 @@ func TestQuestionPopupRunsOneAtATimeAndOffCancels(t *testing.T) {
 		select {
 		case <-release:
 		case <-ctx.Done():
+			cancelled <- struct{}{}
 		}
 		mu.Lock()
 		active--
@@ -83,6 +132,7 @@ func TestQuestionPopupRunsOneAtATimeAndOffCancels(t *testing.T) {
 	release <- struct{}{}
 	<-started
 	p.offer(ctx, nil, false)
+	<-cancelled
 	mu.Lock()
 	if maximum != 1 {
 		t.Fatalf("maximum active dialogs = %d, want 1", maximum)
@@ -103,6 +153,7 @@ func TestPopupAnswerUsesOwnerAnswerPath(t *testing.T) {
 	}
 	loader := &board.Live{Now: time.Now, Load: func() (board.FileConfig, []string) { return board.FileConfig{}, nil }}
 	p := newQuestionPopup(&syncRun{store: f.store, env: f.env, loader: loader}, nil)
+	p.platform = "darwin"
 	delivered := make(chan board.AnswerResult, 1)
 	submit := ownerAnswer(t.Context(), f.store, f.env)
 	p.answer = func(ctx context.Context, request board.AnswerRequest) board.AnswerResult {
@@ -139,38 +190,10 @@ func TestPopupAnswerUsesOwnerAnswerPath(t *testing.T) {
 	// reject its pick after the question was answered elsewhere.
 	p.show(t.Context(), item)
 	result := <-delivered
-	if result.Reason == "" {
-		t.Fatalf("late popup answer result = %+v, want refusal", result)
+	if result.Reason != "this question was already answered" {
+		t.Fatalf("late popup answer result = %+v, want already-answered refusal", result)
 	}
 	if answers := f.answers(t); len(answers) != 1 {
 		t.Fatalf("late popup wrote another answer: %+v", answers)
-	}
-}
-
-func TestPopupOneWayDoorOnlyOpensBoard(t *testing.T) {
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "blocking_door")
-	var item board.OwnerItem
-	for _, candidate := range f.model.Inbox.Items {
-		if strings.HasSuffix(candidate.ID, "#"+f.opener) {
-			item = candidate
-		}
-	}
-	opened := 0
-	p := newQuestionPopup(nil, nil)
-	p.enabled = true
-	p.open = func(context.Context) error { opened++; return nil }
-	p.answer = func(context.Context, board.AnswerRequest) board.AnswerResult {
-		t.Fatal("one-way door wrote an answer")
-		return board.AnswerResult{}
-	}
-	p.ask = func(_ context.Context, _, _ string, buttons []string, _ time.Duration) (int, bool, error) {
-		if !reflect.DeepEqual(buttons, []string{"Open board"}) {
-			t.Fatalf("one-way buttons = %v", buttons)
-		}
-		return 0, true, nil
-	}
-	p.show(t.Context(), item)
-	if opened != 1 || len(f.answers(t)) != 0 {
-		t.Fatalf("opened = %d, answers = %v; want one open and no answer", opened, f.answers(t))
 	}
 }
