@@ -17,7 +17,7 @@ import (
 
 func TestTransferJournal(t *testing.T) {
 	tx := strings.Repeat("1", 32)
-	b := Begin{Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Peer: "other", Epoch: 1, Predecessor: strings.Repeat("a", 64), Nonce: strings.Repeat("2", 32)}
+	b := Begin{Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Peer: "other", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
 	p := Prepared{Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32)}
 	fenced := Record{Phase: "fenced"}
 	sealed := Record{Phase: "sealed", Digest: p.Digest}
@@ -94,6 +94,22 @@ func TestTransferJournal(t *testing.T) {
 			}
 			h := Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: opposite(local.Role), Epoch: b.Epoch, Predecessor: b.Predecessor, Nonce: b.Nonce}
 			must(Start(root, local.Peer, h, authority))
+			checkLineage := func(want *SourceSeal) {
+				t.Helper()
+				must(zapgate.WithTransferFamily(root, func(_, c *fsq.DeliveryRoot, _ zapgate.Marker, gate zapgate.Gate) error {
+					begin, seal, err := PrepareLineageLocked(c, gate, h.Tx)
+					if err != nil {
+						return err
+					}
+					if begin.Epoch != h.Epoch || (seal == nil) != (want == nil) || seal != nil && *seal != *want {
+						t.Fatalf("prepare lineage: begin=%+v seal=%+v want=%+v", begin, seal, want)
+					}
+					return nil
+				}))
+			}
+			if tc.role == Destination {
+				checkLineage(nil)
+			}
 			wireSlot := Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}
 			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			other := h
@@ -174,6 +190,7 @@ func TestTransferJournal(t *testing.T) {
 					must(Start(root, local.Peer, h, func(*fsq.DeliveryRoot) (Slot, History, error) {
 						return Slot{Env: h.Env, Local: h.DstSlot, Remote: h.SrcSlot, Peer: local.Peer, Role: Destination}, History{Epoch: 1, GrantHash: h.Predecessor}, nil
 					}))
+					checkLineage(&SourceSeal{Tx: tx, Digest: p.Digest})
 					must(Append(root, h.Tx, aborted))
 					must(RecoverDestination(root, h.Tx))
 					restored, _, err := zapgate.Status(root)

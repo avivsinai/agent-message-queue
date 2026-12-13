@@ -187,15 +187,51 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	return history, nil
 }
 
+// SourceSeal identifies the local artifacts sealed before surrender. Digest
+// authenticates the descriptor manifest, which in turn binds each artifact.
+type SourceSeal struct {
+	Tx, Digest string
+}
+
+// PrepareLineageLocked runs inside zapgate.WithTransferFamily before staging.
+// A nil seal on success means first import. A return must reverse the same
+// pair of slots and descend from the most recent acknowledged source grant.
+func PrepareLineageLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (Begin, *SourceSeal, error) {
+	if !ValidTx(tx) || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		return Begin{}, nil, ErrConflict
+	}
+	s, idx, err := scan(c, g, tx)
+	if err != nil {
+		return Begin{}, nil, err
+	}
+	b := s.begin
+	if idx.pending != tx || s.phase != "begin" || b.Role != Destination || !s.destinationGate(g) || b.Epoch != idx.epoch+1 {
+		return Begin{}, nil, ErrConflict
+	}
+	if idx.epoch == 0 {
+		if s.prior.State != zapgate.StateOpen || b.Predecessor != strings.Repeat("0", 64) {
+			return Begin{}, nil, ErrConflict
+		}
+		return b, nil, nil
+	}
+	if !idx.acked || s.prior.Reason != zapgate.ReasonSurrendered || b.Predecessor != idx.grant ||
+		b.Peer != idx.lastPeer || b.SrcSlot != idx.lastRemote {
+		return Begin{}, nil, ErrConflict
+	}
+	return b, &idx.seal, nil
+}
+
 type index struct {
-	acked       bool
-	fenced      bool
-	activeEpoch uint64
-	activeAt    time.Time
-	activeGrant string
-	pending     string
-	epoch       uint64
-	grant       string
+	seal                 SourceSeal
+	lastPeer, lastRemote string
+	acked                bool
+	fenced               bool
+	activeEpoch          uint64
+	activeAt             time.Time
+	activeGrant          string
+	pending              string
+	epoch                uint64
+	grant                string
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -239,6 +275,8 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 			consumed[item.begin.Epoch] = true
 			if item.begin.Epoch > idx.epoch {
 				idx.acked = item.phase == "acked"
+				idx.seal = SourceSeal{Tx: item.tx, Digest: item.digest}
+				idx.lastPeer, idx.lastRemote = item.begin.Peer, item.begin.remote()
 				idx.epoch = item.begin.Epoch
 				idx.grant = GrantDigest(item.tx, item.begin, item.prepared)
 			}
