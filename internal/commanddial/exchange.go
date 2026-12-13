@@ -53,21 +53,10 @@ func (e *TimeoutError) Error() string {
 	return "command dial timed out"
 }
 
-// Transport exposes the command's protocol pipes. CloseWrite tells the child
-// that the caller has finished its request and lets one-way exchanges end
-// without waiting for an idle timer.
-type Transport struct {
-	io.Reader
-	io.Writer
-	closeWrite func() error
-}
-
-func (t Transport) CloseWrite() error { return t.closeWrite() }
-
 // Exchange starts argv and calls protocol with its duplex standard pipes.
 // The child is killed on cancellation or an unsuccessful exchange. When both
 // the protocol and the child fail, the selected child-exit policy applies.
-func Exchange(parent context.Context, cfg Config, args []string, opts Options, protocol func(context.Context, Transport) error) error {
+func Exchange(parent context.Context, cfg Config, args []string, opts Options, protocol func(context.Context, io.ReadWriter) error) error {
 	ctx := parent
 	cancel := func() {}
 	if opts.TotalTimeout > 0 {
@@ -101,7 +90,10 @@ func Exchange(parent context.Context, cfg Config, args []string, opts Options, p
 			},
 		}
 	}
-	rw := Transport{Reader: reader, Writer: stdin, closeWrite: stdin.Close}
+	rw := struct {
+		io.Reader
+		io.Writer
+	}{reader, stdin}
 	exchangeErr := protocol(ctx, rw)
 	_ = stdin.Close()
 	_ = stdout.Close()
