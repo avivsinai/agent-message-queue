@@ -71,7 +71,7 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			if tx != "" {
 				return conn.Refuse("PROTO_MISMATCH", "pull is a first-request role reversal")
 			}
-			return servePull(conn, peer, body, cfg)
+			return servePull(ctx, conn, peer, body, cfg)
 		}
 		if tx == "" {
 			if kind != frameHello {
@@ -179,7 +179,7 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 // this host becomes the source and sends its Hello first; the dialing side
 // enters the ordinary destination exchange. On failure the peer gets the
 // existing typed refusal and no local state changes.
-func servePull(conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) error {
+func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) error {
 	var pull zaptx.Pull
 	if err := decodeJSON(body, &pull); err != nil || pull.Proto != Protocol {
 		return refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
@@ -198,6 +198,14 @@ func servePull(conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) erro
 		hello.SrcSlot != cfg.Incarnation || hello.Role != zaptx.Source {
 		return conn.Refuse("NOT_AUTHORIZED", "pull source hello does not match the request")
 	}
+	// Bind the epoch to the destination's own reserved epoch and the versions
+	// to this host's advertised set on both legs; never trust either from the
+	// peer or from a callback that could drift.
+	if pull.Epoch == ^uint64(0) {
+		return conn.Refuse("NOT_AUTHORIZED", "pull epoch overflows the next grant")
+	}
+	hello.Epoch = pull.Epoch + 1
+	hello.Versions = cfg.Versions
 	if err := conn.Reply(frameHello, hello); err != nil {
 		return err
 	}
@@ -219,10 +227,14 @@ func servePull(conn *Conn, peer xferv3.Host, body []byte, cfg ServerConfig) erro
 	if err := decodeJSON(body, &ok); err != nil {
 		return err
 	}
-	if !maps.Equal(ok.Versions, hello.Versions) {
+	if !maps.Equal(ok.Versions, cfg.Versions) {
 		return conn.Refuse("VERSION_MISMATCH", "peer changed during transfer")
 	}
-	return cfg.SourceServe(context.Background(), conn, hello)
+	// Honor cancellation before the source starts any mutation.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return cfg.SourceServe(ctx, conn, hello)
 }
 
 func refuseOrError(conn *Conn, code, line string, err error) error {

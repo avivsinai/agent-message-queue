@@ -11,8 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
-// pullPair starts an authenticated pipe with the server configured to accept
-// the agreed pull request and return a source Hello.
+// pullPair starts an authenticated pipe with the server configured with cfg.
 func pullPair(t *testing.T, cfg *ServerConfig) (*Conn, net.Conn, chan error) {
 	t.Helper()
 	left, right := net.Pipe()
@@ -48,6 +47,27 @@ func pullPair(t *testing.T, cfg *ServerConfig) (*Conn, net.Conn, chan error) {
 	return NewConn(session), left, serverDone
 }
 
+// pullConfig returns a server that authorizes the agreed pull and records the
+// source Hello it serves inline. pull.Epoch is 1, so the bound Hello epoch is 2.
+func pullConfig(hello zaptx.Hello, served chan zaptx.Hello) *ServerConfig {
+	versions := map[string]string{"amq": "test", "zap_proto": "1"}
+	return &ServerConfig{
+		Versions: versions, Peer: "client", Incarnation: "server-inc",
+		AuthorizePull: func(host string, pull zaptx.Pull) (zaptx.Hello, error) {
+			if host != "client" || pull.Proto != 1 || pull.Env != "test" || pull.DstSlot != "client-inc" || pull.Epoch != 1 {
+				return zaptx.Hello{}, zaptx.ErrUnauthorized
+			}
+			return hello, nil
+		},
+		SourceServe: func(_ context.Context, _ *Conn, h zaptx.Hello) error {
+			if served != nil {
+				served <- h
+			}
+			return nil
+		},
+	}
+}
+
 func pullHello() zaptx.Hello {
 	return zaptx.Hello{
 		Proto: 1, Tx: "0123456789abcdef0123456789abcdef", Env: "test",
@@ -60,43 +80,33 @@ func pullHello() zaptx.Hello {
 
 func TestPullReversesRolesOnSameConnection(t *testing.T) {
 	hello := pullHello()
-	sourceServed := make(chan zaptx.Hello, 1)
-	peer, _, done := pullPair(t, &ServerConfig{
-		Versions: LocalVersions("test"), Peer: "client", Incarnation: "server-inc",
-		AuthorizePull: func(host string, pull zaptx.Pull) (zaptx.Hello, error) {
-			if host != "client" || pull.Proto != 1 || pull.Env != "test" || pull.DstSlot != "client-inc" {
-				return zaptx.Hello{}, zaptx.ErrUnauthorized
-			}
-			return hello, nil
-		},
-		SourceServe: func(_ context.Context, _ *Conn, h zaptx.Hello) error {
-			sourceServed <- h
-			return nil
-		},
-	})
-	got, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Versions: map[string]string{"zap_proto": "1"}})
+	served := make(chan zaptx.Hello, 1)
+	peer, _, done := pullPair(t, pullConfig(hello, served))
+	got, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Tx != hello.Tx || got.Role != zaptx.Source || got.SrcSlot != "server-inc" || got.DstSlot != "client-inc" {
 		t.Fatalf("pull hello = %+v", got)
 	}
-	// The dialing side is now the destination: answer hello_ok with matching
-	// versions, as the ordinary destination exchange does after a source Hello.
-	if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: hello.Versions}); err != nil {
+	if got.Epoch != 2 {
+		t.Fatalf("pull hello epoch = %d, want destination epoch 1 + 1 = 2", got.Epoch)
+	}
+	// The destination answers hello_ok with the server's advertised versions.
+	if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: map[string]string{"amq": "test", "zap_proto": "1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("server result = %v, want nil (inline source serve)", err)
 	}
-	if h := <-sourceServed; h.Tx != hello.Tx {
+	if h := <-served; h.Tx != hello.Tx || h.Epoch != 2 {
 		t.Fatalf("source serve hello = %+v", h)
 	}
 }
 
-func TestPullRefusedWithoutCallback(t *testing.T) {
+func TestPullRefusedWithoutCallbacks(t *testing.T) {
 	peer, left, done := pullPair(t, &ServerConfig{Versions: LocalVersions("test"), Peer: "client"})
-	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc"})
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
 		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal", err)
@@ -105,30 +115,32 @@ func TestPullRefusedWithoutCallback(t *testing.T) {
 	<-done
 }
 
+// TestPullRefusedByAuthorization exercises the real AuthorizePull callback,
+// which rejects a destination slot that does not match the local binding.
 func TestPullRefusedByAuthorization(t *testing.T) {
-	peer, left, done := pullPair(t, &ServerConfig{
-		Versions: LocalVersions("test"), Peer: "client", Incarnation: "server-inc",
-		AuthorizePull: func(string, zaptx.Pull) (zaptx.Hello, error) {
-			return zaptx.Hello{}, zaptx.ErrUnauthorized
-		},
-	})
-	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "wrong-inc"})
+	hello := pullHello()
+	peer, left, done := pullPair(t, pullConfig(hello, nil))
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "wrong-inc", Epoch: 1})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
-		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal", err)
+		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal from AuthorizePull", err)
 	}
 	_ = left.Close()
 	<-done
 }
 
+// TestPullRejectsMismatchedSourceHello exercises the real AuthorizePull
+// callback returning a Hello whose DstSlot does not match the request; Serve
+// must refuse before sending it.
 func TestPullRejectsMismatchedSourceHello(t *testing.T) {
 	hello := pullHello()
 	hello.DstSlot = "someone-else"
-	peer, left, done := pullPair(t, &ServerConfig{
-		Versions: LocalVersions("test"), Peer: "client", Incarnation: "server-inc",
-		AuthorizePull: func(string, zaptx.Pull) (zaptx.Hello, error) { return hello, nil },
-	})
-	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc"})
+	cfg := pullConfig(hello, nil)
+	// Bypass the callback's own DstSlot check so the mismatched Hello reaches
+	// Serve's consistency check.
+	cfg.AuthorizePull = func(string, zaptx.Pull) (zaptx.Hello, error) { return hello, nil }
+	peer, left, done := pullPair(t, cfg)
+	_, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1})
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Code != "NOT_AUTHORIZED" {
 		t.Fatalf("pull error = %v, want NOT_AUTHORIZED refusal for mismatched hello", err)
@@ -137,23 +149,13 @@ func TestPullRejectsMismatchedSourceHello(t *testing.T) {
 	<-done
 }
 
-// TestFrameValuesStable pins the on-wire numbering. A new frame must append
-// after frameRefuse; inserting one earlier renumbers existing peers' frames.
-func TestFrameValuesStable(t *testing.T) {
-	if frameAbort != 31 || frameRefuse != 32 || framePull != 33 {
-		t.Fatalf("frame numbering changed: abort=%d refuse=%d pull=%d", frameAbort, frameRefuse, framePull)
-	}
-}
-
 func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
 	hello := pullHello()
 	started := false
-	peer, left, done := pullPair(t, &ServerConfig{
-		Versions: LocalVersions("test"), Peer: "client", Incarnation: "server-inc",
-		AuthorizePull: func(string, zaptx.Pull) (zaptx.Hello, error) { return hello, nil },
-		SourceServe:   func(context.Context, *Conn, zaptx.Hello) error { started = true; return nil },
-	})
-	if _, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc"}); err != nil {
+	cfg := pullConfig(hello, nil)
+	cfg.SourceServe = func(context.Context, *Conn, zaptx.Hello) error { started = true; return nil }
+	peer, left, done := pullPair(t, cfg)
+	if _, err := peer.Pull(context.Background(), zaptx.Pull{Proto: 1, Env: "test", DstSlot: "client-inc", Epoch: 1}); err != nil {
 		t.Fatal(err)
 	}
 	// Answer hello_ok with different versions: the server must refuse before
@@ -161,8 +163,7 @@ func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
 	if err := peer.Reply(frameHelloOK, zaptx.HelloOK{Versions: map[string]string{"zap_proto": "999"}}); err != nil {
 		t.Fatal(err)
 	}
-	// Read the server's refusal; the client surfaces the typed code while the
-	// server's send returns nil, matching the other serve refusals.
+	// The client surfaces the typed refusal; the server's send returns nil.
 	kind, body, err := peer.ReadRequest()
 	if err != nil || kind != frameRefuse {
 		t.Fatalf("client read kind=%v err=%v, want frameRefuse", kind, err)
@@ -178,4 +179,12 @@ func TestPullRefusesVersionMismatchBeforeSourceStart(t *testing.T) {
 		t.Fatal("source started despite version mismatch")
 	}
 	_ = left.Close()
+}
+
+// TestFrameValuesStable pins the on-wire numbering. A new frame must append
+// after frameRefuse; inserting one earlier renumbers existing peers' frames.
+func TestFrameValuesStable(t *testing.T) {
+	if frameAbort != 31 || frameRefuse != 32 || framePull != 33 {
+		t.Fatalf("frame numbering changed: abort=%d refuse=%d pull=%d", frameAbort, frameRefuse, framePull)
+	}
 }
