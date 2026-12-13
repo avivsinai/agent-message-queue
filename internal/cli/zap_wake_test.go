@@ -11,7 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-// Review found raw wake writes bypassed pause.
+// Review found wake could create a mailbox during pause. Local presence can still refresh.
 func TestWakeQueuePause(t *testing.T) {
 	for _, op := range []string{"presence", "mailbox"} {
 		t.Run(op, func(t *testing.T) {

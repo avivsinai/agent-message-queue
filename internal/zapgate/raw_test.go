@@ -13,7 +13,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
-// Review found raw writers provisioned mailbox state before checking admission.
+// Review found notification preparation created a mailbox before admission.
+// Local presence can create the handle directory during pause.
 func TestPausedRawWritersLeaveMailboxAbsent(t *testing.T) {
 	base, control := probeFamily(t)
 	if err := SlotAdd(base, control, "e", "i"); err != nil {

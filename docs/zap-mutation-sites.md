@@ -24,7 +24,7 @@ every command that uses the operation.
 | fsq/create_directory_path_exclusive_unix.go | Create a session path | TestExclusiveSessionCreationChecksParent |
 | fsq/delivery_root.go | Open or create a child, create exclusively, publish an initialized child | TestSlotAddWaitsForRegisterLock |
 | fsq/delivery_root.go | Provision root directories, all mailbox leaves or one leaf through mkdirAllSynced | TestPausedQueueProtectsPinnedDescendants |
-| fsq/delivery_root.go | Atomic and streaming replacement, exclusive and whole-file creation of portable state | TestPausedQueueProtectsPinnedDescendants, TestCreateExclusiveFileRefusesReplacement |
+| fsq/delivery_root.go | Atomic and streaming replacement, exclusive and whole-file creation of portable state. Pause also blocks heartbeat writes to `bridge.liveness` and `progress.json`. | TestPausedQueueProtectsPinnedDescendants, TestCreateExclusiveFileRefusesReplacement |
 | fsq/delivery_root.go | Ledger append, remove, create lock directories and DLQ sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
 | fsq/atomic.go | Create portable state directories before writing through a pinned root | TestWriteStateFileSyncsTheParentOfEachDirectoryItCreates |
 | fsq/direct_child_remove.go | Rename without replacement and remove a staged directory | TestMailboxCleanupRespectsPause |
@@ -79,7 +79,7 @@ Creating a missing mailbox or receipts directory still requires admission.
 | Files outside admission | Reason |
 | --- | --- |
 | Coop hook snapshots | host-local, not exported (Z3 skip class) |
-| `agents/<handle>/presence.json` and `.presence.lock` | Creation and refresh of status, last seen, hook activity and notifier state stay local. Wake, drain, hooks and presence set can update the file. Monitor leaves it unchanged. Export skips both files. |
+| `agents/<handle>/presence.json` and `.presence.lock` | Creation and refresh of status, last seen, hook activity and notifier state stay local. Wake, drain, hooks and presence set can update the file. Send and reply refresh the sender’s presence after delivery. Monitor leaves it unchanged. Export skips both files. |
 | Wake dialog, lock, owner and repair metadata | host-local, not exported (Z3 skip class) |
 | Notification attempt ledger and rotations | host-local, not exported (Z3 skip class) |
 | Lock files and zap metadata | host-local, not exported (Z3 skip class) |
