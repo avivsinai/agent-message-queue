@@ -67,6 +67,7 @@ type Marker struct {
 
 // Gate is the C/gate record.
 type Gate struct {
+	GrantHash   string `json:"grant_hash,omitempty"`
 	State       string `json:"state"`
 	Reason      string `json:"reason"`
 	Generation  uint64 `json:"generation"`

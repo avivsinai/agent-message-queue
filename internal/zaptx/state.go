@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -36,13 +37,16 @@ type Begin struct {
 }
 
 type Record struct {
-	Phase     string `json:"phase"`
-	Begin     *Begin `json:"begin,omitempty"`
-	Digest    string `json:"digest,omitempty"`
-	Nonce     string `json:"nonce,omitempty"`
-	GrantHash string `json:"grant_hash,omitempty"`
-	Epoch     uint64 `json:"epoch,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	At        time.Time     `json:"at,omitzero"`
+	Prior     *zapgate.Gate `json:"prior,omitempty"`
+	Plan      string        `json:"plan,omitempty"`
+	Phase     string        `json:"phase"`
+	Begin     *Begin        `json:"begin,omitempty"`
+	Digest    string        `json:"digest,omitempty"`
+	Nonce     string        `json:"nonce,omitempty"`
+	GrantHash string        `json:"grant_hash,omitempty"`
+	Epoch     uint64        `json:"epoch,omitempty"`
+	Reason    string        `json:"reason,omitempty"`
 }
 
 func hexID(s string, n int) bool {
@@ -86,6 +90,8 @@ func GrantDigest(tx string, b Begin, p Prepared) string {
 }
 
 type state struct {
+	prior      *zapgate.Gate
+	plan       string
 	generation uint64
 	tx         string
 	begin      Begin
@@ -110,6 +116,12 @@ func (s *state) advance(r Record) error {
 			return ErrConflict
 		}
 		expected.Begin = r.Begin
+		if r.Begin.Role == Destination {
+			if r.Prior == nil || r.Prior.Env != r.Begin.Env || r.Prior.Incarnation != r.Begin.local() || !validPrior(*r.Prior) {
+				return ErrConflict
+			}
+			expected.Prior = r.Prior
+		}
 	case "fenced":
 		if !src || s.phase != "begin" {
 			return ErrConflict
@@ -125,16 +137,23 @@ func (s *state) advance(r Record) error {
 			return ErrConflict
 		}
 		expected.Digest, expected.Nonce = r.Digest, r.Nonce
+		if !src {
+			if !hexID(r.Plan, 64) {
+				return ErrConflict
+			}
+			expected.Plan = r.Plan
+		}
 	case "granted":
 		if s.phase != "prepared" {
 			return ErrConflict
 		}
 		expected.GrantHash = GrantDigest(s.tx, s.begin, s.prepared)
 	case "active":
-		if src || s.phase != "granted" {
+		if src || s.phase != "granted" || r.At.IsZero() || r.At.Location() != time.UTC {
 			return ErrConflict
 		}
 		expected.Epoch = s.begin.Epoch
+		expected.At = r.At
 	case "acked":
 		if !src || s.phase != "granted" {
 			return ErrConflict
@@ -152,11 +171,13 @@ func (s *state) advance(r Record) error {
 	}
 	if r.Begin != nil {
 		s.begin = *r.Begin
+		s.prior = r.Prior
 	}
 	if r.Digest != "" {
 		s.digest = r.Digest
 	}
 	if r.Phase == "prepared" {
+		s.plan = r.Plan
 		s.prepared = Prepared{Tx: s.tx, Digest: r.Digest, Nonce: r.Nonce}
 	}
 	s.records = append(s.records, r)
@@ -165,6 +186,7 @@ func (s *state) advance(r Record) error {
 }
 
 type View struct {
+	Plan   string `json:"plan,omitempty"`
 	Tx     string `json:"tx"`
 	Phase  string `json:"phase"`
 	Next   string `json:"next"`
@@ -179,7 +201,17 @@ func (v View) CanAbort() bool {
 }
 
 func (s state) view(g zapgate.Gate) View {
-	v := View{Tx: s.tx, Phase: s.phase, Role: s.begin.Role, Epoch: s.begin.Epoch, Digest: s.digest, Gate: g.State, Next: "inspect"}
+	v := View{Plan: s.plan, Tx: s.tx, Phase: s.phase, Role: s.begin.Role, Epoch: s.begin.Epoch, Digest: s.digest, Gate: g.State, Next: "inspect"}
+	if s.prior != nil {
+		if s.phase == "aborted" && g == *s.prior {
+			v.Next = "none"
+			return v
+		}
+		if s.phase == "begin" && (g == *s.prior || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
+			v.Next = "fence"
+			return v
+		}
+	}
 	switch s.phase {
 	case "active", "acked", "aborted":
 		// Terminal evidence is written before the gate effect. On an

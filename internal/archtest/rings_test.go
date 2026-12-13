@@ -41,7 +41,7 @@ var layerMembers = map[string]string{
 		internal/ownerproof internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
 		internal/remote/adoption internal/zapprocess
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
-		internal/zapslot
+		internal/zapslot internal/zapwire
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
 		launchapi usage usage/collect usage/edge usage/taskcost`,
 	"workspace": `

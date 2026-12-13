@@ -317,7 +317,7 @@ func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
 			replies = append(replies, msg.Content)
 		}
 	}
-	const want = "People mode was removed. The mirror setting did not change. Use `mirror off` to stop sharing turns."
+	const want = "People mode was removed. The mirror setting did not change. Use `mirror on` or `mirror off`."
 	if !slices.Equal(replies, []string{want}) {
 		t.Fatalf("legacy mirror people replies = %q; want %q", replies, []string{want})
 	}
