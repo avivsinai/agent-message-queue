@@ -44,7 +44,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	var in permissionInput
 	writeDecision := func(result gate.Result) int {
-		gatelog.Log(home, in.ToolName, result)
+		if !selfTest {
+			gatelog.Log(home, in.ToolName, result)
+		}
 		return writeGateDecision(stdout, result)
 	}
 	if err == nil {
@@ -96,7 +98,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	result, _ := gate.Decide(scope.policy, facts)
 	if result.Decision == gate.Allow {
-		gatelog.Log(home, in.ToolName, result)
+		if !selfTest {
+			gatelog.Log(home, in.ToolName, result)
+		}
 		return 0
 	}
 	if selfTest {
