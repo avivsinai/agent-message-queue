@@ -94,18 +94,25 @@ func allowlistedOwnerArgv(argv []string) bool {
 	return false
 }
 
+func ownerValidationRefusal(ctx context.Context, err error) string {
+	if ctx.Err() != nil {
+		return "request ended before dispatch"
+	}
+	if errors.Is(err, errAMQContextChanged) {
+		return "owner mailbox identity changed"
+	}
+	if msg := strings.TrimSpace(err.Error()); msg != "" {
+		return msg
+	}
+	return "AMQ validation failed"
+}
+
 func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches func(context.Context) bool) string {
 	if ctx.Err() != nil {
 		return "request ended before dispatch"
 	}
 	if err := runner.amqValidate(ctx); err != nil {
-		if ctx.Err() != nil {
-			return "request ended before dispatch"
-		}
-		if errors.Is(err, errAMQContextChanged) {
-			return "owner mailbox identity changed"
-		}
-		return err.Error()
+		return ownerValidationRefusal(ctx, err)
 	}
 	if !versionMatches(ctx) {
 		if ctx.Err() != nil {

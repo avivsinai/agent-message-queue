@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -435,6 +436,51 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	}
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("seat actor delivered %d owner answers", got)
+	}
+}
+
+func TestOwnerAnswerReportsValidatorFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake validator")
+	}
+	for _, tc := range []struct{ name, mode, want string }{
+		{name: "subprocess failure", mode: "fail", want: "validator exploded"},
+		{name: "real identity mismatch", mode: "mismatch", want: "owner mailbox identity changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			arm, count, mode := filepath.Join(dir, "arm"), filepath.Join(dir, "count"), filepath.Join(dir, "mode")
+			real := buildAnswerCLI(t)
+			wrapper := filepath.Join(dir, "amq")
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" != env ] || [ ! -f " + shellQuote(arm) + " ]; then exec " + shellQuote(real) + " \"$@\"; fi\n" +
+				"count=$(cat " + shellQuote(count) + " 2>/dev/null || printf 0)\n" +
+				"count=$((count + 1))\n" +
+				"printf '%s' \"$count\" > " + shellQuote(count) + "\n" +
+				"if [ \"$count\" -ne 5 ]; then exec " + shellQuote(real) + " \"$@\"; fi\n" +
+				"if [ \"$(cat " + shellQuote(mode) + ")\" = fail ]; then printf 'validator exploded\\n' >&2; exit 23; fi\n" +
+				shellQuote(real) + " \"$@\" | sed -E 's/\"root_id\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"root_id\":\"different\"/'\n"
+			if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f := newAnswerFixture(t, wrapper, "")
+			state, err := f.store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, body := range map[string]string{arm: "", count: "0", mode: tc.mode} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := submitAnswer(t.Context(), f.store, f.env, state, board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}, func(context.Context) bool { return true })
+			if !strings.Contains(result.Reason, tc.want) || tc.mode == "fail" && result.Reason == "owner mailbox identity changed" {
+				t.Fatalf("validator result = %+v; want %q", result, tc.want)
+			}
+			if got := len(f.answers(t)); got != 0 {
+				t.Fatalf("validator refusal delivered %d answers", got)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -34,6 +35,15 @@ func TestOwnerDispatchRefusalReportsValidatorSubprocessFailure(t *testing.T) {
 	runner.amqValidate = func(context.Context) error { return errAMQContextChanged }
 	if reason := ownerDispatchRefusal(t.Context(), runner, func(context.Context) bool { return true }); reason != "owner mailbox identity changed" {
 		t.Fatalf("real identity mismatch mapped to %q", reason)
+	}
+	runner.amqValidate = func(context.Context) error { return errors.New("") }
+	if reason := ownerDispatchRefusal(t.Context(), runner, func(context.Context) bool { return true }); reason != "AMQ validation failed" {
+		t.Fatalf("empty validator failure mapped to %q", reason)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if reason := ownerValidationRefusal(ctx, ctx.Err()); reason != "request ended before dispatch" {
+		t.Fatalf("cancelled validation mapped to %q", reason)
 	}
 }
 
