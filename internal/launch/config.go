@@ -225,7 +225,7 @@ func (cfg ProjectConfig) Validate() error {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
 		}
-		if _, derived := derivedConsultants[agent.Handle]; strings.HasPrefix(agent.Handle, cfg.DefaultSession+"-consultant-") && !derived {
+		if _, derived := derivedConsultants[agent.Handle]; len(cfg.Consultants) > 0 && strings.HasPrefix(agent.Handle, cfg.DefaultSession+"-consultant-") && !derived {
 			return fmt.Errorf("agent %d handle %q uses the reserved consultant namespace", i, agent.Handle)
 		}
 		if _, ok := seen[agent.Handle]; ok {

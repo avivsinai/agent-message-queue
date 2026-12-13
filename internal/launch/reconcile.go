@@ -548,6 +548,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	var backend Backend
 	var detect DetectResult
 	var create CreateResult
+	resolvedPlacement := journal.Placement
 	var joinBinding *BindingRecord
 	var joinKept []string
 	recoveredCreate := false
@@ -791,9 +792,18 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			candidateHook = nil
 		}
 		outcomeReported = true
+		createPlacement := request.Placement
+		resolvedPlacement = journal.Placement
+		if backendName == LauncherCommands && request.Config.HasConsultants() {
+			createPlacement = nil
+			resolvedPlacement, err = ResolvePlacement(backendName, request.Placement)
+			if err != nil {
+				return result, err
+			}
+		}
 		create, err = backend.Create(CreateRequest{
 			ProjectRoot: request.ProjectRoot, Session: request.Session, Plan: createPlan,
-			AMQPath: amqExecutable, Root: request.Root, Placement: request.Placement,
+			AMQPath: amqExecutable, Root: request.Root, Placement: createPlacement,
 			InstanceIdentity: detect.InstanceIdentity,
 			JoinBinding:      joinBinding,
 			JoinDeltas:       slices.Clone(journal.JoinDeltas), JoinProgress: joinProgress,
@@ -829,9 +839,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, err
 		}
 	}
-	if create.Outcome == OutcomeCreated {
-		create.Binding.ConsultantHighWater = request.consultantHighWater
-		create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
+	if request.Config.HasConsultants() {
+		if create.Outcome == OutcomeCreated {
+			create.Binding.ConsultantHighWater = request.consultantHighWater
+			create.Binding.Placement = resolvedPlacement
+		}
+		result.Placement = resolvedPlacement
 	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
 	if create.Outcome == OutcomeUnsupported {

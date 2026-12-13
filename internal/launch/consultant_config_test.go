@@ -133,8 +133,25 @@ func TestProjectConfigDigestNormalizesDeclaredConsultantSeat(t *testing.T) {
 }
 
 func TestProjectConfigReservesConsultantHandleNamespace(t *testing.T) {
-	raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-consultant-5","command":["claude"]}],"consultants":[{"n":2,"program":"codex","model":"gpt-5"}]}`)
-	if _, err := ParseProjectConfig(".amq/launch.json", raw); err == nil || !strings.Contains(err.Error(), "reserved consultant namespace") {
-		t.Fatalf("reserved handle error = %v", err)
+	for _, test := range []struct {
+		name        string
+		consultants string
+	}{
+		{name: "no consultants keeps main-compatible ordinary handle"},
+		{name: "declared consultants reserve namespace", consultants: `,"consultants":[{"n":2,"program":"codex","model":"gpt-5"}]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-consultant-5","command":["claude"]}]` + test.consultants + `}`)
+			parsed, err := ParseProjectConfig(".amq/launch.json", raw)
+			if test.consultants == "" {
+				if err != nil || len(parsed.Agents) != 2 {
+					t.Fatalf("ordinary consultant-like handle on main shape = %#v, %v", parsed.Agents, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "reserved consultant namespace") {
+				t.Fatalf("reserved handle error = %v", err)
+			}
+		})
 	}
 }

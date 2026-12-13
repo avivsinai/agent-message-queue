@@ -45,7 +45,6 @@ type TmuxBackend struct {
 	uid              func() string
 	terminalSize     func() (int, int, error)
 	sleep            func(context.Context, time.Duration) error
-	attemptSuffix    func() (string, error)
 	healthTimeout    time.Duration
 	healthPoll       time.Duration
 	socketOnce       sync.Once
@@ -59,7 +58,7 @@ func NewTmuxBackend(binary string) *TmuxBackend {
 	}
 	b := &TmuxBackend{
 		binary: binary, hostname: os.Hostname, getenv: os.Getenv, uid: currentUserID,
-		terminalSize: callerTerminalSize, sleep: sleepContext, attemptSuffix: newConsultantAttemptSuffix,
+		terminalSize: callerTerminalSize, sleep: sleepContext,
 	}
 	b.run = b.runCommand
 	b.focus = b.focusResource

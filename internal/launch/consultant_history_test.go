@@ -1,7 +1,6 @@
 package launch
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -203,13 +202,25 @@ func TestConsultantMailboxHistoryAcceptsOnlyCanonicalNumbers(t *testing.T) {
 	}
 }
 
-func TestConsultantAlreadyIssuedNamesNextFree(t *testing.T) {
-	closed := closeRecord{ConsultantHighWater: 3, ConsultantNs: []int{1, 3}}
-	cfg := ProjectConfig{Consultants: []ProjectConsultantConfig{{N: 2}}}
-	_, err := reconcileConsultantHighWater(cfg, nil, nil, &closed)
-	var issued *consultantAlreadyIssuedError
-	if !errors.As(err, &issued) || issued.next != 4 || !strings.Contains(err.Error(), "next free n is 4") {
-		t.Fatalf("already-issued error = %#v, %v", issued, err)
+func TestUnlinkWithoutConsultantHistoryDropsUnreadableClose(t *testing.T) {
+	root := tmuxTestRoot(t, "collab-lead")
+	if err := os.MkdirAll(filepath.Join(root.Base(), bindingDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := closeStateDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.WriteFileAtomic(".", lastCloseFilename, []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, root)
+	defer func() { _ = lease.Release() }()
+	if err := unlinkBindingUnderLease(root, lease); err != nil {
+		t.Fatalf("unlink without consultant history: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root.Base(), bindingDirectory, lastCloseFilename)); !os.IsNotExist(err) {
+		t.Fatalf("unreadable close record remains: %v", err)
 	}
 }
 

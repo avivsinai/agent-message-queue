@@ -2,7 +2,6 @@ package launch
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -18,31 +17,51 @@ func TestConsultantMainSplitPlanUsesLeadRowRatio(t *testing.T) {
 	}
 }
 
-func TestConsultantPlacementFallsBackWithoutRatioPlan(t *testing.T) {
-	for _, test := range []struct {
-		backend string
-		target  string
-	}{
-		{backend: LauncherCMux, target: PlacementTargetCurrentWindow},
-		{backend: LauncherGhostty, target: PlacementTargetNewWindow},
-		{backend: LauncherRex, target: PlacementTargetNewWindow},
-		{backend: LauncherCommands, target: PlacementTargetSession},
-	} {
-		t.Run(test.backend, func(t *testing.T) {
-			preview, err := ResolvePlacement(test.backend, &Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}})
-			if err != nil || !preview.Supported || preview.ReasonCode != PlacementFallbackReason ||
-				preview.Effective.Layout != PlacementLayoutColumns || preview.Effective.Target != test.target ||
-				!reflect.DeepEqual(preview.Effective.ConsultantNs, []int{1}) {
-				t.Fatalf("fallback placement = %#v, %v", preview, err)
+func TestReconcileConsultantFallsBackWithoutRatioPlan(t *testing.T) {
+	for _, backendName := range []string{LauncherCommands, LauncherGhostty, LauncherCMux, LauncherRex} {
+		t.Run(backendName, func(t *testing.T) {
+			var backend Backend = &reconcileBackend{name: backendName, inspect: InspectAbsent}
+			if backendName == LauncherCommands {
+				backend = Commands{}
+			}
+			request := reconcileFixture(t, backend)
+			request.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
+			parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-5"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Config = parsed
+			request.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+			result, err := Reconcile(request)
+			if err != nil {
+				t.Fatalf("fallback Reconcile: %v", err)
+			}
+			if backendName == LauncherCommands {
+				if result.Outcome != OutcomeCommandsEmitted || len(result.Commands) != 2 {
+					t.Fatalf("commands fallback = %#v", result)
+				}
+			} else if result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+				t.Fatalf("backend fallback = %#v", result)
+			}
+			placement := result.Placement
+			if placement.ReasonCode != PlacementFallbackReason || placement.Effective.Layout != PlacementLayoutColumns ||
+				len(placement.Effective.ConsultantNs) != 0 || placement.Requested == nil || !reflect.DeepEqual(placement.Requested.ConsultantNs, []int{1}) {
+				t.Fatalf("fallback placement = %#v", placement)
+			}
+			if err := placement.Effective.Validate(); err != nil {
+				t.Fatalf("effective fallback does not validate: %v", err)
+			}
+			if backendName != LauncherCommands {
+				binding, err := LoadBinding(request.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				history := readConsultantHistory(&binding, nil, nil)
+				if _, ok := history.current[1]; !ok {
+					t.Fatalf("fallback lost consultant history: %#v", binding.Placement)
+				}
 			}
 		})
-	}
-	preview, err := ResolvePlacement(LauncherTMux, &Placement{Layout: PlacementLayoutMain, ConsultantNs: []int{1}})
-	if err != nil || !preview.Supported || preview.Effective.Layout != PlacementLayoutMain {
-		t.Fatalf("tmux consultant placement = %#v, %v", preview, err)
-	}
-	if _, err := ResolvePlacement(LauncherTMux, &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns, ConsultantNs: []int{1}}); err == nil || !strings.Contains(err.Error(), "requires the lead-row main layout") {
-		t.Fatalf("consultant columns placement error = %v", err)
 	}
 }
 

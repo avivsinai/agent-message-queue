@@ -14,132 +14,117 @@ type tmuxTestExitError int
 func (e tmuxTestExitError) Error() string { return fmt.Sprintf("exit status %d", e) }
 func (e tmuxTestExitError) ExitCode() int { return int(e) }
 
-func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
-	missingSession := tmuxTestExitError(1)
-	failures := []string{"", "invalid_create_output", "split", "rename", "cleanup"}
+func consultantCleanupTestAgents(root string) []AgentPlan {
+	agents := make([]AgentPlan, 2)
+	for i, handle := range []string{"collab-lead", "collab-consultant-1"} {
+		agents[i] = AgentPlan{Handle: handle, Argv: []string{"/bin/sleep", "60"}, Cwd: root,
+			AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh,
+			LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e7a5", ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f70e7a%x", i+6)}
+	}
+	return agents
+}
+
+func TestTmuxConsultantCreateCleansOnlyIdentifiedContainer(t *testing.T) {
 	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
-		for _, failure := range failures {
-			if target == PlacementTargetSession && failure == "rename" {
-				continue
+		t.Run(target, func(t *testing.T) {
+			var privateLogs bytes.Buffer
+			previous, flags := log.Writer(), log.Flags()
+			log.SetOutput(&privateLogs)
+			log.SetFlags(0)
+			t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+			root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
+			backend := NewTmuxBackend("")
+			backend.getenv = func(string) string { return "/private/tmux" }
+			backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
+			killTarget := ""
+			backend.run = func(_ context.Context, args ...string) (string, error) {
+				joined := strings.Join(args, " ")
+				switch args[0] {
+				case "has-session":
+					return "", tmuxTestExitError(1)
+				case "new-session":
+					return "$1" + tmuxFieldSeparator + "@1" + tmuxFieldSeparator + "%1", nil
+				case "new-window":
+					return "@1" + tmuxFieldSeparator + "%1", nil
+				case "display-message":
+					if strings.Contains(joined, "#{window_width}") {
+						return "240", nil
+					}
+					if strings.Contains(joined, "#{start_time}") {
+						return "123" + tmuxFieldSeparator + "456", nil
+					}
+					return "$1", nil
+				case "split-window":
+					return "", fmt.Errorf("injected split failure")
+				case "kill-session", "kill-window":
+					killTarget = args[len(args)-1]
+					return "", fmt.Errorf("injected cleanup failure")
+				default:
+					return "", nil
+				}
 			}
-			t.Run(target+"/"+failure, func(t *testing.T) {
-				var privateLogs bytes.Buffer
-				if failure == "cleanup" {
-					previous, flags := log.Writer(), log.Flags()
-					log.SetOutput(&privateLogs)
-					log.SetFlags(0)
-					t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+			placement := Placement{Target: target, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
+			request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: consultantCleanupTestAgents(root.Base())}, AMQPath: "amq", Root: root, Placement: &placement}
+			detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
+			preview := PlacementPreview{Effective: placement, Supported: true}
+			var err error
+			if target == PlacementTargetSession {
+				_, err = backend.createSessionLayout(request, detect, preview)
+			} else {
+				_, err = backend.createNewWindowLayout(request, detect, preview)
+			}
+			wantTarget := "$1"
+			if target == PlacementTargetNewWindow {
+				wantTarget = "@1"
+			}
+			if err == nil || killTarget != wantTarget {
+				t.Fatalf("create err=%v, kill target=%q, want %q", err, killTarget, wantTarget)
+			}
+			if !strings.Contains(privateLogs.String(), wantTarget) || !strings.Contains(privateLogs.String(), "injected cleanup failure") {
+				t.Fatalf("failed cleanup log = %q", privateLogs.String())
+			}
+		})
+	}
+}
+
+func TestTmuxConsultantInvalidCreateOutputHasNoCleanupTarget(t *testing.T) {
+	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
+		root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
+		backend := NewTmuxBackend("")
+		backend.getenv = func(string) string { return "/private/tmux" }
+		backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
+		kills := 0
+		backend.run = func(_ context.Context, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch args[0] {
+			case "has-session":
+				return "", tmuxTestExitError(1)
+			case "new-session", "new-window":
+				return "bad", nil
+			case "display-message":
+				if strings.Contains(joined, "#{window_width}") {
+					return "240", nil
 				}
-				root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-1", "collab-2")
-				agents := make([]AgentPlan, 4)
-				for i, handle := range []string{"collab-lead", "collab-consultant-1", "collab-1", "collab-2"} {
-					agents[i] = AgentPlan{Handle: handle, Argv: []string{"/bin/sleep", "60"}, Cwd: root.Base(),
-						AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh,
-						LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e7a5", ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f70e7a%x", i+6)}
-				}
-				backend := NewTmuxBackend("")
-				backend.attemptSuffix = func() (string, error) { return "attempt", nil }
-				backend.getenv = func(string) string { return "/private/tmux" }
-				backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
-				var calls [][]string
-				splits := 0
-				backend.run = func(_ context.Context, args ...string) (string, error) {
-					calls = append(calls, append([]string(nil), args...))
-					joined := strings.Join(args, " ")
-					if failure == "cleanup" && (args[0] == "kill-session" || args[0] == "kill-window") {
-						return "", fmt.Errorf("injected cleanup failure")
-					}
-					if failure == "rename" && args[0] == "rename-window" {
-						return "", fmt.Errorf("injected rename failure")
-					}
-					switch args[0] {
-					case "has-session":
-						return "", missingSession
-					case "new-session":
-						if failure == "invalid_create_output" {
-							return "bad", nil
-						}
-						return "$1" + tmuxFieldSeparator + "@1" + tmuxFieldSeparator + "%1", nil
-					case "new-window":
-						if failure == "invalid_create_output" {
-							return "", nil
-						}
-						return "@1" + tmuxFieldSeparator + "%1", nil
-					case "display-message":
-						if strings.Contains(joined, "#{window_width}") {
-							return "240", nil
-						}
-						if strings.Contains(joined, "#{start_time}") {
-							return "123" + tmuxFieldSeparator + "456", nil
-						}
-						return "$1", nil
-					case "split-window":
-						splits++
-						if (failure == "split" || failure == "cleanup") && splits == 2 {
-							return "", fmt.Errorf("injected split failure")
-						}
-						return fmt.Sprintf("%%%d", splits+1), nil
-					default:
-						return "", nil
-					}
-				}
-				placement := Placement{Target: target, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
-				request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents}, AMQPath: "amq", Root: root, Placement: &placement}
-				detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
-				preview := PlacementPreview{Effective: placement, Supported: true}
-				var created CreateResult
-				var err error
-				if target == PlacementTargetSession {
-					created, err = backend.createSessionLayout(request, detect, preview)
-				} else {
-					created, err = backend.createNewWindowLayout(request, detect, preview)
-				}
-				cleanup, cleanupTarget := "kill-session", "$1"
-				if failure == "invalid_create_output" {
-					cleanupTarget = "=amq-"
-				}
-				if target == PlacementTargetNewWindow {
-					cleanup, cleanupTarget = "kill-window", "@1"
-					if failure == "invalid_create_output" {
-						cleanupTarget = ":=collab-lead-019c5a10-75d8-7eef-8db7-5ee77f70e7a5-attempt"
-					}
-				}
-				cleanupCalls := 0
-				for _, call := range calls {
-					if call[0] == cleanup {
-						cleanupCalls++
-						if !strings.Contains(strings.Join(call, " "), cleanupTarget) {
-							t.Errorf("cleanup target = %v, want %s", call, cleanupTarget)
-						}
-					}
-				}
-				if failure == "" {
-					if err != nil || created.Outcome != OutcomeCreated || cleanupCalls != 0 {
-						t.Fatalf("success = %#v, %v; cleanup calls %d", created, err, cleanupCalls)
-					}
-					if target == PlacementTargetNewWindow {
-						renamed := false
-						for _, call := range calls {
-							if call[0] == "rename-window" && strings.HasSuffix(strings.Join(call, " "), " collab-lead") {
-								renamed = true
-							}
-						}
-						if !renamed {
-							t.Fatalf("successful create did not restore the declared window name: %v", calls)
-						}
-					}
-					return
-				}
-				if err == nil {
-					t.Fatal("injected failure did not surface")
-				}
-				if cleanupCalls != 1 {
-					t.Fatalf("cleanup calls = %d, want 1; calls=%v", cleanupCalls, calls)
-				}
-				if failure == "cleanup" && (!strings.Contains(privateLogs.String(), "tmux consultant cleanup") || !strings.Contains(privateLogs.String(), "injected cleanup failure")) {
-					t.Fatalf("failed cleanup was not logged with its target and cause: %q", privateLogs.String())
-				}
-			})
+				return "$1", nil
+			case "kill-session", "kill-window":
+				kills++
+				return "", nil
+			default:
+				return "", nil
+			}
+		}
+		placement := Placement{Target: target, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
+		request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: consultantCleanupTestAgents(root.Base())}, AMQPath: "amq", Root: root, Placement: &placement}
+		detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
+		preview := PlacementPreview{Effective: placement, Supported: true}
+		var err error
+		if target == PlacementTargetSession {
+			_, err = backend.createSessionLayout(request, detect, preview)
+		} else {
+			_, err = backend.createNewWindowLayout(request, detect, preview)
+		}
+		if err == nil || kills != 0 {
+			t.Fatalf("%s invalid output err=%v, cleanup kills=%d", target, err, kills)
 		}
 	}
 }

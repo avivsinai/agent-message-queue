@@ -41,10 +41,16 @@ func (h *consultantHistory) observe(placement PlacementPreview, highWater int) {
 	if highWater > h.highWater {
 		h.highWater = highWater
 	}
-	for _, n := range placement.Effective.ConsultantNs {
-		h.current[n] = struct{}{}
-		if n > h.highWater {
-			h.highWater = n
+	placements := []Placement{placement.Effective}
+	if placement.Requested != nil {
+		placements = append(placements, *placement.Requested)
+	}
+	for _, current := range placements {
+		for _, n := range current.ConsultantNs {
+			h.current[n] = struct{}{}
+			if n > h.highWater {
+				h.highWater = n
+			}
 		}
 	}
 }

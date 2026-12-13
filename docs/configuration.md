@@ -49,10 +49,13 @@ the mark and the closed identities after the binding is removed. Retained
 consultant mailboxes provide allocation evidence if the close record is
 removed. Outside total loss of the binding, journal, and close record, mailbox
 names do not affect allocation. Total loss permits mailbox-based resume and
-AMQ logs it when retained mailboxes add earlier consultants. Removing a seat never lowers the mark or permits reuse.
+AMQ logs it when retained mailboxes add earlier consultants. Removing a seat does not lower an existing mark or permit reuse while that history exists.
 Setup retains
 every declaration and provisions every consultant mailbox on each idempotent
-rerun.
+rerun. Numbers are protected only while a binding, journal, or close record
+with consultant history exists. After an ordinary launch without consultants
+closes, its close record has no consultant history; a later declaration can
+issue `n: 1` again even if an old mailbox remains.
 
 With consultants, tmux uses the main layout: the lead keeps 70% of the top row
 and all consultants share the remaining 30% equally. Coders share the row below.

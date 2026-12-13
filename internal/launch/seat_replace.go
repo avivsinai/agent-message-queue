@@ -2027,15 +2027,24 @@ func unlinkBindingUnderLease(root *fsq.DeliveryRoot, lease *Lease) error {
 	} else if present {
 		journal = &current
 	}
-	var closed *closeRecord
-	if current, err := readLastClose(dir); err == nil {
-		closed = &current
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	history := readConsultantHistory(binding, journal, closed)
-	if _, err := writeMarkOnlyClose(dir, history); err != nil {
-		return err
+	history := readConsultantHistory(binding, journal, nil)
+	if history.highWater == 0 {
+		// No consultant history: keep the old unlink behavior, including
+		// deletion of unreadable close evidence.
+		if err := dir.Remove(lastCloseFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
+		var closed *closeRecord
+		if current, err := readLastClose(dir); err == nil {
+			closed = &current
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		history = readConsultantHistory(binding, journal, closed)
+		if _, err := writeMarkOnlyClose(dir, history); err != nil {
+			return err
+		}
 	}
 	if err := dir.Remove(bindingFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

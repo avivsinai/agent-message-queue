@@ -105,9 +105,9 @@ Consultant tmux creation has a narrower cleanup rule. After `new-session` or
 best-effort kill of that exact session or window ID. This intentionally stops
 the lead and consultant processes that already started. Any native
 conversations they created remain on disk and are not adopted or deleted
-automatically. If the create command itself returns an error and resource
-identity is uncertain, AMQ does not attempt cleanup. The launch journal
-remains the recovery record in both cases.
+automatically. If the create command returns an error or its output has no valid resource
+ID, AMQ does not attempt cleanup by name. The launch journal remains the
+recovery record in both cases.
 
 A sole-seat unlink with no consultant history removes `last-close.json`, as
 before consultant support. With consultant history it retains only the

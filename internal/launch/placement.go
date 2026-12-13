@@ -165,12 +165,11 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		switch {
 		case backend == LauncherCMux || requested.ConsultantCount() > 0 && backend != LauncherTMux:
 			preview.Effective.Layout = PlacementLayoutColumns
+			preview.Effective.ConsultantNs = nil
 			preview.ReasonCode = PlacementFallbackReason
-			// The fallback changes only the layout. Incompatible targets and a
-			// launcher pane anchor stay refused.
-			ordinary := preview.Effective
-			ordinary.ConsultantNs = nil
-			preview.Supported = backend == LauncherCommands || PlacementSupported(backend, ordinary)
+			// The fallback changes only the effective layout. Requested retains
+			// consultant identities for allocation history.
+			preview.Supported = backend == LauncherCommands || PlacementSupported(backend, preview.Effective)
 			if !preview.Supported {
 				preview.ReasonCode = PlacementUnsupportedReason
 			}

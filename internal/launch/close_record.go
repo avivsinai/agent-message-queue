@@ -82,9 +82,12 @@ func writeLastClose(dir *fsq.DeliveryRoot, generation string, bindings ...Bindin
 	record := closeRecord{Version: lastCloseVersion, Generation: generation, ClosedAt: time.Now().UTC()}
 	if len(bindings) > 0 {
 		binding := bindings[0]
-		record.ConsultantHighWater = readConsultantHistory(&binding, nil, nil).highWater
-		placement := binding.Placement.Effective
-		record.ConsultantNs = append([]int(nil), placement.ConsultantNs...)
+		history := readConsultantHistory(&binding, nil, nil)
+		record.ConsultantHighWater = history.highWater
+		for n := range history.current {
+			record.ConsultantNs = append(record.ConsultantNs, n)
+		}
+		slices.Sort(record.ConsultantNs)
 	}
 	return writeCloseRecord(dir, record)
 }

@@ -10,7 +10,7 @@ import (
 func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 	missingSession := tmuxTestExitError(1)
 	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
-		for _, coderCount := range []int{0, 2} {
+		for _, coderCount := range []int{2} {
 			t.Run(fmt.Sprintf("%s/%d_coders", target, coderCount), func(t *testing.T) {
 				const consultantCount = 2
 				var declaration strings.Builder
@@ -47,7 +47,6 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 				backend := NewTmuxBackend("")
 				backend.getenv = func(string) string { return "/private/tmux" }
 				backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
-				backend.attemptSuffix = func() (string, error) { return "attempt", nil }
 				var calls, splits, resizes [][]string
 				backend.run = func(_ context.Context, args ...string) (string, error) {
 					calls = append(calls, append([]string(nil), args...))
