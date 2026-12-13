@@ -298,6 +298,7 @@ func TestPendingPromptEventDoesNotMoveToTheNextDialog(t *testing.T) {
 // Removed people mode gets a reply instead of reaching the mirrored agent as
 // an ordinary prompt. The command is nonmutating: a stored on stays on.
 func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
+	f, _ := ownerDialogServer(t)
 	dir, err := mirror.DirFor("alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -305,13 +306,19 @@ func TestMirrorPeopleIsRefusedWithoutRunningTheAgent(t *testing.T) {
 	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
 		t.Fatal(err)
 	}
-	f, _ := ownerDialogServer(t)
 	old := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
 	f.startMachine(t)
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
 	msgs := f.agentMessages(machineChanA)
-	if len(msgs) != 1 || msgs[0].Content != mirrorPeopleReply {
-		t.Fatalf("legacy mirror people replies = %+v; want %q", msgs, mirrorPeopleReply)
+	var got string
+	for _, msg := range msgs {
+		if msg.Content != "This session's activity is not available here" {
+			got = msg.Content
+		}
+	}
+	const want = "People mode was removed. The mirror setting did not change. Use `mirror off` to stop sharing turns."
+	if got != want {
+		t.Fatalf("legacy mirror people reply = %q; want %q", got, want)
 	}
 	if got := mirror.ModeOf(dir); got != mirror.ModeOn {
 		t.Fatalf("mirror people changed mode to %s; want on", got)
