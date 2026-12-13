@@ -1,6 +1,9 @@
 package board
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -66,6 +69,29 @@ func TestAwayHistoryIsBounded(t *testing.T) {
 	}
 	if err := (Snapshot{AwayPeriods: periods}).validateAwayPeriods(); err == nil {
 		t.Fatal("unbounded away history passed")
+	}
+}
+
+func TestAwayRejectsInvalidStoredPeriods(t *testing.T) {
+	store := newLockTestStore(t)
+	now := time.Now().UTC()
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.AwayPeriods = []AwayPeriod{
+		{StartedAt: now.Add(-2 * time.Hour), Until: now.Add(time.Hour)},
+		{StartedAt: now.Add(-time.Hour), Until: now.Add(2 * time.Hour)},
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadContext(t.Context()); err == nil {
+		t.Fatal("overlapping stored away periods were accepted")
 	}
 }
 
