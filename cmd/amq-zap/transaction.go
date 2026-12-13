@@ -68,7 +68,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	next := view.Next
 	if op == "abort" {
 		if !view.CanAbort() {
-			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap recover to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --tx to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
 		}
 		next = "abort"
 	}
