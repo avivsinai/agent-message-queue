@@ -57,6 +57,9 @@ func pushTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		return view, err
 	}
 	h := src.hello
+	if err := src.begin(); err != nil {
+		return view, err
+	}
 	err = zapwire.DialConfigured(ctx, slot.Root, peer, func(ctx context.Context, conn zaptx.Peer) error {
 		ok, err := conn.Hello(ctx, h)
 		if err != nil {
@@ -107,20 +110,25 @@ func prepareSource(slot zapslot.Slot, p planReport) (preparedSource, error) {
 	return preparedSource{slot: slot, marker: m, plan: p, history: hist, hello: h}, nil
 }
 
-func (src preparedSource) start(ctx context.Context, conn zaptx.Peer, waivers map[zapstate.Handoff]bool) error {
+func (src preparedSource) begin() error {
 	slot, h := src.slot, src.hello
 	env, peer := slot.Env, slot.PeerHostID
 	// Start takes the authenticated counterparty's role, not our outgoing role.
 	remote := h
 	remote.Role = zaptx.Destination
-	err := zaptx.Start(slot.Root, peer, remote, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+	return zaptx.Start(slot.Root, peer, remote, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		current, err := zapslot.Load(env)
 		if err != nil || current != slot {
 			return zaptx.Slot{}, zaptx.History{}, zaptx.ErrUnauthorized
 		}
-		return zaptx.Slot{Env: env, Peer: peer, Local: slot.Incarnation, Remote: h.DstSlot, Role: zaptx.Source}, src.history, nil
+		history := zaptx.History{Epoch: src.history.Epoch, GrantHash: src.history.GrantHash}
+		return zaptx.Slot{Env: env, Peer: peer, Local: slot.Incarnation, Remote: h.DstSlot, Role: zaptx.Source}, history, nil
 	})
-	if err != nil {
+}
+
+func (src preparedSource) start(ctx context.Context, conn zaptx.Peer, waivers map[zapstate.Handoff]bool) error {
+	slot, h := src.slot, src.hello
+	if err := src.begin(); err != nil {
 		return err
 	}
 	return sourceExchange(ctx, conn, slot, src.marker, src.plan, h, waivers)
@@ -144,13 +152,18 @@ func sourceExchange(ctx context.Context, conn zaptx.Peer, slot zapslot.Slot, m z
 		if err := record(zaptx.Record{Phase: "aborted", Reason: "prepare failed"}); err != nil {
 			return errors.Join(cause, err)
 		}
-		return errors.Join(cause, zaptx.FinishSource(slot.Root, h.Tx), conn.Abort(ctx, h.Tx))
+		return errors.Join(cause, abortSource(ctx, slot.Root, h.Tx))
 	}
 	if err := record(zaptx.Record{Phase: "fenced"}); err != nil {
 		return err
 	}
 	if err := zaptx.FenceSource(m, h.Tx, p.Source); err != nil {
 		return abort(err)
+	}
+	if sourceCrashPoint != nil {
+		if err := sourceCrashPoint("fence-closed"); err != nil {
+			return err
+		}
 	}
 	var seal sourceSeal
 	defer seal.close()
@@ -179,21 +192,11 @@ func sourceExchange(ctx context.Context, conn zaptx.Peer, slot zapslot.Slot, m z
 	if err := record(zaptx.Record{Phase: "granted", GrantHash: grant.GrantHash}); err != nil {
 		return err
 	}
-	if err := conn.Grant(ctx, grant); err != nil {
-		return err
+	e := zaptx.SourceEvidence{
+		View:     zaptx.View{Tx: h.Tx},
+		Begin:    begin,
+		Prepared: prepared,
+		Grant:    grant,
 	}
-	active, err := conn.Activated(ctx)
-	if err != nil {
-		return err
-	}
-	if active.Tx != h.Tx || active.Epoch != h.Epoch {
-		return zaptx.ErrConflict
-	}
-	if err := conn.Ack(ctx, h.Tx); err != nil {
-		return err
-	}
-	if err := record(zaptx.Record{Phase: "acked"}); err != nil {
-		return err
-	}
-	return zaptx.FinishSource(slot.Root, h.Tx)
+	return resumeGrantedSource(ctx, conn, slot.Root, e)
 }

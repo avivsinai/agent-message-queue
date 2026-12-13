@@ -177,7 +177,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 			history.GrantHash = current.begin.Predecessor
 		}
 	}
-	if current.terminal() {
+	if current.terminal() && current.phase != "aborted" {
 		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
 		if (idx.pending != "" && idx.pending != h.Tx) || current.begin != b || h.Predecessor != current.begin.Predecessor {
 			return History{}, ErrConflict

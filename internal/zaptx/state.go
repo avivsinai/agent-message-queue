@@ -223,6 +223,9 @@ func (s state) view(g zapgate.Gate) View {
 	case "begin", "fenced":
 		if s.begin.Role == Source && (g.State == zapgate.StateOpen || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
 			v.Next = "fence"
+			if s.phase == "begin" && g.State == zapgate.StateOpen {
+				v.Next = "hello"
+			}
 		}
 	}
 	if g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
@@ -231,7 +234,7 @@ func (s state) view(g zapgate.Gate) View {
 	switch s.phase {
 	case "begin":
 		if v.Role == Source {
-			v.Next = "fence"
+			v.Next = "hello"
 		} else {
 			v.Next = "prepare"
 		}

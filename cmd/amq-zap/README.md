@@ -157,22 +157,26 @@ amq-zap abort --root "$root" "$tx" --json
 amq-zap recover --root "$root" "$tx" --json
 ```
 
-All three commands are read-only. They inspect the local journal and gate.
-They never contact a peer, change ownership, or reopen the queue. Omit
-`--json` for text output.
+`status` is read-only. `abort` and `recover` use the local journal and
+authenticated peer to finish safe recorded operations. Omit `--json` for
+text output.
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
   the slot and any offline stage.
-- `abort` reports whether the source can still abort. If a grant is already
-  recorded or abort is unsafe, the command exits 6. Use `recover` to inspect
-  the next step.
-- `recover` reports the next step for the local side of the transfer.
-  If the journal and gate leave that step uncertain, the command exits 6.
-  Inspect the journal and gate before continuing.
+- `abort` records a pre-grant source abort, then reconnects with the exact
+  original hello and asks the destination to abort. A lost connection leaves
+  both sides fenced; rerun `recover` until the peer confirms cleanup and the
+  source reopens. After a grant, abort exits 6 and only recovery is allowed.
+- `recover` replays a granted source transaction from its recorded begin,
+  prepared nonce and grant. It reconnects, replays the grant, waits for
+  activation and finishes ack/surrender. A source `acked` record replays only
+  its local gate effect. Destination recovery replays the recorded activation.
+  Incomplete pre-grant states require an explicit `abort`.
 
-A successful advice command returns `read_only: true` and `next` in JSON.
-Exit 0 means that the command printed advice. No step has run.
+Status JSON retains `read_only: true`. Successful abort and recovery return
+the resulting transaction view. An uncertain outcome exits nonzero without
+reopening source admission.
 
 ## Check a transfer
 

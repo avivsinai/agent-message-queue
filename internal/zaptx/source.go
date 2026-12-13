@@ -85,3 +85,48 @@ func FinishSource(root, tx string) error {
 		}
 	})
 }
+
+// SourceEvidence is the complete durable continuation of one source transfer.
+// Prepared and Grant are already bound to Begin; callers never reconstruct
+// them from a peer response after a crash.
+type SourceEvidence struct {
+	View     View
+	Begin    Begin
+	Prepared Prepared
+	Grant    Grant
+}
+
+// ReadSourceEvidence returns one source transaction under control.lock. It is
+// recovery evidence, not permission to start a different transaction.
+func ReadSourceEvidence(root, tx string) (SourceEvidence, error) {
+	var evidence SourceEvidence
+	err := withTransaction(root, tx, func(s state, g zapgate.Gate) error {
+		if s.begin.Role != Source {
+			return ErrUnauthorized
+		}
+		evidence.View = s.view(g)
+		evidence.Begin = s.begin
+		evidence.Prepared = s.prepared
+		evidence.Grant = Grant{Tx: tx, Epoch: s.begin.Epoch, GrantHash: GrantDigest(tx, s.begin, s.prepared)}
+		return nil
+	})
+	return evidence, err
+}
+
+// CompleteSourceAck durably records the destination's acknowledgement and
+// applies the surrendered gate effect. It is idempotent after a lost append.
+func CompleteSourceAck(root, tx string) error {
+	evidence, err := ReadSourceEvidence(root, tx)
+	if err != nil {
+		return err
+	}
+	if evidence.View.Phase != "acked" {
+		if evidence.View.Phase != "granted" {
+			return ErrConflict
+		}
+		if err := Append(root, tx, Record{Phase: "acked"}); err != nil {
+			return err
+		}
+	}
+	return FinishSource(root, tx)
+}
