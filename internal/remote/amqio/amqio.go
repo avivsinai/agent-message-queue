@@ -253,7 +253,7 @@ func sourceHostFromOrigin(origin map[string]string) string {
 // terminal-for-us — cannot ever be answered by this endpoint, DLQ it. Errors
 // are accumulated, never abort the scan. Returns the count plus a joined error.
 func (c *Carrier) ImportOnce() (int, error) {
-	newDir := filepath.Join(c.root, "agents", c.me, "inbox", "new")
+	newDir := fsq.AgentInboxNew(c.root, c.me)
 	// The version is of the directory ReadDir lists, through an accepted
 	// in-root link.
 	newV, stable, verr := fsq.StatVersion(newDir, time.Now())
@@ -294,7 +294,7 @@ func (c *Carrier) ImportOnce() (int, error) {
 			c.mu.Unlock()
 		}
 	}
-	entries, rderr := root.ReadDir(filepath.Join("agents", c.me, "inbox", "new"))
+	entries, rderr := root.ReadDir(fsq.MailboxRootRelativePath(c.me, fsq.MailboxInboxNew))
 	if rderr != nil {
 		if errors.Is(rderr, os.ErrNotExist) {
 			return 0, err
@@ -400,7 +400,7 @@ func (c *Carrier) ImportOnce() (int, error) {
 // entry sorted after it, and re-run the full O(cur) scan every tick. Skip
 // the entry, accumulate the error, finish the sweep.
 func (c *Carrier) recoverCur(root *fsq.DeliveryRoot) error {
-	curDir := filepath.Join("agents", c.me, "inbox", "cur")
+	curDir := fsq.MailboxRootRelativePath(c.me, fsq.MailboxInboxCur)
 	entries, err := root.ReadDir(curDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -518,7 +518,7 @@ func (c *Carrier) clearCurFailure(name string) {
 // the reply in THIS process). An entry leaves the pending set only when
 // recoverOne succeeds.
 func (c *Carrier) recoverClaimed(root *fsq.DeliveryRoot, claimed map[string]claimedEntry) error {
-	curDir := filepath.Join("agents", c.me, "inbox", "cur")
+	curDir := fsq.MailboxRootRelativePath(c.me, fsq.MailboxInboxCur)
 	var errs []error
 	for id, entry := range claimed {
 		if err := c.recoverOne(root, curDir, entry.filename); err != nil {
@@ -563,7 +563,7 @@ func (c *Carrier) recoverCappedCur(root *fsq.DeliveryRoot) error {
 		return nil
 	}
 	sort.Strings(pending)
-	curDir := filepath.Join("agents", c.me, "inbox", "cur")
+	curDir := fsq.MailboxRootRelativePath(c.me, fsq.MailboxInboxCur)
 	var errs []error
 	for _, name := range pending {
 		// Re-probe the source read (cheap). If still unreadable, record the
@@ -629,7 +629,7 @@ func (c *Carrier) recoverOne(root *fsq.DeliveryRoot, curDir, name string) error 
 	// overwrites, repairing the corruption as a side effect) and sends an
 	// idempotent recovery reply, so recovery is always safe.
 	hasReceipt := true
-	if _, err := receipt.ReadDeliveryRoot(root, filepath.Join("agents", c.me, "receipts", fmt.Sprintf("%s__%s__%s.json", msg.Header.ID, c.me, receipt.StageDrained))); err != nil {
+	if _, err := receipt.ReadDeliveryRoot(root, receipt.RelPath(msg.Header.ID, c.me, receipt.StageDrained)); err != nil {
 		// Missing OR unparseable: recover. An unparseable receipt cannot prove
 		// the case was closed, and presence is not proof. recoverOne re-emits
 		// the receipt (overwriting any corruption) and sends an idempotent
@@ -811,7 +811,7 @@ func (c *Carrier) reconstructReply(cmd *protocol.Command, origin map[string]stri
 // err is non-nil for errors that should be accumulated (never aborts the
 // scan).
 func (c *Carrier) importOne(root *fsq.DeliveryRoot, name string) (bool, error) {
-	msg, err := format.ReadMessageFileRoot(root, filepath.Join("agents", c.me, "inbox", "new", name))
+	msg, err := format.ReadMessageFileRoot(root, filepath.Join(fsq.MailboxRootRelativePath(c.me, fsq.MailboxInboxNew), name))
 	if err != nil {
 		// Unparseable serialization belongs to the DLQ path owned by amq
 		// read/drain; the endpoint leaves it in new for that tooling.
@@ -1327,7 +1327,7 @@ func (c *Carrier) finalizeDelivery(dest *fsq.DeliveryRoot, to, id string, data [
 	if err == nil || !errors.As(err, &committed) {
 		return err
 	}
-	relPath := filepath.Join("agents", to, "inbox", "new", id+".md")
+	relPath := filepath.Join(fsq.MailboxRootRelativePath(to, fsq.MailboxInboxNew), id+".md")
 	newDir := filepath.Dir(relPath)
 	for attempt := 0; attempt < 3; attempt++ {
 		if syncErr := dest.SyncDir(newDir); syncErr == nil {
@@ -1573,8 +1573,8 @@ func (c *Carrier) flushOwedReceipts(root *fsq.DeliveryRoot) error {
 // message, so a DLQ entry with no receipt is a receipt we still owe.
 func (c *Carrier) recoverDLQReceipts(root *fsq.DeliveryRoot) error {
 	var errs []error
-	for _, box := range []string{fsq.BoxNew, fsq.BoxCur} {
-		dir := filepath.Join("agents", c.me, "dlq", box)
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxDLQNew, fsq.MailboxDLQCur} {
+		dir := fsq.MailboxRootRelativePath(c.me, leaf)
 		entries, err := root.ReadDir(dir)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -1591,7 +1591,7 @@ func (c *Carrier) recoverDLQReceipts(root *fsq.DeliveryRoot) error {
 			if rerr != nil || env == nil || env.OriginalID == "" {
 				continue // malformed DLQ entries belong to the DLQ tooling
 			}
-			receiptPath := filepath.Join("agents", c.me, "receipts", fmt.Sprintf("%s__%s__%s.json", env.OriginalID, c.me, receipt.StageDLQ))
+			receiptPath := receipt.RelPath(env.OriginalID, c.me, receipt.StageDLQ)
 			if _, rerr := receipt.ReadDeliveryRoot(root, receiptPath); rerr == nil {
 				continue
 			}

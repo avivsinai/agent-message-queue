@@ -45,7 +45,7 @@ func ApplyEnvelope(root *fsq.DeliveryRoot, localHost, localAgent string, env Env
 		return ApplyResult{}, fmt.Errorf("bridge dest_alias agent %q is not local agent %q", destAgent, localAgent)
 	}
 	filename := TransferFilename(env.SourceHost, env.TransferID)
-	rel := filepath.Join("agents", localAgent, "inbox", "new", filename)
+	rel := filepath.Join(fsq.MailboxRootRelativePath(localAgent, fsq.MailboxInboxNew), filename)
 	_, existedErr := root.Stat(rel)
 	path, err := fsq.DeliverToExistingInbox(root, localAgent, filename, env.Payload)
 	if err != nil {

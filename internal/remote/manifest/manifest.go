@@ -221,6 +221,11 @@ func Load(path string) (File, error) {
 		}
 		return File{}, fmt.Errorf("read manifest %s: %w", path, err)
 	}
+	return Decode(path, data)
+}
+
+// Decode validates a manifest read through a pinned directory.
+func Decode(path string, data []byte) (File, error) {
 	var f File
 	if err := json.Unmarshal(data, &f); err != nil {
 		return File{}, fmt.Errorf("parse manifest %s: %w", path, err)

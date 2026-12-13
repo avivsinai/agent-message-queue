@@ -98,8 +98,8 @@ func (p Placement) Validate() error {
 	return nil
 }
 
-// LegacyPlacement is each backend's v0.61 omitted-placement behavior.
-func LegacyPlacement(backend string) Placement {
+// legacyPlacement is each backend's v0.61 omitted-placement behavior.
+func legacyPlacement(backend string) Placement {
 	switch backend {
 	case LauncherTMux:
 		return Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns}
@@ -147,7 +147,7 @@ func PlacementSupported(backend string, requested Placement) bool {
 
 func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, error) {
 	if requested == nil {
-		return PlacementPreview{Effective: LegacyPlacement(backend), Supported: true}, nil
+		return PlacementPreview{Effective: legacyPlacement(backend), Supported: true}, nil
 	}
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
@@ -158,7 +158,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 		// legacy placement target" (session for tmux, new_window for Ghostty,
 		// current_window for cmux).
 		if preview.Effective.Target == "" {
-			preview.Effective.Target = LegacyPlacement(backend).Target
+			preview.Effective.Target = legacyPlacement(backend).Target
 		}
 		// main is the one placement that resolves against the real renderer.
 		// Backends without the requested ratio keep their ordinary layout.

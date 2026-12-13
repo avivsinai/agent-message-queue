@@ -300,10 +300,10 @@ func TestFoldJSONKeyUsesEncodingJSONIdentity(t *testing.T) {
 		{"S", "s", "ſ"},
 		{"Model", "model", "MODEL"},
 	} {
-		want := FoldJSONKey(group[0])
+		want := foldJSONKey(group[0])
 		for _, key := range group[1:] {
-			if got := FoldJSONKey(key); got != want {
-				t.Errorf("FoldJSONKey(%q) = %q; want the same identity as %q (%q)", key, got, group[0], want)
+			if got := foldJSONKey(key); got != want {
+				t.Errorf("foldJSONKey(%q) = %q; want the same identity as %q (%q)", key, got, group[0], want)
 			}
 		}
 	}

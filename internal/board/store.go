@@ -278,15 +278,22 @@ type Acquisition struct {
 	Evidence       [][]byte
 }
 
+func canonicalRootPath(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty root path")
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(real)
+}
+
 func NewStore(base, identity, hostID string) (Store, error) {
 	if base == "" || identity == "" || hostID == "" {
 		return Store{}, errors.New("AMQ canonical base_root and base_root_id are required")
 	}
-	real, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		return Store{}, err
-	}
-	real, err = filepath.Abs(real)
+	real, err := canonicalRootPath(base)
 	if err != nil {
 		return Store{}, err
 	}

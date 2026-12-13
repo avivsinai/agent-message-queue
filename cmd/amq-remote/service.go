@@ -66,7 +66,7 @@ func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) 
 		}
 		running := st.State != "missing" && legacyloginservice.Definition().Running() == nil
 		if c.json {
-			emitJSON(stdout, map[string]any{"state": st.State, "path": path, "root": root, "installed_root": st.Root, "running": running})
+			emitJSON(stdout, map[string]any{"state": st.State, "path": path, "root": root, "installed_root": st.Root, "service_path": st.PathEnv, "running": running})
 			return 0, nil
 		}
 		switch st.State {
@@ -78,6 +78,9 @@ func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) 
 			say(stdout, "Login service %s runs another amq-remote binary for this root (running: %v). Run amq-remote service install --root %s again.", path, running, root)
 		case "other_root":
 			say(stdout, "Login service %s is installed for root %s, not %s (running: %v). There is one login service per user; install it for the root whose links must stay up.", path, st.Root, root, running)
+		}
+		if st.PathEnv != "" {
+			say(stdout, "Service PATH: %s", st.PathEnv)
 		}
 		return 0, nil
 	}
@@ -207,8 +210,9 @@ func serviceUninstall(path string, asJSON bool, stdout io.Writer) (int, error) {
 
 // serviceStatus is the state of the login service for a root.
 type serviceStatus struct {
-	State string // missing, current, stale (another binary), or other_root
-	Root  string // the root the installed unit runs, when it names one
+	State   string // missing, current, stale (another binary), or other_root
+	Root    string // the root the installed unit runs, when it names one
+	PathEnv string // the PATH stored in the installed unit
 }
 
 // inspectService compares the unit at path with the one install would write
@@ -219,20 +223,26 @@ func inspectService(root, path string) (serviceStatus, error) {
 		return serviceStatus{State: "missing"}, err
 	}
 	if st.Root == "" || !sameRoot(st.Root, root) {
-		return serviceStatus{State: "other_root", Root: st.Root}, nil
+		return serviceStatus{State: "other_root", Root: st.Root, PathEnv: st.PathEnv}, nil
+	}
+	if !st.HasPathEnv {
+		return serviceStatus{State: "stale", Root: st.Root}, nil
 	}
 	exe, _, err := stableExecutable()
 	if err != nil {
 		return serviceStatus{}, err
 	}
-	content, err := serviceUnit(exe, root).Content()
+	unit := serviceUnit(exe, root)
+	unit.PathEnv, unit.HasPathEnv = st.PathEnv, true
+	content, err := unit.Content()
 	if err != nil {
 		return serviceStatus{}, err
 	}
+	state := "stale"
 	if bytes.Equal(st.Raw, content) {
-		return serviceStatus{State: "current", Root: st.Root}, nil
+		state = "current"
 	}
-	return serviceStatus{State: "stale", Root: st.Root}, nil
+	return serviceStatus{State: state, Root: st.Root, PathEnv: st.PathEnv}, nil
 }
 
 // serviceExecutable is the running binary, as os.Executable reports it. It

@@ -141,10 +141,10 @@ func (n Notifier) Start(ctx context.Context) (wait func(budget time.Duration)) {
 	if err != nil {
 		return noWait
 	}
-	cache, err := LoadCache(cachePath)
+	cache, err := loadCache(cachePath)
 	hinted := false
 	if err == nil && cache != nil {
-		if IsUpdateAvailable(current, cache.LatestVersion) {
+		if isUpdateAvailable(current, cache.LatestVersion) {
 			_ = writeUpdateHint(n.stderr(), current, cache.LatestVersion)
 			hinted = true
 		}
@@ -179,7 +179,7 @@ func (n Notifier) refreshLatest(ctx context.Context, cachePath, current string, 
 	if latest == "" || isUnpublishedTestVersion(latest) {
 		return
 	}
-	if !alreadyHinted && IsUpdateAvailable(current, latest) {
+	if !alreadyHinted && isUpdateAvailable(current, latest) {
 		_ = writeUpdateHint(n.stderr(), current, latest)
 	}
 	_ = SaveCache(cachePath, &Cache{
@@ -195,7 +195,7 @@ func (n Notifier) fetchLatest(ctx context.Context) (string, error) {
 	return FetchLatestTag(ctx, n.client())
 }
 
-func IsUpdateAvailable(current, latest string) bool {
+func isUpdateAvailable(current, latest string) bool {
 	if isUnpublishedTestVersion(latest) {
 		return false
 	}
@@ -594,7 +594,7 @@ func VerifySHA256(path, expected string) error {
 	return nil
 }
 
-func ParseChecksums(data []byte) (map[string]string, error) {
+func parseChecksums(data []byte) (map[string]string, error) {
 	checksums := make(map[string]string)
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	buf := make([]byte, 0, 64*1024)
@@ -704,10 +704,10 @@ func FetchChecksums(ctx context.Context, client *http.Client, tag string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	return ParseChecksums(data)
+	return parseChecksums(data)
 }
 
-func LoadCache(path string) (*Cache, error) {
+func loadCache(path string) (*Cache, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -877,17 +877,17 @@ func IsNoUpdateCheckEnv() bool {
 
 // ClassifyInstall determines how a binary was installed using one Homebrew
 // prefix. It remains as a compatibility wrapper; callers that have more than
-// one candidate prefix should use ClassifyInstallAgainstPrefixes.
+// one candidate prefix should use classifyInstallAgainstPrefixes.
 func ClassifyInstall(resolvedPath, homebrewPrefix string) InstallKind {
-	return ClassifyInstallAgainstPrefixes(resolvedPath, []string{homebrewPrefix})
+	return classifyInstallAgainstPrefixes(resolvedPath, []string{homebrewPrefix})
 }
 
-// ClassifyInstallAgainstPrefixes classifies a binary against every known
+// classifyInstallAgainstPrefixes classifies a binary against every known
 // Homebrew prefix. A path in <prefix>/Cellar is package-managed. A path in
 // <prefix>/bin is package-managed only when the object is a symlink that
 // resolves into that same prefix's Cellar; a regular file there remains an
 // ambiguous direct install for the CLI's final safety guard.
-func ClassifyInstallAgainstPrefixes(resolvedPath string, homebrewPrefixes []string) InstallKind {
+func classifyInstallAgainstPrefixes(resolvedPath string, homebrewPrefixes []string) InstallKind {
 	return classifyInstallAgainstPrefixesAndScoopRoots(
 		resolvedPath,
 		homebrewPrefixes,
