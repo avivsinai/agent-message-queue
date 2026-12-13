@@ -449,3 +449,76 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 		t.Fatalf("failed import must not create the worktree: %v", err)
 	}
 }
+
+// TestZapWorktreeImportRefusesMismatchedBundledIndex is a regression test for
+// a manifest whose IndexTree names a different tree already present in the
+// destination than the one the bundle's index ref carries. The import must
+// bind the manifest to the fetched bundle (DIGEST_MISMATCH) and leave no
+// worktree, branch, or transaction ref behind, rather than read-tree the
+// attacker-chosen tree into the index.
+func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "victim")
+	// Stage a change so the exported index tree differs from HEAD's tree.
+	zapWrite(t, filepath.Join(wt, "tracked.txt"), "staged\n", 0o644)
+	if out, err := exec.Command("git", "-C", wt, "add", "tracked.txt").CombinedOutput(); err != nil {
+		t.Fatalf("stage: %v: %s", err, out)
+	}
+	artifact := filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	manifest := zapReadManifest(t, artifact)
+	if manifest.Worktrees[0].IndexTree == "" {
+		t.Fatalf("expected a staged index tree")
+	}
+
+	dest := filepath.Join(t.TempDir(), "clone")
+	if out, err := exec.Command("git", "clone", "--quiet", "--no-local", repo, dest).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
+	// The decoy tree is HEAD's own tree (no staged edit), present in the
+	// destination and different from the exported staged index tree.
+	headTree, err := runZapGit(ctx, dest, "rev-parse", manifest.Worktrees[0].HeadOID+"^{tree}")
+	if err != nil {
+		t.Fatalf("resolve HEAD tree: %v", err)
+	}
+	decoy := strings.TrimSpace(headTree.String())
+	if decoy == manifest.Worktrees[0].IndexTree {
+		t.Fatalf("decoy tree must differ from the staged index tree")
+	}
+	manifest.Worktrees[0].IndexTree = decoy
+	tampered := filepath.Join(t.TempDir(), "tampered.tar")
+	zapRewriteManifest(t, artifact, tampered, manifest)
+
+	_, err = ZapWorktreeImport(ctx, dest, tampered, nil, zapAtManifest(t, tampered))
+	if err == nil || !strings.Contains(err.Error(), "DIGEST_MISMATCH") {
+		t.Fatalf("mismatched bundled index must refuse with DIGEST_MISMATCH: %v", err)
+	}
+	if !ZapActionRequired(err) {
+		t.Fatalf("refusal must be typed: %v", err)
+	}
+	// No worktree, branch, or transaction ref may survive the refusal.
+	if _, statErr := os.Stat(filepath.Join(dest, "victim")); !os.IsNotExist(statErr) {
+		t.Fatalf("refused import created the worktree: %v", statErr)
+	}
+	// Assert no transaction ref and no worktree branch remain, failing on any
+	// git error rather than ignoring it. for-each-ref over both namespaces in
+	// one call must print nothing.
+	refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace, "refs/heads/wt-victim")
+	if refErr != nil {
+		t.Fatalf("list surviving refs: %v", refErr)
+	}
+	if strings.TrimSpace(refs.String()) != "" {
+		t.Fatalf("refused import left transaction or branch refs: %s", refs.String())
+	}
+	// The worktree must not be registered either.
+	registered, regErr := runZapGit(ctx, dest, "worktree", "list", "--porcelain")
+	if regErr != nil {
+		t.Fatalf("list worktrees: %v", regErr)
+	}
+	if strings.Contains(registered.String(), "victim") {
+		t.Fatalf("refused import left a registered worktree: %s", registered.String())
+	}
+}
