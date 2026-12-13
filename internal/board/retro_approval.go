@@ -113,16 +113,10 @@ func retroUniqueContextTask(bindings []RequestTask) bool {
 	return hasContext && len(distinct) == 1
 }
 
-// approvalFor returns the actual final-GO approval time for a delivery, or nil
-// when the evidence is missing, conflicting, ambiguous, or after the land-time
-// record. Exactly one distinct GO response must match the delivery's task ref,
-// namespace, reviewer and exact pre-merge head; any changes_requested on the
-// same head, or more than one distinct GO response, is ambiguous. Delivery or
-// merge time is never used as the approval.
 // changesRequested counts distinct requests whose selected typed response
-// requests changes anywhere in the delivered task's review history. A delivery
-// head identifies only the last round; earlier rounds have different heads.
-func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string) int {
+// requests changes in this delivery's review window (after, through]. A zero
+// after leaves the first delivery unbounded below.
+func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string, after, through time.Time) int {
 	if idx == nil || taskRef == "" {
 		return 0
 	}
@@ -132,7 +126,8 @@ func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string) int {
 			continue
 		}
 		for _, response := range evidence {
-			if response.verdict == format.ReviewVerdictChangesRequested {
+			if response.verdict == format.ReviewVerdictChangesRequested &&
+				(after.IsZero() || response.created.After(after)) && !response.created.After(through) {
 				count++
 			}
 		}
@@ -140,6 +135,12 @@ func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string) int {
 	return count
 }
 
+// approvalFor returns the actual final-GO approval time for a delivery, or nil
+// when the evidence is missing, conflicting, ambiguous, or after the land-time
+// record. Exactly one distinct GO response must match the delivery's task ref,
+// namespace, reviewer and exact pre-merge head; any changes_requested on the
+// same head, or more than one distinct GO response, is ambiguous. Delivery or
+// merge time is never used as the approval.
 func (idx *retroApprovalIndex) approvalFor(namespace, taskRef, reviewer, head string, reviewedAt time.Time) *time.Time {
 	if idx == nil || head == "" || reviewer == "" || taskRef == "" {
 		return nil

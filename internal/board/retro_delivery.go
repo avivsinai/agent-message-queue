@@ -152,16 +152,17 @@ func (i retroDeliveryRepoIndex) lookup(seat usage.RosterKey, at time.Time) retro
 }
 
 type retroDeliveryReviewState struct {
-	joinable          bool
-	ambiguous         bool
-	ambiguousDelivery bool
-	deliveredAt       time.Time
-	deliveryHead      string
-	namespace         string
-	task              string
-	approvals         *retroApprovalIndex
-	latestRound       int
-	rounds            map[int]*retroDeliveryReviewRound
+	joinable           bool
+	ambiguous          bool
+	ambiguousDelivery  bool
+	deliveredAt        time.Time
+	deliveryHead       string
+	namespace          string
+	task               string
+	approvals          *retroApprovalIndex
+	latestRound        int
+	previousReviewedAt time.Time
+	rounds             map[int]*retroDeliveryReviewRound
 }
 
 type retroDeliveryReviewRound struct {
@@ -201,6 +202,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	reviews := map[int]*retroDeliveryReviewState{}
+	lastReviews := map[string]time.Time{}
 	seats := map[usage.RosterKey]*RetroDeliverySeat{}
 	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
 	sort.Slice(events, func(i, j int) bool {
@@ -402,6 +404,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Reasons = append(row.Reasons, "ambiguous_review")
 		case review.latestRound > 0:
 			row.Review = review.public()
+			taskKey := review.namespace + "\x00" + review.task
+			review.previousReviewedAt = lastReviews[taskKey]
+			lastReviews[taskKey] = row.Review.ReviewedAt
 			count := review.changesRequested()
 			row.ChangesRequested = &count
 		case review.joinable:
@@ -539,10 +544,11 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 }
 
 // changesRequested counts distinct review openers with a typed
-// changes-requested response in the delivered task's history, not model
+// changes-requested response in this delivery's review window, not model
 // history's coarser review rounds or a final pass record.
 func (r *retroDeliveryReviewState) changesRequested() int {
-	return r.approvals.changesRequested(r.namespace, r.task)
+	through := r.rounds[r.latestRound].at
+	return r.approvals.changesRequested(r.namespace, r.task, r.previousReviewedAt, through)
 }
 
 func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {
