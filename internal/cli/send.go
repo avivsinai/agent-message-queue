@@ -120,7 +120,14 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	if err := guardReservedOwnerHandle(me); err != nil {
 		return err
 	}
-	common.warnRootOverride()
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
+			return err
+		}
+	}
+	if showContextWarnings {
+		common.warnRootOverride()
+	}
 	root := resolveRoot(common.Root)
 
 	// Host-qualified bridge routing precedes inline project/session parsing:
