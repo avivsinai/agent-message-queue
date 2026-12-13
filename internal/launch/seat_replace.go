@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -52,6 +53,7 @@ type SeatReplaceRequest struct {
 	CheckTargetVacant        func(root *fsq.DeliveryRoot, handle string) (string, error)
 	PlanStopSeats            func(StopSeatsRequest) (StopSeatPlan, string, string, error)
 	CheckSeatRuntime         func(ExecutionTicket, SeatRuntimeState) (string, error)
+	GateWarningOutput        io.Writer
 	AllowExternalCwd         bool
 	CrashHook                func(stage string) error
 }
@@ -295,6 +297,22 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("invalid_handle", err.Error())
 		return r
 	}
+	admitSeatGate := func() bool {
+		seat, found := configuredGateSeat(req.Config, req.Adapters, req.Handle)
+		if !found {
+			return true
+		}
+		if err := admitLaunchGates(req.Root, []gateSeat{seat}, req.GateWarningOutput); err != nil {
+			var admissionErr *gateAdmissionError
+			if errors.As(err, &admissionErr) {
+				r.refuse(gateAdapterUnavailableReason, gateAdmissionRemedy)
+			} else {
+				r.refuse("gate_policy_unreadable", err.Error())
+			}
+			return false
+		}
+		return true
+	}
 	stopWait := req.Wait
 	if req.Stop && stopWait == 0 {
 		stopWait = DefaultCloseStopWait
@@ -328,6 +346,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			}
 			return resumeSettlingAbsentSeatOp(req, journal, r)
 		case SeatOpPhaseIntent, SeatOpPhaseMutated:
+			if !req.AbandonFailed && !admitSeatGate() {
+				return r
+			}
 			switch journal.SeatOp.Baseline.Backend {
 			case LauncherRex:
 				return resumeRexSeatReplace(req, journal, r)
@@ -341,6 +362,12 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			r.refuse("launch_journal_unresolved", "resolve the existing launch recovery journal before replacing a seat")
 			return r
 		}
+	}
+
+	// Abandonment settles a dead attempt and never starts a seat. Every other
+	// journal-free replacement admits before backend-specific dispatch.
+	if !req.AbandonFailed && !admitSeatGate() {
+		return r
 	}
 
 	// Load binding and validate generation CAS before acquiring mutation locks.
@@ -2013,10 +2040,38 @@ func unlinkBindingUnderLease(root *fsq.DeliveryRoot, lease *Lease) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	// Unlike CloseLayout, this unlink represents no close. Drop older close
-	// evidence first, so an absent binding cannot inherit its timestamp.
-	if err := dir.Remove(lastCloseFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// Unlike CloseLayout, this unlink represents no close. Retain only
+	// consultant allocation history, without a timestamp or resumable identities.
+	var binding *BindingRecord
+	if current, present, err := loadOptionalBinding(root); err != nil {
 		return err
+	} else if present {
+		binding = &current
+	}
+	var journal *LaunchJournal
+	if current, present, err := loadOptionalJournal(root); err != nil {
+		return err
+	} else if present {
+		journal = &current
+	}
+	history := readConsultantHistory(binding, journal, nil)
+	if history.highWater == 0 {
+		// No consultant history: keep the old unlink behavior, including
+		// deletion of unreadable close evidence.
+		if err := dir.Remove(lastCloseFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
+		var closed *closeRecord
+		if current, err := readLastClose(dir); err == nil {
+			closed = &current
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		history = readConsultantHistory(binding, journal, closed)
+		if _, err := writeMarkOnlyClose(dir, history); err != nil {
+			return err
+		}
 	}
 	if err := dir.Remove(bindingFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

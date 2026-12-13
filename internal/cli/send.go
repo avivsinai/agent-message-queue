@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -32,6 +33,16 @@ func runSendWithAfterBodyRead(args []string, afterBodyRead func()) error {
 // check a send runs, reads no body and no stdin, and ends in deliver with the
 // authorized message, whose capabilities stay open while deliver runs.
 func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessage) error) error {
+	return runSendStepWithWarnings(args, afterBodyRead, deliver, true)
+}
+
+// runSendStepQuiet retains every send guard for an internal delivery while
+// suppressing notes meant for a person who explicitly typed --root or --me.
+func runSendStepQuiet(args []string, deliver func(outgoingMessage) error) error {
+	return runSendStepWithWarnings(args, nil, deliver, false)
+}
+
+func runSendStepWithWarnings(args []string, afterBodyRead func(), deliver func(outgoingMessage) error, showContextWarnings bool) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -104,7 +115,9 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 			return err
 		}
 	}
-	common.warnRootOverride()
+	if showContextWarnings {
+		common.warnRootOverride()
+	}
 	root := resolveRoot(common.Root)
 
 	// Host-qualified bridge routing precedes inline project/session parsing:
@@ -306,7 +319,9 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 			return err
 		}
 	}
-	noteActingHandle(sourceRoot, me)
+	if showContextWarnings {
+		noteActingHandle(sourceRoot, me)
+	}
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
 			MirrorPeerSession: true,
@@ -654,6 +669,10 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	}
 	if deliver != nil {
 		return deliver(m)
+	}
+	// Create the owner cache before the new message can make its scan unsettled.
+	if common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
+		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now(), true)
 	}
 	return deliverOutgoing(m)
 }

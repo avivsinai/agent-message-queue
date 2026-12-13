@@ -23,3 +23,26 @@ func TestPermissionModeAuditAndTerminalEligibility(t *testing.T) {
 		}
 	}
 }
+
+func TestPermissionModeExternal(t *testing.T) {
+	for _, test := range []struct {
+		mode     string
+		external bool
+	}{
+		{mode: "default"},
+		{mode: "acceptEdits"},
+		{mode: "dontAsk", external: true},
+		{mode: "bypassPermissions", external: true},
+		{mode: "plan"},
+		{mode: "auto"},
+		{mode: "manual"},
+		{mode: "missing"},
+		{mode: "unknown"},
+		{mode: ""},
+		{mode: "future"},
+	} {
+		if got := PermissionModeExternal(test.mode); got != test.external {
+			t.Errorf("PermissionModeExternal(%q) = %t, want %t", test.mode, got, test.external)
+		}
+	}
+}

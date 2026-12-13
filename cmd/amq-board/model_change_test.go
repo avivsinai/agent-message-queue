@@ -363,6 +363,29 @@ func TestOwnerModelChangeRechecksLiveRoster(t *testing.T) {
 	}
 }
 
+func TestOwnerModelChangePlanRefusesClosedRecordWithOpenView(t *testing.T) {
+	t.Parallel()
+	f := newModelChangeFixture(t)
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := state.Project(board.DefaultConfig(), time.Now(), "test")
+	if _, err := board.SelectView(t.Context(), "coders", state, &projection, false); err != nil {
+		t.Fatal(err)
+	}
+	projection.TeamPage = board.TeamViewPage{Sessions: []board.TeamSessionPage{{Session: "source", OwnerSendSession: "source", OwnerSendHandle: "source-lead"}}}
+	closeOwnerTestTeam(t, f)
+	q := board.AnswerRequest{Action: board.ActionChangeModel, ActionID: modelChangeTestID("abababababab"), Session: "source", Handle: "source-1", Kind: "question", Model: "fast", CurrentModel: "opus"}
+	plan, why := ownerModelChangeSpec().plan(f.store, q, projection)
+	if why != "" {
+		t.Fatalf("plan failed before the closure check: %s", why)
+	}
+	if plan.teamUsable {
+		t.Fatal("open view reopened a closed typed record")
+	}
+}
+
 func TestOwnerModelChangeRefusesInvalidTeamBeforeReservation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

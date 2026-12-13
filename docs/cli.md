@@ -246,6 +246,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -approve-pi
+        Pass pi --approve for this launch after checking the saved project trust decision
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
@@ -1083,6 +1085,7 @@ Downloads and installs the latest amq release from GitHub.
 When amq is installed via Homebrew or Scoop, amq upgrade delegates to the package manager instead of overwriting it; pass -y to run the delegate.
 --all upgrades companion binaries in the raw or resolved executable directory of a direct-install amq, or in ~/.local/bin; a running amq-keepalive or amq-remote is never killed.
 Retire live wakes started by the previous binary before its install directory is removed.
+After an upgrade or skill version change, each live seat gets one passive status per version with its role's steps; repeats send nothing.
 If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.
 
 Options:
@@ -1304,6 +1307,7 @@ Checks:
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)
   - Claude Code and Codex co-op hooks (missing, incomplete or old)
+  - Installed Claude gate hook: six canned read-only self-test calls
 
 With --ops, also checks runtime health:
   - Queue depth and oldest unread per agent
@@ -1419,11 +1423,12 @@ Examples:
 ```text
 $ amq launch close --help
 Usage:
-  amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--dry-run] [--if-generation NONCE] [--json]
+  amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--remove-worktrees] [--dry-run] [--if-generation NONCE] [--json]
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
 With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.
+With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
   -dry-run
@@ -1432,6 +1437,8 @@ Options:
         Require this exact binding generation
   -json
         Emit amq/launch-close/v1
+  -remove-worktrees
+        Remove merged, clean seat worktrees after closing; never force removal
   -root string
         Existing named session root under the current project
   -session string
@@ -2674,8 +2681,9 @@ used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
 the agent's handle, session and peers, unread count, up to five owed request
-clocks, the command for all open requests, and whether a wake rings this
-terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
+clocks, active standing orders for the seat, the command for all open
+requests, and whether a wake rings this terminal. Without AM_ME or an
+absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
 
@@ -3071,6 +3079,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -approve-pi
+        Pass pi --approve for this launch after checking the saved project trust decision
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh

@@ -26,6 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // SnapshotSchema v3 is v2 published as a base snapshot plus a journal; a
@@ -112,6 +113,10 @@ type Snapshot struct {
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
+	// modelCostHistory is private exact-row evidence supplied by the local
+	// history reader. Native IDs must never cross a publication or face seam.
+	modelCostHistory        map[usage.SessionRef][]edge.HistoryLine
+	modelCostHistoryPartial bool
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.

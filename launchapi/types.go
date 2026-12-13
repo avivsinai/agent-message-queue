@@ -204,12 +204,15 @@ type PlacementPreviewV1 struct {
 }
 
 type PrepareRequestV1 struct {
-	RequestVersion int               `json:"request_version"`
-	Target         TargetV1          `json:"target"`
-	Launcher       string            `json:"launcher"`
-	Placement      *PlacementV1      `json:"placement,omitempty"`
-	CallerContext  map[string]string `json:"caller_context,omitempty"`
-	Intent         LaunchIntentV1    `json:"intent"`
+	RequestVersion int      `json:"request_version"`
+	Target         TargetV1 `json:"target"`
+	Launcher       string   `json:"launcher"`
+	// ApprovePi asks the pi adapter for process-local project approval. It is
+	// caller input, never part of a repository's committed launch declaration.
+	ApprovePi     bool              `json:"approve_pi,omitempty"`
+	Placement     *PlacementV1      `json:"placement,omitempty"`
+	CallerContext map[string]string `json:"caller_context,omitempty"`
+	Intent        LaunchIntentV1    `json:"intent"`
 	// AMQExecutable names the AMQ binary that managed panes run. It is
 	// absolute or found on PATH and must not be project-contained. Empty
 	// means the running executable.

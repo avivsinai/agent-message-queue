@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -22,6 +23,8 @@ type Call struct {
 	Match          gate.Result
 	ToolCallID     string
 	PermissionMode string
+	OwnerPubKey    string
+	AgentPubKey    string
 }
 
 // Authorization reports a request and its current attempt. A non-nil error
@@ -63,12 +66,13 @@ func NewStore(root *fsq.DeliveryRoot, scope RootScope) *Store {
 }
 
 func channelAvailable(channel string) bool {
-	return channel == "terminal" || channel == "buzz"
+	return channel == "terminal" || channel == "buzz" || channel == "external"
 }
 
 func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Request {
 	return Request{
 		Fingerprint: fp, ToolName: call.Facts.ToolName, ToolDigest: toolDigest, PolicyRevision: revision,
+		OwnerPubKey: call.OwnerPubKey, AgentPubKey: call.AgentPubKey,
 		Actor: call.Actor, BaseRoot: scope.BaseRoot, QueueSession: scope.QueueSession,
 		HarnessSession: call.Facts.Session, Harness: call.Facts.Harness,
 		Action: call.Match.Action, Target: boundedSummary(call.Match.Target),
@@ -117,6 +121,28 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 // per fingerprint. New requests ask, valid failed retries reuse their owner
 // approval, and no new execution is allowed while another one is active.
 func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
+	return s.prepare(call, now, nil)
+}
+
+// PrepareExternal reconciles signed external evidence and reserves an exact
+// retry in the same state transaction. A nil verifier denies every approval.
+func (s *Store) PrepareExternal(call Call, now time.Time, verifier ExternalApprovalVerifier) (Authorization, error) {
+	if verifier == nil {
+		return denied("external approval verifier is unavailable")
+	}
+	auth, err := s.prepare(call, now, verifier)
+	if err == nil {
+		return auth, nil
+	}
+	cause := strings.TrimPrefix(err.Error(), "approval state unavailable: ")
+	refusal, refusalErr := s.refuseExternal(call, now, cause)
+	if refusalErr != nil {
+		return Authorization{Decision: gate.Deny, Reason: "approval state unavailable"}, errors.Join(err, refusalErr)
+	}
+	return refusal, nil
+}
+
+func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerifier) (Authorization, error) {
 	if s == nil || now.IsZero() || !validID(call.ToolCallID) {
 		return denied("invalid tool-call metadata")
 	}
@@ -146,6 +172,16 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				return err
 			}
 		}
+		if external != nil {
+			decision, err := s.reconcileExternal(state, call, fp, now, external)
+			if err != nil {
+				return err
+			}
+			if decision != nil {
+				auth = *decision
+				return nil
+			}
+		}
 		var selected *Request
 		for _, r := range state.Requests {
 			if r.PolicyRevision != revision || r.Fingerprint != fp || (r.Status != Pending && r.Status != Approved) {
@@ -165,17 +201,20 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			if r.Actor != call.Actor || r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness {
 				return fmt.Errorf("approval identity mismatch")
 			}
+			if r.RequestedChannel == "external" && r.PermissionMode != call.PermissionMode {
+				return fmt.Errorf("external approval permission mode changed")
+			}
 			selected = &r
 			break
 		}
-		if selected != nil && selected.Status == Approved &&
+		if selected != nil && selected.Status == Approved && (external == nil || selected.RequestedChannel != "external") &&
 			(!gate.PermissionModeAsks(call.PermissionMode) || selected.PermissionMode != call.PermissionMode) {
 			// The live hook mode, not a mode stored in the approval row, decides
-			// whether this approval has a legal path. A mode switch also refuses reuse.
+			// whether a non-external row has a legal approval path. A mode switch also refuses reuse.
 			auth, err = refuseApprovalReuse(state, *selected, call, fp, now, "approval not valid in the current permission mode")
 			return err
 		}
-		if selected != nil && selected.Status == Approved {
+		if selected != nil && selected.Status == Approved && selected.RequestedChannel != "external" {
 			reason := ""
 			if selected.EvidenceChannel == "terminal" {
 				current := state.attempt(selected.Attempt)
@@ -235,6 +274,18 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				return err
 			}
 		}
+		if selected != nil && selected.Status == Approved && external != nil &&
+			selected.RequestedChannel == "external" && selected.ToolCallID == call.ToolCallID {
+			reason := "external approval requires a new tool-call ID"
+			id, err := newAttemptID()
+			if err != nil {
+				return err
+			}
+			a := appendAttempt(state, *selected, call.ToolCallID, now, gate.Deny, reason, "", id)
+			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: selected.Action, Target: selected.Target,
+				RequestID: selected.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt, AttemptID: a.ID}
+			return nil
+		}
 		if selected != nil && selected.Status == Approved {
 			current := state.attempt(selected.Attempt)
 			if current == nil {
@@ -244,11 +295,11 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				return fmt.Errorf("execution time predates the recorded attempt completion")
 			}
 		}
-		if selected != nil && selected.Status == Pending && !gate.PermissionModeAsks(call.PermissionMode) {
+		if selected != nil && selected.Status == Pending && (external == nil || selected.RequestedChannel != "external") && !gate.PermissionModeAsks(call.PermissionMode) {
 			auth, err = denyNoPromptApproval(state, *selected, call.ToolCallID, now)
 			return err
 		}
-		if selected != nil && selected.Status == Pending && selected.ToolCallID != call.ToolCallID {
+		if selected != nil && selected.Status == Pending && (external == nil || selected.RequestedChannel != "external") && selected.ToolCallID != call.ToolCallID {
 			id, err := newAttemptID()
 			if err != nil {
 				return err
@@ -277,7 +328,38 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				RequestID: selected.ID, AttemptID: selected.ActiveAttempt, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
 			return nil
 		}
-		if selected == nil && !gate.PermissionModeAsks(call.PermissionMode) {
+		if selected != nil && selected.Status == Approved && selected.RequestedChannel == "external" && external != nil {
+			ended, err := externalSessionEnded(*selected)
+			if err != nil {
+				return fmt.Errorf("external approval binding: %w", err)
+			}
+			if ended {
+				if err := expireAtDeadline(state, *selected, now); err != nil {
+					return err
+				}
+				auth = Authorization{Decision: gate.Deny, Reason: "external approval session ended", Action: selected.Action, Target: selected.Target,
+					RequestID: selected.ID, AttemptID: selected.Attempt, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
+				return nil
+			}
+		}
+		if selected == nil && call.Facts.OwnerChannel == "external" {
+			for _, r := range state.Requests {
+				if r.Status != Pending || r.RequestedChannel != "external" || r.ToolName != call.Facts.ToolName ||
+					r.Actor != call.Actor || r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness {
+					continue
+				}
+				reason := "another external approval is pending for this tool: " + r.ID
+				id, err := newAttemptID()
+				if err != nil {
+					return err
+				}
+				a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
+				auth = Authorization{Decision: gate.Deny, Reason: reason, Action: call.Match.Action, Target: call.Match.Target,
+					RequestID: r.ID, AttemptID: a.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
+				return nil
+			}
+		}
+		if selected == nil && (external == nil || call.Facts.OwnerChannel != "external") && !gate.PermissionModeAsks(call.PermissionMode) {
 			r := requestFor(call, s.scope, revision, fp, toolDigest)
 			id, err := newID()
 			if err != nil {
@@ -326,9 +408,6 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 		r := *selected
 		r.Actor, r.BaseRoot, r.QueueSession = call.Actor, s.scope.BaseRoot, s.scope.QueueSession
 		r.HarnessSession, r.Harness = call.Facts.Session, call.Facts.Harness
-		if r.Status == Pending {
-			r.ToolCallID = call.ToolCallID
-		}
 		r.Action, r.Target = call.Match.Action, boundedSummary(call.Match.Target)
 		if r.Status == Pending {
 			state.Requests[r.ID] = r
@@ -441,7 +520,7 @@ func refuseApprovalReuse(state *State, r Request, call Call, fingerprint string,
 	if err != nil {
 		return Authorization{}, err
 	}
-	reason = boundedSummary(reason)
+	reason = boundedReason(reason)
 	a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
 	return Authorization{Decision: gate.Deny, Reason: reason, Action: r.Action, Target: r.Target,
 		RequestID: r.ID, AttemptID: a.ID, Fingerprint: fingerprint, ExpiresAt: r.ExpiresAt}, nil
@@ -534,7 +613,7 @@ func (s *Store) resolveOwner(requestID, toolCallID string, requirePrivate bool, 
 // already-applied board decision returns the active reservation without
 // adding an execution or an audit entry.
 func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, now time.Time) (Authorization, error) {
-	if !gate.PermissionModeAsks(r.PermissionMode) {
+	if r.RequestedChannel != "external" && !gate.PermissionModeAsks(r.PermissionMode) {
 		return denyNoPromptApproval(state, r, r.ToolCallID, now)
 	}
 	proof, err := readOwnerDecisionMode(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID, requirePrivate || r.PrivateDecision)
@@ -550,6 +629,9 @@ func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, 
 	}
 	if err != nil {
 		return Authorization{}, err
+	}
+	if proof.Approved && r.RequestedChannel == "external" {
+		return Authorization{}, fmt.Errorf("external approval requires the signed retry path")
 	}
 	decision, reason := gate.Deny, "owner denied one-way action"
 	if proof.Approved {
