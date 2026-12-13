@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
 const (
@@ -81,6 +83,9 @@ func sanitizeMode(text string, limit int, ellipsis bool, bash bool) string {
 		}
 		return r
 	}, text)
+	if strings.Contains(text, `"`) && strings.Contains(text, ":") {
+		text = gate.RedactSharedSecrets(text, "***")
+	}
 	text = passValue.ReplaceAllString(text, "pass:***")
 	if !bash {
 		text = assignmentAnywhere.ReplaceAllString(text, `${1}${2}***`)
