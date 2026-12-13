@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -474,11 +475,19 @@ func (r execRunner) runWithoutEnv(ctx context.Context, dir string, argv []string
 // its output pipes open through a descendant that outlived the kill.
 const pipeCloseDelay = 200 * time.Millisecond
 
+// successOutputGrace is far above scheduler delays, while still bounding a
+// board call whose command leaves a descendant holding its output open.
+const successOutputGrace = 5 * time.Second
+
 // RunLimited holds at most maxOut bytes of stdout; past maxOut it kills the
 // command instead of buffering more. On cancellation or overflow the whole
 // process group is killed and the pipes close within pipeCloseDelay, so a
 // descendant that holds stdout cannot carry the call past its deadline.
 func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error) {
+	return r.runLimited(ctx, dir, argv, maxOut, successOutputGrace)
+}
+
+func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, maxOut int, successGrace time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	program := argv[0]
@@ -543,21 +552,40 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 		time.AfterFunc(pipeCloseDelay, closeReaders)
 	})
 	defer stopPipeClose()
-	copied := make(chan struct{}, 2)
+	var copyGroup sync.WaitGroup
+	copyGroup.Add(2)
 	go func() {
+		defer copyGroup.Done()
 		_, _ = io.Copy(stdout, stdoutReader)
-		copied <- struct{}{}
 	}()
 	go func() {
+		defer copyGroup.Done()
 		_, _ = io.Copy(&stderr, stderrReader)
-		copied <- struct{}{}
+	}()
+	copied := make(chan struct{})
+	go func() {
+		copyGroup.Wait()
+		close(copied)
 	}()
 	err = cmd.Wait()
 	if err != nil {
 		time.AfterFunc(pipeCloseDelay, closeReaders)
+		<-copied
+	} else {
+		grace := time.NewTimer(successGrace)
+		select {
+		case <-copied:
+			_ = grace.Stop()
+		case <-grace.C:
+			select {
+			case <-copied:
+			default:
+				closeReaders()
+				<-copied
+				log.Printf("amq-board: %s command output held open by a descendant after exit; closed after %s", argv[0], successGrace)
+			}
+		}
 	}
-	<-copied
-	<-copied
 	if stdout.over {
 		err := fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
 		logPrivateCommandError(argv, err)
