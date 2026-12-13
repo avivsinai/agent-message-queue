@@ -34,7 +34,15 @@ func prepareDeclaredReentry(t *testing.T, boot string) *declaredReentryFixture {
 	backend := &rebootFixtureBackend{}
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 	declaredLaunchRecord(t, project, "collab", false)
+	factPath := filepath.Join(project, defaultCoopRoot, "collab", launch.DeclaredFactPath)
+	savedFact := filepath.Join(t.TempDir(), "declared.json")
+	if err := os.Rename(factPath, savedFact); err != nil {
+		t.Fatal(err)
+	}
 	generation, _ := prepareRebootSession(t, project, "collab", boot)
+	if err := os.Rename(savedFact, factPath); err != nil {
+		t.Fatal(err)
+	}
 	fixture := &declaredReentryFixture{project: project, state: state, generation: generation, backend: backend}
 	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
 		fixture.adapterCalls++
