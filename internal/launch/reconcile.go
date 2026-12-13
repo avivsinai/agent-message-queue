@@ -845,7 +845,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			create.Binding.Placement = resolvedPlacement
 			if joinBinding != nil {
 				create.Binding.Placement = joinBinding.Placement
-				create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
+				if create.Binding.Placement.Effective.Layout == PlacementLayoutMain {
+					create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
+				} else {
+					create.Binding.Placement.Effective.ConsultantNs = nil
+					if create.Binding.Placement.Requested == nil {
+						create.Binding.Placement.Requested = clonePlacement(resolvedPlacement.Requested)
+					} else {
+						create.Binding.Placement.Requested.ConsultantNs = request.Config.ConsultantNs()
+					}
+					create.Binding.Placement.ReasonCode = PlacementFallbackReason
+				}
 			}
 		}
 		result.Placement = resolvedPlacement
