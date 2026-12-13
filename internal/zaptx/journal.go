@@ -104,6 +104,9 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || e.Generation > g.Generation || s.advance(e.Record) != nil {
 			return state{}, ErrJournal
 		}
+		if e.Phase == "begin" && e.Prior != nil && e.Prior.Generation != e.Generation {
+			return state{}, ErrJournal
+		}
 		s.generation = e.Generation
 		// Accept only the encoding we wrote. This also rejects duplicate fields,
 		// unknown keys and incomplete lines that might disguise a grant.
@@ -167,6 +170,7 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 }
 
 type index struct {
+	acked     bool
 	fenced    bool
 	activated bool
 	pending   string
@@ -211,6 +215,7 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 			}
 			consumed[item.begin.Epoch] = true
 			if item.begin.Epoch > idx.epoch {
+				idx.acked = item.phase == "acked"
 				idx.epoch = item.begin.Epoch
 				idx.grant = GrantDigest(item.tx, item.begin, item.prepared)
 			}
@@ -283,6 +288,21 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 				return err
 			}
 		}
+		if r.Phase == "begin" && r.Begin.Role == Destination {
+			if s.phase != "" {
+				r.Prior = s.prior
+			} else {
+				if idx.pending != "" {
+					return ErrBusy
+				}
+				fresh := idx.epoch == 0 && g.State == zapgate.StateOpen
+				returning := idx.acked && g.Reason == zapgate.ReasonSurrendered
+				if !validPrior(g) || !fresh && !returning {
+					return ErrConflict
+				}
+				r.Prior = &g
+			}
+		}
 		name := tx + ".jsonl"
 		for _, prior := range s.records {
 			if prior.Phase == r.Phase {
@@ -293,7 +313,16 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 				if err := c.SyncRegularNoFollow(filepath.Join("tx", name)); err != nil {
 					return err
 				}
-				return c.SyncDirChain("tx")
+				if err := c.SyncDirChain("tx"); err != nil {
+					return err
+				}
+				if r.Phase == "begin" && s.prior != nil && s.phase == "begin" {
+					if idx.pending != tx || !s.destinationGate(g) {
+						return ErrConflict
+					}
+					return beginDestination(root, c, g)
+				}
+				return nil
 			}
 		}
 		if idx.pending != "" && idx.pending != tx {
@@ -312,7 +341,11 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		openSource := s.begin.Role == Source && g.State == zapgate.StateOpen && g.Reason == ""
 		closingAbort := r.Phase == "aborted" && s.begin.Role == Source && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
 		allowedOpen := openSource && (r.Phase == "begin" || r.Phase == "fenced" || r.Phase == "aborted")
-		if !fenced && !closingAbort && !allowedOpen {
+		if s.prior != nil {
+			if !s.destinationGate(g) || !fenced && r.Phase != "begin" && r.Phase != "aborted" {
+				return ErrConflict
+			}
+		} else if !fenced && !closingAbort && !allowedOpen {
 			return ErrConflict
 		}
 		raw, err := json.Marshal(entry{Tx: tx, Generation: g.Generation, Record: r})
@@ -322,16 +355,23 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		if _, err := c.AppendLedgerLine("tx", name, append(raw, '\n')); err != nil {
 			return err
 		}
-		return c.SyncDirChain("tx")
+		if err := c.SyncDirChain("tx"); err != nil {
+			return err
+		}
+		if r.Phase == "begin" && s.prior != nil {
+			return beginDestination(root, c, g)
+		}
+		return nil
 	})
 }
 
 // Observation describes durable local evidence without taking control.lock.
 // It cannot substitute for an authorization check at transaction start.
 type Observation struct {
-	Fenced    bool
-	Activated bool
-	Epoch     uint64
+	Surrendered bool
+	Fenced      bool
+	Activated   bool
+	Epoch       uint64
 }
 
 // Observe refuses competing or incomplete attempts. Callers hold the
@@ -352,7 +392,7 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{}, ErrBusy
 	}
-	return Observation{Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
+	return Observation{Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
 }
 
 // Read returns advice only. It does not contact the peer or change admission.

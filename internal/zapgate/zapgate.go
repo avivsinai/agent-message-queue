@@ -67,6 +67,7 @@ type Marker struct {
 
 // Gate is the C/gate record.
 type Gate struct {
+	GrantHash   string `json:"grant_hash,omitempty"`
 	State       string `json:"state"`
 	Reason      string `json:"reason"`
 	Generation  uint64 `json:"generation"`
@@ -354,6 +355,29 @@ func pauseLocked(base string, m Marker) error {
 	if g.State == StateClosed && g.Reason == ReasonManualPause {
 		return nil // idempotent
 	}
+	return closeAdmission(base, m, g, ReasonManualPause)
+}
+
+// FenceLocked drains admitted operations while the transaction owns
+// control.lock. Only an exact, still-current gate may be fenced.
+func FenceLocked(m Marker, expected Gate) error {
+	g, now, err := Status(m.RootPath)
+	if err != nil {
+		return err
+	}
+	if now != m || g != expected {
+		return ErrClosed
+	}
+	if err := requireNoStage(m); err != nil {
+		return err
+	}
+	if g.State != StateOpen || g.Reason != "" {
+		return ErrClosed
+	}
+	return closeAdmission(m.RootPath, m, g, ReasonTransferFence)
+}
+
+func closeAdmission(base string, m Marker, g Gate, reason string) error {
 	// Take LOCK_EX non-blocking on the family writer lock FIRST.
 	// If the try fails, refuse WRITERS_ACTIVE and change nothing.
 	writerLockPath := filepath.Join(base, "meta", WritersLockName)
@@ -375,8 +399,11 @@ func pauseLocked(base string, m Marker) error {
 	}()
 	// Now write closing.
 	if g.State != StateClosing {
+		if g.Generation == ^uint64(0) {
+			return ErrClosed
+		}
 		g.State = StateClosing
-		g.Reason = ReasonManualPause
+		g.Reason = reason
 		g.Generation++
 		if err := WriteGate(m.Control, g); err != nil {
 			return err
@@ -838,6 +865,21 @@ func AdmitAll(roots ...string) (_ []*Handle, admissionErr error) {
 // WithClosedFamily serializes offline operations against gate transitions,
 // companion leases and admitted writes, in that order. No write hold is issued.
 func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot, Marker, Gate, *Stage) error) error {
+	return withLockedFamily(root, false, run)
+}
+
+// WithTransferFamily pins the closed family for a transfer only. Offline
+// commands cannot export or import through a transaction fence.
+func WithTransferFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot, Marker, Gate) error) error {
+	return withLockedFamily(root, true, func(b, c *fsq.DeliveryRoot, m Marker, g Gate, stage *Stage) error {
+		if stage != nil {
+			return ErrClosed
+		}
+		return run(b, c, m, g)
+	})
+}
+
+func withLockedFamily(root string, transfer bool, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot, Marker, Gate, *Stage) error) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return ErrUnsupportedOS
 	}
@@ -942,7 +984,11 @@ func WithClosedFamily(root string, run func(*fsq.DeliveryRoot, *fsq.DeliveryRoot
 	if err := VerifyBinding(base, now); err != nil {
 		return err
 	}
-	if g.State != StateClosed || (g.Reason != ReasonManualPause && g.Reason != ReasonStaged) {
+	if transfer {
+		if g.State != StateClosed || g.Reason != ReasonTransferFence {
+			return ErrClosed
+		}
+	} else if g.State != StateClosed || (g.Reason != ReasonManualPause && g.Reason != ReasonStaged) {
 		return &Refusal{Root: base, State: g.State, Reason: g.Reason, Remedy: "stop writers and pause the family first"}
 	}
 	stage, err := ReadStage(m, g)

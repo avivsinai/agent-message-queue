@@ -74,10 +74,8 @@ type Turn struct {
 	// ID is the opener's uuid; PromptID the opener's promptId.
 	ID       string `json:"id"`
 	PromptID string `json:"prompt_id,omitempty"`
-	// Cause is what started the turn, as the post shows it. Person records
-	// whether a person typed it; old saved state has false.
+	// Cause is what started the turn, as the post shows it.
 	Cause      string      `json:"cause"`
-	Person     bool        `json:"person,omitempty"`
 	MessageIDs []string    `json:"message_ids,omitempty"`
 	Tools      []ToolCount `json:"tools,omitempty"`
 	// Text is the answer, trimmed, bounded by bound. For Claude it joins the
@@ -364,7 +362,7 @@ func (st *State) user(l claude.TranscriptLine, carried Carried, out []Event) []E
 	case o == nil && strings.HasPrefix(text, "<bash-input>"):
 		// A shell command typed with no turn open starts one, which posts
 		// only if the model answers it. The command itself is never shown.
-		st.open(l, "shell command").Person = true
+		st.open(l, "shell command")
 		return out
 	case hasPrefix(text, localPrefixes...):
 		return out
@@ -409,7 +407,6 @@ func (st *State) user(l claude.TranscriptLine, carried Carried, out []Event) []E
 		t.Cause = "scheduled task"
 	default:
 		t.Cause = promptCause(text)
-		t.Person = !teammatePrompt(text)
 	}
 	return out
 }
@@ -466,11 +463,6 @@ const (
 // a Buzz message: its cause does not name the message it answered.
 func BuzzReplaces(cause string) bool { return cause == CauseMail || cause == CauseTask }
 
-// PersonStarted reports whether the turn originated from a person typing
-// into the session. Answering Buzz later does not change that origin.
-// State saved before Person was recorded counts as not person-started.
-func (t Turn) PersonStarted() bool { return t.Person }
-
 // AnsweredBuzz records that t answered a Buzz message: a frame the carrier
 // sent reached it, or it replied to a Buzz message. Its cause becomes Buzz
 // where BuzzReplaces it, so the owner finds the answer by that label.
@@ -499,12 +491,6 @@ var markupCauses = []struct{ prefix, cause string }{
 	{"[Image", "image"},
 	{"<pasted_content", "pasted text"},
 	{teammatePrefix, causeTeammate},
-}
-
-// teammatePrompt checks raw harness markup, not the label shown in a post,
-// with the same leading-space rule as promptCause.
-func teammatePrompt(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), teammatePrefix)
 }
 
 // promptCause is a typed prompt as the post shows it: a slash command's
@@ -730,33 +716,74 @@ func Root() (string, error) {
 type Mode string
 
 const (
-	ModeOn     Mode = "on"
-	ModeOff    Mode = "off"
-	ModePeople Mode = "people"
+	ModeOn  Mode = "on"
+	ModeOff Mode = "off"
 )
 
-// The off and people markers select a mode; neither means on.
+// Each marker records an explicit choice. No marker means the off default.
+// The legacy people marker also reads off; the next mode write removes it.
 const (
-	offFile    = "off"
-	peopleFile = "people"
+	onFile           = "on"
+	offFile          = "off"
+	legacyPeopleFile = "people"
 )
 
 // ModeOf reports the mirror mode of the binding whose mirror directory is dir.
-// Off wins if a crash left both markers.
+// Positive on evidence is necessary but not sufficient: a concurrent off
+// decision may have installed an exclusion since that evidence was read.
+// Every missing or ambiguous exclusion read therefore defaults off.
 func ModeOf(dir string) Mode {
-	switch {
-	case marker(dir, offFile):
+	on, err := regularMarker(dir, onFile)
+	if err != nil {
 		return ModeOff
-	case marker(dir, peopleFile):
-		return ModePeople
-	default:
-		return ModeOn
 	}
+	legacyOn := false
+	if !on {
+		// Before the on marker existed, every explicit mode decision wrote
+		// switched, including off and people. Read it directly: presence checked
+		// before a read is not positive evidence if a cleanup removes the file
+		// between the calls.
+		raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
+		switch {
+		case err == nil:
+			var at time.Time
+			if err := at.UnmarshalText(bytes.TrimSpace(raw)); err != nil {
+				return ModeOff
+			}
+			legacyOn = true
+		case !errors.Is(err, os.ErrNotExist):
+			return ModeOff
+		}
+	}
+	if !on && !legacyOn {
+		return ModeOff
+	}
+	for _, exclusion := range []string{offFile, legacyPeopleFile} {
+		present, err := regularMarker(dir, exclusion)
+		if err != nil || present {
+			return ModeOff
+		}
+	}
+	return ModeOn
+}
+
+func regularMarker(dir, name string) (bool, error) {
+	fi, err := os.Lstat(filepath.Join(dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("mirror marker %s is not a regular file", name)
+	}
+	return true, nil
 }
 
 func marker(dir, name string) bool {
-	fi, err := os.Lstat(filepath.Join(dir, name))
-	return err == nil && fi.Mode().IsRegular()
+	present, _ := regularMarker(dir, name)
+	return present
 }
 
 // switchedFile holds when the decision that set the current switch was
@@ -784,13 +811,15 @@ func SwitchMode(name string, mode Mode, at time.Time) (applied bool, err error) 
 	return setSwitch(name, mode, at)
 }
 
-// setSwitch records the decision time and then the switch, under the
-// switch lock. A zero at is a terminal decision: made now, and never before
-// the current one; it applies over an unreadable decision time and replaces
-// it. An owner decision is refused while that time is unreadable.
+// setSwitch records off and the decision time before it enables on, under
+// the switch lock. An on that cannot record its decision stays off, so an
+// older signed decision cannot enable it later. A zero at is a terminal
+// decision: made now, and never before the current one; it applies over an
+// unreadable decision time and replaces it. An owner decision is refused
+// while that time is unreadable.
 func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 	switch mode {
-	case ModeOn, ModeOff, ModePeople:
+	case ModeOn, ModeOff:
 	default:
 		return false, fmt.Errorf("invalid mirror mode %q", mode)
 	}
@@ -818,11 +847,30 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 		if err != nil {
 			return err
 		}
+		// Fence older decisions before a markerless binding can expose on.
+		// Once on is already visible, keep it visible: only the decision
+		// timestamp needs rewriting. A protective off here would let a
+		// concurrent mirror tick end the running turn and drop queued events.
+		if mode != ModeOn || ModeOf(dir) != ModeOn {
+			if err := writeMode(dir, ModeOff); err != nil {
+				return err
+			}
+		}
 		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), stamp, 0o600); err != nil {
 			return err
 		}
+		if mode == ModeOff {
+			// The protective off above already wrote the marker and removed on.
+			applied = true
+			return nil
+		}
+		if ModeOf(dir) != ModeOn {
+			if err := writeMode(dir, mode); err != nil {
+				return err
+			}
+		}
 		applied = true
-		return writeMode(dir, mode)
+		return nil
 	})
 	return applied, err
 }
@@ -850,25 +898,25 @@ func switchedAt(dir string) (time.Time, error) {
 }
 
 func writeMode(dir string, mode Mode) error {
-	// Create the target exclusion first: a failure between marker writes must
-	// never expose on. For on, removing people first keeps off as the fallback.
-	switch mode {
-	case ModeOff:
-		if err := writeMarker(dir, offFile, true); err != nil {
-			return err
-		}
-		return writeMarker(dir, peopleFile, false)
-	case ModePeople:
-		if err := writeMarker(dir, peopleFile, true); err != nil {
-			return err
-		}
-		return writeMarker(dir, offFile, false)
-	default:
-		if err := writeMarker(dir, peopleFile, false); err != nil {
-			return err
-		}
-		return writeMarker(dir, offFile, false)
+	// Keep off present until on exists. It also overrides a legacy people
+	// marker, which every explicit mode write removes.
+	if err := writeMarker(dir, offFile, true); err != nil {
+		return err
 	}
+	if mode == ModeOn {
+		if err := writeMarker(dir, onFile, true); err != nil {
+			return err
+		}
+	} else if err := writeMarker(dir, onFile, false); err != nil {
+		return err
+	}
+	if err := writeMarker(dir, legacyPeopleFile, false); err != nil {
+		return err
+	}
+	if mode == ModeOff {
+		return nil
+	}
+	return writeMarker(dir, offFile, false)
 }
 
 func writeMarker(dir, file string, present bool) error {
@@ -933,7 +981,7 @@ func ClearState(dir string) error {
 	var first error
 	for _, e := range entries {
 		switch e.Name() {
-		case offFile, peopleFile, switchedFile, switchLockFile:
+		case onFile, offFile, legacyPeopleFile, switchedFile, switchLockFile:
 			kept = true
 			continue
 		}
