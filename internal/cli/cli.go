@@ -1,6 +1,10 @@
 package cli
 
-import "github.com/avivsinai/agent-message-queue/internal/sessionpin"
+import (
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+)
 
 // cli.go defines the top-level command dispatcher and usage text.
 
@@ -36,13 +40,13 @@ func Run(args []string, version string) error {
 	// Zap is a companion front door, not an amq subcommand tree. Dispatch at
 	// the command boundary so its tail is never parsed or stripped by amq.
 	// Leading amq globals remain amq's; everything after zap is opaque.
-	if len(args) > 0 && args[0] == "--no-update-check" {
-		if len(args) > 1 && args[1] == "zap" {
-			return runZap(args[2:])
+	for i, arg := range args {
+		if arg != "--no-update-check" && !strings.HasPrefix(arg, "--no-update-check=") {
+			if arg == "zap" {
+				return runZap(args[i+1:])
+			}
+			break
 		}
-	}
-	if len(args) > 0 && args[0] == "zap" {
-		return runZap(args[1:])
 	}
 
 	args, noUpdate := stripNoUpdateCheckArgs(args)

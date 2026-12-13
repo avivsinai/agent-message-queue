@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -21,28 +23,27 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestZapExecsCompanionBesideAMQWithArgumentsAndExitUnchanged(t *testing.T) {
-	for _, leadingGlobal := range []bool{false, true} {
-		t.Run(fmt.Sprintf("leading_global_%t", leadingGlobal), func(t *testing.T) {
-			amq, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := filepath.Dir(amq)
-			argvFile := filepath.Join(dir, "zap-argv-lines")
-			companion := filepath.Join(dir, "amq-zap")
-			script := fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$@" > '%s'
+func TestZapExecsIsolatedCompanionWithArgumentsAndExitUnchanged(t *testing.T) {
+	leadingGlobals := [][]string{
+		nil,
+		{"--no-update-check"},
+		{"--no-update-check=true"},
+		{"--no-update-check=false", "--no-update-check=true"},
+	}
+	for _, globals := range leadingGlobals {
+		t.Run(fmt.Sprintf("globals_%s", strings.Join(globals, "_")), func(t *testing.T) {
+			amq := copyAMQTestBinary(t)
+			companion := filepath.Join(filepath.Dir(amq), "amq-zap")
+			script := `#!/bin/sh
+python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@"
 printf 'companion diagnostic\n' >&2
 exit 23
-`, argvFile)
+`
 			if err := os.WriteFile(companion, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			args := []string{"zap", "plan", "--help", "--literal", "--no-update-check"}
-			if leadingGlobal {
-				args = append([]string{"--no-update-check"}, args...)
-			}
+			args = append(append([]string{}, globals...), args...)
 			cmd := exec.Command(amq, args...)
 			cmd.Env = append(os.Environ(), "AMQ_TEST_AMQ_MAIN=1", "AMQ_NO_UPDATE_CHECK=1")
 			var stdout, stderr bytes.Buffer
@@ -52,17 +53,12 @@ exit 23
 			if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 23 {
 				t.Fatalf("err=%v exit=%v stderr=%q", runErr, exitErr, stderr.String())
 			}
-			if stdout.Len() != 0 || stderr.String() != "companion diagnostic\n" {
-				t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+			if stderr.String() != "companion diagnostic\n" {
+				t.Fatalf("stderr=%q", stderr.String())
 			}
-			raw, readErr := os.ReadFile(argvFile)
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			lines := bytes.Split(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\n'})
-			got := make([]string, len(lines))
-			for i, line := range lines {
-				got[i] = string(line)
+			var got []string
+			if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &got); err != nil {
+				t.Fatalf("stdout=%q: %v", stdout.String(), err)
 			}
 			want := []string{"plan", "--help", "--literal", "--no-update-check"}
 			if !reflect.DeepEqual(got, want) {
@@ -70,4 +66,38 @@ exit 23
 			}
 		})
 	}
+}
+
+func TestZapMissingCompanionInIsolatedDirectory(t *testing.T) {
+	amq := copyAMQTestBinary(t)
+	cmd := exec.Command(amq, "zap", "status")
+	cmd.Env = append(os.Environ(), "AMQ_TEST_AMQ_MAIN=1", "AMQ_NO_UPDATE_CHECK=1", "PATH="+t.TempDir())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 6 {
+		t.Fatalf("err=%v exit=%v", err, exitErr)
+	}
+	want := "COMPANION_MISSING: amq-zap not found next to amq or on PATH; install it with amq (see INSTALL.md)\n"
+	if stdout.Len() != 0 || stderr.String() != want {
+		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func copyAMQTestBinary(t *testing.T) string {
+	t.Helper()
+	source, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "amq-test")
+	if err := os.WriteFile(destination, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return destination
 }
