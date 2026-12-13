@@ -17,6 +17,7 @@
 //		amq-zap abort --root R TX
 //		amq-zap recover --root R TX
 //
+//	   amq-zap serve --stdio --root R
 //	   amq-zap root export --root B FILE
 //	   amq-zap root import --root B FILE
 //	   amq-zap root discard --root B --digest HASH
@@ -69,6 +70,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "root":
 		return runRoot(args[1:])
+	case "serve":
+		return zapRunServe(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
 	case "slot", "pause", "resume", "status", "abort", "recover":
@@ -165,6 +168,7 @@ func zapUsageText() string {
   amq-zap status --root R [--tx TX]
   amq-zap abort --root R TX       (read-only advice)
   amq-zap recover --root R TX     (read-only advice)
+  amq-zap serve --stdio --root R
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE
   amq-zap root discard --root B --digest HASH

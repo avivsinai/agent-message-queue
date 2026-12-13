@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -121,13 +122,63 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	return s, nil
 }
 
+// AuthorizeHello validates a transaction against read-only local journal
+// evidence. It does not write a begin record or take control.lock; Start
+// repeats authorization under the transaction lock before any mutation.
+func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
+	gate, marker, err := zapgate.Status(root)
+	if err != nil {
+		return err
+	}
+	if slot.Env != marker.Env || slot.Local != marker.Incarnation {
+		return ErrUnauthorized
+	}
+	control, err := openControl(marker)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = control.Close() }()
+	current, idx, err := scan(control, gate, h.Tx)
+	if err != nil {
+		return err
+	}
+	history := History{Epoch: idx.epoch, GrantHash: idx.grant}
+	if idx.epoch == 0 {
+		history.GrantHash = "0000000000000000000000000000000000000000000000000000000000000000"
+	}
+	if idx.pending != "" && !current.terminal() {
+		if idx.pending != h.Tx {
+			return ErrBusy
+		}
+		pending, err := load(control, gate, h.Tx)
+		if err != nil {
+			return err
+		}
+		history.PendingTx = h.Tx
+		history.Pending = &pending.begin
+		if idx.epoch == 0 {
+			history.GrantHash = pending.begin.Predecessor
+		}
+	}
+	if current.terminal() {
+		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
+		if (idx.pending != "" && idx.pending != h.Tx) || current.begin != b || h.Predecessor != current.begin.Predecessor {
+			return ErrConflict
+		}
+		history = History{Epoch: current.begin.Epoch - 1, GrantHash: current.begin.Predecessor}
+	}
+	return Authorize(authenticatedPeer, h, slot, history)
+}
+
 type index struct {
-	acked     bool
-	fenced    bool
-	activated bool
-	pending   string
-	epoch     uint64
-	grant     string
+	acked       bool
+	fenced      bool
+	activeEpoch uint64
+	activeAt    time.Time
+	activeGrant string
+	pending     string
+	epoch       uint64
+	grant       string
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -159,7 +210,10 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		}
 		for _, record := range item.records {
 			idx.fenced = idx.fenced || record.Phase == "fenced"
-			idx.activated = idx.activated || record.Phase == "active"
+			if record.Phase == "active" && record.Epoch > idx.activeEpoch {
+				idx.activeEpoch, idx.activeAt = record.Epoch, record.At
+				idx.activeGrant = GrantDigest(item.tx, item.begin, item.prepared)
+			}
 		}
 		if item.phase == "acked" || item.phase == "active" {
 			if consumed[item.begin.Epoch] {
@@ -326,6 +380,31 @@ type Observation struct {
 	Epoch       uint64
 }
 
+// TenureStart returns the activation time of the latest local destination
+// epoch. The original source has no lower bound. This read also runs under
+// the source fence, so it must neither acquire control.lock nor reject the
+// ongoing source transfer.
+func TenureStart(root string) (time.Time, bool, error) {
+	g, m, err := zapgate.Status(root)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	c, err := openControl(m)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer func() { _ = c.Close() }()
+	_, idx, err := scan(c, g, "")
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	after, current, err := zapgate.Status(root)
+	if err != nil || idx.activeGrant != g.GrantHash || after != g || current != m || c.VerifyBase() != nil {
+		return time.Time{}, false, ErrJournal
+	}
+	return idx.activeAt, idx.activeEpoch != 0, nil
+}
+
 // Observe refuses competing or incomplete attempts. Callers hold the
 // appropriate lock or recheck the binding and gate before acting.
 func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
@@ -344,7 +423,7 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{}, ErrBusy
 	}
-	return Observation{Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activated, Epoch: idx.epoch}, nil
+	return Observation{Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
 
 // Read returns advice only. It does not contact the peer or change admission.
