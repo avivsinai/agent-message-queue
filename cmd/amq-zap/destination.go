@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
 // errNotActivated is returned by the activation-direction methods. Activation
@@ -86,6 +88,15 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 	if peer != d.slot.PeerHostID {
 		return zaptx.ErrUnauthorized
 	}
+	// Check the peer protocol version and component versions before any
+	// mutation so a mismatch cannot strand a fenced destination. Authorize
+	// re-checks the protocol under control.lock.
+	if request.Proto != 1 {
+		return zaptx.ErrUnauthorized
+	}
+	if !maps.Equal(request.Versions, zapwire.LocalVersions(version)) {
+		return zaptx.ErrUnauthorized
+	}
 	current, err := zapslot.Load(request.Env)
 	if err != nil || current != d.slot {
 		return zaptx.ErrConflict
@@ -96,9 +107,11 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 		return zaptx.ErrUnauthorized
 	}
 	local := zaptx.Slot{Env: d.slot.Env, Local: d.slot.Incarnation, Remote: request.SrcSlot, Peer: d.slot.PeerHostID, Role: zaptx.Destination}
-	// NextHistory takes control.lock, so it must run before Start; Start's
-	// authority callback already holds that lock and must not re-acquire it.
-	hist, err := zaptx.NextHistory(d.slot.Root)
+	// AuthorizedHistory takes control.lock, authorizes the hello, and returns
+	// the history (including the pending begin for an exact reconnect). It runs
+	// before Start; Start's authority callback already holds that lock and must
+	// not re-acquire it, and re-validates the slot and exact checks under lock.
+	hist, err := zaptx.AuthorizedHistory(d.slot.Root, peer, request, local)
 	if err != nil {
 		return err
 	}

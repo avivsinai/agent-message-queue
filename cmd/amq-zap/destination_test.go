@@ -17,7 +17,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
+
+// versions returns the local component-version map a hello must carry.
+func versions() map[string]string { return zapwire.LocalVersions(version) }
 
 // fakePreparer writes a canonical plan for the tx into <control>/plans and
 // returns its digest, recording the staged path it was given. It performs no
@@ -108,7 +112,7 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 	tx := "00112233445566778899aabbccddeeff"
 	nonce := "ffeeddccbbaa99887766554433221100"
 	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899",
-		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: nonce}
+		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: nonce, Versions: versions()}
 	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
@@ -179,6 +183,45 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 	}
 }
 
+func TestDestinationReconnectReplaysPendingBegin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	slot := destinationSlot(t)
+	if err := zapslot.Add(slot); err != nil {
+		t.Fatal(err)
+	}
+	d := newDestination(context.Background(), slot)
+	d.withPreparer(&fakePreparer{control: slot.Control})
+	defer func() { _ = d.Close() }()
+
+	tx := "00112233445566778899aabbccddeeff"
+	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899",
+		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
+	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("first authorize: %v", err)
+	}
+	// Reconnect with the identical hello: the destination has a pending
+	// (fenced, non-terminal) transaction. AuthorizedHistory must replay it, not
+	// return ErrBusy and not start a second transfer.
+	d2 := newDestination(context.Background(), slot)
+	d2.withPreparer(&fakePreparer{control: slot.Control})
+	defer func() { _ = d2.Close() }()
+	if err := d2.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("reconnect authorize must replay the pending begin, got: %v", err)
+	}
+	if d2.tx != tx {
+		t.Fatalf("reconnect bound tx %q, want %q", d2.tx, tx)
+	}
+	// A different transaction id is a second in-flight transfer and must refuse.
+	other := hello
+	other.Tx = "ffeeddccbbaa99887766554433221100"
+	d3 := newDestination(context.Background(), slot)
+	d3.withPreparer(&fakePreparer{control: slot.Control})
+	defer func() { _ = d3.Close() }()
+	if err := d3.AuthorizeHello(slot.PeerHostID, other); err == nil {
+		t.Fatal("a second in-flight transaction must be refused")
+	}
+}
+
 func TestDestinationRefusesWithoutPreparer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	slot := destinationSlot(t)
@@ -190,7 +233,7 @@ func TestDestinationRefusesWithoutPreparer(t *testing.T) {
 
 	tx := "00112233445566778899aabbccddeeff"
 	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899",
-		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100"}
+		DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
 	// A nil preparer refuses AuthorizeHello before any mutation.
 	if err := d.AuthorizeHello(slot.PeerHostID, hello); err == nil {
 		t.Fatal("authorize must refuse before any mutation when no preparer is configured")

@@ -124,23 +124,38 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 
 // AuthorizeHello validates a transaction against read-only local journal
 // evidence. It does not write a begin record or take control.lock; Start
-// repeats authorization under the transaction lock before any mutation.
+// repeats authorization under the transaction lock before any mutation. It is
+// the error-only wrapper over AuthorizedHistory.
 func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
+	_, err := AuthorizedHistory(root, authenticatedPeer, h, slot)
+	return err
+}
+
+// AuthorizedHistory validates a transaction against read-only local journal
+// evidence and returns the history a destination needs to Start. Unlike
+// NextHistory it does not refuse a pending transaction: for an exact reconnect
+// of the pending transaction it returns that pending begin (from the scan, no
+// second load) so Authorize can validate the replay; for a second in-flight
+// transaction it refuses. The history is returned only after Authorize passes;
+// on any error it is empty. It does not write a begin record or take
+// control.lock; Start repeats authorization under the transaction lock before
+// any mutation.
+func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (History, error) {
 	gate, marker, err := zapgate.Status(root)
 	if err != nil {
-		return err
+		return History{}, err
 	}
 	if slot.Env != marker.Env || slot.Local != marker.Incarnation {
-		return ErrUnauthorized
+		return History{}, ErrUnauthorized
 	}
 	control, err := openControl(marker)
 	if err != nil {
-		return err
+		return History{}, err
 	}
 	defer func() { _ = control.Close() }()
 	current, idx, err := scan(control, gate, h.Tx)
 	if err != nil {
-		return err
+		return History{}, err
 	}
 	history := History{Epoch: idx.epoch, GrantHash: idx.grant}
 	if idx.epoch == 0 {
@@ -148,26 +163,28 @@ func AuthorizeHello(root, authenticatedPeer string, h Hello, slot Slot) error {
 	}
 	if idx.pending != "" && !current.terminal() {
 		if idx.pending != h.Tx {
-			return ErrBusy
+			return History{}, ErrBusy
 		}
-		pending, err := load(control, gate, h.Tx)
-		if err != nil {
-			return err
-		}
+		// Exact reconnect: the scan already loaded this transaction's state,
+		// so current.begin is the pending begin. No second load.
 		history.PendingTx = h.Tx
-		history.Pending = &pending.begin
+		pending := current.begin
+		history.Pending = &pending
 		if idx.epoch == 0 {
-			history.GrantHash = pending.begin.Predecessor
+			history.GrantHash = current.begin.Predecessor
 		}
 	}
 	if current.terminal() {
 		b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
 		if (idx.pending != "" && idx.pending != h.Tx) || current.begin != b || h.Predecessor != current.begin.Predecessor {
-			return ErrConflict
+			return History{}, ErrConflict
 		}
 		history = History{Epoch: current.begin.Epoch - 1, GrantHash: current.begin.Predecessor}
 	}
-	return Authorize(authenticatedPeer, h, slot, history)
+	if err := Authorize(authenticatedPeer, h, slot, history); err != nil {
+		return History{}, err
+	}
+	return history, nil
 }
 
 type index struct {
