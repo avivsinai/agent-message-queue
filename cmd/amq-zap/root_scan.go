@@ -215,10 +215,10 @@ func queueDir(name string, mail map[string]bool) error {
 	if len(p) == 2 {
 		return nil
 	}
-	switch strings.Join(p[2:], "/") {
-	case "inbox", "outbox", "dlq", "inbox/tmp", "inbox/new", "inbox/cur", "outbox/sent", "dlq/new", "dlq/cur", "dlq/tmp", "acks", "acks/received", "acks/sent":
+	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
+	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
 		mail[p[1]] = true
-	case "follow-ups", "receipts", "receipts-pending", "dlq/locks", "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, "receipts-pending", "dlq/locks", "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
 	default:
 		return unsupported(name)
 	}
@@ -306,7 +306,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
 		return true, nil
 	}
-	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, "inbox/tmp/") || strings.HasPrefix(leaf, "dlq/tmp/") || strings.HasPrefix(leaf, "extensions/") {
+	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, string(fsq.MailboxInboxTmp)+"/") || strings.HasPrefix(leaf, string(fsq.MailboxDLQTmp)+"/") || strings.HasPrefix(leaf, "extensions/") {
 		return true, unsettled(rel)
 	}
 	return false, nil
