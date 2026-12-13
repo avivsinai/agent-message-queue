@@ -416,12 +416,12 @@ ask rules.
 With an authenticated AMQ roster that declares at least one non-human seat,
 mutations in the primary checkout ask: `checkout` and `switch`, including
 pathspec form, `restore`, `stash` except `list` and `show`, `rebase`, `pull`,
-`merge`, `reset --hard`, `reset --merge`, `reset --keep`, forced `clean`,
+`merge`, `reset --hard`, `reset --merge`, `reset --keep`, forced or interactive `clean`,
 `bisect` except `log`, `view` and `visualize`, and the two-operand write form
 of `symbolic-ref`. Declared seats include exited seats. A verified linked
 worktree keeps ordinary handling. Help, read-only forms, and clean dry runs
 stay unchanged. Unknown checkout or roster evidence asks only for these
-covered commands. Routine file edits, commits, non-forced reset/clean, and
+covered commands. Routine file edits, commits, non-destructive reset/clean, and
 other commands stay unchanged. Primary-checkout and roster reads are lazy:
 an uncovered command causes no additional registry or roster read. With no
 owner channel, the ask is denied as usual.
