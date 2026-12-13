@@ -3,12 +3,17 @@
 package zaptx
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -16,14 +21,20 @@ import (
 
 func TestTransferJournal(t *testing.T) {
 	tx := strings.Repeat("1", 32)
-	b := Begin{Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Peer: "other", Epoch: 1, Predecessor: strings.Repeat("a", 64), Nonce: strings.Repeat("2", 32)}
-	p := Prepared{Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32)}
+	b := Begin{Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Peer: "other", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	artifacts := []Artifact{{Name: "root", SHA256: strings.Repeat("d", 64)}, {Name: "repo-0", SHA256: strings.Repeat("e", 64), RepoID: "project", Worktrees: []WorktreeBinding{{EntryID: "123456789abc", Path: "trees/main"}}}}
+	manifest, err := json.Marshal(artifacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(manifest)
+	p := Prepared{Tx: tx, Digest: hex.EncodeToString(sum[:]), Nonce: strings.Repeat("3", 32)}
 	fenced := Record{Phase: "fenced"}
 	sealed := Record{Phase: "sealed", Digest: p.Digest}
 	prepared := Record{Phase: "prepared", Digest: p.Digest, Nonce: p.Nonce}
 	granted := Record{Phase: "granted", GrantHash: GrantDigest(tx, b, p)}
 	aborted := Record{Phase: "aborted", Reason: "operator"}
-	active := Record{Phase: "active", Epoch: 1}
+	active := Record{Phase: "active", Epoch: 1, At: time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)}
 	acked := Record{Phase: "acked"}
 	// Check every transition without consulting the filesystem. Replaying
 	// a persisted step is handled separately by Append.
@@ -93,6 +104,24 @@ func TestTransferJournal(t *testing.T) {
 			}
 			h := Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: opposite(local.Role), Epoch: b.Epoch, Predecessor: b.Predecessor, Nonce: b.Nonce}
 			must(Start(root, local.Peer, h, authority))
+			checkLineage := func(want *SourceSeal) {
+				t.Helper()
+				must(zapgate.WithTransferFamily(root, func(_, c *fsq.DeliveryRoot, _ zapgate.Marker, gate zapgate.Gate) error {
+					begin, seal, err := PrepareLineageLocked(c, gate, h.Tx)
+					if err != nil {
+						return err
+					}
+					if begin.Epoch != h.Epoch || !reflect.DeepEqual(seal, want) {
+						t.Fatalf("prepare lineage: begin=%+v seal=%+v want=%+v", begin, seal, want)
+					}
+					return nil
+				}))
+			}
+			if tc.role == Destination {
+				checkLineage(nil)
+			}
+			wireSlot := Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}
+			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			other := h
 			other.Tx = strings.Repeat("4", 32)
 			if err := Start(root, local.Peer, other, authority); !errors.Is(err, ErrBusy) {
@@ -124,6 +153,7 @@ func TestTransferJournal(t *testing.T) {
 				t.Fatalf("unreconciled fence: %v", err)
 			}
 			must(Start(root, local.Peer, h, authority))
+			must(AuthorizeHello(root, local.Peer, h, wireSlot))
 			after, err := os.ReadFile(path)
 			must(err)
 			if string(before) != string(after) {
@@ -142,6 +172,12 @@ func TestTransferJournal(t *testing.T) {
 				if tc.final == "active" && (opened.GrantHash != granted.GrantHash || v.Plan != strings.Repeat("e", 64)) {
 					t.Fatal(opened, v)
 				}
+				must(AuthorizeHello(root, local.Peer, h, wireSlot))
+			}
+			start, ok, err := TenureStart(root)
+			must(err)
+			if ok != (tc.final == "active") || ok && !start.Equal(active.At) {
+				t.Fatalf("tenure after %s: %v, %v", tc.final, start, ok)
 			}
 			if tc.role == Source {
 				must(FinishSource(root, tx))
@@ -164,6 +200,16 @@ func TestTransferJournal(t *testing.T) {
 					must(Start(root, local.Peer, h, func(*fsq.DeliveryRoot) (Slot, History, error) {
 						return Slot{Env: h.Env, Local: h.DstSlot, Remote: h.SrcSlot, Peer: local.Peer, Role: Destination}, History{Epoch: 1, GrantHash: h.Predecessor}, nil
 					}))
+					dir := filepath.Join(control, "seal-"+tx)
+					must(os.Mkdir(dir, 0700))
+					must(os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0600))
+					checkLineage(&SourceSeal{Tx: tx, Digest: p.Digest, Artifacts: artifacts})
+					// Review: even a digest-matched descriptor must not escape the workspace.
+					unsafe := append([]Artifact(nil), artifacts...)
+					unsafe[1].Worktrees = []WorktreeBinding{{EntryID: "123456789abc", Path: "../main"}}
+					if ValidateArtifacts(unsafe) == nil {
+						t.Fatal("accepted parent traversal in return manifest")
+					}
 					must(Append(root, h.Tx, aborted))
 					must(RecoverDestination(root, h.Tx))
 					restored, _, err := zapgate.Status(root)
@@ -174,6 +220,30 @@ func TestTransferJournal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAuthorizeHelloReadsJournal(t *testing.T) {
+	root := t.TempDir()
+	control := filepath.Join(t.TempDir(), "control")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root, control, "demo", "b"); err != nil {
+		t.Fatal(err)
+	}
+	h := Hello{Proto: 1, Tx: strings.Repeat("1", 32), Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	_, marker, err := zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.DstSlot = marker.Incarnation
+	slot := Slot{Env: h.Env, Local: h.DstSlot, Remote: h.SrcSlot, Peer: "other", Role: Destination}
+	if err := AuthorizeHello(root, "other", h, slot); err != nil {
+		t.Fatal(err)
+	}
+	if err := AuthorizeHello(root, "other", h, Slot{}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("without reservation: %v", err)
 	}
 }
 

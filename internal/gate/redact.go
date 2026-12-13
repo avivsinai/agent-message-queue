@@ -78,10 +78,10 @@ func secretJSONKey(key string) bool {
 	key = strings.ToLower(strings.TrimSpace(key))
 	key = strings.ReplaceAll(key, "-", "_")
 	switch key {
-	case "token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie", "private_key", "access_key", "session_key":
+	case "authorization", "token", "secret", "password", "passwd", "pin", "api_key", "apikey", "cookie", "private_key", "privatekey", "access_key", "accesskey", "session_key", "sessionkey":
 		return true
 	}
-	for _, suffix := range []string{"_token", "_secret", "_password", "_api_key", "_authorization", "_cookie"} {
+	for _, suffix := range []string{"_token", "_secret", "_password", "_api_key", "_apikey", "_authorization", "_cookie"} {
 		if strings.HasSuffix(key, suffix) {
 			return true
 		}

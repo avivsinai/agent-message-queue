@@ -45,7 +45,13 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		err = fmt.Errorf("tool input exceeds 1 MiB")
 	}
 	var in permissionInput
+	var scope *gateScope
+	var facts gate.Facts
+	matched := false
 	writeDecision := func(result gate.Result) int {
+		if matched && !selfTest && scope != nil && (result.Decision == gate.Ask || result.Decision == gate.Deny) {
+			recordGateLearning(scope, data, result, learningProjectRoot(facts.Repository, in.Cwd))
+		}
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)
 		}
@@ -78,7 +84,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if !policy.Enabled {
 		return 0
 	}
-	scope, err := openGateScope(home, in.SessionID)
+	scope, err = openGateScope(home, in.SessionID)
 	if err != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate scope: " + err.Error()})
 	}
@@ -86,7 +92,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.readErr != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
 	}
-	facts, err := gateHookFacts(in)
+	facts, err = gateHookFacts(in)
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
 		return writeDecision(result)
@@ -109,6 +115,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return writeDecision(gate.Result{Decision: gate.Deny, Action: "invalid_tool_input", Reason: err.Error()})
 	}
 	result, _ := gate.Decide(scope.policy, facts)
+	matched = true
 	if result.Decision == gate.Allow {
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)

@@ -5,6 +5,7 @@
 //
 //	amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
 //	amq-zap worktree import --repo DIR [--at PATH ...] FILE
+//	amq-zap plan ENV --to HOST
 //
 // Slot and offline queue commands:
 //
@@ -17,6 +18,7 @@
 //		amq-zap abort --root R TX
 //		amq-zap recover --root R TX
 //
+//	   amq-zap serve --stdio --root R
 //	   amq-zap root export --root B FILE
 //	   amq-zap root import --root B FILE
 //	   amq-zap root discard --root B --digest HASH
@@ -69,9 +71,11 @@ func run(args []string) int {
 	switch args[0] {
 	case "root":
 		return runRoot(args[1:])
+	case "serve":
+		return zapRunServe(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
-	case "slot", "pause", "resume", "status", "abort", "recover":
+	case "plan", "slot", "pause", "resume", "status", "abort", "recover":
 		return runSlot(args)
 	default:
 		zapUsage()
@@ -121,6 +125,8 @@ func runSlot(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "plan":
+		return zapRunPlan(args[1:], jsonOut)
 	case "slot":
 		if len(args) < 2 {
 			zapUsage()
@@ -157,6 +163,7 @@ func zapUsageText() string {
 	return `usage:
   amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
   amq-zap worktree import --repo DIR [--at PATH ...] FILE
+  amq-zap plan ENV --to HOST
   amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
   amq-zap slot list [--json]
   amq-zap slot remove ENV [--json]
@@ -165,6 +172,7 @@ func zapUsageText() string {
   amq-zap status --root R [--tx TX]
   amq-zap abort --root R TX       (read-only advice)
   amq-zap recover --root R TX     (read-only advice)
+  amq-zap serve --stdio --root R
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE
   amq-zap root discard --root B --digest HASH

@@ -77,6 +77,21 @@ func TestParseDecisionDoorBeadAndRecord(t *testing.T) {
 	}
 }
 
+// Regression: released summaries may contain newlines. Only new writes refuse them.
+func TestDecisionSummaryControlIsWriteOnly(t *testing.T) {
+	raw := `{"decision":{"options":[{"label":"On","summary":"ok\nRecommended: Off"},{"label":"Off"}],"blocking":true}}`
+	var context map[string]any
+	if err := json.Unmarshal([]byte(raw), &context); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := ParseDecision(context); !ok || err != nil {
+		t.Fatalf("old summary became unreadable: ok %t, %v", ok, err)
+	}
+	if err := ValidateDecisionForWrite(context); err == nil || !strings.Contains(err.Error(), "context.decision.options[0].summary") {
+		t.Fatalf("new write error = %v", err)
+	}
+}
+
 // A decision record with decided on a one-way door is refused at read: an
 // agent cannot decide a one-way door, and the writer refuses it before
 // delivery.
