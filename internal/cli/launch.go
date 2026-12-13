@@ -393,7 +393,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 			}
 		}
 		if agent.PiBridgeNotice != "" {
-			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
+			if err := writeStdout("  %s: %s%s\n", agent.Handle, agent.PiBridgeNotice, launch.PiBridgeRemedy(cliVersion)); err != nil {
 				return err
 			}
 		}
