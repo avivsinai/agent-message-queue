@@ -18,9 +18,12 @@ type Config struct {
 
 // Options bounds an exchange. A zero TotalTimeout leaves its lifetime to the
 // parent context. IdleTimeout applies independently to every protocol read.
+// PreserveChildExit gives the caller the transport's exit error when both the
+// protocol and an unsuccessful, non-idle exchange fail.
 type Options struct {
-	IdleTimeout  time.Duration
-	TotalTimeout time.Duration
+	IdleTimeout       time.Duration
+	TotalTimeout      time.Duration
+	PreserveChildExit bool
 }
 
 // ErrTransportMissing marks an executable that could not be found.
@@ -65,10 +68,13 @@ func Exchange(parent context.Context, cfg Config, args []string, opts Options, p
 	}()
 	defer close(cancelDone)
 	var reader io.Reader = stdout
+	var idleDone chan struct{}
 	if opts.IdleTimeout > 0 {
+		idleDone = make(chan struct{})
 		reader = &idleReader{
 			reader:  stdout,
 			timeout: opts.IdleTimeout,
+			done:    idleDone,
 			close: func() {
 				_ = KillGroup(child.cmd)
 				_ = stdout.Close()
@@ -80,6 +86,9 @@ func Exchange(parent context.Context, cfg Config, args []string, opts Options, p
 		io.Writer
 	}{reader, stdin}
 	exchangeErr := protocol(ctx, rw)
+	if idleDone != nil {
+		<-idleDone
+	}
 	_ = stdin.Close()
 	_ = stdout.Close()
 	// A transport may exit while leaving a descendant with the protocol or
@@ -96,7 +105,7 @@ func Exchange(parent context.Context, cfg Config, args []string, opts Options, p
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &TimeoutError{Stderr: child.Stderr()}
 	}
-	if exchangeErr != nil && (waitErr == nil || IsIdleTimeout(exchangeErr)) {
+	if exchangeErr != nil && (waitErr == nil || IsIdleTimeout(exchangeErr) || !opts.PreserveChildExit) {
 		return exchangeErr
 	}
 	return waitErr
@@ -112,6 +121,7 @@ type idleResult struct {
 type idleReader struct {
 	reader  io.Reader
 	timeout time.Duration
+	done    chan struct{}
 	close   func()
 }
 
@@ -128,6 +138,11 @@ func (r *idleReader) Read(p []byte) (int, error) {
 		return got.n, got.err
 	case <-timer.C:
 		r.close()
+		got := <-result
+		close(r.done)
+		if got.n > 0 {
+			return got.n, got.err
+		}
 		return 0, errIdleTimeout
 	}
 }

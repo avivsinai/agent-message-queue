@@ -23,9 +23,12 @@ func runDialExchangeContext(parent context.Context, root, peer string, cfg bridg
 	}
 	args := append([]string(nil), cfg.Argv[1:]...)
 	args = append(args, cfg.RemoteBin, "listen", "--root", cfg.RemoteRoot, "--peer", localHost, "--stdio", "--timeout", cfg.Timeout.String())
-	err = commanddial.Exchange(parent, dialConfig(cfg), args, commanddial.Options{TotalTimeout: cfg.Timeout}, func(_ context.Context, rw io.ReadWriter) error {
+	err = commanddial.Exchange(parent, dialConfig(cfg), args, commanddial.Options{TotalTimeout: cfg.Timeout, PreserveChildExit: true}, func(_ context.Context, rw io.ReadWriter) error {
 		return syncStdio(root, peer, true, rw, rw)
 	})
+	if errors.Is(err, commanddial.ErrTransportMissing) {
+		return commandError{code: 3, err: err}
+	}
 	var timeout *commanddial.TimeoutError
 	if errors.As(err, &timeout) {
 		if timeout.Stderr != "" {
