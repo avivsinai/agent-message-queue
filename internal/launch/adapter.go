@@ -850,7 +850,9 @@ func validSessionLabel(value string) bool {
 }
 
 func supportsManagedPlanNaming(provider string) bool {
-	return provider == ClaudeProvider
+	// Claude names through --name at plan time; codex names through the
+	// existing TUI naming sidecar when the managed wrapper execs the provider.
+	return provider == ClaudeProvider || provider == CodexProvider
 }
 
 func validUUID(value string) bool {
