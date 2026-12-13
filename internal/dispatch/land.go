@@ -296,16 +296,31 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		if goHead || (labelled && (first == head || bound)) || (bound && first == "GO") {
 			verdicts[e.From] = approval{handoff: handoff, response: e}
 		} else if bound || strings.Contains(first, head) {
-			verdicts[e.From] = approval{response: e, reason: "review_untyped"}
+			reason := "review_unbound"
+			if bound {
+				reason = "review_untyped"
+			}
+			verdicts[e.From] = approval{response: e, reason: reason}
 		}
 	}
-	var reviews []approval
 	for _, candidate := range verdicts {
+		if candidate.reason == "review_disagreement" {
+			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("outstanding reviewer disagreement on %s", head)}
+		}
+	}
+	reviewers := make([]string, 0, len(verdicts))
+	for reviewer := range verdicts {
+		reviewers = append(reviewers, reviewer)
+	}
+	slices.Sort(reviewers)
+	var reviews []approval
+	for _, reviewer := range reviewers {
+		candidate := verdicts[reviewer]
 		switch candidate.reason {
 		case "review_untyped":
 			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict: reply to the review request with amq reply --kind review_response --verdict go", candidate.response.From, head)}
-		case "review_disagreement":
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("outstanding reviewer disagreement on %s", head)}
+		case "review_unbound":
+			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict and no commit-bound handoff: obtain a commit-bound handoff first", candidate.response.From, head)}
 		}
 		reviews = append(reviews, candidate)
 	}

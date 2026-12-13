@@ -84,7 +84,7 @@ func TestLandEvidenceExplainsUntypedReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := history{reviews: []thread.Entry{
-		{Kind: format.KindReviewRequest, ID: "req1", RawTime: time.Now(), Thread: "work/work-123", From: "builder", To: []string{"codex-lead"}, Context: map[string]any{"task_ref": "work-123"}},
+		{Kind: format.KindReviewRequest, ID: "req1", RawTime: time.Now(), Thread: "work/work-123", From: "builder", To: []string{"codex-lead"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
 		{Kind: format.KindReviewResponse, ID: "response-1", RawTime: time.Now(), Thread: "work/work-123", From: "codex-lead", To: []string{"builder"}, Refs: []string{"req1"}, Occurrences: []thread.Occurrence{{Path: path}}},
 	}}
 	assignment := &thread.Obligation{Opener: &thread.Entry{ID: "todo-1"}, Owner: thread.Participant{Handle: "builder"}}
@@ -96,5 +96,32 @@ func TestLandEvidenceExplainsUntypedReview(t *testing.T) {
 	var refusal *ModelRefusal
 	if !errors.As(err, &refusal) || refusal.Reason != "review_untyped" {
 		t.Fatalf("approval error = %#v; want review_untyped ModelRefusal", err)
+	}
+}
+
+// Disagreement takes precedence over an untyped response, independent of map order.
+func TestLandEvidenceDisagreementPrecedesUntypedReview(t *testing.T) {
+	const head = "80ef0901ad9a7ab0ac288422437bb300270e846f"
+	assignment := &thread.Obligation{Opener: &thread.Entry{ID: "todo-1"}, Owner: thread.Participant{Handle: "builder"}}
+	path := filepath.Join(t.TempDir(), "untyped.md")
+	raw, err := (format.Message{Header: format.Header{ID: "untyped-1"}, Body: "Verdict: GO on #2439 at " + head}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := history{reviews: []thread.Entry{
+		{Kind: format.KindReviewRequest, ID: "req1", RawTime: time.Now(), Thread: "work/work-123", From: "builder", To: []string{"codex-lead"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
+		{Kind: format.KindReviewResponse, ID: "untyped-1", RawTime: time.Now(), Thread: "work/work-123", From: "codex-lead", To: []string{"builder"}, Refs: []string{"req1"}, Occurrences: []thread.Occurrence{{Path: path}}},
+		{Kind: format.KindReviewRequest, ID: "req2", RawTime: time.Now(), Thread: "work/work-123", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
+		{Kind: format.KindReviewResponse, ID: "changes-1", RawTime: time.Now(), Thread: "work/work-123", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": head}}},
+	}}
+	for i := 0; i < 100; i++ {
+		got, err := h.approvals("work/work-123", "work-123", head, assignment)
+		var refusal *ModelRefusal
+		if got != nil || !errors.As(err, &refusal) || refusal.Reason != "review_disagreement" {
+			t.Fatalf("approvals = %+v, err = %v; want review_disagreement", got, err)
+		}
 	}
 }
