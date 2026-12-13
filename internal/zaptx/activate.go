@@ -20,10 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-const (
-	planLimit  = 16 << 20
-	planAbsent = "absent"
-)
+const planLimit = 16 << 20
 
 // InstallWorktrees applies only the Git worktree portion of a prepared plan.
 // zaptx owns queue entries and the journal; workspace owns Git operations.
@@ -87,6 +84,11 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 		record := Record{Phase: "active", Epoch: s.begin.Epoch, At: time.Now().UTC()}
 		if err := appendActiveLocked(c, g, tx, record); err != nil {
 			return err
+		}
+		if options.AfterOp != nil {
+			if err := options.AfterOp("journal", 0); err != nil {
+				return err
+			}
 		}
 		return zapgate.ActivateLocked(c, g, grantHash)
 	})
@@ -163,47 +165,62 @@ func installEntry(r *fsq.DeliveryRoot, tx string, entry PlanEntry) error {
 			return nil
 		}
 	case "place":
+		if entry.Prior == planAbsent {
+			switch tuple {
+			case "-F-":
+				return moveEntry(r, stage, target)
+			case "F--":
+				return syncRenameParents(r, stage, target)
+			}
+			break
+		}
 		switch tuple {
-		case "-F-":
-			return moveEntry(r, stage, target)
 		case "PF-":
 			if err := moveEntry(r, target, displaced); err != nil {
 				return err
 			}
 			return moveEntry(r, stage, target)
 		case "-FP":
+			if err := syncRenameParents(r, target, displaced); err != nil {
+				return err
+			}
 			return moveEntry(r, stage, target)
-		case "F--", "F-P":
-			return nil
+		case "F-P":
+			return syncRenameParents(r, stage, target)
 		}
 	case "delete":
 		switch tuple {
 		case "P--":
 			return moveEntry(r, target, displaced)
 		case "--P":
-			return nil
+			return syncRenameParents(r, target, displaced)
 		}
 	}
 	return fmt.Errorf("recorded tuple %s is not legal for %s", tuple, entry.Op)
 }
 
 func entryPaths(tx string, entry PlanEntry) (string, string, string, error) {
-	if entry.Target == "" || entry.Stage == "" || entry.Displaced == "" {
-		return "", "", "", errors.New("incomplete entry paths")
-	}
-	prefix := filepath.Join("meta", "zap", tx) + string(filepath.Separator)
-	stage, ok := strings.CutPrefix(entry.Stage, prefix)
-	if !ok || !fs.ValidPath(filepath.ToSlash(stage)) {
-		return "", "", "", errors.New("stage is outside transaction staging")
-	}
-	displaced, ok := strings.CutPrefix(entry.Displaced, prefix)
-	if !ok || !fs.ValidPath(filepath.ToSlash(displaced)) {
-		return "", "", "", errors.New("displacement is outside transaction staging")
-	}
 	if !fs.ValidPath(filepath.ToSlash(entry.Target)) || entry.Target == "." || strings.HasPrefix(filepath.ToSlash(entry.Target), "meta/zap/") {
 		return "", "", "", errors.New("target is not a portable root entry")
 	}
-	return entry.Target, stage, displaced, nil
+	prefix := filepath.Join("meta", "zap", tx) + string(filepath.Separator)
+	check := func(name string) error {
+		if name == "" {
+			return nil
+		}
+		_, ok := strings.CutPrefix(name, prefix)
+		if !ok || !fs.ValidPath(filepath.ToSlash(name)) {
+			return errors.New("transaction staging path escapes its root")
+		}
+		return nil
+	}
+	if err := check(entry.Stage); err != nil {
+		return "", "", "", err
+	}
+	if err := check(entry.Displaced); err != nil {
+		return "", "", "", err
+	}
+	return entry.Target, entry.Stage, entry.Displaced, nil
 }
 
 func entryTuple(r *fsq.DeliveryRoot, target, stage, displaced string, entry PlanEntry) (string, error) {
@@ -212,8 +229,8 @@ func entryTuple(r *fsq.DeliveryRoot, target, stage, displaced string, entry Plan
 		path  string
 		prior string
 		final string
-	}{{target, entry.Prior, entry.Final}, {stage, planAbsent, entry.Final}, {displaced, planAbsent, entry.Prior}} {
-		digest, err := digestPlanPath(r, item.path)
+	}{{target, entry.Prior, entry.Final}, {stage, planAbsent, entry.Final}, {displaced, entry.Prior, planAbsent}} {
+		digest, err := DigestPlanPath(r, item.path)
 		if err != nil {
 			return "", err
 		}
@@ -225,14 +242,21 @@ func entryTuple(r *fsq.DeliveryRoot, target, stage, displaced string, entry Plan
 		case item.final:
 			values[i] = 'F'
 		default:
-			return "", errors.New("path identity differs from plan")
+			return "", fmt.Errorf("path identity differs from plan at %s: got %s prior %s final %s", item.path, digest, item.prior, item.final)
 		}
 	}
 	return string(values), nil
 }
 
+func syncRenameParents(r *fsq.DeliveryRoot, from, to string) error {
+	if err := r.SyncDir(filepath.Dir(from)); err != nil {
+		return err
+	}
+	return r.SyncDir(filepath.Dir(to))
+}
+
 func moveEntry(r *fsq.DeliveryRoot, from, to string) error {
-	if err := r.RenameNoReplace(from, to); err != nil {
+	if err := r.RenameNoReplaceTransfer(from, to); err != nil {
 		return err
 	}
 	if err := r.SyncDir(filepath.Dir(from)); err != nil {
@@ -241,7 +265,12 @@ func moveEntry(r *fsq.DeliveryRoot, from, to string) error {
 	return r.SyncDir(filepath.Dir(to))
 }
 
-func digestPlanPath(r *fsq.DeliveryRoot, name string) (string, error) {
+// DigestPlanPath hashes one portable root entry through the pinned delivery root.
+// Prepare and activation use this same algorithm for prior and final identities.
+func DigestPlanPath(r *fsq.DeliveryRoot, name string) (string, error) {
+	if name == "" {
+		return planAbsent, nil
+	}
 	info, err := r.Lstat(name)
 	if os.IsNotExist(err) {
 		return planAbsent, nil
