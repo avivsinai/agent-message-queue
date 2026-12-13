@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const PlanVersion = 1
@@ -93,8 +94,8 @@ type AgentPlan struct {
 }
 
 // DynamicArg marks one runtime-generated argv value. Unmarked argv values are
-// always trust-bearing. Version 1 has no dynamic environment slots; adding
-// them requires a plan schema version change when an adapter needs one.
+// always trust-bearing. Version 1 has no independent dynamic environment slots;
+// a value derived from an existing conversation slot uses that slot's identity.
 type DynamicArg struct {
 	Index int            `json:"index"`
 	Kind  DynamicArgKind `json:"kind"`
@@ -361,8 +362,12 @@ func (p Plan) staticAgents(trustProjection bool) []staticAgentPlan {
 				initial.SHA256 = ""
 			}
 		}
+		environment := cloneEnv(agent.EnvOverlay)
+		if agent.ConversationID != "" && environment[sessionguard.PiSessionEnv] == agent.ConversationID {
+			environment[sessionguard.PiSessionEnv] = preSpawnConversationPlaceholder
+		}
 		agents[i] = staticAgentPlan{
-			Handle: agent.Handle, Argv: argv, EnvOverlay: agent.EnvOverlay,
+			Handle: agent.Handle, Argv: argv, EnvOverlay: environment,
 			Cwd: agent.Cwd, Worktree: canonicalWorktreePlan(agent.Worktree), AdapterMode: agent.AdapterMode, ResumePolicy: agent.ResumePolicy,
 			PreSpawnAcquire: agent.PreSpawnAcquire, Execution: canonicalPlanExecution(agent.Execution),
 			InitialInput: initial, Wrapper: cloneWrapper(agent.Wrapper),
