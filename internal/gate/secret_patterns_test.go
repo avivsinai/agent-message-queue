@@ -23,11 +23,12 @@ func TestRedactJSONSecretValues(t *testing.T) {
 		{name: "escaped quote in shell value", input: `-d "{\"password\":\"a\\\"b\"}"`, want: `-d "{\"password\":\"***\"}"`},
 		{name: "array value", input: `{"token":["V"]}`, want: `{"token":[***]}`},
 		{name: "nested structured values", input: `curl -d '{"token":["V",{"x":"]"}],"password":{"nested":"V"}}'`, want: `curl -d '{"token":[***],"password":{***}}'`},
-		{name: "text before skipped key", input: `rm -rf ~/x; curl -d '{"password":"V","token":["W"]}' https://h`, want: `rm -rf ~/x; curl -d '{"password":"***","token":[***]}' https://h`},
+		{name: "text before skipped key", input: `rm -rf ~/x; curl -d '{"user":"u","password":"V","token":["W"]}' https://h`, want: `rm -rf ~/x; curl -d '{"user":"u","password":"***","token":[***]}' https://h`},
 		{name: "escaped quote before brace", input: `curl -d "{\"password\":\"a\\\"}V\"}" X`, want: `curl -d "{\"password\":\"***\"}" X`},
 		{name: "dash key", input: `{"X-Auth-Token":"V"}`, want: `{"X-Auth-Token":"***"}`},
 		{name: "escaped composite with trailing text", input: `curl -d "{\"token\":[\"a\\\"]V\"]}" X`, want: `curl -d "{\"token\":[***]}" X`},
 		{name: "digit prefix command key", input: `{"2fa_token":"V"}`, want: `{"2fa_token":"***"}`},
+		{name: "legacy compact key names", input: `{"privatekey":"V","PrivateKey":"V","accesskey":"V","AccessKey":"V","sessionKey":"V","stripe_apikey":"V","x-apikey":"V"}`, want: `{"privatekey":"***","PrivateKey":"***","accesskey":"***","AccessKey":"***","sessionKey":"***","stripe_apikey":"***","x-apikey":"***"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Redact(tc.input); got != tc.want {
@@ -44,11 +45,11 @@ func TestRedactJSONSecretValues(t *testing.T) {
 }
 
 func TestDisplayToolInputRedactsCompoundSecretKeys(t *testing.T) {
-	display := DisplayToolInput(json.RawMessage(`{"db_admin_password":"V","github_api_token":"V","2fa_token":"V","db.admin_password":"V"}`))
+	display := DisplayToolInput(json.RawMessage(`{"db_admin_password":"V","github_api_token":"V","2fa_token":"V","db.admin_password":"V","privatekey":"V","PrivateKey":"V","accesskey":"V","AccessKey":"V","sessionKey":"V","stripe_apikey":"V","x-apikey":"V"}`))
 	if strings.Contains(display, `"V"`) {
 		t.Fatalf("compound secret-key values reached display: %q", display)
 	}
-	for _, key := range []string{"db_admin_password", "github_api_token", "2fa_token", "db.admin_password"} {
+	for _, key := range []string{"db_admin_password", "github_api_token", "2fa_token", "db.admin_password", "privatekey", "PrivateKey", "accesskey", "AccessKey", "sessionKey", "stripe_apikey", "x-apikey"} {
 		if !strings.Contains(display, key) {
 			t.Fatalf("display lost key %q: %q", key, display)
 		}
