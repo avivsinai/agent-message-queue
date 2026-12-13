@@ -716,11 +716,13 @@ func (s *Agent) deliverDecisionAsk(a askReply) (string, error) {
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
 	if err != nil {
-		return "Answer not sent: the question is busy. Answer in the terminal.", nil
+		fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+		return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
 	}
 	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
 	if err != nil {
-		return "Answer not sent: the question is busy. Answer in the terminal.", nil
+		fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+		return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
 	}
 	defer func() { _ = root.Close() }()
 	ack := ""

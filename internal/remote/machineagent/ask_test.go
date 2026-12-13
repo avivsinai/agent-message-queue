@@ -366,6 +366,40 @@ func TestAskDecisionLockTimeoutRefusesWithoutClaim(t *testing.T) {
 	}
 }
 
+func TestAskDecisionUnreadableRootRefusesWithoutClaim(t *testing.T) {
+	f, root, h, _, record := postDecisionForTest(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	record.Root = filepath.Join(root, "missing")
+	if err := f.s.writeAskPostState(dir, h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	var ack string
+	var err error
+	logged := captureStderr(t, func() {
+		ack, err = f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
+	})
+	if err != nil || ack != "Answer not sent: the question state is unreadable. Answer in the terminal." {
+		t.Fatalf("unreadable root ack = %q, %v", ack, err)
+	}
+	if !strings.Contains(logged, "delivery root unavailable") {
+		t.Fatalf("unreadable root log = %q", logged)
+	}
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("unreadable root published an answer: %v", ids)
+	}
+	records, err := readAskPosts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records[h.ID].Answer != nil {
+		t.Fatalf("unreadable root retained a claim: %+v", records[h.ID].Answer)
+	}
+}
+
 func TestAskDecisionDeliveryFailureClearsClaimForRetry(t *testing.T) {
 	f, root, h, _, record := postDecisionForTest(t)
 	route, ok := f.s.channelRoute(machineChanA)
