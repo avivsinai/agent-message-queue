@@ -108,7 +108,10 @@ func TestOfflineExport(t *testing.T) {
 	physicalBase, err := filepath.EvalSymlinks(base)
 	mustOK(t, err)
 	before := tree(t, base)
-	file := t.TempDir() + "/export.tar"
+	// Exercise the directory alias seen on macOS CI even on Linux.
+	alias := filepath.Join(t.TempDir(), "alias")
+	mustOK(t, os.Symlink(t.TempDir(), alias))
+	file := filepath.Join(alias, "export.tar")
 	ready, done := make(chan struct{}), make(chan error, 1)
 	go func() {
 		<-ready
@@ -132,7 +135,11 @@ func TestOfflineExport(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = exportRoot(b, c, m, manifest, file)
+		physical, err := outside(b, c, file)
+		if err != nil {
+			return err
+		}
+		_, err = exportRoot(b, c, m, manifest, physical)
 		return err
 	}))
 	raw, err := os.ReadFile(file)
