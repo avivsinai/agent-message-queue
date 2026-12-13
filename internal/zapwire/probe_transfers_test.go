@@ -30,7 +30,12 @@ func TestRefusedProbeEndsExchange(t *testing.T) {
 	if err == nil {
 		t.Fatal("unadmitted probe succeeded")
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("server continued after refusal: %v", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("server continued after refusal: %v", err)
+		}
+	case <-t.Context().Done():
+		t.Fatal("server did not end after refused probe")
 	}
 }
