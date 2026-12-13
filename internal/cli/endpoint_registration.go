@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
@@ -101,28 +100,30 @@ func checkEndpointRegistration(q endpointQueue, role endpointRole, strict, warn 
 	return nil
 }
 
-func checkEndpointSendPeers(senderQueue endpointQueue, sender string, recipientQueue endpointQueue, recipients ...string) error {
+func checkEndpointSendPeers(senderQueue endpointQueue, sender, pinnedSender string, recipientQueue endpointQueue, recipients ...string) error {
+	pinned, pinErr := normalizeHandle(pinnedSender)
+	if pinnedSender == "" {
+		pinErr = nil
+	}
 	for _, recipient := range recipients {
-		restricted, err := senderQueue.decls.CheckSend(sender, recipient)
-		if err != nil {
-			return logSendPeerRefusal(err)
+		actors := []string{sender}
+		if pinErr == nil && pinned != "" && pinned != sender {
+			actors = append(actors, pinned)
 		}
-		limited, err := recipientQueue.decls.CheckSend(sender, recipient)
-		restricted = restricted || limited
-		if err != nil {
-			return logSendPeerRefusal(err)
-		}
-		if !restricted {
-			continue
-		}
-		pinned, pinErr := normalizeHandle(os.Getenv(envMe))
-		if pinErr != nil || pinned == "" {
-			log.Printf("send peer refusal: sender=%q recipient=%q pinned=false", sender, recipient)
-			return UsageError("send refused: restricted sender %q has no pinned identity for recipient %q", sender, recipient)
-		}
-		if pinned != sender {
-			log.Printf("send peer refusal: sender=%q recipient=%q pinned=%q", sender, recipient, pinned)
-			return UsageError("send refused: pinned sender %q cannot claim %q for recipient %q", pinned, sender, recipient)
+		for _, actor := range actors {
+			restricted, err := senderQueue.decls.CheckSend(actor, recipient)
+			if err != nil {
+				return logSendPeerRefusal(err)
+			}
+			limited, err := recipientQueue.decls.CheckSend(actor, recipient)
+			restricted = restricted || limited
+			if err != nil {
+				return logSendPeerRefusal(err)
+			}
+			if restricted && (pinErr != nil || pinned == "") {
+				log.Printf("send peer refusal: sender=%q recipient=%q pinned=false", actor, recipient)
+				return UsageError("send refused: restricted sender %q has no pinned identity for recipient %q", actor, recipient)
+			}
 		}
 	}
 	return nil

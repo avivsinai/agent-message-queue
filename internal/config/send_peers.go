@@ -15,6 +15,9 @@ type SendPeers map[string][]string
 
 func (peers SendPeers) Validate() error {
 	for handle, allowed := range peers {
+		if handle == thread.HumanHandle {
+			return fmt.Errorf("send_peers must not name the owner handle")
+		}
 		if err := fsq.ValidateHandle(handle); err != nil {
 			return fmt.Errorf("send_peers handle: %w", err)
 		}
@@ -23,6 +26,9 @@ func (peers SendPeers) Validate() error {
 		}
 		seen := make(map[string]struct{}, len(allowed))
 		for _, peer := range allowed {
+			if peer == thread.HumanHandle {
+				return fmt.Errorf("send_peers for %q must not name the owner handle", handle)
+			}
 			if err := fsq.ValidateHandle(peer); err != nil {
 				return fmt.Errorf("send_peers peer for %q: %w", handle, err)
 			}

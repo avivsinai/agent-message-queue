@@ -463,7 +463,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 
 	handles := projectAgentHandles(projectConfig.Agents)
-	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, handles)
+	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, projectConfig)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -1157,13 +1157,17 @@ func readOptionalRegular(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-func setupBaseConfig(root string, agents []string) (config.Config, []byte, []string, error) {
+func setupBaseConfig(root string, project launch.ProjectConfig) (config.Config, []byte, []string, error) {
 	path := filepath.Join(root, "meta", "config.json")
 	data, exists, err := readOptionalRegular(path)
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}
-	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: agents}
+	peers, err := setupSendPeers(project)
+	if err != nil {
+		return config.Config{}, nil, nil, err
+	}
+	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: projectAgentHandles(project.Agents), SendPeers: peers}
 	var current []string
 	if exists {
 		loaded, loadErr := config.LoadConfig(path)
@@ -1181,11 +1185,48 @@ func setupBaseConfig(root string, agents []string) (config.Config, []byte, []str
 	return cfg, data, current, nil
 }
 
+func setupSendPeers(project launch.ProjectConfig) (config.SendPeers, error) {
+	if len(project.Consultants) == 0 {
+		return nil, nil
+	}
+	lead := ""
+	for _, agent := range project.Agents {
+		if agent.Role != "lead" {
+			continue
+		}
+		if lead != "" {
+			return nil, fmt.Errorf("consultants require exactly one explicit lead role")
+		}
+		lead = agent.Handle
+	}
+	if lead == "" {
+		return nil, fmt.Errorf("consultants require an explicit lead role")
+	}
+	peers := make(config.SendPeers, len(project.Consultants))
+	for _, consultant := range project.Consultants {
+		handle := fmt.Sprintf("%s-consultant-%d", project.DefaultSession, consultant.N)
+		peers[handle] = []string{lead}
+	}
+	return peers, nil
+}
+
 // marshalSetupBaseConfig serializes the setup config while preserving every
 // unmodelled key already present in the on-disk config.json, so `amq setup`
 // never wipes default_agent/project/routing from a live root. original
 // carries the raw existing document (empty when the file does not exist yet).
 func marshalSetupBaseConfig(cfg config.Config, original []byte) ([]byte, error) {
+	if cfg.SendPeers == nil && len(original) > 0 {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(original, &raw); err != nil {
+			return nil, err
+		}
+		delete(raw, "send_peers")
+		var err error
+		original, err = json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	data, err := config.MarshalPreservingUnknowns(original, cfg)
 	if err != nil {
 		return nil, err

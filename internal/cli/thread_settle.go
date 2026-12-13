@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -356,6 +357,10 @@ func runThreadSettle(args []string) error {
 				MessageID: "",
 			})
 			continue
+		}
+		queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
+		if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, anc.Owner.Handle); err != nil {
+			return err
 		}
 		msgID := ""
 		err := deliverOutgoing(outgoingMessage{

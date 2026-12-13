@@ -505,7 +505,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		}
 	}
 	if targetHost == "" {
-		if err := checkEndpointSendPeers(senderQueue, me, recipientQueue, recipients...); err != nil {
+		if err := checkEndpointSendPeers(senderQueue, me, defaultMe(), recipientQueue, recipients...); err != nil {
 			return err
 		}
 	}

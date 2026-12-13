@@ -428,7 +428,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 
 	if targetHost == "" {
-		if err := checkEndpointSendPeers(senderQueue, me, recipientQueue, recipient); err != nil {
+		if err := checkEndpointSendPeers(senderQueue, me, defaultMe(), recipientQueue, recipient); err != nil {
 			return err
 		}
 	}
