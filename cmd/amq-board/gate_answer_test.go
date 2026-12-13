@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -45,6 +46,14 @@ func newGateHTTPFixture(t *testing.T) gateHTTPFixture {
 }
 
 func newGateHTTPFixtureActor(t *testing.T, actor string) gateHTTPFixture {
+	return newGateHTTPFixtureMode(t, actor, false)
+}
+
+func newExternalGateHTTPFixture(t *testing.T) gateHTTPFixture {
+	return newGateHTTPFixtureMode(t, "", true)
+}
+
+func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPFixture {
 	t.Helper()
 	base := t.TempDir()
 	identity, err := fsq.SnapshotDeliveryRoot(base)
@@ -68,7 +77,19 @@ func newGateHTTPFixtureActor(t *testing.T, actor string) gateHTTPFixture {
 	policy := gate.Policy{Enabled: true}
 	match, _ := gate.Decide(policy, facts)
 	call := actiongate.Call{Actor: "worker", Policy: policy, Facts: facts, Match: match, ToolCallID: "exact-tool-call", PermissionMode: "default"}
-	auth, err := store.Prepare(call, now)
+	var auth actiongate.Authorization
+	if external {
+		call.PermissionMode = "bypassPermissions"
+		call.Facts.OwnerChannel = "external"
+		call.OwnerPubKey = strings.Repeat("1", 64)
+		call.AgentPubKey = strings.Repeat("2", 64)
+		auth, err = store.PrepareExternal(call, now, func(actiongate.Request, dialog.Request, nostr.Event, time.Time, time.Time) error {
+			t.Fatal("the first external request must not verify an approval")
+			return nil
+		})
+	} else {
+		auth, err = store.Prepare(call, now)
+	}
 	if err != nil || auth.Decision != gate.Ask {
 		_ = root.Close()
 		t.Fatalf("prepare = %+v, %v", auth, err)
@@ -82,6 +103,10 @@ func newGateHTTPFixtureActor(t *testing.T, actor string) gateHTTPFixture {
 	request := dialog.Request{ID: dialog.NewID(), Harness: facts.Harness, Session: facts.Session, Tool: facts.ToolName, Text: "Review exact tool input", OpenedAt: now, Complete: true,
 		ApprovalRequest: auth.RequestID, ToolCallID: call.ToolCallID,
 		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 3, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+	if external {
+		request.ExpiresAt = auth.ExpiresAt
+		request.Text = dialog.ExternalCommandText(request, "$ gh pr merge 42")
+	}
 	if err := dialog.Open(dir, request); err != nil {
 		_ = root.Close()
 		t.Fatal(err)
@@ -232,5 +257,32 @@ func TestGateHTTPDenyUsesExactStoreBinding(t *testing.T) {
 	var replay board.AnswerResult
 	if err := json.Unmarshal(second.Body.Bytes(), &replay); err != nil || second.Code != http.StatusOK || !replay.Replayed || f.view(t).Status != actiongate.Denied {
 		t.Fatalf("exact denial replay: %d, %+v, %v", second.Code, replay, err)
+	}
+}
+
+func TestGateHTTPDenyReportsBuzzApprovalAsDifferentDecision(t *testing.T) {
+	clearAgentSessionForTest(t)
+	f := newExternalGateHTTPFixture(t)
+	defer f.close()
+	view := f.view(t)
+	dir, err := dialog.DirRead(view.DialogBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote, err := dialog.WriteAnswer(dir, dialog.Answer{ID: view.DialogID, Option: 1, By: dialog.ByBuzz, At: f.now.Add(time.Second)})
+	if err != nil || !wrote {
+		t.Fatalf("write Buzz approval = %t, %v", wrote, err)
+	}
+	response := f.serve(f.request(f.body(board.ActionGateDeny, f.id)))
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "the request already has a different owner decision; refresh the board") || strings.Contains(response.Body.String(), "Already denied") {
+		t.Fatalf("Buzz approval conflict: %d %s", response.Code, response.Body.String())
+	}
+	_, _, answer, resolved, err := dialog.Lookup(dir, view.DialogID)
+	if err != nil || answer == nil || answer.By != dialog.ByBuzz || resolved != nil {
+		t.Fatalf("board deny changed Buzz evidence: answer=%+v resolved=%+v err=%v", answer, resolved, err)
+	}
+	_, private, err := dialog.ReadOwnerDecision(dir, view.DialogID)
+	if err != nil || private {
+		t.Fatalf("board deny created private evidence: found=%t err=%v", private, err)
 	}
 }

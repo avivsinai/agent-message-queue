@@ -42,8 +42,8 @@ func TestBoardOwnerExternalDenialIsConsumedByExactRetry(t *testing.T) {
 		t.Fatalf("board denial bypassed external retry reconciliation: %+v, %v", view, err)
 	}
 	auth, err = store.RecordBoardDenial(id, call.ToolCallID, "board-external-denial-other", boardToolDigest(t, store, id, testTime), testTime.Add(2*time.Second))
-	if !errors.Is(err, ErrBoardDecisionConflict) || auth.Decision != gate.Deny {
-		t.Fatalf("different external denial was not a typed conflict: %+v, %v", auth, err)
+	if !errors.Is(err, ErrBoardDecisionConflict) || !errors.Is(err, ErrBoardDenialConflict) || auth.Decision != gate.Deny {
+		t.Fatalf("different external denial was not a typed denial conflict: %+v, %v", auth, err)
 	}
 	_, _, answer, resolved, err := dialog.Lookup(dir, view.DialogID)
 	if err != nil || answer == nil || answer.By != dialog.ByBoard || resolved == nil || resolved.Outcome != dialog.OutcomeDenied {
@@ -62,5 +62,9 @@ func TestBoardOwnerExternalDenialIsConsumedByExactRetry(t *testing.T) {
 	view, err = store.View(id, testTime.Add(3*time.Second))
 	if err != nil || view.Status != Denied || view.ActiveAttempt != "" {
 		t.Fatalf("exact retry did not record external denial: %+v, %v", view, err)
+	}
+	_, err = store.RecordBoardDenial(id, call.ToolCallID, "board-external-denial-third", boardToolDigest(t, store, id, testTime), testTime.Add(4*time.Second))
+	if !errors.Is(err, ErrBoardDenialConflict) {
+		t.Fatalf("consumed external denial lost its typed conflict: %v", err)
 	}
 }

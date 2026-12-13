@@ -14,6 +14,10 @@ import (
 // It does not classify I/O failures or uncertain writes.
 var ErrBoardDecisionConflict = errors.New("board decision conflicts with existing evidence")
 
+// ErrBoardDenialConflict identifies a conflict with complete existing board
+// denial evidence. It also matches ErrBoardDecisionConflict.
+var ErrBoardDenialConflict = fmt.Errorf("%w: existing board denial", ErrBoardDecisionConflict)
+
 // RecordBoardDenial records a denial from the authenticated board owner-action
 // handler. verifiedDigest is the digest of that authenticated operation, not a
 // token or owner message. The receipt is a bounded public reference to that
@@ -31,7 +35,7 @@ func (s *Store) RecordBoardDenial(requestID, toolCallID, receipt, verifiedDigest
 		if verifiedDigest != r.ToolDigest {
 			return fmt.Errorf("board decision does not match the authenticated tool digest")
 		}
-		if r.Status != Pending && (r.Status != Denied || r.EvidenceChannel != "board") {
+		if r.Status != Pending && (r.Status != Denied || r.EvidenceChannel != "board" && r.RequestedChannel != "external") {
 			return fmt.Errorf("%w: board decision is not pending", ErrBoardDecisionConflict)
 		}
 		if r.DialogBinding == "" || r.DialogID == "" {
@@ -107,6 +111,9 @@ func recordBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, r
 	}
 	if answer != nil {
 		if err := validateExistingBoardAnswer(binding, dialogID, requestID, toolCallID, request, answer, option, proof, receipt, verifiedDigest); err != nil {
+			if verifiedExistingBoardDenial(binding, dialogID, requestID, toolCallID, request, answer, option) {
+				return ErrBoardDenialConflict
+			}
 			return err
 		}
 	}
@@ -209,6 +216,14 @@ func publishBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, 
 		return fmt.Errorf("dialog was resolved concurrently")
 	}
 	return nil
+}
+
+func verifiedExistingBoardDenial(binding, dialogID, requestID, toolCallID string, request dialog.Request, answer *dialog.Answer, option dialog.Option) bool {
+	if answer == nil || !validID(answer.Credential) || !digest(answer.Event) {
+		return false
+	}
+	proof := boardProofDigest(binding, dialogID, requestID, toolCallID, dialog.OutcomeDenied, answer.Credential, answer.Event)
+	return validateExistingBoardAnswer(binding, dialogID, requestID, toolCallID, request, answer, option, proof, answer.Credential, answer.Event) == nil
 }
 
 func validateExistingBoardAnswer(binding, dialogID, requestID, toolCallID string, request dialog.Request, answer *dialog.Answer, option dialog.Option, proof, receipt, verifiedDigest string) error {

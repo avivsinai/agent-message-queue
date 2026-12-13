@@ -123,10 +123,10 @@ func submitGate(ctx context.Context, store board.Store, env board.Env, state boa
 	}
 	replayed := record.DecidedAt != nil && record.EvidenceChannel == "board"
 	auth, err := gateStore.RecordBoardDenial(q.Item, record.ToolCallID, q.ActionID, record.ToolDigest, now)
+	if record.RequestedChannel == "external" && errors.Is(err, actiongate.ErrBoardDenialConflict) {
+		return refuse("Already denied. The agent's next retry records the denial.")
+	}
 	if errors.Is(err, actiongate.ErrBoardDecisionConflict) {
-		if record.RequestedChannel == "external" {
-			return refuse("Already denied. The agent's next retry records the denial.")
-		}
 		return refuse("the request already has a different owner decision; refresh the board")
 	}
 	want := gate.Deny
