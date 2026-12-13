@@ -26,7 +26,7 @@ func TestStatuslineShowsTheBoundSession(t *testing.T) {
 			t.Fatalf("session %s: exit %d, output %q; want %q", c.session, code, out.String(), c.want)
 		}
 	}
-	for _, mode := range []mirror.Mode{mirror.ModeOff, mirror.ModeOn, mirror.ModePeople} {
+	for _, mode := range []mirror.Mode{mirror.ModeOff, mirror.ModeOn} {
 		if err := mirror.SetMode("one", mode); err != nil {
 			t.Fatal(err)
 		}
