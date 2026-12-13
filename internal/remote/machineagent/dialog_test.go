@@ -521,7 +521,7 @@ func TestHistoryKeepsOnlyAChosenOptionLabel(t *testing.T) {
 	resolve(req.ID, dialog.OutcomeAllowed, "Allow once", dialog.ByBuzz)
 
 	// The typed free-text answer to a question does not.
-	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, Question: true, OpenedAt: at.Add(-9 * time.Minute)})
+	q := open(dialog.Request{ID: dialog.NewID(), Harness: "claude", Tool: "", FreeText: true, OpenedAt: at.Add(-9 * time.Minute)})
 	resolve(q.ID, dialog.OutcomeAnswered, "the owner's own words", dialog.ByBuzz)
 
 	// A multi-question dialog is a question even without a free-text answer.

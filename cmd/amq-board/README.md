@@ -1288,10 +1288,11 @@ question dialogs left in chat, per session and seat. `amq_questions` uses the qu
 creation time; `dialog_questions` uses the dialog's resolution time. New history
 records have a typed `question` or `permission` kind. Permissions are excluded;
 older records without a kind add to `unknown_kind_dialogs`, never questions.
-Exact bindings and ready conversation records join a dialog to its seat. A missing,
-ambiguous, or reused binding keeps the count in a row with `binding` and
+Exact bindings and ready conversation records join a dialog to its seat. An
+ambiguous, reused, or proven on-board retired binding keeps its count with
 `seat_unresolved: true`; AMQ never guesses from display text. Dialogs outside the
-board roots are skipped. An invalid binding is reported only as `invalid binding`.
+board roots are skipped. Invalid names and names without usable root evidence
+are reported only as `invalid binding` or `binding unavailable`.
 Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`
 with a fixed, path-free `dialog_unavailable_cause`.
 `ask_route_facts` reports unavailable counts, retention lower bounds, malformed

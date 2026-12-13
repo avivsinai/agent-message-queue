@@ -239,7 +239,7 @@ func retroAskDialogSeat(name string, roots map[string]string, native map[string]
 		var ok bool
 		record, ok = bindingFacts.tombstones[name]
 		if !ok {
-			return retroDialogBinding{}
+			return retroDialogBinding{redact: true}
 		}
 	} else if err != nil {
 		return retroDialogBinding{redact: true}
