@@ -52,7 +52,7 @@ func NewGhosttyBackend() *GhosttyBackend {
 	return b
 }
 
-func GhosttyProfile() Profile {
+func ghosttyProfile() Profile {
 	return Profile{
 		Backend: LauncherGhostty, Platform: "darwin",
 		VersionRange: ghosttyProfileVersionRange, Version: ghosttyProfileVersion,
@@ -61,7 +61,7 @@ func GhosttyProfile() Profile {
 }
 
 func (b *GhosttyBackend) Detect() DetectResult {
-	profile := GhosttyProfile()
+	profile := ghosttyProfile()
 	result := DetectResult{Profile: profile}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
@@ -538,7 +538,7 @@ func (b *GhosttyBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		Placement:   req.Journal.Placement,
 	}
 	if !detect.Available || detect.HostIdentity != binding.HostIdentity ||
-		detect.InstanceIdentity != binding.InstanceIdentity || GhosttyProfile().Identity() != binding.Profile {
+		detect.InstanceIdentity != binding.InstanceIdentity || ghosttyProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "ghostty runtime identity changed", Resources: resources}, nil
 	}
 	return ReclaimResult{Status: ReclaimAdoptable, Evidence: "ghostty window and terminal UUIDs match the complete journal plan", Resources: resources, Binding: binding}, nil
@@ -690,7 +690,7 @@ func staleConversationHandles(agents []AgentReconcileResult) []string {
 }
 
 func (b *GhosttyBackend) validateBindingContext(binding BindingRecord) error {
-	return checkBindingContext(binding, LauncherGhostty, GhosttyProfile(), b.hostname,
+	return checkBindingContext(binding, LauncherGhostty, ghosttyProfile(), b.hostname,
 		func() string { return b.Detect().InstanceIdentity }, "ghostty AppleScript is unreachable")
 }
 

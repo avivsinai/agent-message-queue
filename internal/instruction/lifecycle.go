@@ -117,10 +117,10 @@ func Project(root *fsq.DeliveryRoot, namespace, id string) (Record, Lifecycle, e
 	return record, lifecycle, err
 }
 
-// ProjectAll reads one header-filtered history snapshot, then projects every
+// projectAll reads one header-filtered history snapshot, then projects every
 // original owner instruction or capture. Per-record failures set Projection.Err;
 // only a whole-history scan failure returns an error.
-func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
+func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	history, err := scanInstructionHistory(root)
 	if err != nil {
 		return nil, err

@@ -255,7 +255,7 @@ func TestGateHookInstallAndUninstallRoundTrip(t *testing.T) {
 	if err != nil || !record.GateRemoved || record.Gate != nil {
 		t.Fatalf("removed opt-in = %+v, %v", record, err)
 	}
-	if restored, err := RestoreHook(home, path, HookGate, bin); err != nil || restored {
+	if restored, err := restoreHook(home, path, HookGate, bin); err != nil || restored {
 		t.Fatalf("restore after uninstall = %v, %v", restored, err)
 	}
 }

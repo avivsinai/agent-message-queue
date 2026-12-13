@@ -14,10 +14,10 @@ func FreshnessWindow(cfg Config) time.Duration {
 	return cfg.LivenessWindow
 }
 
-// CheckFreshness is the pure projection's publication guard. Persisted
+// checkFreshness is the pure projection's publication guard. Persisted
 // readers use CheckFreshnessAt with this snapshot's confirmed pass.
 // Sources are never read or retried here.
-func CheckFreshness(s Snapshot, cfg Config, now time.Time) error {
+func checkFreshness(s Snapshot, cfg Config, now time.Time) error {
 	return CheckFreshnessAt(s, cfg, now, Freshness{})
 }
 

@@ -173,7 +173,7 @@ type Writer struct {
 }
 
 func NewWriter(root, agent string) *Writer {
-	return NewWriterWithMaxBytes(root, agent, defaultMaxBytes)
+	return newWriterWithMaxBytes(root, agent, defaultMaxBytes)
 }
 
 // NewWriterWithAdmission requests admission only to provision a missing
@@ -184,8 +184,8 @@ func NewWriterWithAdmission(root, agent string, admit func(string) (func(), erro
 	return w
 }
 
-// NewWriterWithMaxBytes is NewWriter with an explicit journal size cap.
-func NewWriterWithMaxBytes(root, agent string, maxBytes int64) *Writer {
+// newWriterWithMaxBytes is NewWriter with an explicit journal size cap.
+func newWriterWithMaxBytes(root, agent string, maxBytes int64) *Writer {
 	return &Writer{
 		root:     root,
 		agent:    agent,

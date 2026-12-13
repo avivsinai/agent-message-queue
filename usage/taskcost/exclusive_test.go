@@ -60,9 +60,9 @@ func TestExclusiveIntervals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ExclusiveIntervals(tt.events, "task-a")
+			got := exclusiveIntervals(tt.events, "task-a")
 			if got.Valid != tt.valid || got.StartUnknown != tt.start || got.EndUnknown != tt.endOpen || len(got.Spans) != tt.spans {
-				t.Fatalf("ExclusiveIntervals = %+v, want spans=%d valid=%v startUnknown=%v endUnknown=%v", got, tt.spans, tt.valid, tt.start, tt.endOpen)
+				t.Fatalf("exclusiveIntervals = %+v, want spans=%d valid=%v startUnknown=%v endUnknown=%v", got, tt.spans, tt.valid, tt.start, tt.endOpen)
 			}
 			if len(got.Exclusive) != len(tt.want) {
 				t.Fatalf("exclusive = %v, want %v", got.Exclusive, tt.want)
@@ -118,7 +118,7 @@ func TestExclusiveIntervalsByTaskAllocationScalesWithEvents(t *testing.T) {
 
 func TestExclusiveIntervalsKeepsFirstOpen(t *testing.T) {
 	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
-	got := ExclusiveIntervals([]TaskEvent{
+	got := exclusiveIntervals([]TaskEvent{
 		{ID: "task-a", At: start},
 		{ID: "task-a", At: start.Add(30 * time.Minute)},
 		{ID: "task-a", At: start.Add(time.Hour), Delivered: true},
@@ -134,12 +134,12 @@ func TestExclusiveIntervalsDoesNotReorderInput(t *testing.T) {
 		{ID: "task-a", At: start.Add(time.Hour), Delivered: true},
 		{ID: "task-a", At: start},
 	}
-	got := ExclusiveIntervals(events, "task-a")
+	got := exclusiveIntervals(events, "task-a")
 	if !got.Valid || len(got.Exclusive) != 1 || !got.Exclusive[0] {
 		t.Fatalf("two valid task events are not exclusive: %+v", got)
 	}
 	if !events[0].Delivered || events[1].Delivered {
-		t.Fatal("ExclusiveIntervals changed the caller's event order")
+		t.Fatal("exclusiveIntervals changed the caller's event order")
 	}
 }
 

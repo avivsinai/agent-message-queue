@@ -1193,6 +1193,9 @@ func checkMailboxInventory(inventory fsq.MailboxInventory, repair *fsq.MailboxRe
 		return check
 	}
 	check.Message = fmt.Sprintf("%d mailboxes", len(inventory.Mailboxes))
+	if inventory.AuditNote != "" {
+		check.Message += "; " + inventory.AuditNote
+	}
 	if len(issues) > 0 {
 		check.Message += "; " + strings.Join(issues, "; ")
 	}

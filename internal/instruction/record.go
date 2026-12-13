@@ -93,9 +93,9 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	return lookup(root, namespace, id, false, thread.CollectNamedRoot)
 }
 
-// LookupSent accepts only the immutable record in the owner's outbox/sent.
+// lookupSent accepts only the immutable record in the owner's outbox/sent.
 // Inbox copies cannot establish that the owner originated the message.
-func LookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
+func lookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	return lookup(root, namespace, id, true, thread.CollectNamedRoot)
 }
 

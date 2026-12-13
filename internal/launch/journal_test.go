@@ -44,7 +44,7 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Plan.Agents[0].Execution, plan.Agents[0].Execution) {
 		t.Fatalf("journal execution options = %#v, want %#v", loaded.Plan.Agents[0].Execution, plan.Agents[0].Execution)
 	}
-	if !reflect.DeepEqual(loaded.Placement.Effective, LegacyPlacement(backend.name)) || loaded.Placement.Requested != nil {
+	if !reflect.DeepEqual(loaded.Placement.Effective, legacyPlacement(backend.name)) || loaded.Placement.Requested != nil {
 		t.Fatalf("omitted journal placement = %#v", loaded.Placement)
 	}
 	request.ExecutionOptions = map[string]PrepareExecutionOptions{"claude": *plan.Agents[0].Execution}
