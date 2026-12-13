@@ -1385,12 +1385,18 @@
       return value.getFullYear() + "-" + pad(value.getMonth() + 1) + "-" + pad(value.getDate()) + "T" + pad(value.getHours()) + ":" + pad(value.getMinutes());
     }
     function restoreAwayControls() {
-      document.querySelectorAll("[data-away-start], [data-away-return]").forEach(function (button) {
+      var current = document.getElementById("view-inbox");
+      if (!current || typeof current.querySelector !== "function") { return; }
+      var startButton = current.querySelector("[data-away-start]");
+      var returnButton = current.querySelector("[data-away-return]");
+      if (!startButton && !returnButton) { return; }
+      [startButton, returnButton].forEach(function (button) {
+        if (!button) { return; }
         button.hidden = false;
         button.onclick = function () { changeAway(button); };
       });
-      var startField = document.querySelector("[data-away-start-at]");
-      var untilField = document.querySelector("[data-away-until]");
+      var startField = current.querySelector("[data-away-start-at]");
+      var untilField = current.querySelector("[data-away-until]");
       if (startField && untilField && !startField.value && !untilField.value) {
         var now = new Date();
         startField.value = localDateTime(now);
