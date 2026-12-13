@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 // TestZapPrepareWorktreesStagesDetached builds a real worktree export and stages
@@ -118,5 +121,120 @@ func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
 	}
 	if !strings.Contains(list, pw.StagePath) {
 		t.Fatalf("staged worktree not registered:\n%s", list)
+	}
+}
+
+func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(base, "src")
+	parked := filepath.Join(base, "parked")
+	for _, repo := range []string{src, parked} {
+		for _, args := range [][]string{
+			{"init", "-q", "-b", "main", repo},
+			{"-C", repo, "config", "user.email", "zap@example.invalid"},
+			{"-C", repo, "config", "user.name", "zap"},
+			{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
+		} {
+			if out, err := zapTestGit(args...); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+	}
+	for _, args := range [][]string{
+		{"-C", src, "worktree", "add", "-b", "side", filepath.Join(base, "source-delta")},
+		{"-C", parked, "worktree", "add", "-b", "old", filepath.Join(base, "parked-delta")},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	artifact := filepath.Join(base, "worktree.tar")
+	if code := run([]string{"worktree", "export", "--repo", src, artifact}); code != 0 {
+		t.Fatal("worktree export failed")
+	}
+	entries, err := workspace.ZapReadWorktreeArtifact(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var incoming *workspace.ZapWorktreeEntry
+	for i := range entries {
+		if entries[i].Branch == "side" {
+			incoming = &entries[i]
+		}
+	}
+	if incoming == nil {
+		t.Fatal("incoming linked worktree missing")
+	}
+	// Park a registered linked worktree at the exact incoming target. Its name
+	// and branch deliberately differ from the incoming worktree.
+	target := filepath.Join(parked, filepath.FromSlash(incoming.Path))
+	if out, err := zapTestGit("-C", parked, "worktree", "move", filepath.Join(base, "parked-delta"), target); err != nil {
+		t.Fatalf("move parked worktree: %v\n%s", err, out)
+	}
+	beforeContent, beforeIndex, err := workspace.ZapInspectWorktree(context.Background(), target)
+	if err != nil || beforeIndex == "" || beforeIndex == "absent" {
+		t.Fatalf("parked identity %q/%q: %v", beforeContent, beforeIndex, err)
+	}
+	beforeCommon, err := workspace.ZapGitCommonDir(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeAdmin := workspace.ZapWorktreeAdminDir(target)
+	beforeBranch, err := workspace.ZapWorktreeBranchOld(context.Background(), target, incoming.Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := destinationSlot(t)
+	slot.Workspace = parked
+	if err := zapslot.Add(slot); err != nil {
+		t.Fatal(err)
+	}
+	d := newDestination(context.Background(), slot)
+	d.withPreparer(newRealPreparer(slot))
+	tx := "00112233445566778899aabbccddeeff"
+	hello := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: "aabbccddeeff00112233445566778899", DstSlot: slot.Incarnation, Epoch: 1, Predecessor: string(bytes.Repeat([]byte("0"), 64)), Nonce: "ffeeddccbbaa99887766554433221100", Versions: versions()}
+	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Close()
+	archive := buildRootArchive(t, slot.Env, nil)
+	staging := filepath.Join(slot.Control, "receive-"+tx)
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(staging, "artifact-root"), archive)
+	data, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(staging, "artifact-repo-0"), data)
+	id := prepareIdentity{Tx: tx, Digest: hello.Predecessor, Nonce: hello.Nonce, Epoch: 1}
+	if _, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0"}}); err != nil {
+		t.Fatal(err)
+	}
+	planFile, err := os.Open(filepath.Join(slot.Control, "plans", tx+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := zaptx.ReadPlan(planFile, 16<<20)
+	_ = planFile.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replacement *zaptx.PlanWorktree
+	for i := range plan.Worktrees {
+		if plan.Worktrees[i].Branch == "side" {
+			replacement = &plan.Worktrees[i]
+		}
+	}
+	if replacement == nil {
+		t.Fatal("replacement plan missing")
+	}
+	if replacement.Target != target || replacement.Displaced == "" || replacement.CommonDir != beforeCommon || replacement.AdminDir != beforeAdmin || replacement.PriorContentDigest != beforeContent || replacement.PriorIndexDigest != beforeIndex || replacement.BranchOld != beforeBranch {
+		t.Fatalf("replacement parked evidence differs\nwant target=%s common=%s admin=%s content=%s index=%s branch=%s\ngot %+v", target, beforeCommon, beforeAdmin, beforeContent, beforeIndex, beforeBranch, *replacement)
 	}
 }

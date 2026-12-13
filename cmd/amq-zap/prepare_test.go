@@ -158,3 +158,59 @@ func TestRealPreparerFreshPlace(t *testing.T) {
 		t.Fatalf("staged digest %q != plan final %q", got, e.Final)
 	}
 }
+
+func TestStageIncomingBytesStagesSharedBlobPerEntry(t *testing.T) {
+	slot := destinationSlot(t)
+	identity, err := fsq.SnapshotDeliveryRoot(slot.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fsq.OpenDeliveryRoot(slot.Root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	msg, err := (format.Message{Header: format.Header{ID: "one", From: "alice", To: []string{"bob"}, Thread: "work/shared", Created: "2026-01-01T00:00:00Z"}, Body: "same"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := buildRootArchive(t, slot.Env, map[string][]byte{
+		"agents/alice/outbox/sent/one.md": msg,
+		"agents/alice/inbox/new/one.md":   msg,
+	})
+	manifest, _, err := zapstate.Read(bytes.NewReader(archive), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "root.tar")
+	put(t, path, archive)
+	tx := "00112233445566778899aabbccddeeff"
+	if err := stageIncomingBytes(b, tx, path, manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"outbox/sent/one.md", "inbox/new/one.md"} {
+		data, err := b.ReadRegularNoFollow(filepath.Join("meta", "zap", tx, "stage", "agents/alice", name))
+		if err != nil || !bytes.Equal(data, msg) {
+			t.Fatalf("staged %s: %v", name, err)
+		}
+	}
+}
+
+func TestVerifyHandoffsUsesExactOrigin(t *testing.T) {
+	msg, err := (format.Message{Header: format.Header{ID: "one", From: "alice", To: []string{"bob"}, Thread: "work/test", Created: "2026-01-01T00:00:00Z"}, Body: "hi"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, err := zapstate.Read(bytes.NewReader(buildRootArchive(t, "proj", map[string][]byte{"agents/alice/outbox/sent/one.md": msg})), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyHandoffs(&zapstate.Manifest{Entries: manifest.Entries, Handoffs: []zapstate.Handoff{{Root: "base", Seat: "alice", ID: "one"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []zapstate.Handoff{{Root: "base", Seat: "ali", ID: "one"}, {Root: "base", Seat: "alice", ID: "on"}, {Root: "session/base", Seat: "alice", ID: "one"}} {
+		if err := verifyHandoffs(&zapstate.Manifest{Entries: manifest.Entries, Handoffs: []zapstate.Handoff{h}}); err == nil || !strings.Contains(err.Error(), "UNSETTLED_STATE") {
+			t.Fatalf("handoff %+v: %v", h, err)
+		}
+	}
+}

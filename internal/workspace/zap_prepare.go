@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // ZapPreparedWorktree records one worktree staged for a transfer, before any
@@ -34,6 +36,17 @@ func ZapWorktreeAdminDir(worktree string) string {
 	return zapWorktreeGitDir(worktree)
 }
 
+// ZapReadWorktreeArtifact returns the portable worktree entries for layout
+// validation. Preparation still performs the complete import verification
+// before any staging effect.
+func ZapReadWorktreeArtifact(artifact string) ([]ZapWorktreeEntry, error) {
+	manifest, _, _, err := zapReadArtifact(artifact)
+	if err != nil {
+		return nil, err
+	}
+	return manifest.Worktrees, nil
+}
+
 // ZapPrepareWorktrees reads a worktree export artifact, fetches and verifies
 // its bundle, and builds each worktree as a registered detached worktree under
 // staging. It stops before branch creation and final placement: activation
@@ -43,8 +56,6 @@ func ZapPrepareWorktrees(ctx context.Context, repoRoot, artifact, staging string
 	if err != nil {
 		return nil, err
 	}
-	// Validate the manifest, bundle digest, OIDs and paths before any effect.
-	// Prepare has no --at destinations and no selection, so those maps are empty.
 	if err := zapValidateImport(ctx, repoRoot, manifest, bundle, nil, nil); err != nil {
 		return nil, err
 	}
@@ -72,4 +83,147 @@ func ZapPrepareWorktrees(ctx context.Context, repoRoot, artifact, staging string
 		prepared = append(prepared, ZapPreparedWorktree{Entry: entry, StagePath: stage})
 	}
 	return prepared, nil
+}
+
+// ZapInspectWorktree returns the selected on-disk content and verifies the
+// actual index against the worktree HEAD tree. The tree identity is returned
+// only when the index matches; an empty or conflicted index is not an identity.
+func ZapInspectWorktree(ctx context.Context, worktree string) (contentDigest, indexTree string, err error) {
+	if _, err := os.Lstat(worktree); os.IsNotExist(err) {
+		return "absent", "absent", nil
+	} else if err != nil {
+		return "", "", err
+	}
+	head, err := runZapGit(ctx, worktree, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return "", "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve parked worktree tree: %v", err)
+	}
+	tree := strings.TrimSpace(head.String())
+	return worktreeIdentity(ctx, worktree, tree, tree)
+}
+
+// ZapWorktreeBranchOld returns the commit a worktree's current branch names.
+// An absent or detached branch returns absent.
+func ZapWorktreeBranchOld(ctx context.Context, worktree, branch string) (string, error) {
+	if branch == "" {
+		return "absent", nil
+	}
+	out, err := runZapGit(ctx, worktree, "rev-parse", "--verify", "--quiet", zapBranchRef(branch))
+	if err != nil {
+		if gitExitOne(err) {
+			return "absent", nil
+		}
+		return "", zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect parked branch: %v", err)
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// ZapCheckPrepareTarget refuses symlink parents and any target that is the
+// repository's main worktree or contains the slot root or control directory.
+func ZapCheckPrepareTarget(repoRoot, target, slotRoot, control string) error {
+	if err := zapRefuseParentSymlinks(repoRoot, target); err != nil {
+		return err
+	}
+	if zapSamePath(repoRoot, target) {
+		return zapRefuse("UNSUPPORTED_LAYOUT", "the main worktree cannot be a transfer target")
+	}
+	for _, reserved := range []string{slotRoot, control} {
+		if reserved == "" {
+			continue
+		}
+		rel, err := filepath.Rel(target, reserved)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return zapRefuse("UNSUPPORTED_LAYOUT", "worktree target contains the slot root or control directory")
+		}
+	}
+	return nil
+}
+
+// ZapWorktreePathsOverlap reports whether either absolute path contains the
+// other. Staging and displacement must never live inside a target.
+func ZapWorktreePathsOverlap(a, b string) bool {
+	return pathContains(a, b) || pathContains(b, a)
+}
+
+func pathContains(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+// ZapRequireSameDevice checks a worktree stage directory against its target
+// parent using the prepare refusal vocabulary.
+func ZapRequireSameDevice(stage, target string) error {
+	stageDevice, err := zapNearestDevice(stage)
+	if err != nil {
+		return err
+	}
+	parent := filepath.Dir(target)
+	for {
+		if _, err := os.Lstat(parent); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect worktree target parent: %v", err)
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve worktree target parent")
+		}
+		parent = next
+	}
+	targetDevice, err := zapNearestDevice(parent)
+	if err != nil {
+		return err
+	}
+	if stageDevice != targetDevice {
+		return zapRefuse("STAGING_CROSS_DEVICE", "worktree staging and target are on different filesystems")
+	}
+	return nil
+}
+
+// ZapSyncTree syncs regular files and symlinks before their directories,
+// walking children before parents so the staged generation is durable.
+func ZapSyncTree(root string) error {
+	var dirs []string
+	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		syncErr := file.Sync()
+		closeErr := file.Close()
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeErr
+	}); err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := fsq.SyncDir(dirs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func zapNearestDevice(path string) (uint64, error) {
+	for {
+		if _, err := os.Lstat(path); err == nil {
+			return zapPathDevice(path)
+		} else if !os.IsNotExist(err) {
+			return 0, zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect staging device %q: %v", path, err)
+		}
+		next := filepath.Dir(path)
+		if next == path {
+			return 0, zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve staging device")
+		}
+		path = next
+	}
 }

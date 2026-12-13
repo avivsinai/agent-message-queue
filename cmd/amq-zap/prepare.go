@@ -62,6 +62,11 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 			return errors.New("DESTINATION_LINEAGE_MISMATCH: incoming manifest is for a different environment")
 		}
 
+		beforeFree, err := availableBytes(b.Base())
+		if err != nil {
+			return err
+		}
+
 		// 1. Lineage. The destination is held in the transfer fence. A fresh
 		// slot has an empty portable tree; a return has parked state whose last
 		// seal the incoming manifest must name. Scan the parked portable state
@@ -98,10 +103,6 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err := requireSameDevice(filepath.Join(b.Base(), "meta", "zap", id.Tx), b.Base()); err != nil {
 			return err
 		}
-		if err := requireFreeSpace(b.Base(), stagedBytes(parked, incoming)); err != nil {
-			return err
-		}
-
 		// A18: each non-waived sealed handoff must be present in that root and
 		// seat's incoming mail.
 		if err := verifyHandoffs(incoming); err != nil {
@@ -114,6 +115,9 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 			return err
 		}
 		plan.Worktrees = worktrees
+		if err := requireFreeSpace(b.Base(), beforeFree); err != nil {
+			return err
+		}
 
 		digest, err := writePlan(c, id.Tx, plan)
 		if err != nil {
@@ -264,9 +268,12 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 // stageIncomingBytes reads the root archive and writes each incoming entry's
 // verified bytes to its root-relative staged path under meta/zap/<tx>/stage.
 func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *zapstate.Manifest) error {
-	stageBySHA := map[string]string{}
+	stageByEntry := map[string]string{}
 	for _, e := range incoming.Entries {
-		stageBySHA[e.SHA256] = stageRel(tx, "stage", entryTarget(e))
+		// Identical records can occur at more than one portable path. Key by
+		// entry identity, not blob digest: Read invokes the visitor once for
+		// every entry sharing a blob, and each needs its own staged path.
+		stageByEntry[e.Root+"\x00"+e.Path] = stageRel(tx, "stage", entryTarget(e))
 	}
 	f, err := os.Open(rootArtifact)
 	if err != nil {
@@ -274,7 +281,7 @@ func stageIncomingBytes(b *fsq.DeliveryRoot, tx, rootArtifact string, incoming *
 	}
 	defer func() { _ = f.Close() }()
 	_, _, err = zapstate.Read(f, func(e zapstate.Entry, blob []byte) error {
-		stage, ok := stageBySHA[e.SHA256]
+		stage, ok := stageByEntry[e.Root+"\x00"+e.Path]
 		if !ok {
 			return nil
 		}
@@ -328,10 +335,7 @@ func verifyHandoffs(incoming *zapstate.Manifest) error {
 // entries for its root and seat.
 func handoffPresent(incoming *zapstate.Manifest, h zapstate.Handoff) bool {
 	for _, e := range incoming.Entries {
-		if e.Root != h.Root {
-			continue
-		}
-		if strings.Contains(e.Path, h.Seat) && strings.Contains(e.Path, h.ID) {
+		if e.Root == h.Root && e.Origin != nil && e.Origin.Mailbox == h.Seat && e.Origin.ID == h.ID {
 			return true
 		}
 	}
@@ -374,6 +378,57 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		return nil, err
 	}
 	stageRoot := filepath.Join(commonDir, "amq-zap-stage-"+id.Tx)
+	displacedRoot := filepath.Join(commonDir, "amq-zap-displaced-"+id.Tx)
+	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
+		return nil, err
+	}
+
+	// Validate every incoming path before the first repository effect. The
+	// manifest paths are relative to the source repository root.
+	manifests := make([][]workspace.ZapPreparedWorktree, len(artifacts))
+	for i, artifact := range artifacts {
+		artifactPath := filepath.Join(staging, "artifact-"+artifact.Name)
+		entries, err := workspace.ZapReadWorktreeArtifact(artifactPath)
+		if err != nil {
+			return nil, err
+		}
+		manifests[i] = make([]workspace.ZapPreparedWorktree, len(entries))
+		for j, entry := range entries {
+			target := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
+			stage := filepath.Join(stageRoot, entry.ID)
+			displaced := filepath.Join(displacedRoot, entry.ID)
+			if err := workspace.ZapCheckPrepareTarget(repoRoot, target, p.slot.Root, p.slot.Control); err != nil {
+				return nil, err
+			}
+			if workspace.ZapWorktreePathsOverlap(stage, target) || workspace.ZapWorktreePathsOverlap(displaced, target) {
+				return nil, errors.New("UNSUPPORTED_LAYOUT: worktree staging or displacement overlaps its target")
+			}
+			manifests[i][j] = workspace.ZapPreparedWorktree{Entry: entry, StagePath: stage}
+		}
+	}
+	for i := range manifests {
+		for j := range manifests[i] {
+			a := manifests[i][j]
+			target := filepath.Join(repoRoot, filepath.FromSlash(a.Entry.Path))
+			for k := range manifests {
+				for l := range manifests[k] {
+					b := manifests[k][l]
+					other := filepath.Join(repoRoot, filepath.FromSlash(b.Entry.Path))
+					if (i != k || j != l) && workspace.ZapWorktreePathsOverlap(target, other) {
+						return nil, errors.New("UNSUPPORTED_LAYOUT: worktree targets overlap")
+					}
+					if workspace.ZapWorktreePathsOverlap(a.StagePath, other) {
+						return nil, errors.New("UNSUPPORTED_LAYOUT: worktree staging overlaps a target")
+					}
+					displaced := filepath.Join(displacedRoot, b.Entry.ID)
+					if workspace.ZapWorktreePathsOverlap(displaced, other) {
+						return nil, errors.New("UNSUPPORTED_LAYOUT: worktree displacement overlaps a target")
+					}
+				}
+			}
+		}
+	}
+
 	plans := []zaptx.PlanWorktree{}
 	for _, artifact := range artifacts {
 		artifactPath := filepath.Join(staging, "artifact-"+artifact.Name)
@@ -391,11 +446,12 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 			if err != nil {
 				return nil, err
 			}
-			target := entry.Path
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(repoRoot, target)
+			target := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
+			displaced := filepath.Join(displacedRoot, entry.ID)
+			if err := workspace.ZapRequireSameDevice(pw.StagePath, target); err != nil {
+				return nil, err
 			}
-			plans = append(plans, zaptx.PlanWorktree{
+			w := zaptx.PlanWorktree{
 				Stage:              pw.StagePath,
 				Target:             target,
 				Head:               entry.HeadOID,
@@ -407,10 +463,35 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 				PriorIndexDigest:   "absent",
 				FinalContentDigest: contentDigest,
 				FinalIndexDigest:   entry.IndexTree,
-			})
+			}
+			priorContent, priorIndex, err := workspace.ZapInspectWorktree(ctx, target)
+			if err != nil {
+				return nil, err
+			}
+			if priorContent != "absent" {
+				if priorIndex == "" {
+					return nil, errors.New("UNSUPPORTED_LAYOUT: parked worktree has an unreadable index")
+				}
+				w.PriorContentDigest = priorContent
+				w.PriorIndexDigest = priorIndex
+				w.Displaced = displaced
+				w.CommonDir, err = workspace.ZapGitCommonDir(ctx, target)
+				if err != nil {
+					return nil, err
+				}
+				w.AdminDir = workspace.ZapWorktreeAdminDir(target)
+				w.BranchOld, err = workspace.ZapWorktreeBranchOld(ctx, target, entry.Branch)
+				if err != nil {
+					return nil, err
+				}
+			}
+			plans = append(plans, w)
 		}
 	}
-	sort.Slice(plans, func(i, j int) bool { return plans[i].Stage < plans[j].Stage })
+	if err := workspace.ZapSyncTree(stageRoot); err != nil {
+		return nil, err
+	}
+	sort.Slice(plans, func(i, j int) bool { return plans[i].Target < plans[j].Target })
 	return plans, nil
 }
 

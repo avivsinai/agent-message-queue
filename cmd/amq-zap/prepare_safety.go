@@ -10,24 +10,34 @@ import (
 	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/zapstate"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 
 // requireFreeSpace refuses when the staged build would leave the destination
 // volume with less than 10% headroom after accounting for the incoming bytes.
 // The check runs after the staged build so it measures real free space.
-func requireFreeSpace(dir string, stagedBytes int64) error {
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(dir, &fs); err != nil {
-		return fmt.Errorf("STAGING_FAILED: cannot stat the staging volume: %v", err)
+func requireFreeSpace(dir string, beforeFree int64) error {
+	afterFree, err := availableBytes(dir)
+	if err != nil {
+		return err
 	}
-	free := int64(fs.Bavail) * int64(fs.Bsize)
-	// 10% headroom on the staged payload, not the whole volume.
-	if stagedBytes > 0 && free < stagedBytes+stagedBytes/10 {
-		return fmt.Errorf("DESTINATION_NOT_EMPTY: insufficient free space: %d available, need %d plus 10%% headroom", free, stagedBytes)
+	used := beforeFree - afterFree
+	if used < 0 {
+		used = 0
+	}
+	if afterFree < used/10 {
+		return fmt.Errorf("STAGING_FAILED: insufficient free space: %d available, need 10%% of the %d-byte staged build as headroom", afterFree, used)
 	}
 	return nil
+}
+
+func availableBytes(dir string) (int64, error) {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(dir, &fs); err != nil {
+		return 0, fmt.Errorf("STAGING_FAILED: cannot stat the staging volume: %v", err)
+	}
+	return int64(fs.Bavail) * int64(fs.Bsize), nil
 }
 
 // requireSameDevice refuses when the stage directory and the target parent are
@@ -65,16 +75,16 @@ func deviceOf(path string) (uint64, error) {
 	}
 }
 
-// syncStagedTree fsyncs every staged file's directory bottom-up so the staged
-// generation survives a crash before the plan is written.
+// syncStagedTree fsyncs every staged file and directory bottom-up.
 func syncStagedTree(b *fsq.DeliveryRoot, stageRoot string) error {
-	if _, err := os.Lstat(filepath.Join(b.Base(), stageRoot)); err != nil {
+	path := filepath.Join(b.Base(), stageRoot)
+	if _, err := os.Lstat(path); err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if err := b.SyncDirChain(stageRoot); err != nil {
+	if err := workspace.ZapSyncTree(path); err != nil {
 		return fmt.Errorf("STAGING_FAILED: sync staged tree: %v", err)
 	}
 	return nil
@@ -94,14 +104,4 @@ func refuseUnsettledParked(b *fsq.DeliveryRoot) error {
 		}
 		return nil
 	})
-}
-
-// stagedBytes sums the incoming entry lengths, the staged payload size used for
-// the free-space headroom check.
-func stagedBytes(parked, incoming *zapstate.Manifest) int64 {
-	var total int64
-	for _, e := range incoming.Entries {
-		total += e.Length
-	}
-	return total
 }
