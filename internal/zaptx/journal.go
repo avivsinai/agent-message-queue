@@ -87,6 +87,10 @@ func withControl(root string, run func(*fsq.DeliveryRoot, zapgate.Gate) error) e
 }
 
 func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
+	return loadJournal(c, g, tx, false)
+}
+
+func loadJournal(c *fsq.DeliveryRoot, g zapgate.Gate, tx string, historical bool) (state, error) {
 	s := state{tx: tx}
 	f, info, err := c.OpenRegularNoFollow(filepath.Join("tx", tx+".jsonl"))
 	if err != nil {
@@ -102,11 +106,14 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 	}
 	for line := range bytes.Lines(raw) {
 		var e entry
-		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || (e.Generation > g.Generation && e.Phase != "superseded") || s.advance(e.Record) != nil {
+		if json.Unmarshal(line, &e) != nil || e.Tx != tx || e.Generation < s.generation || (!historical && e.Generation > g.Generation && e.Phase != "superseded") || s.advance(e.Record) != nil {
 			return state{}, ErrJournal
 		}
 		if e.Phase == "begin" && e.Prior != nil && e.Prior.Generation != e.Generation {
 			return state{}, ErrJournal
+		}
+		if e.Phase == "superseded" && s.priorGate != nil {
+			s.priorGate.Generation = e.Generation
 		}
 		s.generation = e.Generation
 		// Accept only the encoding we wrote. This also rejects duplicate fields,
@@ -125,7 +132,7 @@ func load(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, error) {
 		}
 		return s, ErrSuperseded
 	}
-	if s.begin.Env != g.Env || s.begin.local() != g.Incarnation {
+	if !historical && (s.begin.Env != g.Env || s.begin.local() != g.Incarnation) {
 		return state{}, ErrConflict
 	}
 	return s, nil
@@ -239,12 +246,6 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 			return state{}, idx, ErrJournal
 		}
 		item, err := load(c, g, id)
-		if errors.Is(err, ErrConflict) && id != tx {
-			item, err = loadReclaimJournal(c, id)
-			if err == nil && item.begin.local() != g.Incarnation {
-				continue
-			}
-		}
 		if err != nil && !errors.Is(err, ErrSuperseded) {
 			return state{}, idx, err
 		}

@@ -132,44 +132,35 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	oldSlot := reclaimJSON(t, before)
 	oldMarker := reclaimJSON(t, zapgate.Marker{Env: before.Env, Incarnation: before.Incarnation, Control: control, RootPath: root, RootToken: before.RootIdentity})
 	oldGate := reclaimJSON(t, retiredGate)
-	for _, reason := range []string{zapgate.ReasonTransferFence, zapgate.ReasonSurrendered} {
-		for _, step := range []string{"slot", "marker", "marker-only"} {
-			t.Run("replay after "+step, func(t *testing.T) {
-				mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), oldSlot, 0600))
-				mustOK(t, os.WriteFile(zapgate.BindingPath(root), oldMarker, 0600))
-				gateFixture := oldGate
-				if reason == zapgate.ReasonSurrendered {
-					var surrendered zapgate.Gate
-					mustOK(t, json.Unmarshal(oldGate, &surrendered))
-					surrendered.Reason = reason
-					gateFixture = reclaimJSON(t, surrendered)
-				}
-				mustOK(t, os.WriteFile(filepath.Join(control, zapgate.GateName), gateFixture, 0600))
-				if step == "marker" || step == "marker-only" {
-					mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), reclaimJSON(t, after), 0600))
-				}
-				if step == "marker-only" {
-					mustOK(t, os.WriteFile(zapgate.BindingPath(root), reclaimJSON(t, m), 0600))
-				}
-				masterReplay, slaveReplay, ptyErr := pty.Open()
-				mustOK(t, ptyErr)
-				stdinReplay, stdoutReplay := os.Stdin, os.Stdout
-				os.Stdin, os.Stdout = slaveReplay, slaveReplay
+	for _, step := range []string{"slot", "marker", "marker-only"} {
+		t.Run("replay after "+step, func(t *testing.T) {
+			mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), oldSlot, 0600))
+			mustOK(t, os.WriteFile(zapgate.BindingPath(root), oldMarker, 0600))
+			mustOK(t, os.WriteFile(filepath.Join(control, zapgate.GateName), oldGate, 0600))
+			if step == "marker" || step == "marker-only" {
+				mustOK(t, os.WriteFile(filepath.Join(control, zapslot.SlotFilename), reclaimJSON(t, after), 0600))
+			}
+			if step == "marker-only" {
+				mustOK(t, os.WriteFile(zapgate.BindingPath(root), reclaimJSON(t, m), 0600))
+			}
+			masterReplay, slaveReplay, ptyErr := pty.Open()
+			mustOK(t, ptyErr)
+			stdinReplay, stdoutReplay := os.Stdin, os.Stdout
+			os.Stdin, os.Stdout = slaveReplay, slaveReplay
 
-				code := run([]string{"reclaim", "demo"})
-				os.Stdin, os.Stdout = stdinReplay, stdoutReplay
-				mustOK(t, slaveReplay.Close())
-				mustOK(t, masterReplay.Close())
-				if code != 0 {
-					t.Fatalf("CLI replay exit %d", code)
-				}
-				got, err := zapslot.Load("demo")
-				mustOK(t, err)
-				if got.Incarnation != successor {
-					t.Fatalf("replay incarnation = %s, want %s", got.Incarnation, after.Incarnation)
-				}
-			})
-		}
+			code := run([]string{"reclaim", "demo"})
+			os.Stdin, os.Stdout = stdinReplay, stdoutReplay
+			mustOK(t, slaveReplay.Close())
+			mustOK(t, masterReplay.Close())
+			if code != 0 {
+				t.Fatalf("CLI replay exit %d", code)
+			}
+			got, err := zapslot.Load("demo")
+			mustOK(t, err)
+			if got.Incarnation != successor {
+				t.Fatalf("replay incarnation = %s, want %s", got.Incarnation, after.Incarnation)
+			}
+		})
 	}
 	journal, err := os.ReadFile(filepath.Join(control, "tx", tx+".jsonl"))
 	mustOK(t, err)

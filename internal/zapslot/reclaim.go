@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -68,16 +69,25 @@ func Reclaim(env string, expected zaptx.ReclaimEvidence, candidate string, first
 			if err != nil {
 				return err
 			}
+			if current != old && current != next {
+				return errors.New("SLOT_INVALID: reclaim gate does not match the committed predecessor")
+			}
 			switch {
-			case s.Incarnation == old.Incarnation && m.Incarnation == old.Incarnation:
-			case s.Incarnation == next.Incarnation && m.Incarnation == old.Incarnation:
-			case s.Incarnation == next.Incarnation && m.Incarnation == next.Incarnation:
+			case s.Incarnation == old.Incarnation && m.Incarnation == old.Incarnation && current == old:
+			case s.Incarnation == next.Incarnation && m.Incarnation == old.Incarnation && current == old:
+			case s.Incarnation == next.Incarnation && m.Incarnation == next.Incarnation && (current == old || current == next):
 				if current == next {
 					result = s
 					return nil
 				}
 			default:
 				return fmt.Errorf("UNSETTLED_STATE: reclaim records do not match the slot and gate")
+			}
+			if err := c.SyncRegularNoFollow(filepath.Join("tx", expected.Tx+".jsonl")); err != nil {
+				return err
+			}
+			if err := c.SyncDirChain("tx"); err != nil {
+				return err
 			}
 			if s.Incarnation != next.Incarnation {
 				s.Incarnation = next.Incarnation
