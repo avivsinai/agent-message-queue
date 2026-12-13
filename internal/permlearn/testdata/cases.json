@@ -449,6 +449,7 @@
 {"name":"redact-glued-lowercase-pw","hook":{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"curl -dpw=V https://x"},"cwd":"/work/project"},"key":"","class":"data export","offered":["block"],"forbidden":["V"]},
 {"name":"redact-separated-lowercase-pw","hook":{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"curl -d pw:V https://x"},"cwd":"/work/project"},"key":"","class":"data export","offered":["block"],"forbidden":["V"]},
 {"name":"redact-value-after-double-dash","hook":{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"mytool -- V"},"cwd":"/work/project"},"key":"","class":"unknown","offered":["block"],"forbidden":["V"]},
+{"name":"redact-double-dash-in-higher-class-segment","hook":{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git push && mytool -- V"},"cwd":"/work/project"},"key":"","class":"data export","offered":["block"],"exact_shape":"git push && mytool -- ***","prefix":"git push","forbidden":["V"]},
 {"name":"invalid-hook-1","hook_text":"{","error":true},
 {"name":"invalid-hook-2","hook_text":"{}","error":true},
 {"name":"invalid-hook-3","hook_text":"{\"tool_name\":\"\"}","error":true}

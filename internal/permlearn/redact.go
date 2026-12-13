@@ -193,12 +193,21 @@ func maskBashWords(command string) string {
 	}
 	out := make([]string, 0, len(words))
 	maskNext := false
+	maskAfterDash := false
+	var segment []string
 	for _, word := range words {
 		if word.operator {
 			out = append(out, word.raw)
 			maskNext = false
+			maskAfterDash = false
+			segment = nil
 			continue
 		}
+		if maskAfterDash {
+			out = append(out, "***")
+			continue
+		}
+		segment = append(segment, word.text)
 		dropRest, heredoc := bashWordMarkers(word.raw)
 		if dropRest || heredoc {
 			out = append(out, "***")
@@ -222,6 +231,9 @@ func maskBashWords(command string) string {
 			out = append(out, word.raw)
 		} else {
 			out = append(out, masked)
+		}
+		if word.raw == "--" {
+			maskAfterDash = !safeSimple(segment)
 		}
 		if bashSecretKeyword(word.text) {
 			maskNext = true
