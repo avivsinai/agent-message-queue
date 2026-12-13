@@ -903,6 +903,11 @@ type decision struct {
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	// A reply in the thread of an ask post answers that ask, whatever its words.
 	if d, ok := s.askReplyOf(m); ok {
+		if d.ask.refusal != "" {
+			if dir, answer, ok := s.dialogReplyOf(m); ok {
+				return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+			}
+		}
 		return d, true
 	}
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {

@@ -1,6 +1,7 @@
 package machineagent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,11 +11,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"fiatjaf.com/nostr"
@@ -359,11 +360,17 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		default:
 		}
 		var record struct{ Created time.Time }
-		raw, err := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
-		if err != nil || json.Unmarshal(raw, &record) != nil || record.Created.IsZero() {
-			return nil
-		}
+		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
+		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
+		if readErr != nil || decodeErr != nil || record.Created.IsZero() {
+			info, infoErr := e.Info()
+			if infoErr != nil {
+				next = earliest(next, now.Add(sessionViewReconcile))
+				return nil
+			}
+			until = info.ModTime().Add(thread.DefaultObligationMaxAge + 24*time.Hour)
+		}
 		if !now.After(until) {
 			next = earliest(next, until)
 		} else {
@@ -406,7 +413,7 @@ func askDecisionText(label string, h format.Header, body string) (string, *forma
 		return plain, nil
 	}
 	for _, option := range decision.Options {
-		if dialog.HasOptionNumberForm(option.Label) {
+		if askNumericLabel(option.Label) {
 			return plain, nil
 		}
 		if strings.ContainsFunc(option.Summary, format.IsControl) {
@@ -456,22 +463,7 @@ func askText(label string, h format.Header, body string, decision *format.Decisi
 		b.WriteString("\n\n" + body)
 	}
 	b.WriteString("\n\n")
-	if decision != nil {
-		b.WriteString("Options:\n")
-		for i, option := range decision.Options {
-			fmt.Fprintf(&b, "%d. %s", i+1, option.Label)
-			if option.Summary != "" {
-				b.WriteString(": " + option.Summary)
-			}
-			b.WriteString("\n")
-		}
-		if decision.Recommended != "" {
-			b.WriteString("Recommended: " + decision.Recommended + "\n")
-		}
-		if decision.Why != "" {
-			b.WriteString("Why: " + decision.Why + "\n")
-		}
-	}
+	b.WriteString(askDecisionBlock(decision))
 	if at, err := time.Parse(time.RFC3339, h.ReplyBy); err == nil {
 		fmt.Fprintf(&b, deadline+"\n", at.Local().Format("Mon 2 Jan 15:04 MST"))
 	} else if h.Kind == format.KindQuestion {
@@ -483,6 +475,44 @@ func askText(label string, h format.Header, body string, decision *format.Decisi
 		b.WriteString("Reply in this thread to answer.")
 	}
 	return b.String()
+}
+
+func askDecisionBlock(decision *format.Decision) string {
+	if decision == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Options:\n")
+	for i, option := range decision.Options {
+		fmt.Fprintf(&b, "%d. %s", i+1, option.Label)
+		if option.Summary != "" {
+			b.WriteString(": " + option.Summary)
+		}
+		b.WriteString("\n")
+	}
+	if decision.Recommended != "" {
+		b.WriteString("Recommended: " + decision.Recommended + "\n")
+	}
+	if decision.Why != "" {
+		b.WriteString("Why: " + decision.Why + "\n")
+	}
+	return b.String()
+}
+
+func askNumericLabel(label string) bool {
+	if dialog.HasOptionNumberForm(label) || dialog.HasOptionNumberForm(norm.NFKC.String(label)) {
+		return true
+	}
+	text := strings.TrimSuffix(strings.TrimSpace(label), ".")
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 type askReply struct {
@@ -583,7 +613,10 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 		return "Answer not sent: the question record changed.", nil
 	}
 	sourceDecision, ok, err := format.ParseDecision(opener.Context)
-	if err != nil || !ok || !reflect.DeepEqual(sourceDecision, *a.post.Decision) {
+	want, wantErr := json.Marshal(sourceDecision)
+	got, gotErr := json.Marshal(*a.post.Decision)
+	if err != nil || !ok || wantErr != nil || gotErr != nil || !bytes.Equal(want, got) ||
+		!strings.Contains(a.post.Text, askDecisionBlock(a.post.Decision)) {
 		return "Answer not sent: the question record changed.", nil
 	}
 	label, ok := askDecisionLabel(*a.post.Decision, a.text)
@@ -622,7 +655,9 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 }
 
 func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
-	roots := []thread.ScanRoot{{Root: record.Root}}
+	// SHORTCUT: CLI settlement has no shared question lock, so a terminal
+	// answer can land after this rescan. Take that lock here when it exists.
+	roots := []thread.ScanRoot{{Root: record.Root, Agents: []string{thread.HumanHandle, record.From}}}
 	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
 	if err != nil {
 		return nil, false, err

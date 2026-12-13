@@ -3,6 +3,7 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func sessionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
@@ -66,6 +68,17 @@ func sessionDecisionQuestion(t *testing.T) (*standaloneFixture, string, format.H
 		t.Fatal(err)
 	}
 	return f, root, h
+}
+
+func rewriteDecisionOpener(t *testing.T, root string, h format.Header) {
+	t.Helper()
+	data, err := (format.Message{Header: h, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "user"), h.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAskDecisionPostShowsOptions(t *testing.T) {
@@ -206,6 +219,8 @@ func TestAskDecisionFallsBackForNumericLabelAndLongPost(t *testing.T) {
 	}{
 		{name: "numeric label", numericLabel: "2"},
 		{name: "overflow numeric label", numericLabel: strings.Repeat("9", 30)},
+		{name: "full-width numeric label", numericLabel: "２"},
+		{name: "other-script numeric label", numericLabel: "٢"},
 		{name: "old summary control", summaryControl: true},
 		{name: "over-limit post", bodyRepeat: dialogTextMax},
 	} {
@@ -616,5 +631,96 @@ func TestAskDecisionRefusesUncertainMatch(t *testing.T) {
 				t.Fatalf("uncertain ask delivered an answer: %v", ids)
 			}
 		})
+	}
+}
+
+func TestAskDecisionAcceptsEmptyProsList(t *testing.T) {
+	f, root, h := sessionDecisionQuestion(t)
+	decision := h.Context["decision"].(map[string]any)
+	decision["options"].([]any)[0].(map[string]any)["pros"] = []any{}
+	rewriteDecisionOpener(t, root, h)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, posts[0], "1", time.Now())
+	if ids := inboxPrompts(t, root); len(ids) != 1 {
+		t.Fatalf("valid empty-pros pick refused: answers = %v", ids)
+	}
+}
+
+func TestUnreadableAskRecordDoesNotBlockDialogReply(t *testing.T) {
+	f, dialogDir := ownerDialogServer(t)
+	openPostedDialog(t, f.s, dialogDir, "1")
+	posts := f.agentMessages(machineChanA)
+	dir := f.s.askDir("alpha")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "unrelated.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evt := f.ownerSignedAt(t, machineChanA, "yes", time.Now(), nostr.Tag{"e", posts[len(posts)-1].ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+	old := time.Now().Add(-(thread.DefaultObligationMaxAge + 48*time.Hour))
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.s.pruneAsks(time.Now())
+	_, pruneErr := os.Stat(path)
+	if !ok || d.kind != decidedDialog {
+		t.Fatalf("dialog reply with unrelated corrupt ask = %+v, %t", d, ok)
+	}
+	if !errors.Is(pruneErr, os.ErrNotExist) {
+		t.Fatalf("expired corrupt ask was not pruned: %v", pruneErr)
+	}
+}
+
+func TestAskDecisionScanIgnoresOnlyUnrelatedMailboxDamage(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		agent       string
+		wantAnswers int
+	}{
+		{name: "unrelated mailbox", agent: "zed", wantAnswers: 1},
+		{name: "owner mailbox", agent: thread.HumanHandle, wantAnswers: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, root, _, post, _ := postDecisionForTest(t)
+			if err := fsq.EnsureAgentDirs(root, test.agent); err != nil {
+				t.Fatal(err)
+			}
+			id, err := format.NewMessageID(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, test.agent), id+".md"), []byte("not a message"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, "1", time.Now())
+			if ids := inboxPrompts(t, root); len(ids) != test.wantAnswers {
+				t.Fatalf("answers with corrupt %s = %v, want %d", test.name, ids, test.wantAnswers)
+			}
+		})
+	}
+}
+
+func TestAskDecisionRejectsOptionsThatDifferFromShownPost(t *testing.T) {
+	f, root, h, post, record := postDecisionForTest(t)
+	slices.Reverse(record.Decision.Options)
+	if err := f.s.writeAskPostState(f.s.askDir("alpha"), h.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	decision := h.Context["decision"].(map[string]any)
+	slices.Reverse(decision["options"].([]any))
+	rewriteDecisionOpener(t, root, h)
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	if ids := inboxPrompts(t, root); len(ids) != 0 {
+		t.Fatalf("options that differ from the shown post delivered an answer: %v", ids)
 	}
 }

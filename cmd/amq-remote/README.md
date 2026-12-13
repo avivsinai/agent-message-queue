@@ -1351,7 +1351,9 @@ wins, in Buzz or in the terminal, and
 the message is edited with the outcome. A Claude Code question with one
 single-select question shows its choices; a reply with ASCII digits and an
 optional trailing dot picks that number. Other text is the answer only when
-the dialog accepts free text. A question with more than one part, a multi-select
+the dialog accepts free text. An unreadable unrelated owner-question record
+does not intercept a dialog thread reply. Expired unreadable question records
+are pruned by file time. A question with more than one part, a multi-select
 question and a plan approval show their text and are answered in the terminal.
 
 Once the Claude hook is installed, every Claude Code session on the machine
