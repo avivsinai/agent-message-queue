@@ -13,6 +13,33 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
+type settleEventRefresher struct {
+	bridgeRefresher
+	ready         chan struct{}
+	completed     <-chan struct{}
+	cancel        context.CancelFunc
+	completionSet bool
+}
+
+func (r *settleEventRefresher) settle() error {
+	err := r.bridgeRefresher.settle()
+	if r.ready != nil {
+		close(r.ready)
+		r.ready = nil
+	}
+	select {
+	case <-r.completed:
+		// A settle can follow a poll that started before completion. Stop at
+		// the next settle so one complete poll has observed the completed task.
+		if r.completionSet {
+			r.cancel()
+		}
+		r.completionSet = true
+	default:
+	}
+	return err
+}
+
 func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 	_, tasks := setupTasksDir(t, t.Name())
 	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "keep bridge running", "status": TaskStatusInProgress, "assigned_to": "codex"})
@@ -20,18 +47,27 @@ func TestSwarmUpgradeStateFailureDoesNotStopBridge(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "meta"), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	completed := make(chan error, 1)
-	time.AfterFunc(100*time.Millisecond, func() {
-		completed <- CompleteTask(t.Name(), "one", "codex", "", nil)
-	})
-	err := RunBridge(ctx, BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: root, Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("RunBridge = %v, want task loop to continue despite self-refresh directory refusal", err)
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root, StateDir: root, Version: "1.2.3", UsePoll: true, PollInterval: 5 * time.Millisecond}
+	completed := make(chan struct{})
+	ready := make(chan struct{})
+	refresh := &settleEventRefresher{bridgeRefresher: newBridgeRefresher(cfg), ready: ready, completed: completed, cancel: cancel}
+	bridgeDone := make(chan error, 1)
+	go func() {
+		bridgeDone <- runBridge(ctx, cfg, refresh)
+	}()
+	select {
+	case <-ready:
+	case err := <-bridgeDone:
+		t.Fatalf("bridge stopped before its first refresh: %v", err)
 	}
-	if err := <-completed; err != nil {
+	if err := CompleteTask(t.Name(), "one", "codex", "", nil); err != nil {
 		t.Fatal(err)
+	}
+	close(completed)
+	if err := <-bridgeDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("runBridge = %v, want stop after delivery despite self-refresh directory refusal", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "agents", "codex", "inbox", "new"))
 	if err != nil {
