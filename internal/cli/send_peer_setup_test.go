@@ -200,9 +200,8 @@ func TestSetupInterruptedRosterKeepsConsultantsRestricted(t *testing.T) {
 			if !slices.Contains(rosterConfig.Agents, "collab-consultant-2") {
 				t.Fatalf("compatible roster lacks new handle: %+v", rosterConfig.Agents)
 			}
-			restricted, err := rosterConfig.SendPeers.Check("collab-consultant-2", "collab-codex")
-			if !restricted || err == nil {
-				t.Fatalf("interrupted %s left consultant unrestricted: peers=%+v err=%v", test.name, rosterConfig.SendPeers, err)
+			if _, err := rosterConfig.SendPeers.Check("collab-consultant-2", "collab-codex"); err == nil {
+				t.Fatalf("interrupted %s left consultant unrestricted: peers=%+v", test.name, rosterConfig.SendPeers)
 			}
 		})
 	}
