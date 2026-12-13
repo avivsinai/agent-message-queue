@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machineagent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
 
 // The machine agent runs inside amq-remote serve. It is known from its
@@ -265,6 +266,9 @@ func connected(w io.Writer, v attachView) {
 // result.
 func connectedJSON(out map[string]any, v attachView) map[string]any {
 	out["label"], out["reused"], out["machine"] = v.label, v.reused, v.machine.State
+	if dir, err := mirror.DirFor(v.name); err == nil {
+		out["mirror"] = mirror.ModeOf(dir)
+	}
 	if v.machine.State != agentMissing {
 		out["machine_name"] = nonEmpty(v.machine.Display, "AMQ Remote @ "+binding.Machine())
 		if code := v.machine.refusal(); code != "" {
