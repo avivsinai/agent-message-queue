@@ -90,9 +90,12 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	}
 	sessionID := mintSessionID(PiProvider, request.LaunchNonce, request.Handle)
 	argv := append([]string{executable}, request.CommittedArgs...)
-	argv, err = adapter.appendPiApproval(argv, request)
+	argv, approval, err := adapter.appendPiApproval(argv, request)
 	if err != nil {
 		return AgentPlan{}, err
+	}
+	if request.ApprovePi {
+		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
 	argv = append(argv, "--session-id", sessionID)
 	plan := AgentPlan{
@@ -128,9 +131,12 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 		return AgentPlan{}, err
 	}
 	argv := append([]string{executable}, request.CommittedArgs...)
-	argv, err = adapter.appendPiApproval(argv, request.PlanRequest)
+	argv, approval, err := adapter.appendPiApproval(argv, request.PlanRequest)
 	if err != nil {
 		return AgentPlan{}, err
+	}
+	if request.ApprovePi {
+		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
 	argv = append(argv, "--session-id", request.Conversation.ID)
 	plan := AgentPlan{

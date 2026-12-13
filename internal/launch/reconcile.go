@@ -364,7 +364,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 	plan := journal.Plan
-	if !hasJournal {
+	if hasJournal {
+		plan.Agents = slices.Clone(plan.Agents)
+		for i, agent := range planned {
+			plan.Agents[i] = agent.plan
+		}
+	} else {
 		plan = Plan{RecoverExitedSeats: request.Config.RecoverExitedSeats, Version: PlanVersion, Agents: make([]AgentPlan, 0, len(planned))}
 		for _, agent := range planned {
 			plan.Agents = append(plan.Agents, agent.plan)
@@ -1031,6 +1036,17 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
+		if journal.ApprovePi && adapter.Name() == PiProvider {
+			pi, ok := adapter.(*PiAdapter)
+			if !ok {
+				return nil, fmt.Errorf("launch journal pi adapter for %q cannot revalidate approval", plan.Handle)
+			}
+			revalidated, err := pi.revalidateJournaledPiApproval(plan, !request.DryRun)
+			if err != nil {
+				return nil, fmt.Errorf("launch journal pi approval for %q: %w", plan.Handle, err)
+			}
+			plan = revalidated
+		}
 		adopted := cfg.AdoptConversation != "" && plan.ConversationID == cfg.AdoptConversation &&
 			journal.Conversations[i].State == CapturePending
 		write := (journal.Agents[resultIndex].ConversationDisposition != DispositionResumed || adopted) &&
@@ -1548,7 +1564,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
-			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi,
+			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi, logDecisions: !request.DryRun,
 			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}

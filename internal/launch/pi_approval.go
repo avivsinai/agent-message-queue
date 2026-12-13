@@ -4,105 +4,217 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
+
+const piAgentDirEnv = "PI_CODING_AGENT_DIR"
+
+type piApprovalDecision struct {
+	configDir  string
+	trustPath  string
+	matchedKey string
+	denied     bool
+}
 
 // appendPiApproval adds pi's process-local project approval only after an
 // operator opt-in. A saved nearest denial wins, and an unreadable trust store
 // fails closed. The trust store is never created or changed.
-func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) ([]string, error) {
+func (adapter *PiAdapter) appendPiApproval(argv []string, request PlanRequest) ([]string, piApprovalDecision, error) {
 	if !request.ApprovePi {
-		return argv, nil
+		return argv, piApprovalDecision{}, nil
 	}
-	denied, err := piProjectExplicitlyDenied(request.Cwd)
+	decision, err := evaluatePiApproval(request.Cwd, request.EnvOverlay)
 	if err != nil {
-		return nil, fmt.Errorf("read pi project trust: %w", err)
+		return nil, piApprovalDecision{}, err
 	}
-	if denied {
-		if adapter.logf != nil {
-			adapter.logf("skipped pi approval for %s (seat %s): nearest trust entry is false", request.Cwd, request.Handle)
-		}
-		return argv, nil
+	adapter.logPiApproval(request, decision, !decision.denied)
+	if decision.denied {
+		return argv, decision, nil
 	}
-	if adapter.logf != nil {
-		adapter.logf("trusted %s for pi (seat %s)", request.Cwd, request.Handle)
-	}
-	return append(argv, "--approve"), nil
+	return append(argv, "--approve"), decision, nil
 }
 
-func piProjectExplicitlyDenied(cwd string) (bool, error) {
-	path, err := piTrustStorePath()
+// revalidateJournaledPiApproval can only remove approval on replay. It never
+// adds approval to a journal whose original plan omitted it.
+func (adapter *PiAdapter) revalidateJournaledPiApproval(plan AgentPlan, logDecision bool) (AgentPlan, error) {
+	decision, err := evaluatePiApproval(plan.Cwd, plan.EnvOverlay)
 	if err != nil {
-		return false, err
+		return AgentPlan{}, err
 	}
-	data, err := os.ReadFile(path)
+	plan.EnvOverlay = pinPiAgentDir(plan.EnvOverlay, decision.configDir)
+	if decision.denied {
+		plan = removeJournaledPiApproval(plan)
+	}
+	adapter.logPiApproval(PlanRequest{
+		Handle: plan.Handle, Cwd: plan.Cwd, ApprovePi: true, logDecisions: logDecision,
+	}, decision, slices.Contains(plan.Argv, "--approve"))
+	return plan, nil
+}
+
+func removeJournaledPiApproval(plan AgentPlan) AgentPlan {
+	argv := make([]string, 0, len(plan.Argv))
+	removed := make([]int, 0, 1)
+	for i, arg := range plan.Argv {
+		if arg == "--approve" {
+			removed = append(removed, i)
+			continue
+		}
+		argv = append(argv, arg)
+	}
+	plan.Argv = argv
+	plan.DynamicArgv = slices.Clone(plan.DynamicArgv)
+	for i := range plan.DynamicArgv {
+		original := plan.DynamicArgv[i].Index
+		for _, index := range removed {
+			if index < original {
+				plan.DynamicArgv[i].Index--
+			}
+		}
+	}
+	return plan
+}
+
+func (adapter *PiAdapter) logPiApproval(request PlanRequest, decision piApprovalDecision, approved bool) {
+	if !request.logDecisions || adapter.logf == nil {
+		return
+	}
+	if approved {
+		if decision.matchedKey != "" {
+			adapter.logf("added --approve for %q (seat %q): %q entry %q is true", request.Cwd, request.Handle, decision.trustPath, decision.matchedKey)
+		} else {
+			adapter.logf("added --approve for %q (seat %q): checked %q with no saved project decision", request.Cwd, request.Handle, decision.trustPath)
+		}
+		return
+	}
+	if decision.denied {
+		adapter.logf("omitted --approve for %q (seat %q): %q entry %q is false", request.Cwd, request.Handle, decision.trustPath, decision.matchedKey)
+	}
+}
+
+func evaluatePiApproval(cwd string, env map[string]string) (piApprovalDecision, error) {
+	raw, ok := env[piAgentDirEnv]
+	if !ok {
+		raw = os.Getenv(piAgentDirEnv)
+	}
+	configDir, err := normalizePiAgentDir(raw)
+	if err != nil {
+		return piApprovalDecision{}, err
+	}
+	decision := piApprovalDecision{configDir: configDir, trustPath: filepath.Join(configDir, "trust.json")}
+	denied, matchedKey, err := piProjectExplicitlyDenied(cwd, decision.trustPath)
+	if err != nil {
+		return decision, fmt.Errorf("read pi project trust %q: %w", decision.trustPath, err)
+	}
+	decision.denied, decision.matchedKey = denied, matchedKey
+	return decision, nil
+}
+
+func pinPiAgentDir(env map[string]string, configDir string) map[string]string {
+	pinned := cloneEnv(env)
+	if pinned == nil {
+		pinned = make(map[string]string, 1)
+	}
+	pinned[piAgentDirEnv] = configDir
+	return pinned
+}
+
+// normalizePiAgentDir matches pi's normalizePath for environment paths. A
+// relative result is refused because AMQ and the seat can have different cwd.
+func normalizePiAgentDir(raw string) (string, error) {
+	if raw == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if home == "" {
+			return "", errors.New("home directory is empty")
+		}
+		return filepath.Join(home, ".pi", "agent"), nil
+	}
+	normalized := raw
+	if normalized == "~" || strings.HasPrefix(normalized, "~/") || runtime.GOOS == "windows" && strings.HasPrefix(normalized, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if normalized == "~" {
+			normalized = home
+		} else {
+			normalized = filepath.Join(home, normalized[2:])
+		}
+	} else if strings.HasPrefix(normalized, "file://") {
+		parsed, err := url.Parse(normalized)
+		if err != nil {
+			return "", fmt.Errorf("invalid %s %q: %w", piAgentDirEnv, raw, err)
+		}
+		if parsed.Host != "" && parsed.Host != "localhost" {
+			return "", fmt.Errorf("%s file URL must name a local folder: %q", piAgentDirEnv, raw)
+		}
+		path := parsed.Path
+		if runtime.GOOS == "windows" && len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+			path = path[1:]
+		}
+		normalized = filepath.FromSlash(path)
+	}
+	if !filepath.IsAbs(normalized) {
+		return "", fmt.Errorf("%s must be absolute after expanding ~ and file://: %q", piAgentDirEnv, raw)
+	}
+	return filepath.Clean(normalized), nil
+}
+
+func piProjectExplicitlyDenied(cwd, trustPath string) (bool, string, error) {
+	data, err := os.ReadFile(trustPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return false, "", nil
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	var entries map[string]*bool
 	if err := json.Unmarshal(data, &entries); err != nil {
-		return false, fmt.Errorf("invalid trust store: %w", err)
+		return false, "", fmt.Errorf("invalid trust store: %w", err)
 	}
 	if entries == nil {
-		return false, errors.New("invalid trust store: expected an object")
+		return false, "", errors.New("invalid trust store: expected an object")
 	}
 	current, err := canonicalPiTrustPath(cwd)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	for {
 		found := false
 		trusted := false
+		matchedKey := ""
 		for key, decision := range entries {
 			if decision == nil {
 				continue
 			}
 			candidate, err := canonicalPiTrustPath(key)
 			if err != nil {
-				return false, err
+				return false, "", err
 			}
 			if !piTrustPathsEqual(candidate, current) {
 				continue
 			}
-			found = true
-			trusted = *decision
+			found, trusted, matchedKey = true, *decision, key
 			if !trusted {
 				break // A conflicting saved denial always wins.
 			}
 		}
 		if found {
-			return !trusted, nil
+			return !trusted, matchedKey, nil
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return false, nil
+			return false, "", nil
 		}
 		current = parent
 	}
-}
-
-func piTrustStorePath() (string, error) {
-	if dir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); dir != "" {
-		absolute, err := filepath.Abs(dir)
-		if err != nil {
-			return "", err
-		}
-		return filepath.Join(absolute, "trust.json"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	if home == "" {
-		return "", errors.New("home directory is empty")
-	}
-	return filepath.Join(home, ".pi", "agent", "trust.json"), nil
 }
 
 func canonicalPiTrustPath(path string) (string, error) {

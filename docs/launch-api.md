@@ -731,8 +731,18 @@ it.
 The resulting argv is part of the trusted plan digest. Prepare and Apply must
 use the same opt-in, so the person or program approving the plan sees the
 change. A nearest saved Pi trust entry of `false` wins: AMQ omits `--approve`
-and logs the skip. An unreadable or invalid trust store fails closed. AMQ only
-reads this state and never creates or changes `trust.json`.
+and logs the skip with the checked file and matching key. An unreadable or
+invalid trust store fails closed. AMQ only reads this state and never creates
+or changes `trust.json`.
+
+AMQ expands `~` and local `file://` values in `PI_CODING_AGENT_DIR` the same
+way as Pi. A relative result is refused because AMQ and the seat can have
+different working directories. AMQ pins the absolute directory in the seat
+environment, so Pi reads the same `trust.json` that AMQ checked. Launch
+journals record the opt-in. A replay refuses a changed opt-in and checks the
+saved denial again before starting the seat. Decision logs name the file and
+matching entry only when argv is built for an actual start, not for Prepare or
+dry-run.
 
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
