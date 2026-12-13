@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -154,6 +155,33 @@ func preparePlanParents(root string, plan *zaptx.Plan) error {
 		}
 		if err := prepareDirNoFollow(root, parent); err != nil {
 			return err
+		}
+	}
+	// Activation renames into these parents after grant. A child session
+	// or parked checkout can sit on a different device from its parent.
+	for _, e := range plan.Entries {
+		target := filepath.Join(root, e.Target)
+		if e.Stage != "" {
+			if err := requireSameDevice(filepath.Join(root, e.Stage), filepath.Dir(target), "stage", "target"); err != nil {
+				return err
+			}
+		}
+		if e.Displaced != "" {
+			if err := requireSameDevice(target, filepath.Dir(filepath.Join(root, e.Displaced)), "target", "displaced"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, w := range plan.Worktrees {
+		if w.Stage != "" {
+			if err := workspace.ZapRequireSameDevice(w.Stage, w.Target, "stage", "target"); err != nil {
+				return err
+			}
+		}
+		if w.Displaced != "" {
+			if err := workspace.ZapRequireSameDevice(w.Target, w.Displaced, "target", "displaced"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

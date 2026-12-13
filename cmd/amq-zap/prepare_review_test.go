@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 func TestPrepareAnchorFallbackUsesValidatedCheckout(t *testing.T) {
@@ -85,5 +86,33 @@ func TestPrepareReservedStagingIsNotPortable(t *testing.T) {
 	}
 	if len(manifest.Entries) != 0 {
 		t.Fatalf("reserved staging leaked into portable entries: %+v", manifest.Entries)
+	}
+}
+
+// Review found that a fresh session entry and a parked worktree could
+// cross filesystems after grant. Only stat /dev to model a separate mount.
+func TestPrepareRefusesCrossDeviceMovesBeforeGrant(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	dev, err := deviceOf("/dev")
+	mustOK(t, err)
+	tmp, err := deviceOf(dir)
+	mustOK(t, err)
+	if dev == tmp {
+		t.Skip("need a separate device for the rename check")
+	}
+	for name, plan := range map[string]*zaptx.Plan{
+		"fresh session":   {Entries: []zaptx.PlanEntry{{Op: "place", Stage: "dev/null", Target: filepath.Join(strings.TrimPrefix(dir, "/"), "mail")}}},
+		"parked worktree": {Worktrees: []zaptx.PlanWorktree{{Stage: "/", Target: "/dev", Displaced: filepath.Join(dir, "parked")}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := "stage "
+			if name == "parked worktree" {
+				want = `target "/dev" and displaced parent "` + dir + `"`
+			}
+			if err := preparePlanParents("/", plan); err == nil || !strings.Contains(err.Error(), "STAGING_CROSS_DEVICE") || !strings.Contains(err.Error(), want) {
+				t.Fatalf("cross-device move: %v", err)
+			}
+		})
 	}
 }

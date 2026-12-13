@@ -20,12 +20,12 @@ var (
 
 	passValue        = regexp.MustCompile(`(?i)pass:[^\s;&|<>()"']+`)
 	secretAssignment = regexp.MustCompile(`(?i)((?:^|[\s"'])(?:-[A-Za-z])?|[^A-Za-z0-9])(authorization|bearer|token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key|cookie|auth[_-]?token)(\s*[=:]\s*|\s+)((?i:bearer|basic|token|digest)\s+)?("[^"]*"|'[^']*'|[^\s"';&|<>()]+)`)
+	longToken        = regexp.MustCompile(`[A-Za-z0-9+_=-]{32,}`)
 	secretPatterns   = []*regexp.Regexp{
 		regexp.MustCompile(`\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}`),
 		regexp.MustCompile(`\b(ghp|gho|ghs|ghu|github_pat|glpat|xox[abposr])[-_][A-Za-z0-9_-]{8,}`),
 		regexp.MustCompile(`\bAKIA[0-9A-Z]{12,}`),
 		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`),
-		regexp.MustCompile(`[A-Za-z0-9+_=-]{32,}`),
 	}
 	assignmentAnywhere = regexp.MustCompile(`(^|[\s;&|<>()"'=])([A-Za-z_][A-Za-z0-9_]*=)("[^"]*"|'[^']*'|[^\s\-;&|<>()"'][^\s;&|<>()"']*)`)
 	gluedAssignment    = regexp.MustCompile(`((?:^|[\s"'])-[A-Za-z])([A-Z_][A-Z0-9_]*=)("[^"]*"|'[^']*'|[^\s\-;&|<>()"'][^\s;&|<>()"']*)`)
@@ -68,10 +68,14 @@ func Redact(text string) string { return sanitize(text, excerptLimit, true) }
 // prose, and only then truncates. A zero limit leaves the full string for
 // display shaping. Raw risk classification never uses this masked text.
 func sanitize(text string, limit int, ellipsis bool) string {
-	return sanitizeMode(text, limit, ellipsis, false)
+	return sanitizeMode(text, limit, ellipsis, false, false)
 }
 
-func sanitizeMode(text string, limit int, ellipsis bool, bash bool) string {
+func sanitizeToolName(text string) string {
+	return sanitizeMode(text, fieldLimit, false, false, true)
+}
+
+func sanitizeMode(text string, limit int, ellipsis bool, bash, toolName bool) string {
 	text = ansiOSC.ReplaceAllString(text, "")
 	text = ansiCSI.ReplaceAllString(text, "")
 	text = strings.Map(func(r rune) rune {
@@ -107,6 +111,9 @@ func sanitizeMode(text string, limit int, ellipsis bool, bash bool) string {
 	}
 	for _, pattern := range secretPatterns {
 		text = pattern.ReplaceAllString(text, "***")
+	}
+	if !toolName {
+		text = longToken.ReplaceAllString(text, "***")
 	}
 	if limit == 0 {
 		return text
@@ -168,7 +175,7 @@ func bashCommandShape(text string) string {
 // shapeText is the bounded display shape. Classification uses the full raw
 // command, so masking and display truncation cannot change shell structure.
 func shapeText(text string, bash bool) string {
-	text = sanitizeMode(text, 0, false, bash)
+	text = sanitizeMode(text, 0, false, bash, false)
 	for {
 		stripped := leadingCD.ReplaceAllString(text, "")
 		if stripped == text {

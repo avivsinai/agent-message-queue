@@ -122,7 +122,7 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		if err := syncStagedTree(b, stageRel(id.Tx, "stage", "")); err != nil {
 			return err
 		}
-		if err := requireSameDevice(filepath.Join(b.Base(), "meta", "zap", id.Tx), b.Base()); err != nil {
+		if err := requireSameDevice(filepath.Join(b.Base(), "meta", "zap", id.Tx), b.Base(), "stage", "target"); err != nil {
 			return err
 		}
 		// Each non-waived sealed handoff must be present in that root and
@@ -139,13 +139,6 @@ func (p *realPreparer) Prepare(ctx context.Context, id prepareIdentity, staging 
 		plan.Worktrees = worktrees
 		if err := preparePlanParents(p.slot.Root, plan); err != nil {
 			return err
-		}
-		for _, entry := range plan.Entries {
-			if entry.Displaced != "" {
-				if err := requireSameDevice(filepath.Join(b.Base(), entry.Target), filepath.Join(b.Base(), entry.Displaced)); err != nil {
-					return err
-				}
-			}
 		}
 		if err := requireFreeSpace(b.Base(), beforeFree); err != nil {
 			return err
@@ -568,9 +561,6 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		}
 		finalCommon, err := workspace.ZapGitCommonDir(ctx, item.stage)
 		if err != nil {
-			return nil, err
-		}
-		if err := workspace.ZapRequireSameDevice(item.stage, item.target); err != nil {
 			return nil, err
 		}
 		finalContent, finalIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, item.stage, entry.IndexTree, entry.IndexTree)

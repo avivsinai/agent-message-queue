@@ -39,19 +39,19 @@ func availableBytes(dir string) (int64, error) {
 	return int64(fs.Bavail) * int64(fs.Bsize), nil
 }
 
-// requireSameDevice refuses when the stage directory and the target parent are
+// requireSameDevice refuses when the move source and destination parent are
 // on different filesystems; activation renames across them and would fail.
-func requireSameDevice(stage, targetParent string) error {
-	stageDev, err := deviceOf(stage)
+func requireSameDevice(source, parent, sourceLabel, parentLabel string) error {
+	sourceDev, err := deviceOf(source)
 	if err != nil {
 		return err
 	}
-	targetDev, err := deviceOf(targetParent)
+	targetDev, err := deviceOf(parent)
 	if err != nil {
 		return err
 	}
-	if stageDev != targetDev {
-		return fmt.Errorf("STAGING_CROSS_DEVICE: stage %q and target parent %q are on different filesystems", stage, targetParent)
+	if sourceDev != targetDev {
+		return fmt.Errorf("STAGING_CROSS_DEVICE: %s %q and %s parent %q are on different filesystems", sourceLabel, source, parentLabel, parent)
 	}
 	return nil
 }

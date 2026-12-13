@@ -290,7 +290,7 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 		t.Fatal(err)
 	}
 	put(t, filepath.Join(staging, "artifact-repo-0"), data)
-	id := prepareIdentity{Tx: tx, Digest: hello.Predecessor, Nonce: hello.Nonce, Epoch: 1}
+	id := prepareIdentity{Tx: tx, Digest: hello.Predecessor, Nonce: strings.Repeat("3", 32), Epoch: hello.Epoch}
 	if switchBranch {
 		if out, err := zapTestGit("-C", target, "switch", "-c", "diverged"); err != nil {
 			t.Fatalf("switch parked branch: %v\n%s", err, out)

@@ -228,10 +228,10 @@ func pathContains(parent, child string) bool {
 	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
-// ZapRequireSameDevice checks a worktree stage directory against its target
+// ZapRequireSameDevice checks the source of a worktree move against its destination
 // parent using the prepare refusal vocabulary.
-func ZapRequireSameDevice(stage, target string) error {
-	stageDevice, err := zapNearestDevice(stage)
+func ZapRequireSameDevice(source, target, sourceLabel, parentLabel string) error {
+	sourceDevice, err := zapNearestDevice(source)
 	if err != nil {
 		return err
 	}
@@ -240,11 +240,11 @@ func ZapRequireSameDevice(stage, target string) error {
 		if _, err := os.Lstat(parent); err == nil {
 			break
 		} else if !os.IsNotExist(err) {
-			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect worktree target parent: %v", err)
+			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot inspect worktree %s parent: %v", parentLabel, err)
 		}
 		next := filepath.Dir(parent)
 		if next == parent {
-			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve worktree target parent")
+			return zapRefuse("UNSUPPORTED_LAYOUT", "cannot resolve worktree %s parent", parentLabel)
 		}
 		parent = next
 	}
@@ -252,8 +252,8 @@ func ZapRequireSameDevice(stage, target string) error {
 	if err != nil {
 		return err
 	}
-	if stageDevice != targetDevice {
-		return zapRefuse("STAGING_CROSS_DEVICE", "worktree staging and target are on different filesystems")
+	if sourceDevice != targetDevice {
+		return zapRefuse("STAGING_CROSS_DEVICE", "%s %q and %s parent %q are on different filesystems", sourceLabel, source, parentLabel, parent)
 	}
 	return nil
 }
