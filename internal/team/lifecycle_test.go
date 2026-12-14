@@ -170,6 +170,23 @@ func TestCloseDeclaredRecordRefusesHeldSessionLease(t *testing.T) {
 	}
 }
 
+func TestCheckLaunchAllowedRefusesBaseReservationWithoutRecord(t *testing.T) {
+	root := initializedRoot(t)
+	base, err := openQueueRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteDeclaredReservation(base, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLaunchAllowed(root, "alpha"); err == nil || !strings.Contains(err.Error(), "declared team name reservation") {
+		t.Fatalf("base-only reservation launch refusal = %v", err)
+	}
+}
+
 func TestDeclareOffersCloseForValidatedBinding(t *testing.T) {
 	root := initializedRoot(t)
 	initializeDeclaredSession(t, root, "alpha")

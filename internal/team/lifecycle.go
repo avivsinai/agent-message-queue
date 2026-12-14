@@ -71,10 +71,10 @@ func CheckLaunchAllowed(rootPath, session string) error {
 			}
 			return fmt.Errorf("session %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
 		}
-		return nil
+		return launch.CheckDeclaredReservation(root, session)
 	}
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return launch.CheckDeclaredReservation(root, session)
 	}
 	return fmt.Errorf("cannot verify the team record for session %s: %w", session, err)
 }

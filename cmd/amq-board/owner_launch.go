@@ -48,6 +48,10 @@ func ownerLaunchReason(fallback, reason string) string {
 	return fallback
 }
 
+func declaredLaunchBrowserRefusal(session string) string {
+	return "session " + session + " is reserved by a declared team; launch into a new session"
+}
+
 func ownerLaunchClosePreview(ctx context.Context, runner board.Runner, dir, session string) (ownerLaunchCloseReport, error) {
 	var report ownerLaunchCloseReport
 	raw, runErr := runner.Run(ctx, dir, []string{"amq", "launch", "close", "--session", session, "--dry-run", "--json"})
@@ -320,7 +324,7 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	}
 	if q.Action != board.ActionCloseSession {
 		if err := team.CheckLaunchAllowed(store.BaseRoot, q.Session); err != nil {
-			return refuse("session " + q.Session + " is reserved by a declared team; launch into a new session")
+			return refuse(declaredLaunchBrowserRefusal(q.Session))
 		}
 	}
 	if !slices.ContainsFunc(model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == q.Session }) {

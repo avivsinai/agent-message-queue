@@ -136,6 +136,54 @@ func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 	}
 }
 
+func TestBaseReservationStopsResumeDryRunAndPublicPrepare(t *testing.T) {
+	project, state := launchCLIFixture(t, "collab")
+	basePath := filepath.Join(project, defaultCoopRoot)
+	t.Setenv(envBaseRoot, basePath)
+	identity, err := fsq.SnapshotDeliveryRoot(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := fsq.OpenDeliveryRoot(basePath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteDeclaredReservation(base, "collab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := declaredLaunchSnapshot(t, project, state)
+	request := declaredRequest(project)
+	for _, test := range []struct {
+		name string
+		run  func() error
+	}{
+		{name: "resume dry run", run: func() error {
+			_, _, err := captureEnvOutput(t, func() error {
+				return runSessionResume("collab", []string{"--dry-run", "--json"})
+			})
+			return err
+		}},
+		{name: "public prepare", run: func() error {
+			_, _, err := captureEnvOutput(t, func() error { return runPublicPrepareThenApply(t.Context(), request, true) })
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.run()
+			want := "session collab has a declared team name reservation; launch into a new session"
+			if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
+				t.Fatalf("base reservation error = %v, code=%d", err, GetExitCode(err))
+			}
+		})
+	}
+	if after := declaredLaunchSnapshot(t, project, state); after != before {
+		t.Fatalf("base reservation changed the project tree\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
 	project, state := launchCLIFixture(t, "collab")
 	request := declaredRequest(project)
