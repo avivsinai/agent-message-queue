@@ -267,11 +267,6 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
-	if reason, refused := boardOwnerWriteRefusal(store); refused {
-		result := refuse(reason)
-		result.MarkOwnerIdentityRefusal()
-		return result
-	}
 	saved, found, lookupErr := store.LookupOwnerAction(q)
 	if lookupErr != nil || found {
 		if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
@@ -282,6 +277,11 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 		}
 		result.Reason = "launch action is indeterminate; inspect its current state before another attempt"
 		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
+		return result
+	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
 		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {

@@ -226,11 +226,10 @@ func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	replays := []struct {
-		name string
-		body string
+		name, actionID, body string
 	}{
-		{name: "send.handle", body: ownerSendBody(sendID, "owner saved request")},
-		{name: "close.session", body: string(closeBody)},
+		{name: "send.handle", actionID: sendID, body: ownerSendBody(sendID, "owner saved request")},
+		{name: "close.session", actionID: closeQuery.ActionID, body: string(closeBody)},
 	}
 	for _, identity := range boardOwnerIdentities(fixture.store.BaseRoot) {
 		for _, replay := range replays {
@@ -248,12 +247,59 @@ func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
 				if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 					t.Fatal(err)
 				}
-				if response.Code != 403 || result.Reason != boardOwnerIdentityRefusal || strings.Contains(result.Reason, fixture.store.BaseRoot) || before != after {
-					t.Fatalf("HTTP=%d changed=%v result=%+v", response.Code, before != after, result)
+				if response.Code != 200 || !result.Replayed || result.ID == "" || result.ActionID != replay.actionID || before != after {
+					t.Fatalf("saved replay HTTP=%d changed=%v result=%+v", response.Code, before != after, result)
 				}
 			})
 		}
 	}
+	t.Run("ID conflict precedes identity refusal", func(t *testing.T) {
+		clearBoardOwnerIdentity(t)
+		t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		response := fixture.serve(fixture.request(ownerSendBody(sendID, "conflicting request")))
+		after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		if response.Code != 409 || !strings.Contains(response.Body.String(), "another request") || before != after {
+			t.Fatalf("ID conflict HTTP=%d changed=%v body=%s", response.Code, before != after, response.Body.String())
+		}
+	})
+	t.Run("pending recovery remains refused", func(t *testing.T) {
+		pending := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-0000000000ad"), Handle: "worker", Kind: "todo", Text: "pending recovery"}
+		if _, found, err := fixture.store.ReserveOwnerAction(pending, board.OwnerActionPending); err != nil || found {
+			t.Fatalf("reserve pending action: found=%v err=%v", found, err)
+		}
+		clearBoardOwnerIdentity(t)
+		t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		response := fixture.serve(fixture.request(ownerSendBody(pending.ActionID, pending.Text)))
+		after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		if response.Code != 403 || !strings.Contains(response.Body.String(), boardOwnerIdentityRefusal) || before != after {
+			t.Fatalf("pending recovery HTTP=%d changed=%v body=%s", response.Code, before != after, response.Body.String())
+		}
+	})
+	t.Run("explicit child environment", func(t *testing.T) {
+		clearBoardOwnerIdentity(t)
+		t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+		runner := fixture.env.Run.(execRunner)
+		runner.amqEnv = append(runner.amqEnv, "CLAUDE_CODE_SESSION_ID=agent-session")
+		fixture.env.Run = runner
+		submit := ownerAnswer(t.Context(), fixture.store, fixture.env)
+		saved := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: sendID, Handle: "worker", Kind: "todo", Text: "owner saved request"}
+		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		replay := submit(t.Context(), saved)
+		if !replay.Replayed || replay.ActionID != sendID {
+			t.Fatalf("child saved replay result=%+v", replay)
+		}
+		saved.ActionID = ownerSendTestID("A-0000000000ac")
+		saved.Text = "new agent write"
+		refusal := submit(t.Context(), saved)
+		after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		if refusal.Reason != boardOwnerIdentityRefusal || before != after {
+			t.Fatalf("child new mutation changed=%v result=%+v", before != after, refusal)
+		}
+	})
 }
 
 func TestBoardOwnerProofUsesPreRoutingRootForNamedSession(t *testing.T) {
