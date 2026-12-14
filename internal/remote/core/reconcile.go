@@ -467,6 +467,12 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 	if ok {
 		ev, lookupErr = t.att.Lookup(key, rec.Epoch)
 	}
+	if ok && lookupErr == nil && (!ev.Known || ev.Class == EvidenceNone) && !admittingAtLookup {
+		// An unowned negative response may have been read before a concurrent
+		// admission whose crash left the durable revision unchanged. Confirm it
+		// with a later lookup before treating it as positive evidence of absence.
+		ev, lookupErr = t.att.Lookup(key, rec.Epoch)
+	}
 	var resolver InteractionResolver
 	if ok {
 		resolver, _ = t.att.(InteractionResolver)
