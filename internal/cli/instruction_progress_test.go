@@ -101,27 +101,36 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 			{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
 		}},
 		Tasks: map[string]board.Task{}, Facts: map[string]board.AliasFact{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}}
-	model := snapshot.Project(board.DefaultConfig(), now, "test")
-	model.InstructionsRead = true
 	for _, result := range []instructionCLIResult{linked, unlinked} {
-		model.Instructions = append(model.Instructions, board.OwnerInstruction{
+		snapshot.Input.Results[0].Result.Instructions = append(snapshot.Input.Results[0].Result.Instructions, board.OwnerInstruction{
 			ID: result.Record.MessageID, Type: result.Lifecycle.Type, State: result.Lifecycle.State,
 			Created: result.Record.Created, PromotionID: result.Lifecycle.PromotionID, CurrentID: result.Lifecycle.CurrentID,
 			PromotedAt: now.Add(-30 * time.Hour).Format(time.RFC3339), Assignee: result.Lifecycle.Assignee, Words: result.Record.Words,
 		})
 	}
-	problems, err := board.Check(model, board.DefaultConfig(), now)
-	if err != nil {
-		t.Fatal(err)
+	snapshot.Input.Results[0].Result.InstructionsRead = true
+	models := map[string]board.Model{
+		"Project":          snapshot.Project(board.DefaultConfig(), now, "test"),
+		"ProjectCheck":     snapshot.ProjectCheck(board.DefaultConfig(), now, board.Freshness{}),
+		"ProjectCheckWith": snapshot.ProjectCheckWith(board.DefaultConfig(), now, board.Freshness{}, nil),
 	}
-	var overdue []string
-	for _, problem := range problems {
-		if problem.Kind == board.ProblemInstructionOverdue {
-			overdue = append(overdue, problem.Request)
+	for name, model := range models {
+		problems, err := board.Check(model, board.DefaultConfig(), now)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if len(overdue) != 1 || overdue[0] != unlinked.Record.MessageID {
-		t.Fatalf("overdue = %v, want only the order without a referenced dispatch todo; requests = %+v", overdue, model.Requests)
+		var overdue []string
+		for _, problem := range problems {
+			if problem.Kind == board.ProblemInstructionOverdue {
+				overdue = append(overdue, problem.Request)
+			}
+		}
+		if len(overdue) != 1 || overdue[0] != unlinked.Record.MessageID {
+			t.Fatalf("%s overdue = %v, want only the order without a referenced dispatch todo; instructions=%+v", name, overdue, model.Instructions)
+		}
+		if model.Instructions[0].ProgressAt == "" || model.Instructions[1].ProgressAt != "" {
+			t.Fatalf("%s progress = %q and %q, want linked only", name, model.Instructions[0].ProgressAt, model.Instructions[1].ProgressAt)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(fsq.AgentInboxNew(root, "coder"), linkedTodo+".md")); err != nil {
 		t.Fatal(err)

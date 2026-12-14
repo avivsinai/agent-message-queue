@@ -18,6 +18,7 @@ type OwnerInstruction struct {
 	PromotionID string `json:"promotion_id,omitempty"`
 	CurrentID   string `json:"current_id,omitempty"`
 	PromotedAt  string `json:"promoted_at,omitempty"`
+	ProgressAt  string `json:"progress_at,omitempty"`
 	Assignee    string `json:"assignee,omitempty"`
 	Words       string `json:"words,omitempty"`
 	Reason      string `json:"reason,omitempty"`
@@ -33,37 +34,52 @@ func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Dura
 	return now.Sub(created), true
 }
 
-// ownerInstructionClock starts at promotion. A newer scoped status from the
-// assignee on a dispatch request referencing the instruction resets it.
-func ownerInstructionClock(m Model, instruction OwnerInstruction) (time.Time, string) {
+func instructionProgressAt(index requestIndex, instruction OwnerInstruction) time.Time {
+	var latest time.Time
+	for key, message := range index.s.Messages {
+		if !isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
+			continue
+		}
+		opener := index.s.messageEnvelope(key)
+		for _, handle := range opener.To {
+			if handle != instruction.Assignee {
+				continue
+			}
+			session, scoped := index.recipientOf(opener, handle)
+			recipient := RequestRecipient{Handle: handle, Session: session, Scoped: scoped}
+			if scoped {
+				recipient.DirectReplies = index.directReplies(opener, recipient.participant())
+			}
+			progress := index.resolveRecipientProgress(opener, recipient)
+			if scoped && progress != nil && progress.Created.After(latest) {
+				latest = progress.Created
+			}
+		}
+	}
+	return latest
+}
+
+// ownerInstructionClock starts at promotion. ProjectSnapshot stores newer
+// scoped assignee progress on the instruction for both full and check-only use.
+func ownerInstructionClock(instruction OwnerInstruction) (time.Time, string) {
 	clock, err := time.Parse(time.RFC3339Nano, instruction.PromotedAt)
 	if err != nil {
 		return time.Time{}, "promotion time unavailable"
 	}
 	basis := "promotion time (no newer assignee progress in referenced requests)"
-	for _, requests := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
-		for _, request := range requests {
-			if !slices.Contains(request.Message.Refs, instruction.ID) && !slices.Contains(request.Message.Refs, instruction.PromotionID) {
-				continue
-			}
-			for _, recipient := range request.Recipients {
-				progress := recipient.LatestProgress
-				if !recipient.Scoped || recipient.Handle != instruction.Assignee || progress == nil || !progress.Created.After(clock) {
-					continue
-				}
-				clock = progress.Created
-				basis = "latest assignee progress at " + clock.UTC().Format(time.RFC3339Nano)
-			}
-		}
+	progressAt, err := time.Parse(time.RFC3339Nano, instruction.ProgressAt)
+	if err == nil && progressAt.After(clock) {
+		clock = progressAt
+		basis = "latest assignee progress at " + clock.UTC().Format(time.RFC3339Nano)
 	}
 	return clock, basis
 }
 
-func ownerInstructionIsOverdue(m Model, instruction OwnerInstruction, now time.Time) bool {
+func ownerInstructionIsOverdue(instruction OwnerInstruction, now time.Time) bool {
 	if instruction.State != "open" || instruction.Type == "standing_order" || instruction.PromotionID == "" || instruction.ErrorCode != "" {
 		return false
 	}
-	clock, _ := ownerInstructionClock(m, instruction)
+	clock, _ := ownerInstructionClock(instruction)
 	return !clock.IsZero() && now.Sub(clock) >= ownerInstructionOverdueAfter
 }
 
@@ -103,7 +119,7 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Reason = clean(display.Reason)
 		display.ErrorCode = clean(display.ErrorCode)
 		display.Words = cleanInstructionWords(display.Words)
-		display.Overdue = ownerInstructionIsOverdue(m, instruction, m.GeneratedAt)
+		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words)))}
 		if row.Title == "" {
 			row.Title = display.ID
@@ -117,7 +133,7 @@ func buildInstructionPage(m Model) instructionViewPage {
 			row.Age = "creation time unknown"
 		}
 		if instruction.State == "open" && instruction.Type != "standing_order" && instruction.PromotionID != "" {
-			_, basis := ownerInstructionClock(m, instruction)
+			_, basis := ownerInstructionClock(instruction)
 			row.Clock = "Overdue clock: " + basis
 		}
 		page.Rows = append(page.Rows, row)
@@ -133,7 +149,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(m.Instructions))
 	for _, instruction := range m.Instructions {
 		fmt.Fprintf(b, "\n%s [%s/%s]", clean(instruction.ID), clean(instruction.Type), clean(instruction.State))
-		if ownerInstructionIsOverdue(m, instruction, m.GeneratedAt) {
+		if ownerInstructionIsOverdue(instruction, m.GeneratedAt) {
 			b.WriteString(" [overdue]")
 		}
 		if instruction.Assignee != "" {
@@ -144,7 +160,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 		}
 		b.WriteString("\n")
 		if instruction.State == "open" && instruction.Type != "standing_order" && instruction.PromotionID != "" {
-			_, basis := ownerInstructionClock(m, instruction)
+			_, basis := ownerInstructionClock(instruction)
 			fmt.Fprintf(b, "  overdue clock: %s\n", basis)
 		}
 		if instruction.ErrorCode != "" {
@@ -162,10 +178,10 @@ func writeInstructions(b *strings.Builder, m Model) {
 func ownerInstructionProblems(m Model, now time.Time) []Problem {
 	var problems []Problem
 	for _, instruction := range m.Instructions {
-		if !ownerInstructionIsOverdue(m, instruction, now) {
+		if !ownerInstructionIsOverdue(instruction, now) {
 			continue
 		}
-		clock, _ := ownerInstructionClock(m, instruction)
+		clock, _ := ownerInstructionClock(instruction)
 		problem := Problem{
 			Kind:    ProblemInstructionOverdue,
 			Request: instruction.ID,

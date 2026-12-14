@@ -162,10 +162,13 @@ Run `amq instruction list --json` from the owner terminal to read every record
 and its lifecycle in one command. It uses the same owner-routing and pinned-root
 checks as `instruction show`, does not claim messages, and returns `[]` when no
 records exist. Add `--state open` to read only explicitly promoted open records.
-That mode scans owner inbox and outbox headers once and stops early at the
-first lifecycle action. With no such actions it returns `[]` without per-record
-lifecycle lookup. Otherwise it completes the same cached-header scan and uses
-the fail-closed lifecycle projection.
+That mode keeps a derived cache under `extensions/board/` in the queue root.
+It stores two flags per immutable message ID, is capped at 50,000 entries and
+2 MiB, and is replaced atomically. Later runs list the owner inbox and outbox
+but parse only new IDs and lifecycle evidence. A missing, corrupt, or
+wrong-version cache causes a full scan and rewrite. Cache I/O failure never
+changes the answer, and no mailbox message is modified. Only candidate records
+get the fail-closed lifecycle projection.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

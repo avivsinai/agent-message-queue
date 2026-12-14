@@ -174,6 +174,9 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		projection := Projection{Record: Record{MessageID: id, Namespace: root.Base(), ID: QualifiedID(root.Base(), id)}}
 		projection.ErrorCode = projectionErrorCode(err)
 		if err != nil {
+			if openOnly {
+				continue
+			}
 			projection.Err = fmt.Errorf("lookup %s: %w", id, err)
 			out = append(out, projection)
 			continue
@@ -186,16 +189,41 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		}
 		projection.ErrorCode = projectionErrorCode(projection.Err)
 		if openOnly {
-			if projection.ErrorCode == "" && (projection.Lifecycle.State != StateOpen || projection.Lifecycle.PromotionID == "") {
+			if projection.Err == nil && (projection.Lifecycle.State != StateOpen || projection.Lifecycle.PromotionID == "") {
 				continue
 			}
-			if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
-				continue
+			if projection.Err != nil {
+				promoted, promotionErr := projectPromotionOnly(root, record, history.messages)
+				if promotionErr != nil || promoted.PromotionID == "" {
+					continue
+				}
+				projection.Lifecycle.Type = promoted.Type
+				projection.Lifecycle.CurrentID = promoted.CurrentID
+				projection.Lifecycle.PromotionID = promoted.PromotionID
+				projection.Lifecycle.PromotedAt = promoted.PromotedAt
+				projection.Lifecycle.PromotedBy = promoted.PromotedBy
+				projection.Lifecycle.Assignee = promoted.Assignee
 			}
 		}
 		out = append(out, projection)
 	}
 	return out, nil
+}
+
+func projectPromotionOnly(root *fsq.DeliveryRoot, record Record, messages []ownerMessage) (Lifecycle, error) {
+	promotions := make([]ownerMessage, 0, 1)
+	for _, stored := range messages {
+		raw, present := stored.message.Header.Context[LifecycleContext]
+		if !present {
+			continue
+		}
+		object, ok := raw.(map[string]any)
+		if !ok || object["operation"] != ActionPromote || !slices.Contains(stored.message.Header.Refs, record.MessageID) {
+			continue
+		}
+		promotions = append(promotions, stored)
+	}
+	return projectMessagesVisited(root, record, promotions, map[string]bool{})
 }
 
 func projectionErrorCode(err error) string {
@@ -362,13 +390,14 @@ type instructionHistory struct {
 	byID          map[string]ownerMessage
 	files         map[string]bool
 	headers       map[string]format.Header
+	fullMessages  map[string]format.Message
 	dirtyMessages bool
 }
 
 func newInstructionHistory() instructionHistory {
 	return instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{},
 		recordErrors: map[string]error{}, messageErrors: map[string]error{}, byID: map[string]ownerMessage{},
-		files: map[string]bool{}, headers: map[string]format.Header{}}
+		files: map[string]bool{}, headers: map[string]format.Header{}, fullMessages: map[string]format.Message{}}
 }
 
 func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
@@ -384,12 +413,13 @@ func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) 
 	return history, nil
 }
 
-// scanInstructionHistoryForOpen stops at the first lifecycle action. If one
-// exists, refresh finishes the scan without re-reading any cached header.
+// scanInstructionHistoryForOpen parses each immutable message ID once. Later
+// runs list the owner folders but read only lifecycle evidence and new IDs.
 func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
 	history := newInstructionHistory()
+	cache := loadInstructionHeaderCache(root.Base())
+	seen := map[string]bool{}
 	found := false
-scan:
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
 		entries, err := root.ReadDir(dir)
@@ -404,9 +434,31 @@ scan:
 			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
 				continue
 			}
+			id := strings.TrimSuffix(name, ".md")
+			seen[id] = true
 			path := filepath.Join(dir, name)
-			if history.files[path] {
+			flags, cached := cache.Entries[id]
+			if !cached {
+				header, err := format.ReadHeaderFileRoot(root, path)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				history.headers[path] = header
+				_, lifecycle := header.Context[LifecycleContext]
+				_, capture := header.Context[CaptureContext]
+				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"), Capture: capture}
+				cache.put(id, flags)
+			}
+			if !flags.Lifecycle {
 				continue
+			}
+			if _, cached := history.headers[path]; !cached {
+				message, err := format.ReadMessageFileRoot(root, path)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				history.headers[path] = message.Header
+				history.fullMessages[path] = message
 			}
 			history.files[path] = true
 			if err := history.readUserFile(root, leaf, name); err != nil {
@@ -414,19 +466,13 @@ scan:
 			}
 			if _, lifecycle := history.headers[path].Context[LifecycleContext]; lifecycle {
 				found = true
-				break scan
 			}
 		}
 	}
-	if !found {
-		rebuildInstructionMessages(&history)
-		rebuildInstructionErrors(&history)
-		return history, false, nil
-	}
-	if err := refreshInstructionHistory(root, &history); err != nil {
-		return instructionHistory{}, false, err
-	}
-	return history, true, nil
+	rebuildInstructionMessages(&history)
+	rebuildInstructionErrors(&history)
+	cache.save(root.Base(), seen)
+	return history, found, nil
 }
 
 func refreshInstructionHistory(root *fsq.DeliveryRoot, history *instructionHistory) error {
@@ -549,9 +595,13 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 		return nil
 	}
 	history.dirtyMessages = true
-	message, err := format.ReadMessageFileRoot(root, path)
-	if err != nil {
-		return fmt.Errorf("read owner instruction history %s: %w", name, err)
+	message, preRead := history.fullMessages[path]
+	if !preRead {
+		var err error
+		message, err = format.ReadMessageFileRoot(root, path)
+		if err != nil {
+			return fmt.Errorf("read owner instruction history %s: %w", name, err)
+		}
 	}
 	if id := strings.TrimSuffix(name, ".md"); message.Header.ID != id {
 		return fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, name)

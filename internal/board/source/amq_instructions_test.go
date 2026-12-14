@@ -21,7 +21,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 			{"record":{"message_id":"open-1","type":"instruction","words":"Review the release evidence.","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"worker-a"}},
 			{"record":{"message_id":"done-1","type":"decision","words":"Use the safe option.","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"decision","state":"done","current_id":"resolve-1","assignee":"worker-b"}},
 			{"record":{"message_id":"capture-1","type":"terminal_capture","words":"Unclassified words","created":"2026-01-03T11:00:00Z"},"lifecycle":{"type":"terminal_capture","state":"unpromoted"}},
-			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"lifecycle":{"promotion_id":"promote-conflict"},"error_code":"conflict"}
+			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"instruction","promotion_id":"promote-conflict","promoted_at":"2026-01-01T11:00:00Z","assignee":"worker-a"},"error_code":"conflict"}
 		]`),
 	}
 	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner})

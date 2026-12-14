@@ -476,7 +476,7 @@ func Build(in Input) Model {
 			roster = r.Roster
 		}
 		for _, instruction := range r.Instructions {
-			instruction.Overdue = ownerInstructionIsOverdue(m, instruction, in.Now)
+			instruction.Overdue = ownerInstructionIsOverdue(instruction, in.Now)
 			m.Instructions = append(m.Instructions, instruction)
 		}
 		for _, it := range r.Items {

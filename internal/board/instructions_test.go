@@ -16,9 +16,10 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			{ID: "open-1", Type: "instruction", State: "open", Created: now.Add(-25 * time.Hour).Format(time.RFC3339), PromotionID: "promote-open-1", CurrentID: "promote-open-1", PromotedAt: now.Add(-25 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: "Review the release evidence."},
 			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
 			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
+			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
 		},
 	}}}})
-	if len(m.Instructions) != 3 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 4 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -65,6 +66,9 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	}
 	if strings.Contains(html.String(), "evil<script>") {
 		t.Fatal("HTML contains an unescaped hostile script element")
+	}
+	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
+		t.Fatal("standing order shows an overdue clock line")
 	}
 }
 
@@ -155,16 +159,10 @@ func TestInstructionOverdueUsesReferencedRequestAssigneeProgress(t *testing.T) {
 		return OwnerInstruction{ID: id, Type: "instruction", State: "open", Created: now.Add(-30 * time.Hour).Format(time.RFC3339),
 			PromotionID: "promote-" + id, CurrentID: "promote-" + id, PromotedAt: now.Add(-30 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: id}
 	}
+	progressReset := instruction("progress-reset")
+	progressReset.ProgressAt = now.Add(-10 * time.Hour).Format(time.RFC3339)
 	m := Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true,
-		Instructions: []OwnerInstruction{instruction("progress-reset"), instruction("other-seat"), instruction("without-ref")},
-		Requests: RequestView{Recent: []Request{
-			{Message: Message{ID: "dispatch-todo", Refs: []string{"promote-progress-reset"}}, Recipients: []RequestRecipient{{Handle: "worker-a", Scoped: true,
-				LatestProgress: &RequestProgress{Deviation: true, Created: now.Add(-10 * time.Hour)}}}},
-			{Message: Message{ID: "other-todo", Refs: []string{"other-seat"}}, Recipients: []RequestRecipient{{Handle: "worker-b", Scoped: true,
-				LatestProgress: &RequestProgress{Created: now.Add(-time.Hour)}}}},
-			{Message: Message{ID: "unlinked-todo"}, Recipients: []RequestRecipient{{Handle: "worker-a", Scoped: true,
-				LatestProgress: &RequestProgress{Created: now.Add(-time.Hour)}}}},
-		}},
+		Instructions: []OwnerInstruction{progressReset, instruction("other-seat"), instruction("without-ref")},
 	}
 	overdue := instructionOverdueForTest(t, m, now)
 	if len(overdue) != 2 || overdue[0].Request != "other-seat" || overdue[1].Request != "without-ref" {
