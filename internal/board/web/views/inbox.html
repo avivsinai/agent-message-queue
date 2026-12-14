@@ -78,7 +78,7 @@
   </div>
 </section>
 {{end}}
-{{define "inbox-item"}}<article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}}{{if .Door}} data-door="{{.Door}}"{{end}}{{if .QuestionKey}} tabindex="0"{{end}}{{if and $.WriteToken .GateKey}} data-tool-approval="{{.GateKey}}"{{end}}{{if .Audit}} data-owner-audit data-reviewed-event="{{.Audit.ReviewedEvent}}" data-audit-task="{{.Audit.Task}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+{{define "inbox-item"}}<article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}}{{if .Door}} data-door="{{.Door}}"{{end}}{{if and $.WriteToken .QuestionKey}} tabindex="0"{{end}}{{if and $.WriteToken .GateKey}} data-tool-approval="{{.GateKey}}"{{end}}{{if .Audit}} data-owner-audit data-reviewed-event="{{.Audit.ReviewedEvent}}" data-audit-task="{{.Audit.Task}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
 
     <div class="item-main">
       <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>

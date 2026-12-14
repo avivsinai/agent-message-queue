@@ -1488,7 +1488,7 @@
       }
       async function sendAnswer(keepalive) {
         if (stale(row)) {
-          result(row, "Not sent: the board snapshot changed during the hold.", "Update, then choose again.", true);
+          result(row, "Not sent: the board snapshot is too old.", "Update, then choose again.", true);
           return;
         }
         if (!navigator.onLine) {
@@ -1571,6 +1571,16 @@
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
     restoreReplacedInbox = function () {
+      var active = document.activeElement;
+      if (active && active.id && active.id === saved.focus && !document.getElementById(saved.focus)) {
+        var previousView = active.closest(".view");
+        var selector = "[data-question], [data-overrule], [data-tool-approval]";
+        var previousRows = previousView ? Array.prototype.slice.call(previousView.querySelectorAll(selector)) : [];
+        var index = previousRows.indexOf(active);
+        var currentRows = rows();
+        // A settled card can disappear. Keep keyboard focus at the same position.
+        if (index >= 0 && currentRows.length) { currentRows[Math.min(index, currentRows.length - 1)].focus(); }
+      }
       rows().forEach(function (row) {
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
@@ -1700,7 +1710,10 @@
   }
   function updateSnapshot(model) {
     stateError(false); stateText("Updating snapshot…");
-    return freshPage(model).then(function (page) { applyFreshPage(page, model); });
+    return freshPage(model).then(function (page) {
+      if (window.amqInboxKeys && window.amqInboxKeys.pending()) { stateText(""); return; }
+      applyFreshPage(page, model);
+    });
   }
   var checking = false;
   function check() {

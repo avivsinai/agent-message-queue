@@ -16,7 +16,6 @@
     var items = rows(list);
     if (!items.length) { return; }
     index = (index + items.length) % items.length;
-    items.forEach(function (row, i) { row.tabIndex = i === index ? 0 : -1; });
     items[index].focus();
   }
   function armOption(row, n) {
@@ -69,7 +68,6 @@
     function cleanup() {
       window.clearTimeout(timer);
       holds.delete(row);
-      if (holds.size === 0 && window.dispatchEvent) { window.dispatchEvent(new Event("amq-hold-end")); }
       line.remove();
       delete row.dataset.delivery;
     }
@@ -77,6 +75,7 @@
       if (done) { return; }
       done = true;
       cleanup();
+      if (holds.size === 0 && window.dispatchEvent) { window.dispatchEvent(new Event("amq-hold-end")); }
       status(row, "Answer cancelled. Nothing was sent.");
     }
     function flush(keepalive) {
@@ -96,7 +95,6 @@
   var inbox = document.getElementById("view-inbox");
   var content = document.getElementById("content");
   if (!inbox || !inbox.dataset.writeToken || !content) { return; }
-  rows(inbox).forEach(function (row, i) { row.tabIndex = i === 0 ? 0 : -1; });
 
   function onInboxKey(event) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.target.isContentEditable) { return; }

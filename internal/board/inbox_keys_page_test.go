@@ -24,7 +24,7 @@ func TestAnswerHoldReachesPage(t *testing.T) {
 
 func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow)
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Deny deploy"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Deny deploy"},{"label":"Deny."},{"label":"Denylist"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
 		t.Fatal(err)
 	}
 	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
@@ -36,10 +36,19 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 		`data-door="one-way"`,
 		`tabindex="0"`,
 		`data-option="Deny deploy" data-deny class="recommended-choice"`,
+		`data-option="Deny." data-deny hidden`,
+		`data-option="Denylist" hidden`,
 	} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("live Inbox markup lacks %s", want)
 		}
+	}
+	var staticPage strings.Builder
+	if err := WriteHTML(&staticPage, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(staticPage.String(), `tabindex="0"`) {
+		t.Error("read-only Inbox cards add dead Tab stops")
 	}
 }
 
@@ -67,7 +76,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 const assert = require("assert");
 let now = 0, nextTimer = 1, timers = [], keydown, pagehide, activeElement, answerClick;
 let row, optionButtons, controls, result, note, own;
-const sends = [], clicks = [];
+const sends = [], clicks = [], dispatched = [];
 function tick(ms) {
   const target = now + ms;
   for (;;) {
@@ -129,7 +138,8 @@ const document = {body:{dataset:{answerHoldMs:"15000"}},
   createElement(){return node();}, createTextNode(value){return node(value);}};
 const window = {
   setTimeout(fn, ms){const timer = {fn:fn, at:now + ms, done:false}; timers.push(timer); return timer;},
-  clearTimeout(timer){if (timer) timer.done = true;}, setInterval(){}, dispatchEvent(){},
+  clearTimeout(timer){if (timer) timer.done = true;}, setInterval(){},
+  dispatchEvent(event){dispatched.push(event.type);},
   addEventListener(name, fn){if (name === "pagehide") pagehide = fn;}};
 makeRow("");
 const context = {document, window, Map, WeakMap, Number, console, Event:function(type){this.type = type;}, writeToken:"token",
@@ -163,6 +173,7 @@ tick(14999);
 assert.strictEqual(sends.length, 0, "answer sent before 15 s");
 tick(1);
 assert.deepStrictEqual(sends, [{label:"Deny deploy", keepalive:false}], "hold did not send exactly once");
+assert.deepStrictEqual(dispatched, [], "hold expiry resumed polling before the send");
 
 newRow("one-way");
 key("Enter");
@@ -178,6 +189,7 @@ key("2"); key("Enter");
 assert.strictEqual(window.amqInboxKeys.pending(), true, "hold was not visible to polling");
 key("z");
 assert.strictEqual(window.amqInboxKeys.pending(), false, "cancel did not release polling");
+assert.deepStrictEqual(dispatched, ["amq-hold-end"], "cancel did not resume polling");
 tick(15000);
 assert.strictEqual(sends.length, 2, "z did not cancel the hold");
 newRow("");
@@ -258,6 +270,14 @@ assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener
   click(undo); tick(15000);
   assert.ok(result.textContent.includes("cancelled"), "Undo button did not cancel");
 }
+
+newRow("");
+key("Enter");
+const beforeStale = sends.length;
+context.confirmedAt = Date.now() - 61000;
+tick(15000);
+assert.strictEqual(sends.length, beforeStale, "stale snapshot sent an answer");
+assert.ok(result.textContent.startsWith("Not sent"), "stale send refusal is not visible");
 
 newRow("");
 const editable = {closest(selector){if (selector === "[data-question]") return row; return selector.includes("input") ? this : null;}};

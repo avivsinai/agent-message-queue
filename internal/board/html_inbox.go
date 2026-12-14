@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
@@ -387,7 +388,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	for _, o := range ordered {
 		label := clean(o.Label)
-		words := strings.Fields(label)
+		words := strings.FieldsFunc(label, func(r rune) bool { return !unicode.IsLetter(r) })
 		po := pageOption{Label: label, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: len(words) > 0 && strings.EqualFold(words[0], "deny")}
 		if po.Recommended {
 			po.Why = clean(it.Why)

@@ -15,7 +15,7 @@ func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let stored = "", activeElement, modelElement, currentTime;
-let reloads = 0, poll, holdPending = false, holdEnd, refreshClick;
+let reloads = 0, poll, holdPending = false, holdEnd, refreshClick, paneGate;
 const scrolls = [], statuses = [], fetches = [];
 const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
 function element(properties = {}) {
@@ -47,10 +47,11 @@ function sendForm(view, handle) {
   return element({view, dataset:{ownerSend:"", session:"", handle}, text, kind,
     querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
 }
-function inboxRow() {
+function inboxRow(id) {
   const controls = element();
   const result = element(), note = element();
-  return element({dataset:{question:"question-1"}, staleCalls:0,
+  return element({id:id || "question-1", dataset:{question:"question-1"}, staleCalls:0,
+    closest(s){return s === ".view" ? this.view : null;},
     querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; return null;},
     querySelectorAll(){return [];}});
 }
@@ -103,9 +104,11 @@ function inboxView(rows) {
     matches(s){return s === ".view";},
     querySelectorAll(s){return s.includes("[data-question]") ? rows : [];},
     replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
+  rows.forEach(function(row){row.view = node;});
   return node;
 }
-const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]), thirdInbox = inboxView([inboxRow()]);
+const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]);
+const thirdInbox = inboxView([inboxRow("question-old")]), fourthInbox = inboxView([inboxRow("question-next")]);
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
@@ -115,7 +118,7 @@ const nextModel = {generation:2, published_at:"2026-12-11T12:01:00Z", confirmed_
 const nextDocument = {
   body:{dataset:{defaultView:"flow"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
-  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : [thirdView, thirdInbox]) : [];},
+  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
@@ -179,7 +182,10 @@ const context = {
   DOMParser:function(){this.parseFromString = function(){return nextDocument;};},
   fetch(url){
     fetches.push(url);
-    if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
+    if (url === "pane.json") {
+      const respond = () => ({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
+      return paneGate ? paneGate.then(respond) : Promise.resolve(respond());
+    }
     if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
     throw new Error("unexpected fetch " + url);
   }
@@ -237,6 +243,23 @@ vm.runInContext(SOURCE, context);
   holdPending = false;
   await holdEnd();
   assert.strictEqual(fetches.length, 7, "the last hold end did not resume polling");
+  nextModel.generation = 5;
+  let releasePane;
+  paneGate = new Promise(function(resolve){releasePane = resolve;});
+  const pendingCheck = poll();
+  holdPending = true;
+  releasePane(); paneGate = null;
+  await pendingCheck;
+  assert.strictEqual(currentViews[1], thirdInbox, "a poll that started before the hold replaced its card");
+  assert.strictEqual(fetches.length, 9, "the pending hold did not stop the fetched page");
+  holdPending = false;
+  activeElement = thirdInbox.rows[0];
+  nextModel.generation = 6;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(currentViews[1], fourthInbox, "the settled card was not removed");
+  assert.strictEqual(activeElement, fourthInbox.rows[0], "focus stayed on the removed answered card");
+  assert.strictEqual(fetches.length, 11, "the settled-card update did not finish");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))
