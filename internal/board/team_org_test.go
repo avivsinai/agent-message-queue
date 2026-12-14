@@ -295,6 +295,8 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, root, "psi", "", "2026-12-01T09:00:00Z")
 	setTeamRecordState(t, root, "psi", "closed")
+	writeTeamRecordAt(t, root, "tau", "", "2026-12-01T09:00:00Z")
+	setTeamRecordState(t, root, "tau", "closed")
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
 	m := Model{
 		BaseRoot: root, GeneratedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
@@ -305,6 +307,8 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-unmeasured"}},
 			}},
 			{Session: "psi", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "psi", Handle: "psi-lead"}}}},
+			{Session: "tau", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "tau", Handle: "tau-unmeasured"}}}},
+			{Session: "sigma", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "sigma", Handle: "sigma-unmeasured"}}}},
 			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder"}}}},
 			{Session: "rho", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "rho", Handle: "rho-lead"}}}},
 		},
@@ -334,8 +338,13 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	}
 	var team *TeamOrgTeam
 	for i := range m.TeamPage.Org.Teams {
-		if m.TeamPage.Org.Teams[i].Session == "psi" {
+		switch m.TeamPage.Org.Teams[i].Session {
+		case "psi":
 			t.Fatal("closed role-less record entered Team chart")
+		case "tau":
+			t.Fatal("unmeasured seat with a closed record entered Team chart")
+		case "sigma":
+			t.Fatal("unmeasured seat without a record entered Team chart")
 		}
 		if m.TeamPage.Org.Teams[i].Session == "omega" {
 			team = &m.TeamPage.Org.Teams[i]
