@@ -778,8 +778,10 @@ func forge(words []string) []match {
 			lead++
 		}
 		if lead > 1 && lead < len(words) && words[lead] == "pr" {
-			words = slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])
-			noun = "pr"
+			if out := forge(slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])); len(out) > 0 {
+				return out
+			}
+			return []match{{action: "repository_routing_change", target: target}}
 		}
 	}
 	if unit == "gh" && shellOpaque(noun) {
