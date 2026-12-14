@@ -784,6 +784,10 @@ Claude Code and Codex retain their read-only startup checks and doorbell hold.
 
 When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
 
+## Pi launch plan trust and preview placeholder
+
+Saved Pi plans require trust confirmation again after the managed-seat marker is added. Prepare saved results again before applying them. `--prepare --json` renders both the dynamic `--session-id` argv slot and its declared `AMQ_PI_SESSION_ID` environment value as `${conversation_id}`.
+
 ## Prepare and Apply
 
 Prepare is read-only. It returns the exact subject schema, subject, plan, and
