@@ -166,7 +166,7 @@ func checkBindingContext(binding BindingRecord, backend string, profile Profile,
 	if err != nil {
 		return fmt.Errorf("resolve %s host identity: %w", backend, err)
 	}
-	if binding.Backend != backend || binding.Profile != profile.Identity() || binding.HostIdentity != host {
+	if binding.Backend != backend || binding.Profile != profile.Identity() || compareHostIdentity(binding.HostIdentity, currentHostIdentity(host)) != identityMatch {
 		return fmt.Errorf("%s binding belongs to a different backend context", backend)
 	}
 	live := instance()

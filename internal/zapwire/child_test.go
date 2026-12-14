@@ -271,7 +271,7 @@ func TestRealCompanionProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := zapwire.DialConfigured(context.Background(), clientRoot, "server", func(ctx context.Context, peer zaptx.Peer) error {
-		hello, err := peer.Hello(ctx, zaptx.Hello{Proto: zapwire.Protocol, Tx: strings.Repeat("1", 32), Env: "test", SrcSlot: strings.Repeat("b", 32), DstSlot: incarnation, Role: zaptx.Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)})
+		hello, err := peer.Hello(ctx, zaptx.Hello{Proto: zapwire.Protocol, Versions: zapwire.LocalVersions("dev"), Tx: strings.Repeat("1", 32), Env: "test", SrcSlot: strings.Repeat("b", 32), DstSlot: incarnation, Role: zaptx.Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)})
 		if err != nil {
 			return err
 		}

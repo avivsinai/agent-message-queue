@@ -49,9 +49,9 @@ func TestReclaimReplayPreservesSurrenderedGate(t *testing.T) {
 		t.Fatalf("gate reason %q", g.Reason)
 	}
 	surrenderedGate := g
-	evidence, err := InspectReclaim("demo")
+	evidence, err := InspectRecovery(root, s.Env, "")
 	must(err)
-	updated, err := Reclaim("demo", evidence, strings.Repeat("f", 32), time.Now().UTC(), time.Now().UTC())
+	updated, err := RecoverOwnership(root, s.Env, "", evidence, strings.Repeat("f", 32), time.Now().UTC(), time.Now().UTC())
 	must(err)
 	oldSlot, err := json.Marshal(s)
 	must(err)
@@ -62,9 +62,12 @@ func TestReclaimReplayPreservesSurrenderedGate(t *testing.T) {
 	oldGate, err := json.Marshal(surrenderedGate)
 	must(err)
 	must(os.WriteFile(filepath.Join(control, zapgate.GateName), oldGate, 0600))
-	replayedEvidence, err := InspectReclaim("demo")
+	replayedEvidence, err := InspectRecovery(root, s.Env, "")
 	must(err)
-	_, err = Reclaim("demo", replayedEvidence, strings.Repeat("0", 32), time.Now().UTC(), time.Now().UTC())
+	if !replayedEvidence.Reclaimed || replayedEvidence.Tx != tx {
+		t.Fatalf("expected committed recovery of %s, got %+v", tx, replayedEvidence)
+	}
+	_, err = RecoverOwnership(root, s.Env, "", replayedEvidence, "", time.Time{}, time.Time{})
 	must(err)
 	g, marker, err = zapgate.Status(root)
 	must(err)

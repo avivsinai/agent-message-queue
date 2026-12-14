@@ -15,10 +15,12 @@ import (
 
 // ReclaimEvidence is the exact journal evidence shown at confirmation.
 type ReclaimEvidence struct {
-	Tx           string
-	Peer         string
-	LastRecordAt time.Time
-	Reclaimed    bool
+	Remote, NewEnv string
+	Epoch          uint64
+	Tx             string
+	Peer           string
+	LastRecordAt   time.Time
+	Reclaimed      bool
 }
 
 // WithReclaimControl pins and locks the control directory. The caller must
@@ -95,7 +97,11 @@ func (s state) reclamation() (Record, bool) {
 }
 
 func reclaimSuccessor(s state, r Record) zapgate.Gate {
-	return zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonRecovery, Generation: s.generation + 1, Env: s.begin.Env, Incarnation: r.ReclaimIncarnation}
+	env := s.begin.Env
+	if r.Reclaimed != nil && r.Reclaimed.NewEnv != "" {
+		env = r.Reclaimed.NewEnv
+	}
+	return zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonRecovery, Generation: s.generation + 1, Env: env, Incarnation: r.ReclaimIncarnation}
 }
 
 // InspectReclaimLocked must run inside WithReclaimControl.
@@ -110,7 +116,7 @@ func InspectReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate) (ReclaimEvidence,
 	if last.tx == "" {
 		return ReclaimEvidence{}, fmt.Errorf("RECLAIM_NO_TRANSACTION: the journal has no locally held transaction")
 	}
-	evidence := ReclaimEvidence{Tx: last.tx, Peer: last.begin.Peer, LastRecordAt: reclaimRecordTime(last)}
+	evidence := last.evidence()
 	if _, ok := last.reclamation(); ok {
 		evidence.Reclaimed = true
 		return evidence, nil
@@ -127,14 +133,21 @@ func InspectReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate) (ReclaimEvidence,
 	return evidence, nil
 }
 
-// ReclaimLocked appends the sole commit record, or validates its exact replay.
+// ReclaimReplayLocked only verifies a previously committed recovery for reconciliation.
 // It must run inside WithReclaimControl and the environment lock.
-func ReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence, incarnation string, first, second time.Time) (zapgate.Gate, zapgate.Gate, error) {
+func ReclaimReplayLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence) (zapgate.Gate, zapgate.Gate, error) {
+	if !expected.Reclaimed {
+		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
+	}
+	return commitRecovery(c, g, expected, "", time.Time{}, time.Time{}, expected.NewEnv)
+}
+
+func commitRecovery(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence, incarnation string, first, second time.Time, newEnv string) (zapgate.Gate, zapgate.Gate, error) {
 	last, err := reclaimLast(c, g)
 	if err != nil && !errors.Is(err, ErrSuperseded) {
 		return zapgate.Gate{}, zapgate.Gate{}, err
 	}
-	if last.tx != expected.Tx || last.begin.Peer != expected.Peer || !reclaimRecordTime(last).Equal(expected.LastRecordAt) {
+	if last.evidence() != expected || g.Generation == ^uint64(0) {
 		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
 	}
 	if r, ok := last.reclamation(); ok {
@@ -154,6 +167,11 @@ func ReclaimLocked(c *fsq.DeliveryRoot, g zapgate.Gate, expected ReclaimEvidence
 		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
 	}
 	record := Record{Phase: "superseded", Reason: "reclaim", At: second, ReclaimFirst: first, ReclaimIncarnation: incarnation, ReclaimPriorState: g.State, ReclaimPriorReason: g.Reason}
+	if !last.lostOwner(g) || incarnation == last.begin.remote() {
+		return zapgate.Gate{}, zapgate.Gate{}, ErrConflict
+	}
+	a := last.attestation(newEnv, g.GrantHash)
+	record.Reclaimed = &a
 	last.generation = g.Generation
 	if err := last.advance(record); err != nil {
 		return zapgate.Gate{}, zapgate.Gate{}, err

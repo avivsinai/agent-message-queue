@@ -133,15 +133,18 @@ func TestProjectConfigDigestNormalizesDeclaredConsultantSeat(t *testing.T) {
 }
 
 func TestProjectConfigReservesConsultantHandleNamespace(t *testing.T) {
+	const ordinary = `,{"handle":"collab-consultant-5","command":["claude"]}]`
+	const consultants = `,"consultants":[{"n":2,"program":"codex","model":"gpt-5"}]`
 	for _, test := range []struct {
-		name        string
-		consultants string
+		name, roster, consultants string
 	}{
-		{name: "no consultants keeps main-compatible ordinary handle"},
-		{name: "declared consultants reserve namespace", consultants: `,"consultants":[{"n":2,"program":"codex","model":"gpt-5"}]`},
+		{name: "no consultants keeps main-compatible ordinary handle", roster: ordinary},
+		{name: "declared consultants reserve namespace", roster: ordinary, consultants: consultants},
+		// Review found that an external mailbox could occupy the reserved namespace.
+		{name: "external mailbox", roster: `],"external":["collab-consultant-5"]`, consultants: consultants},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-consultant-5","command":["claude"]}]` + test.consultants + `}`)
+			raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}` + test.roster + test.consultants + `}`)
 			parsed, err := ParseProjectConfig(".amq/launch.json", raw)
 			if test.consultants == "" {
 				if err != nil || len(parsed.Agents) != 2 {
