@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,7 +179,7 @@ func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
 	return a, b, message
 }
 
-func interruptPull(t *testing.T, ctx context.Context, a zapslot.Slot, d *destination, cfg zapwire.ServerConfig) (string, error) {
+func interruptPull(t *testing.T, ctx context.Context, a zapslot.Slot, d *destination, cfg zapwire.ServerConfig, cancelAtOffer context.CancelFunc) (string, error) {
 	t.Helper()
 	peer, err := xferv3.ParseHost(a.PeerHostID)
 	mustOK(t, err)
@@ -189,6 +191,19 @@ func interruptPull(t *testing.T, ctx context.Context, a zapslot.Slot, d *destina
 			return err
 		}
 		tx = h.Tx
+		if cancelAtOffer != nil {
+			cfg.PreflightOffer = func(zaptx.Offer) error {
+				// CI 49245712397: returning a refusal before the dial closes
+				// lets the source abort. It waits for offer_ok, so no frame
+				// can arrive while we wait for the transport to close.
+				cancelAtOffer()
+				_, _, err := conn.ReadRequest()
+				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+					return fmt.Errorf("expected closed pull transport, got %w", err)
+				}
+				return context.Canceled
+			}
+		}
 		return conn.ReceivePull(ctx, peer, cfg, h)
 	})
 	mustOK(t, d.Close())
@@ -202,10 +217,8 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 	defer cancel()
 	d := newDestination(ctx, a)
 	d.pull = true
-	cfg := destinationConfig(d)
-	cfg.PreflightOffer = func(zaptx.Offer) error { cancel(); return context.Canceled }
-	tx, err := interruptPull(t, ctx, a, d, cfg)
-	if err == nil || tx == "" {
+	tx, err := interruptPull(t, ctx, a, d, destinationConfig(d), cancel)
+	if !errors.Is(err, context.Canceled) || tx == "" {
 		t.Fatalf("expected interrupted pull, got %q, %v", tx, err)
 	}
 	t.Setenv("HOME", b.Workspace)
@@ -267,7 +280,7 @@ func TestPullRecoverReplaysLostGrant(t *testing.T) {
 	cfg := destinationConfig(d)
 	drop := errors.New("disconnect before receiving grant")
 	cfg.Grant = func(zaptx.Grant) error { return drop }
-	tx, err := interruptPull(t, ctx, a, d, cfg)
+	tx, err := interruptPull(t, ctx, a, d, cfg, nil)
 	if !errors.Is(err, drop) {
 		t.Fatalf("did not reach grant: %v", err)
 	}
