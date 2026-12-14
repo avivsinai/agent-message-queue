@@ -823,6 +823,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			journal.BootID = lease.holder.BootID
 			if tmuxJoinJournal {
+				migrated, err := tmuxJoinBaseline(request, lease, *joinBinding, detect)
+				if err != nil {
+					return result, err
+				}
+				joinBinding = &migrated
 				copied := *joinBinding
 				journal.JoinBinding = &copied
 				journal.JoinKept = joinKept
@@ -1152,7 +1157,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		if err := detect.Validate(); err != nil {
 			return journal.Backend, backend, detect, CreateResult{}, false, err
 		}
-		if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
+		if !detect.Available || detect.Profile.Identity() != journal.Profile || compareHostIdentity(journal.HostIdentity, detect.hostIdentity()) != identityMatch || detect.InstanceIdentity != journal.InstanceIdentity {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
 			return journal.Backend, backend, detect, CreateResult{}, false, nil
 		}
@@ -1172,11 +1177,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 	if err := detect.Validate(); err != nil {
 		return journal.Backend, backend, detect, CreateResult{}, false, err
 	}
-	if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
-		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
-		return journal.Backend, backend, detect, CreateResult{}, false, nil
-	}
-	if request.HostIdentity != "" && request.HostIdentity != journal.HostIdentity {
+	if !detect.Available || detect.Profile.Identity() != journal.Profile || compareHostIdentity(journal.HostIdentity, detect.hostIdentity()) != identityMatch || detect.InstanceIdentity != journal.InstanceIdentity {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
@@ -1966,17 +1967,20 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	if err := boundDetect.Validate(); err != nil {
 		return selected, backend, detect, false, err
 	}
-	currentHost := request.HostIdentity
-	if currentHost == "" {
-		currentHost = boundDetect.HostIdentity
-	}
-	foreignHost := currentHost != "" && binding.HostIdentity != currentHost
-	if request.RebootGeneration != "" && (foreignHost || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
+	// The binding and an explicit request identity are checked independently
+	// against the current host evidence. A mismatched explicit request is
+	// refused even when the binding matches this machine.
+	currentHost := boundDetect.hostIdentity()
+	bindingIdentity := compareHostIdentity(binding.HostIdentity, currentHost)
+	bindingForeign := bindingIdentity != identityMatch
+	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
+	foreign := bindingForeign || requestForeign
+	if request.RebootGeneration != "" && (foreign || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
 		result.Outcome, result.Reason = OutcomeActionRequired, "backend_identity_changed"
 		return selected, backend, detect, false, nil
 	}
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		if !foreignHost {
+		if !foreign {
 			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
 			if err != nil {
 				return selected, backend, detect, false, err
@@ -1987,14 +1991,21 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			result.Evidence = evidence
 		}
 	}
-	if foreignHost || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
-		if foreignHost && foreignJournal {
+	if foreign || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
+		if foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch {
 			// The moved whole-layout record is history. Do not inspect or close
-			// resources that belong to the former host; Create a local generation.
+			// resources that belong to the former host. Create a local generation.
 			return selected, backend, detect, true, nil
 		}
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+			// Name whichever identity actually differs; when only the instance
+			// differs the host identities match, so report those, not "X vs X".
+			recorded, current := binding.HostIdentity, currentHost.identity()
+			if requestForeign && !bindingForeign {
+				recorded, current = request.HostIdentity, currentHost.identity()
+			}
+			result.Evidence = withHostIdentityEvidence(result.Evidence, recorded, current)
 			return selected, backend, detect, false, nil
 		}
 		disposition, confirmed, err := request.ConfirmRebind(binding, true)
@@ -2235,6 +2246,13 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 		return nil, pending + "; nothing was adopted. Run amq launch again to settle it, or inspect it with amq cleanup --launch-journal --root " +
 			shellQuote(request.Root.Base()) + " --dry-run", nil
 	}
+	// Adoption has proven the adopter changed only instance/resources. Heal a
+	// legacy host-name binding to the verified current machine identity on the
+	// write, preserving generation and resources, so the persisted baseline the
+	// recovery loads is already machine-keyed.
+	if boundDetect.HostIdentity != "" {
+		adopted.HostIdentity = boundDetect.HostIdentity
+	}
 	if err := WriteBinding(request.Root, lease, adopted); err != nil {
 		return nil, "", err
 	}
@@ -2354,4 +2372,31 @@ func reconcileErrorCode(err error) int {
 		return 4
 	}
 	return 1
+}
+
+// tmuxJoinBaseline freezes the persisted identity before a new join.
+// Recovery compares the whole baseline, including its host.
+func tmuxJoinBaseline(request ReconcileRequest, lease *Lease, base BindingRecord, detect DetectResult) (BindingRecord, error) {
+	if base.HostIdentity == detect.HostIdentity {
+		return base, nil
+	}
+	host := detect.hostIdentity()
+	if !detect.Available || compareHostIdentity(base.HostIdentity, host) != identityMatch ||
+		(request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, host) != identityMatch) ||
+		base.InstanceIdentity != detect.InstanceIdentity || base.Profile != detect.Profile.Identity() {
+		return BindingRecord{}, fmt.Errorf("tmux join identity changed before creating the journal")
+	}
+	if _, exists, err := loadOptionalJournal(request.Root); err != nil {
+		return BindingRecord{}, err
+	} else if exists {
+		return BindingRecord{}, fmt.Errorf("cannot migrate tmux join binding with a pending journal")
+	}
+	current, err := LoadBinding(request.Root)
+	if err != nil {
+		return BindingRecord{}, err
+	}
+	if !reflect.DeepEqual(current, base) {
+		return BindingRecord{}, fmt.Errorf("tmux join binding changed before migration")
+	}
+	return migrateLegacyBindingToMachine(request.Root, lease, base, detect)
 }

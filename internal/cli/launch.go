@@ -40,6 +40,9 @@ var (
 		return launch.DefaultBackends()
 	}
 	launchHostname = os.Hostname
+	// launchHostIdentity maps a host name to the identity a launch request
+	// carries (machine form when a stable identity is readable). Stubbed in tests.
+	launchHostIdentity = launch.RequestHostIdentity
 )
 
 func runLaunch(args []string) error {
@@ -473,7 +476,7 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		TrustStore:        trust,
 		TrustDeclaration:  true,
 		GateWarningOutput: os.Stderr,
-		HostIdentity:      host,
+		HostIdentity:      launchHostIdentity(host),
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
 			launch.PiProvider:     remoteadoption.NewPi(),
