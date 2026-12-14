@@ -163,14 +163,14 @@ func TestDiscoverClassifiesConfiguredPushDestinations(t *testing.T) {
 				Session: "fixture", Harness: "claude", Cwd: dir, OwnerChannel: "terminal",
 				ToolName: "Bash", ToolInput: input,
 			}
-			repository, err := DiscoverForCall(ctx, policy, facts)
+			facts, err := DiscoverForCall(ctx, policy, facts, QueueScope{})
 			if err != nil {
 				t.Fatal(err)
 			}
+			repository := facts.Repository
 			if tc.wantRemote != "" && repository.PushTarget.Remote != tc.wantRemote {
 				t.Fatalf("resolved remote = %q, want %q", repository.PushTarget.Remote, tc.wantRemote)
 			}
-			facts.Repository = repository
 			result, err := gate.Decide(policy, facts)
 			if tc.wantAction == "" {
 				if err != nil || result.Decision != gate.Allow {
@@ -249,11 +249,11 @@ exec %s "$@"
 		}
 		input, _ := json.Marshal(map[string]string{"command": command})
 		facts := gate.Facts{Session: "fixture", Harness: "claude", Cwd: repo, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input}
-		repository, err := DiscoverForCall(ctx, policy, facts)
+		facts, err := DiscoverForCall(ctx, policy, facts, QueueScope{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return repository, decide(command, repository)
+		return facts.Repository, decide(command, facts.Repository)
 	}
 	worktreeCalls := func() int {
 		t.Helper()
