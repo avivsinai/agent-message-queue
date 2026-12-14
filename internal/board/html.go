@@ -251,7 +251,7 @@ func buildPageModel(m Model) pageModel {
 func buildPageOwnerInbox(inbox Inbox, now time.Time) pageOwnerInbox {
 	rendered := buildInboxPage(inbox, now)
 	out := pageOwnerInbox{Count: rendered.Count}
-	for _, item := range inbox.Items {
+	for _, item := range inbox.Items[:min(len(inbox.Items), viewLimit)] {
 		if !item.Blocking {
 			continue
 		}

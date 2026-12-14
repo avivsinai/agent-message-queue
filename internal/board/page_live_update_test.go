@@ -113,12 +113,14 @@ const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
 const nextModel = {generation:2, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
+  get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
+  title:"demo · AMQ",
   body:{dataset:{defaultView:"flow"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
   get activeElement(){return activeElement;}, set activeElement(node){activeElement = node;},
   querySelector(s){
@@ -191,6 +193,7 @@ vm.runInContext(SOURCE, context);
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card");
+  assert.strictEqual(document.title, "(2) demo · AMQ", "live title did not gain the Inbox count");
   assert.strictEqual(newView.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
@@ -201,6 +204,7 @@ vm.runInContext(SOURCE, context);
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(newView.details.open, true, "dispatch disclosure closed before replacement");
   assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
+  assert.strictEqual(document.title, "demo · AMQ", "live title retained a zero Inbox count");
   assert.strictEqual(currentViews[0].details.open, true, "open dispatch disclosure was not restored");
   assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
   newView.details.dispatch.dataset.item = "different-item";

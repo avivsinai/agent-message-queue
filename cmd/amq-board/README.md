@@ -320,8 +320,8 @@ The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
 then oldest first. The live browser tab shows the same count and updates it
 with each snapshot refresh. `Enable blocking notices` asks for browser
-notification permission. Each new blocking item then shows its public title
-once per tab, with an item tag that also deduplicates across tabs; no body,
+notification permission. Each blocking item shows its public title once per
+tab; the item tag replaces a duplicate still shown from another tab. No body,
 handle or raw mail is shown. A click opens the item's card or the Inbox view.
 Denied or unsupported notifications stay off. To use an app window, choose
 Chrome's `Create shortcut` and enable `Open as window`.
