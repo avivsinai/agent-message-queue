@@ -8,6 +8,13 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.270.0](https://github.com/avivsinai/agent-message-queue/compare/v0.269.0...v0.270.0) (2026-12-14)
+
+
+### Features
+
+* **zap:** ship the project transfer companion on macOS and Linux ([#2515](https://github.com/avivsinai/agent-message-queue/issues/2515)) ([2dbfd44](https://github.com/avivsinai/agent-message-queue/commit/2dbfd4402624f5d47bb394b35c9b4c1cd8313f3d))
+
 ## [0.269.0](https://github.com/avivsinai/agent-message-queue/compare/v0.268.0...v0.269.0) (2026-12-14)
 
 
