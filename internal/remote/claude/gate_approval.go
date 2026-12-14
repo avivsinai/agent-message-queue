@@ -62,6 +62,11 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			return nil, err
 		}
 		match, _ = gate.Decide(policy, facts)
+		if match.PullRequest != nil {
+			facts.PullRequestTarget = match.PullRequest.Target
+			facts.PullRequestRepo = match.PullRequest.Repo
+			facts.PullRequestHead = match.PullRequest.Head
+		}
 		if !needed && match.Decision == gate.Allow {
 			return nil, nil
 		}
@@ -125,6 +130,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
 	req.Text = withGateDetail(req.Text, match.Detail)
+	req.Text = pullRequestApprovalText(req.Text, request)
 	if name != "" && request.Status != actiongate.Expired {
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
 			return g, err

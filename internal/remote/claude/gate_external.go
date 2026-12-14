@@ -73,6 +73,7 @@ func externalApprovalVerifier(home string, in permissionInput, detail string) ac
 			}
 		}
 		text, complete := externalActionText(in, detail)
+		text = pullRequestApprovalText(text, request)
 		if !complete || event.Content != dialog.ExternalCommandText(dialogRequest, text) {
 			return fmt.Errorf("signed action differs from the current tool input")
 		}
@@ -133,6 +134,7 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		OpenedAt: now.UTC(), ExpiresAt: auth.ExpiresAt.UTC(), PID: 0,
 		Complete: true, ApprovalRequest: auth.RequestID, ToolCallID: in.ToolUseID,
 	}
+	text = pullRequestApprovalText(text, current)
 	req.Text = dialog.ExternalCommandText(req, text)
 	if len(req.Text) > maxDialogText {
 		return deny("external approval action is too long to show completely")
