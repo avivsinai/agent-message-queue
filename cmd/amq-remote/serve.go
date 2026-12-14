@@ -601,7 +601,15 @@ func promptHandler(ep *core.Endpoint) ipc.PromptHandler {
 // its terminal to the endpoint before any owner evidence can be stored.
 func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr io.Writer) ipc.PromptHandler {
 	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seat, stderr)
-	return withOwnerCapture(promptHandler(ep), capture)
+	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, seat)
+	handler := withOwnerCapture(promptHandler(ep), capture)
+	return func(req ipc.PromptRequest) ipc.PromptReply {
+		reply := handler(req)
+		if req.CaptureProbe && bound(req) {
+			reply.Capture = true
+		}
+		return reply
+	}
 }
 
 // withOwnerCapture keeps observation out of the grant decision. Older reports

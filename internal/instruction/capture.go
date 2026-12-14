@@ -669,7 +669,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	}
 	var selected []pruneEvidenceFile
 	for _, f := range all {
-		if f.id == newID || !removeIDs[f.id] || approved != nil && !approved[f.path] {
+		if f.id == newID || !removeIDs[f.id] {
 			continue
 		}
 		// Every physical copy must match the complete verified owner-sent
@@ -685,6 +685,20 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		return nil, err
 	}
 	selected = append(selected, conflicts...)
+	if approved != nil {
+		approvedGroups := map[string]bool{}
+		for _, f := range selected {
+			if approved[f.path] {
+				approvedGroups[f.id] = true
+			}
+		}
+		for _, f := range selected {
+			if approvedGroups[f.id] && !approved[f.path] {
+				return nil, fmt.Errorf("retention copy group for %s differs from approved plan", f.id)
+			}
+		}
+		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return !approvedGroups[f.id] })
+	}
 	// File.ReadDir uses filesystem order. Stable oldest-first pruning keeps
 	// the deletion point independent of the host filesystem and directory history.
 	slices.SortFunc(selected, func(a, b pruneEvidenceFile) int {

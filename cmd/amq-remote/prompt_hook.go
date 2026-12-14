@@ -68,20 +68,41 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writ
 		if left <= 0 {
 			return
 		}
+		captureRequest := ipc.PromptRequest{
+			TargetID: ep.Target, Instance: ep.Instance, NativeSession: in.SessionID,
+			Mode: in.Mode, WaitMS: int(left / time.Millisecond),
+			Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
+		}
+		if in.Words != "" {
+			if err := ipc.ValidatePromptRequest(captureRequest); err != nil {
+				_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", ep.Target, err)
+				continue
+			}
+		}
 		reply, err := ipc.Prompt(ep.StateDir, ipc.PromptRequest{
 			TargetID: ep.Target, Instance: ep.Instance, NativeSession: in.SessionID,
-			Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond),
-			Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
+			Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond), CaptureProbe: true,
 		}, left)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", ep.Target, err)
 			continue
 		}
-		if reply.Text == "" || stub == "" {
+		if reply.Text != "" && stub != "" {
+			_, _ = stdout.Write(claude.PromptHookOutput(stub, reply.Text))
+			// The other endpoints still get the report, with no stub.
+			stub = ""
+		}
+		if !reply.Capture || in.Words == "" || in.EventID == "" || in.SourceBodySHA256 == "" {
 			continue
 		}
-		_, _ = stdout.Write(claude.PromptHookOutput(stub, reply.Text))
-		// The other endpoints still get the report, with no stub.
-		stub = ""
+		left = time.Until(deadline)
+		if left <= 0 {
+			return
+		}
+		captureRequest.WaitMS = int(left / time.Millisecond)
+		_, err = ipc.Prompt(ep.StateDir, captureRequest, left)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "amq-remote: capture report to %s failed: %v\n", ep.Target, err)
+		}
 	}
 }

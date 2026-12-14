@@ -55,8 +55,10 @@ asserting the reserved `user` identity.
 Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
 
 A Claude terminal must match its live target, instance, native session, and
-`UserPromptSubmit` report. Ordinary prompt and grant handling continues even
-when capture is disabled or fails.
+`UserPromptSubmit` report. The hook first sends a metadata-only probe. It
+transmits prompt words, an event ID, or a digest only after the endpoint
+confirms the enabled exact binding. Other traffic keeps metadata-only prompt
+and grant handling, including when capture is disabled or fails.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native
@@ -92,7 +94,9 @@ retention pass before any deletion, and the error names its path. During
 `amq cleanup --history-*`, that failure also stops the command's temporary-file
 cleanup. Every lifecycle action is also
 protected by its message ID and filename. Real history deletion is restricted
-to the paths selected by its preview. Pruning validates and stages the complete
+to the paths selected by its preview. Execution revalidates the complete
+current copy group against that approved plan. An added, changed, unapproved,
+or unverifiable copy keeps the whole group. Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then
 removes it. Capture writes and verifies owner input before a separate,
 best-effort batch. It prunes one record ID per lock hold and repeats fresh
@@ -114,7 +118,8 @@ accepts only regular files with valid message or conflict names. If a new
 original conflicts with a staged copy, recovery parks the conflict under a
 unique hidden name and logs both paths once. Conflict preview requires valid
 proof for the capturing seat. A parked copy is selected with its record or
-when it expires, and public deletion requires its exact approved path.
+when it expires, and public deletion requires every copy of its selected group
+in the approved plan.
 `amq doctor` reports the retained conflict count and staged captures older
 than one cleanup slice, and names `amq cleanup` as the cleanup step.
 Agent-authored messages without lifecycle

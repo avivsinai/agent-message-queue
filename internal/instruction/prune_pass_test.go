@@ -399,6 +399,34 @@ func TestPruneConflictPreviewRequiresProofAndCapturingSeat(t *testing.T) {
 	}
 }
 
+func TestPruneSelectedCapturesRejectsCopyAddedAfterPreview(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "copy-added-after-preview", input.ObservedAt.Add(-time.Hour))
+	sent := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "copy-added-after-preview.md")
+	preview, err := PruneCaptures(root, input.ObservedAt, true)
+	if err != nil || len(preview) != 1 {
+		t.Fatalf("preview = %v, %v", preview, err)
+	}
+	data := readPruneBytes(t, root, sent)
+	inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "copy-added-after-preview.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneSelectedCaptures(root, input.ObservedAt, preview)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("changed approved group = %v, %v", paths, err)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("changed approved group lost %s: %v", path, err)
+		}
+	}
+}
+
 func TestPruneSelectedCapturesDeletesOnlyApprovedConflicts(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1
@@ -442,11 +470,13 @@ func TestPruneSelectedVisibleRecordDoesNotApproveItsConflict(t *testing.T) {
 	conflict := writeExpiredPruneConflict(t, root, cfg, "approved-visible-only", input.ObservedAt)
 	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "approved-visible-only.md")
 	removed, err := PruneSelectedCaptures(root, input.ObservedAt, []string{filepath.Join(root.Base(), visible)})
-	if err != nil || len(removed) != 1 || removed[0] != filepath.Join(root.Base(), visible) {
+	if err == nil || len(removed) != 0 {
 		t.Fatalf("visible-only approval = %v, %v", removed, err)
 	}
-	if _, err := root.Stat(conflict); err != nil {
-		t.Fatalf("visible record approval removed its unapproved conflict: %v", err)
+	for _, path := range []string{visible, conflict} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("incomplete group approval removed %s: %v", path, err)
+		}
 	}
 }
 

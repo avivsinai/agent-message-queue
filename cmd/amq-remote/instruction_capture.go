@@ -88,6 +88,28 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 	}
 }
 
+// ownerCaptureBinding answers a metadata-only probe. No prompt bytes or
+// digest are present when it checks the enabled configuration and live endpoint.
+func ownerCaptureBinding(verify func(core.PromptReport) bool, root, seat string) func(ipc.PromptRequest) bool {
+	return func(req ipc.PromptRequest) bool {
+		identity, err := fsq.SnapshotDeliveryRoot(root)
+		if err != nil {
+			return false
+		}
+		deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = deliveryRoot.Close() }()
+		cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
+		if err != nil || !cfg.Enabled || cfg.Harness != "claude" ||
+			cfg.NativeSession != req.NativeSession || cfg.TargetID != req.TargetID || cfg.Instance != req.Instance {
+			return false
+		}
+		return verify(promptReport(req))
+	}
+}
+
 func promptReport(req ipc.PromptRequest) core.PromptReport {
 	return core.PromptReport{TargetID: req.TargetID, Instance: req.Instance,
 		Prompt: core.Prompt{NativeSession: req.NativeSession, Mode: req.Mode}, StubID: req.StubID}

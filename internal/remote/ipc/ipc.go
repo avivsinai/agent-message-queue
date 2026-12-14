@@ -96,13 +96,16 @@ type PromptRequest struct {
 	EventID          string `json:"event_id,omitempty"`
 	ObservedAt       string `json:"observed_at,omitempty"`
 	SourceBodySHA256 string `json:"source_body_sha256,omitempty"`
+	CaptureProbe     bool   `json:"capture_probe,omitempty"`
 	StubID           string `json:"stub_id,omitempty"`
 	WaitMS           int    `json:"wait_ms,omitempty"`
 }
 
-// PromptReply carries the text of the granted request, or nothing.
+// PromptReply carries the text of the granted request, or nothing. Capture is
+// true only after a metadata-only probe proves the enabled exact terminal binding.
 type PromptReply struct {
-	Text string `json:"text,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Capture bool   `json:"capture,omitempty"`
 }
 
 // PromptHandler answers a prompt report. serve supplies it; without one the
@@ -595,6 +598,25 @@ func Call(stateDir string, req Request) (*Response, error) {
 	return resp, nil
 }
 
+func promptFrame(req PromptRequest) ([]byte, error) {
+	data, err := json.Marshal(Request{Prompt: &req})
+	if err != nil {
+		return nil, err
+	}
+	// The server's frame bound includes the terminating newline.
+	if len(data) >= PromptRecordBytes {
+		return nil, fmt.Errorf("prompt report exceeds %d bytes", PromptRecordBytes)
+	}
+	return data, nil
+}
+
+// ValidatePromptRequest applies the client's frame bound without dialing or
+// transmitting the prompt. Callers can preflight before a metadata-only probe.
+func ValidatePromptRequest(req PromptRequest) error {
+	_, err := promptFrame(req)
+	return err
+}
+
 // Prompt sends one prompt report to the endpoint at stateDir and returns its
 // reply. The dial, the write and the read all end within within. An
 // endpoint that does not know the report answers with an error.
@@ -608,13 +630,9 @@ func Prompt(stateDir string, req PromptRequest, within time.Duration) (PromptRep
 	if err := conn.SetDeadline(deadline); err != nil {
 		return PromptReply{}, err
 	}
-	data, err := json.Marshal(Request{Prompt: &req})
+	data, err := promptFrame(req)
 	if err != nil {
 		return PromptReply{}, err
-	}
-	// The server's frame bound includes the terminating newline.
-	if len(data) >= PromptRecordBytes {
-		return PromptReply{}, fmt.Errorf("prompt report exceeds %d bytes", PromptRecordBytes)
 	}
 	if _, err := conn.Write(append(data, '\n')); err != nil {
 		return PromptReply{}, fmt.Errorf("write prompt report: %w", err)

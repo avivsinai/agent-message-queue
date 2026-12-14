@@ -202,7 +202,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			return nil
 		}
 		expired := created.Add(time.Duration(cfg.MaxAgeSeconds) * time.Second).Before(now)
-		if !removeIDs[record.MessageID] && !expired || approved != nil && !approved[path] {
+		if !removeIDs[record.MessageID] && !expired {
 			return nil
 		}
 		expected := pruneEvidenceFile{header: msg.Header, words: msg.Body}
