@@ -43,8 +43,6 @@ const (
 	consentClockWindow = 60 * time.Second
 	passkeyMaxLifetime = 2 * time.Minute
 	localMaxLifetime   = 10 * time.Minute
-	webauthnFlagUP     = 0x01
-	webauthnFlagUV     = 0x04
 )
 
 // ConsentDocument is amq.remote.consent/2: what the user signed.
