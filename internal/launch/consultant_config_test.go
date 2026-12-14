@@ -2,6 +2,8 @@ package launch
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -15,12 +17,22 @@ func TestProjectConfigConsultantsRoundTripAddsLaunchSeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-1"}
+	wantLaunchRoles := []string{"", "consultant", "consultant", ""}
 	if len(parsed.Agents) != len(want) {
 		t.Fatalf("launch agents = %#v", parsed.Agents)
 	}
 	for i, handle := range want {
 		if parsed.Agents[i].Handle != handle {
 			t.Errorf("agent %d handle = %q, want %q", i, parsed.Agents[i].Handle, handle)
+		}
+		if parsed.Agents[i].Role != "" {
+			t.Errorf("agent %d role file = %q, want none", i, parsed.Agents[i].Role)
+		}
+		if parsed.Agents[i].LaunchRole != wantLaunchRoles[i] {
+			t.Errorf("agent %d launch role = %q, want %q", i, parsed.Agents[i].LaunchRole, wantLaunchRoles[i])
+		}
+		if facts := launchFactsForDeclaration(parsed.Agents[i]); facts != nil && facts.Role != wantLaunchRoles[i] {
+			t.Errorf("agent %d launch fact role = %q, want %q", i, facts.Role, wantLaunchRoles[i])
 		}
 	}
 	declared, err := MarshalProjectConfig(parsed)
@@ -129,6 +141,31 @@ func TestProjectConfigDigestNormalizesDeclaredConsultantSeat(t *testing.T) {
 	}
 	if declaredDigest != normalizedDigest {
 		t.Fatalf("declared consultant digest = %s, normalized digest = %s", declaredDigest, normalizedDigest)
+	}
+}
+
+func TestProjectConfigConsultantRoleKeepsMainDigest(t *testing.T) {
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultants":[{"n":1,"program":"codex","model":"gpt-5"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainShape := parsed
+	mainShape.Agents = append([]ProjectAgentConfig(nil), parsed.Agents...)
+	for i := range mainShape.Agents {
+		mainShape.Agents[i].Role = ""
+		mainShape.Agents[i].LaunchRole = ""
+	}
+	encoded, err := json.Marshal(mainShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	got, err := projectConfigDigest(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("consultant role changed the main declaration digest: got %s, want %s", got, want)
 	}
 }
 

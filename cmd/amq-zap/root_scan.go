@@ -251,7 +251,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			return true, unsupported(rel)
 		}
 		return true, nil
-	case "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
+	case "meta/reply.lock", "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
 		return true, nil
 	case "extensions/remote/manifest.json":
 		data, err := readRecord(b, rel)

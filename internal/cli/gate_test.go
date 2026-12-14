@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,6 +59,20 @@ func checkGateForTest(t *testing.T, call string, ownerChannel string) gate.Resul
 		t.Fatalf("invalid output %q: %v", output.String(), err)
 	}
 	return result
+}
+
+func TestGateCheckInvalidBashInputKeepsToolTarget(t *testing.T) {
+	cwd := t.TempDir()
+	nativeGatePolicy(t, `{"enabled":true}`)
+	for _, input := range []string{`{}`, `""`, `null`, `42`, `"text"`} {
+		t.Run(input, func(t *testing.T) {
+			call := `{"cwd":` + strconv.Quote(cwd) + `,"tool_name":"Bash","tool_input":` + input + `}`
+			result := checkGateForTest(t, call, "terminal")
+			if result.Decision != gate.Deny || result.Action != "invalid_tool_input" || result.Target != "Bash" {
+				t.Fatalf("invalid input = %+v, want denied Bash target", result)
+			}
+		})
+	}
 }
 
 func TestGateCheckUsesTheNativePolicy(t *testing.T) {

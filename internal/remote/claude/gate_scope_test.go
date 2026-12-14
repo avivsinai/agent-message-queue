@@ -56,6 +56,13 @@ func TestGateScopeRecordsVerifiedQueueTuple(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(scope.Close)
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseConfig := `{"version":1,"agents":["user","late-seat"],"one_way_actions":{"enabled":true}}`
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte(baseConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	store := scope.Store()
 	if store == nil {
 		t.Fatal("verified queue root has no store")

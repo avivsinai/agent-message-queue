@@ -72,6 +72,13 @@ type AnswerResult struct {
 	Choices       []TeamCreateChoice `json:"choices,omitempty"`
 	LogStep       string             `json:"-"`
 	LogCause      string             `json:"-"`
+	forbidden     bool
+}
+
+// MarkOwnerIdentityRefusal selects HTTP 403 without exposing internal roots
+// or adding a client-visible JSON field.
+func (r *AnswerResult) MarkOwnerIdentityRefusal() {
+	r.forbidden = true
 }
 
 func validOwnerActionID(id string) bool {
@@ -303,8 +310,11 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
+	if result.forbidden && l.Logf != nil {
+		l.Logf("owner-proof action=%s op=%s cause=agent-identity", request.ActionID, request.Action)
+	}
 	status := http.StatusOK
-	if result.Outcome == "owner_proof_refused" {
+	if result.forbidden || result.Outcome == "owner_proof_refused" {
 		status = http.StatusForbidden
 	} else if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway

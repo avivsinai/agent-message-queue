@@ -94,21 +94,23 @@ func fingerprintParts(policy gate.Policy, seat string, scope RootScope, facts ga
 		return "", "", "", err
 	}
 	payload := struct {
-		Schema            int             `json:"schema"`
-		PolicyRevision    string          `json:"policy_revision"`
-		Seat              string          `json:"seat"`
-		Scope             RootScope       `json:"queue_scope"`
-		Session           string          `json:"session"`
-		Harness           string          `json:"harness"`
-		Worktree          string          `json:"verified_worktree"`
-		WorkingDirectory  string          `json:"working_directory"`
-		Tool              string          `json:"tool_name"`
-		Input             json.RawMessage `json:"tool_input"`
-		Destination       gate.Repository `json:"verified_destination"`
-		PullRequestTarget string          `json:"pull_request_target,omitempty"`
-		PullRequestRepo   string          `json:"pull_request_repo,omitempty"`
-		PullRequestHead   string          `json:"pull_request_head,omitempty"`
-	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.PullRequestTarget, facts.PullRequestRepo, facts.PullRequestHead}
+		Schema            int               `json:"schema"`
+		PolicyRevision    string            `json:"policy_revision"`
+		Seat              string            `json:"seat"`
+		Scope             RootScope         `json:"queue_scope"`
+		Session           string            `json:"session"`
+		Harness           string            `json:"harness"`
+		Worktree          string            `json:"verified_worktree"`
+		WorkingDirectory  string            `json:"working_directory"`
+		Tool              string            `json:"tool_name"`
+		Input             json.RawMessage   `json:"tool_input"`
+		Destination       gate.Repository   `json:"verified_destination"`
+		Checkout          gate.CheckoutKind `json:"checkout_kind,omitempty"`
+		Seats             gate.SeatPresence `json:"seat_presence,omitempty"`
+		PullRequestTarget string            `json:"pull_request_target,omitempty"`
+		PullRequestRepo   string            `json:"pull_request_repo,omitempty"`
+		PullRequestHead   string            `json:"pull_request_head,omitempty"`
+	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.Checkout, facts.Seats, facts.PullRequestTarget, facts.PullRequestRepo, facts.PullRequestHead}
 	canonical, err := json.Marshal(payload)
 	if err != nil {
 		return "", "", "", err
