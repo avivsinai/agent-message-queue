@@ -1,12 +1,15 @@
 package source_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // The session list's conversations[] attribute each harness session's spend
@@ -14,7 +17,14 @@ import (
 // root, a revoked record still attributes, an uncertain one does not, and
 // account limits stay off the chips except a reached limit.
 func TestBoardAttributesUsageThroughSessionConversations(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m := runBoard(t, fakeRunner{t: t, outputs: outputs("thread-open.json")}, true)
 	mapping := board.UsageMapping(m.Conversations)
 	cfg := usage.Config{Homes: map[string][]string{
@@ -68,15 +78,39 @@ func TestBoardAttributesUsageThroughSessionConversations(t *testing.T) {
 		t.Errorf("pi other = %d sessions, %+v; want 1 session, 150 fresh, no cost", pi.OtherSessions, pi.Other)
 	}
 
+	root := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(root, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: m.GeneratedAt}, Usage: m.Usage}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected := state.Project(board.DefaultConfig(), m.GeneratedAt, "test")
 	var b strings.Builder
-	if err := board.WriteViewText(&b, m, "cost"); err != nil {
+	if err := board.WriteViewText(&b, projected, "cost"); err != nil {
 		t.Fatal(err)
 	}
 	text := b.String()
 	// Slice lf55 groups by provider; each exact subject still binds the
 	// harness-reported reading to its own home and limit, never another login.
 	accountLine := func(provider, home, detail string) string {
-		alias := usage.AccountHomeAlias(provider, home)
+		alias := board.AccountHomeAlias([]byte("0123456789abcdef0123456789abcdef"), provider, home)
 		label := strings.TrimPrefix(alias, provider+"@")
 		return provider + ":\n    " + provider + " (" + label + ") [" + alias + "]" + detail
 	}

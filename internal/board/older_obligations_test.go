@@ -29,7 +29,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	if olderView == nil || olderView.Total != 4 || len(olderView.Owner) != 1 || olderView.Live != 1 || olderView.OffOrDormant != 1 || olderView.Unknown != 1 {
 		t.Fatalf("older obligations = %+v", olderView)
 	}
-	olderKey := publicMessageKey(ownerOld.Key)
+	olderKey := publicMessageKey(ownerOld.Key, testLabelKey)
 	if olderView.Owner[0].ID != olderKey || olderView.Owner[0].messageKey != ownerOld.Key || len(olderView.Owner[0].Answer) == 0 {
 		t.Fatalf("older owner answer = %+v", olderView.Owner)
 	}
@@ -49,7 +49,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	if got := byHandle["unknown-worker"]; got.Live || got.State != OlderSeatUnknown || got.Participant.Session != "s3" || got.Participant.Project != "" {
 		t.Fatalf("unknown participant = %+v", got)
 	}
-	if len(model.Asks) != 1 || model.Asks[0].Key != publicMessageKey(ownerCurrent.Key) {
+	if len(model.Asks) != 1 || model.Asks[0].Key != publicMessageKey(ownerCurrent.Key, testLabelKey) {
 		t.Fatalf("current asks changed: %+v", model.Asks)
 	}
 	problems, err := Check(model, DefaultConfig(), requestNow)

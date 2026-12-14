@@ -32,7 +32,7 @@ func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 func machineHistoryFixtureModel(t *testing.T) (Model, usage.HistoryViewSnapshot) {
 	t.Helper()
 	view := machineHistoryFixture(t)
-	m := Model{GeneratedAt: view.SourceTime, UsageState: "ready", Conversations: []Conversation{
+	m := Model{labelKey: testLabelKey, GeneratedAt: view.SourceTime, UsageState: "ready", Conversations: []Conversation{
 		{Session: "alpha", Handle: "red-seat", Provider: "claude", ID: "native-red", State: "ready"},
 		{Session: "lab", Handle: "blue-seat", Provider: "pi", ID: "native-blue", State: "revoked"},
 	}, Roster: []RosterSession{
@@ -125,13 +125,13 @@ func TestMachineHistoryFixtureFeedsAllFaces(t *testing.T) {
 
 func TestMachineHistoryStateFaces(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
-		m := WithMachineHistoryStatus(Model{UsageState: UsageOff}, false, false)
+		m := WithMachineHistoryStatus(Model{labelKey: testLabelKey, UsageState: UsageOff}, false, false)
 		if h := machineHistoryFields(m); h.Enabled || h.State != "disabled" || h.CostUSD != nil || len(h.Models) != 0 {
 			t.Fatalf("disabled history = %+v", h)
 		}
 	})
 	t.Run("reading", func(t *testing.T) {
-		m := WithMachineHistoryStatus(Model{UsageState: "ready"}, true, false)
+		m := WithMachineHistoryStatus(Model{labelKey: testLabelKey, UsageState: "ready"}, true, false)
 		page := buildMachineHistoryPage(m)
 		if page.ShowTotals || page.Total != "Reading history" {
 			t.Fatalf("reading page = %+v", page)
@@ -142,7 +142,7 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 		view.Pass.State, view.Pass.More = "partial", true
 		view.Pass.ErrorCodes = []string{"cache_write"}
 		view.Merge.Stats.More = true
-		m := WithMachineHistorySnapshot(Model{UsageState: "ready"}, &view)
+		m := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, UsageState: "ready"}, &view)
 		if h := machineHistoryFields(m); h.State != "partial" || h.Pass.State != "partial" {
 			t.Fatalf("partial history became failed: %+v", h)
 		}
@@ -150,7 +150,7 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 	t.Run("complete without usage", func(t *testing.T) {
 		view := machineHistoryFixture(t)
 		view.Merge.Buckets = nil
-		m := WithMachineHistorySnapshot(Model{UsageState: "ready"}, &view)
+		m := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, UsageState: "ready"}, &view)
 		page := buildMachineHistoryPage(m)
 		if page.Total != "No history" || page.ShowTotals {
 			t.Fatalf("empty complete history fabricated figures: %+v", page)
