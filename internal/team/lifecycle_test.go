@@ -107,6 +107,29 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	}
 }
 
+func TestCloseDeclaredRecordWithoutSessionFolder(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "alpha"), filepath.Join(root, "alpha-gone")); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := CloseDeclaredRecord(root, "alpha")
+	if err != nil || closed.State != "closed" {
+		t.Fatalf("close without session folder = %+v, %v", closed, err)
+	}
+	stored, err := ReadRecord(root, "alpha")
+	if err != nil || stored.State != "closed" {
+		t.Fatalf("stored close = %+v, %v", stored, err)
+	}
+}
+
 func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
 	root := initializedRoot(t)
 	initializeDeclaredSession(t, root, "alpha")

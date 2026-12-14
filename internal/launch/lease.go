@@ -129,23 +129,16 @@ type LeaseInspection struct {
 }
 
 func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
-	lease, err := acquireLeaseWithoutDeclaredFact(root, nonce)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkDeclaredFact(root); err != nil {
-		return nil, errors.Join(err, lease.Release())
-	}
-	return lease, nil
+	return acquireSessionLease(root, nonce, true)
 }
 
 // AcquireDeclarationLease serializes declaration with launch writers. It does
 // not enforce the declaration fact because declaration owns that fact's write.
 func AcquireDeclarationLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
-	return acquireLeaseWithoutDeclaredFact(root, nonce)
+	return acquireSessionLease(root, nonce, false)
 }
 
-func acquireLeaseWithoutDeclaredFact(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
+func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFact bool) (*Lease, error) {
 	if root == nil {
 		return nil, fmt.Errorf("missing pinned session root")
 	}
@@ -171,6 +164,11 @@ func acquireLeaseWithoutDeclaredFact(root *fsq.DeliveryRoot, nonce string) (*Lea
 		case LeaseUnverified:
 			return &LeaseUnverifiedError{Evidence: inspection.Evidence}
 		case LeaseStale, LeaseMissing:
+			if enforceDeclaredFact {
+				if err := checkDeclaredFact(root); err != nil {
+					return err
+				}
+			}
 			secret, err = newSecret()
 			if err != nil {
 				return err

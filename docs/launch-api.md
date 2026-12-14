@@ -794,7 +794,9 @@ Prepare is read-only. It returns the exact subject schema, subject, plan, and
 trust digests, a preview, current observations, and required actions. Apply
 accepts the original Prepare request, the returned subject schema and digest,
 and one explicit decision for each required action. It recomputes the subject
-under that schema and fails closed if state changed.
+under that schema and fails closed if state changed. A declared or invalid
+launch fact returns `action_required` with reason `launch_lease_unavailable`;
+the public result does not include the internal fact diagnostic or remedy.
 
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes

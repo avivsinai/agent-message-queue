@@ -495,13 +495,18 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 				locked, err = lockDeclaredLaunch(root, record.Session)
 			} else {
 				locked, err = acquireDeclaredSessionLease(root, record.Session)
+				if errors.Is(err, fs.ErrNotExist) {
+					locked, err = nil, nil
+				}
 			}
 			if err != nil {
 				return err
 			}
-			defer func() { returnErr = errors.Join(returnErr, locked.close()) }()
-			if err := launch.WriteDeclaredFact(locked.root, locked.lease, record.Session); err != nil {
-				return err
+			if locked != nil {
+				defer func() { returnErr = errors.Join(returnErr, locked.close()) }()
+				if err := launch.WriteDeclaredFact(locked.root, locked.lease, record.Session); err != nil {
+					return err
+				}
 			}
 		}
 		if readErr == nil {

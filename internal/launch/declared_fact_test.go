@@ -3,11 +3,14 @@ package launch
 import (
 	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestDeclaredFactLeaseCompatibilityAndValidation(t *testing.T) {
@@ -25,6 +28,12 @@ func TestDeclaredFactLeaseCompatibilityAndValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, root := openTestRoot(t)
 			session := filepath.Base(root.Base())
+			var logs bytes.Buffer
+			if tt.name == "absent fact keeps legacy launch" {
+				previous := log.Writer()
+				log.SetOutput(&logs)
+				defer log.SetOutput(previous)
+			}
 			if tt.writeFact {
 				lease, err := AcquireDeclarationLease(root, "")
 				if err != nil {
@@ -53,6 +62,9 @@ func TestDeclaredFactLeaseCompatibilityAndValidation(t *testing.T) {
 				}
 				if err := lease.Release(); err != nil {
 					t.Fatal(err)
+				}
+				if logs.Len() != 0 {
+					t.Fatalf("ordinary legacy launch logged %q", logs.String())
 				}
 				return
 			}
@@ -133,9 +145,49 @@ func TestCheckDeclarationRecoveryRefusesUnreadableJournal(t *testing.T) {
 	}
 }
 
-func TestCheckDeclarationRecoveryRefusesOpenExecutionTicket(t *testing.T) {
+func quotedExecutionFixture(t *testing.T) executionFixture {
+	t.Helper()
 	fixture := newExecutionFixture(t)
+	if err := fixture.root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	moved := fixture.project + " o'q"
+	if err := os.Rename(fixture.project, moved); err != nil {
+		t.Fatal(err)
+	}
+	fixture.project = moved
+	fixture.session = filepath.Join(moved, "session")
+	fixture.cwd = filepath.Join(moved, "work")
+	identity, err := fsq.SnapshotDeliveryRoot(fixture.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(fixture.session, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.root = root
+	t.Cleanup(func() { _ = root.Close() })
+	return fixture
+}
+
+func TestCheckDeclarationRecoveryRefusesOpenExecutionTicket(t *testing.T) {
+	fixture := quotedExecutionFixture(t)
 	ticket, _ := seedPendingCodexDaemonExecution(t, fixture, testLaunchNonce)
+	ticket.State, ticket.Reason = ExecutionIdentityRequested, "interrupted before identity acquisition"
+	writeLease, err := AcquireDeclarationLease(fixture.root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLease.LockHandles(ticket.Handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, writeLease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLease.Release(); err != nil {
+		t.Fatal(err)
+	}
 	lease, err := AcquireDeclarationLease(fixture.root, testLaunchNonce)
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +197,11 @@ func TestCheckDeclarationRecoveryRefusesOpenExecutionTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, inspectErr := InspectExecutionCleanup(fixture.root, ticket.Handle); inspectErr != nil {
+		t.Fatalf("cleanup inspection = %v", inspectErr)
+	}
 	err = CheckDeclarationRecovery(fixture.root, lease, "alpha")
-	if err == nil || !strings.Contains(err.Error(), "open executable launch ticket") || !strings.Contains(err.Error(), "amq cleanup --launch-execution codex") {
+	if err == nil || !strings.Contains(err.Error(), "open executable launch ticket") || !strings.Contains(err.Error(), "amq cleanup --launch-execution codex") || !strings.Contains(err.Error(), "--dry-run") || !strings.Contains(err.Error(), shellQuote(fixture.root.Base())) {
 		t.Fatalf("recovery error = %v", err)
 	}
 	if err := lease.Release(); err != nil {
@@ -155,6 +210,69 @@ func TestCheckDeclarationRecoveryRefusesOpenExecutionTicket(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("execution ticket changed after refusal: %v", err)
+	}
+}
+
+func TestCheckDeclarationRecoveryNamesNewSessionWhenCleanupCannotRemoveState(t *testing.T) {
+	for _, kind := range []string{"claude ticket", "unreadable ticket", "non-ticket entry"} {
+		t.Run(kind, func(t *testing.T) {
+			fixture := quotedExecutionFixture(t)
+			evidence := filepath.Join(fixture.session, executionDirectory, "claude.json")
+			switch kind {
+			case "claude ticket":
+				ticket := mustExecutionTicket(t, fixture, testLaunchNonce)
+				writeLease, err := AcquireDeclarationLease(fixture.root, testLaunchNonce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeLease.LockHandles(ticket.Handle); err != nil {
+					t.Fatal(err)
+				}
+				if err := WriteExecutionTicket(fixture.root, writeLease, ticket); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeLease.Release(); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable ticket":
+				if err := os.MkdirAll(filepath.Dir(evidence), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(evidence, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "non-ticket entry":
+				evidence = filepath.Join(fixture.session, executionDirectory, ".tmp-123")
+				if err := os.MkdirAll(filepath.Dir(evidence), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(evidence, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := AcquireDeclarationLease(fixture.root, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = CheckDeclarationRecovery(fixture.root, lease, "alpha")
+			if err == nil || !strings.Contains(err.Error(), "declare the fleet in a new session") || strings.Contains(err.Error(), "cleanup --launch-execution") || strings.Contains(err.Error(), "amq launch close") {
+				t.Fatalf("recovery error = %v", err)
+			}
+			if kind == "claude ticket" && !strings.Contains(err.Error(), "for claude (state pending)") {
+				t.Fatalf("Claude recovery error = %v", err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(evidence)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("recovery evidence changed after refusal: %v", err)
+			}
+		})
 	}
 }
 

@@ -157,6 +157,13 @@ func TestApplyDeclaredFactCompatibilityAndRefusal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var beforeLaunchDir os.FileInfo
+			if tt.want != "" {
+				beforeLaunchDir, err = os.Stat(filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := snapshotTestTree(t, fixture.request.Target.SessionRoot)
 			result, err := Apply(context.Background(), ApplyRequestV1{
 				RequestVersion: RequestVersionV1,
@@ -176,6 +183,13 @@ func TestApplyDeclaredFactCompatibilityAndRefusal(t *testing.T) {
 			}
 			if after := snapshotTestTree(t, fixture.request.Target.SessionRoot); after != before {
 				t.Fatalf("refused Apply changed the session:\nbefore=%s\nafter=%s", before, after)
+			}
+			afterLaunchDir, statErr := os.Stat(filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch"))
+			if statErr != nil {
+				t.Fatal(statErr)
+			}
+			if !afterLaunchDir.ModTime().Equal(beforeLaunchDir.ModTime()) {
+				t.Fatalf("refused Apply rewrote the launch lease: before=%v after=%v", beforeLaunchDir.ModTime(), afterLaunchDir.ModTime())
 			}
 		})
 	}

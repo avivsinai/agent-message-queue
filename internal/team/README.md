@@ -73,20 +73,23 @@ does not launch, adopt, or remap a seat.
 `EnsureRecord` refuses an open declaration when its child session has
 `meta/launch/binding.json`, an unresolved or unreadable launch journal, or an
 open executable launch ticket. It returns `ErrLaunchBindingExists` without
-publishing a team record and preserves every recovery file. Refusals name the
-corresponding `amq cleanup --launch-journal` or `amq cleanup --launch-execution`
-inspection and recovery command.
+publishing a team record and preserves every recovery file. Refusals name an
+applicable cleanup command when one supports the saved state. Other execution
+state requires declaration in a new session because no cleanup command removes
+it.
 `CloseDeclaredRecord` closes only a declared record, keeps its model history,
-and leaves harness and launch processes alone. Closing a launched record
-refers the owner to `amq launch close --session <session>`.
+and leaves harness and launch processes alone. Close still serializes with the
+session lease when the session folder exists. If that folder is absent, close
+writes only the closed team record. Closing a launched record refers the owner
+to `amq launch close --session <session>`.
 `CheckLaunchAllowed` refuses both open and closed declared records because
 this record model has no new-generation field. It does not adopt a declared
 record or remap its seats. Declared records point to the launch-owned,
 versioned `meta/launch/declared.json` fact through `declaration_fact`. Every
 launch lease acquisition checks that fact before caller preflight or mutation,
 including public `launchapi.Apply`. A missing fact allows pre-change teams to
-launch and logs the re-declaration remedy; a present unreadable, invalid, or
-wrong-version fact fails closed. Replaying an older declaration migrates its
+launch without changing normal launch output; a present unreadable, invalid,
+or wrong-version fact fails closed. Replaying an older declaration migrates its
 missing record pointer and writes the sidecar without changing creation or
 model history.
 

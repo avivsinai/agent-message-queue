@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"path/filepath"
 	"strings"
 
@@ -52,7 +51,6 @@ func checkDeclaredFact(root *fsq.DeliveryRoot) error {
 	session := filepath.Base(root.Base())
 	file, info, err := root.OpenRegularNoFollow(DeclaredFactPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		log.Printf("team %s: declared fact missing; re-run amq team declare to record it", session)
 		return nil
 	}
 	if err != nil {
@@ -106,18 +104,32 @@ func CheckDeclarationRecovery(root *fsq.DeliveryRoot, lease *Lease, session stri
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("cannot verify launch execution tickets for session %s: %v; run amq launch close --session %s before declaring the team", session, err, session)
+		return declarationExecutionWithoutCleanup(session, "", "")
 	}
 	if len(entries) > 0 {
 		entry := entries[0]
 		handle, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || fsq.ValidateHandle(handle) != nil {
-			return fmt.Errorf("cannot verify launch execution tickets for session %s; run amq launch close --session %s before declaring the team", session, session)
+			return declarationExecutionWithoutCleanup(session, "", "")
 		}
-		if _, err := LoadExecutionTicket(root, handle); err != nil {
-			return fmt.Errorf("cannot verify the launch execution ticket for %s in session %s: %v; resolve it with amq cleanup --launch-execution %s --root %s before declaring the team", handle, session, err, handle, shellQuote(root.Base()))
+		ticket, err := LoadExecutionTicket(root, handle)
+		if err != nil {
+			return declarationExecutionWithoutCleanup(session, handle, "")
 		}
-		return fmt.Errorf("session %s has an open executable launch ticket for %s; resolve it with amq cleanup --launch-execution %s --root %s before declaring the team", session, handle, handle, shellQuote(root.Base()))
+		if _, err := InspectExecutionCleanup(root, handle); err != nil {
+			return declarationExecutionWithoutCleanup(session, handle, string(ticket.State))
+		}
+		return fmt.Errorf("session %s has an open executable launch ticket for %s; resolve it with amq cleanup --launch-execution %s --root %s --dry-run before declaring the team", session, handle, handle, shellQuote(root.Base()))
 	}
 	return nil
+}
+
+func declarationExecutionWithoutCleanup(session, handle, state string) error {
+	if handle == "" {
+		return fmt.Errorf("session %s keeps launch execution state that no cleanup command removes; declare the fleet in a new session", session)
+	}
+	if state == "" {
+		return fmt.Errorf("session %s keeps unreadable launch execution state for %s that no cleanup command removes; declare the fleet in a new session", session, handle)
+	}
+	return fmt.Errorf("session %s keeps launch execution state for %s (state %s) that no cleanup command removes; declare the fleet in a new session", session, handle, state)
 }
