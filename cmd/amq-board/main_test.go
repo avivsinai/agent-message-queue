@@ -166,8 +166,16 @@ func serveInstructionHistoryFixture(root string) {
 		case "open":
 			fmt.Print("{\"schema\":\"amq/thread-open/v1\"}\n")
 		case "list":
+			if os.Getenv(historyInstructionEnv) == "2" {
+				fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
+				return
+			}
 			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[{\"thread_id\":\"owner-instructions\",\"roots\":[{\"root\":%q,\"session\":\"\",\"agents\":[\"lead\",\"user\"],\"message_ids\":[\"promote-1\"]}]}],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root, root)
 		case "--id":
+			if os.Getenv(historyInstructionEnv) == "2" {
+				fmt.Print("[]\n")
+				return
+			}
 			fmt.Print(`[{"id":"promote-1","thread":"owner-instructions","from":"lead","to":["user"],"kind":"event","created":"2026-01-02T03:04:05Z","refs":["capture-1"],"context":{"instruction_lifecycle":{"schema":1,"operation":"promote","actor":"lead","channel":"agent_session","instruction_id":"capture-1","kind":"instruction","assignee":"coder"}}}]`)
 		}
 	}
@@ -233,7 +241,7 @@ func TestMain(m *testing.M) {
 	}
 	if root, ok := os.LookupEnv(historyFixtureEnv); ok {
 		// The shared binary avoids ETXTBSY races from parallel watch tests.
-		if os.Getenv(historyInstructionEnv) == "1" {
+		if os.Getenv(historyInstructionEnv) != "" {
 			serveInstructionHistoryFixture(root)
 		} else {
 			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
