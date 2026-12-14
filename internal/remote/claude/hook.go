@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -114,6 +115,18 @@ func InstalledGateHookBinary(home string) (string, error) {
 func InstalledGateLearningHook(home string) bool {
 	binary, err := InstalledGateHookBinary(home)
 	if err != nil {
+		return false
+	}
+	disabled, err := HooksDisabledAt(SettingsPath(home))
+	if err != nil || disabled {
+		return false
+	}
+	resolved, err := exec.LookPath(binary)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	for _, spec := range gateSpecs() {

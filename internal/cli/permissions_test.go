@@ -418,6 +418,92 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	}
 }
 
+func TestPermissionsQueueStatusRequiresLiveMailbox(t *testing.T) {
+	for _, mode := range []string{"unknown", "live"} {
+		t.Run(mode, func(t *testing.T) {
+			home := permissionTestHome(t)
+			root := t.TempDir()
+			if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AM_ROOT", root)
+			t.Setenv("AM_ME", "agent")
+			permissionInstallGateHook(t, home)
+			permissionEnableQueuePolicy(t, root)
+			if mode == "live" {
+				permissionPhoneBinding(t, root, "agent")
+			} else {
+				t.Setenv(binding.EnvPath, filepath.Join(secureTempDirForTest(t), "binding.json"))
+				if err := binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: "agent", Name: "unknown", Label: "unknown"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var status struct {
+				OwnsQuestions bool `json:"owns_questions"`
+			}
+			want := mode == "live"
+			if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions != want {
+				t.Fatalf("%s binding status = %s, %v; want %t", mode, output, err, want)
+			}
+		})
+	}
+}
+
+func TestPermissionsQueueStatusRequiresActiveExecutableHooks(t *testing.T) {
+	for _, mode := range []string{"disabled", "missing-executable"} {
+		t.Run(mode, func(t *testing.T) {
+			home := permissionTestHome(t)
+			root := t.TempDir()
+			if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AM_ROOT", root)
+			t.Setenv("AM_ME", "agent")
+			permissionInstallGateHook(t, home)
+			permissionPhoneBinding(t, root, "agent")
+			permissionEnableQueuePolicy(t, root)
+			switch mode {
+			case "disabled":
+				settings := claude.SettingsPath(home)
+				raw, err := os.ReadFile(settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var document map[string]any
+				if err := json.Unmarshal(raw, &document); err != nil {
+					t.Fatal(err)
+				}
+				document["disableAllHooks"] = true
+				raw, err = json.Marshal(document)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(settings, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-executable":
+				if err := os.Remove(filepath.Join(home, "amq-test")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var status struct {
+				OwnsQuestions bool `json:"owns_questions"`
+			}
+			if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+				t.Fatalf("%s hook status = %s, %v", mode, output, err)
+			}
+		})
+	}
+}
+
 func TestPermissionsQueueStatusPolicyUnavailableKeepsFallback(t *testing.T) {
 	for _, mode := range []string{"disabled", "missing", "unreadable", "corrupt"} {
 		t.Run(mode, func(t *testing.T) {

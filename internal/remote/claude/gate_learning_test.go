@@ -250,7 +250,7 @@ func TestGateLearningBindingErrorKeepsGateDenial(t *testing.T) {
 }
 
 func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
-	for _, mode := range []string{"unbound", "mailbox", "mailbox-partial-hooks", "native", "mailbox-other-root"} {
+	for _, mode := range []string{"unbound", "mailbox", "mailbox-unknown", "mailbox-partial-hooks", "native", "mailbox-other-root"} {
 		t.Run(mode, func(t *testing.T) {
 			home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -317,6 +317,8 @@ func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 			switch mode {
 			case "mailbox", "mailbox-partial-hooks":
 				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
+			case "mailbox-unknown":
+				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "agent", Name: "queue", Label: "queue"})
 			case "mailbox-other-root":
 				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: t.TempDir(), Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
 			case "native":
