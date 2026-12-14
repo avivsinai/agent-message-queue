@@ -36,9 +36,7 @@ var gateHTTPTestBindingID atomic.Int64
 
 func clearAgentSessionForTest(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
-		t.Setenv(name, "")
-	}
+	clearBoardOwnerIdentity(t)
 }
 
 func newGateHTTPFixture(t *testing.T) gateHTTPFixture {
