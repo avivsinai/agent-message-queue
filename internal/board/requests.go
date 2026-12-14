@@ -416,9 +416,6 @@ func (x requestIndex) request(key string, now time.Time) Request {
 	r := Request{Message: m, Summary: summary, Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
 	r.ReplyBy = replyTime(m)
 	created, dated := messageTime(m)
-	if dated && m.Kind == format.KindQuestion && !r.Ruling && slices.Contains(m.To, reservedHuman) {
-		r.ReplyBy = pausedDeadline(created, r.ReplyBy, x.s.AwayPeriods)
-	}
 	if dated && !created.After(now) {
 		r.Age = RequestOlder
 		if !created.Before(now.Add(-RequestWindow)) {
@@ -780,6 +777,24 @@ func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
+		if r.Message.Kind == format.KindQuestion && !r.Ruling {
+			ownerIsOnlyOpenRecipient := false
+			for _, obligation := range obligations[key] {
+				if !obligation.Open() {
+					continue
+				}
+				if obligation.Owner.Handle != reservedHuman {
+					ownerIsOnlyOpenRecipient = false
+					break
+				}
+				ownerIsOnlyOpenRecipient = true
+			}
+			if ownerIsOnlyOpenRecipient {
+				if created, dated := messageTime(r.Message); dated {
+					r.ReplyBy = pausedDeadline(created, r.ReplyBy, x.s.AwayPeriods)
+				}
+			}
+		}
 		var mergedReview bool
 		r.SettleReason, mergedReview = settledRequestReason(x, r, mergedIdx)
 		unresolved := olderRequestUnresolved(obligations[key])

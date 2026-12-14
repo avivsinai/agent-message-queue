@@ -227,6 +227,33 @@ func TestAwayRetentionKeepsIndexedClocksAfterIncrementalCommit(t *testing.T) {
 	}
 }
 
+func TestAwaySharedRequestKeepsAgentDeadline(t *testing.T) {
+	created := requestNow.Add(-4 * time.Hour)
+	original := requestNow.Add(-2 * time.Hour)
+	question := awayOwnerQuestion("shared-owner-agent", created, original, true)
+	question.To = []string{reservedHuman, "worker"}
+	question.Copies[0].Agents = []string{"lead", reservedHuman, "worker"}
+	answer := requestMessage("shared-owner-answer", format.KindAnswer, question.Thread, reservedHuman, []string{"lead"}, "s1", created.Add(time.Hour), question.ID)
+	state := requestSnapshot(question, answer)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: requestNow}}
+	viewAt := requestNow.Add(-time.Hour)
+	view := state.RequestView(viewAt)
+	for _, list := range [][]Request{view.Recent, view.Older, view.Undated} {
+		for _, request := range list {
+			if request.Message.ID == question.ID {
+				if !request.Open {
+					t.Fatal("agent obligation is not open in the regression fixture")
+				}
+				if !request.ReplyBy.Equal(original) {
+					t.Fatalf("shared request moved live agent deadline to %s, want %s", request.ReplyBy, original)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("shared request missing from RequestView")
+}
+
 func TestAwayDoesNotPauseOwnerTodoDeadline(t *testing.T) {
 	created := requestNow.Add(-2 * time.Hour)
 	original := requestNow
