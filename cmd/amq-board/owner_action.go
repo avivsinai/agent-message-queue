@@ -179,6 +179,11 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 			return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
 		}
 	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")
 	}

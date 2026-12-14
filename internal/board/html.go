@@ -30,8 +30,8 @@ var (
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + codersCSS
-	pageJS  = basePageJS + "\n" + teamJS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS
+	pageJS  = basePageJS + "\n" + teamJS + "\n" + teamOrgJS
 )
 
 var pageTemplate = sync.OnceValue(loadPageTemplate)
@@ -184,6 +184,7 @@ func (p pageData) HasView(id string) bool {
 // --json and model.json, so the page size does not grow with history.
 type pageModel struct {
 	Newteam     NewTeamView       `json:"newteam"`
+	TeamOrg     *TeamOrgPage      `json:"team_org,omitempty"`
 	Dir         string            `json:"dir"`
 	GeneratedAt time.Time         `json:"generated_at"`
 	PublishedAt time.Time         `json:"published_at,omitempty"`
@@ -216,7 +217,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster)}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster), TeamOrg: m.TeamPage.Org}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true

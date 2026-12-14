@@ -91,7 +91,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.readErr != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
 	}
-	facts, err = gateHookFacts(in, scope.policy)
+	facts, err = gateHookFacts(in, scope.policy, scope.factScope())
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
 		return writeDecision(result)
@@ -109,6 +109,14 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	result, _ := gate.Decide(scope.policy, facts)
 	matched = true
+	if result.PullRequestHeadError != "" {
+		return writeDecision(result)
+	}
+	if result.PullRequest != nil {
+		facts.PullRequestTarget = result.PullRequest.Target
+		facts.PullRequestRepo = result.PullRequest.Repo
+		facts.PullRequestHead = result.PullRequest.Head
+	}
 	if result.Decision == gate.Allow {
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)
@@ -196,7 +204,7 @@ func recordExternalRefusal(in permissionInput, auth actiongate.Authorization, no
 	}
 }
 
-func gateHookFacts(in permissionInput, policy gate.Policy) (gate.Facts, error) {
+func gateHookFacts(in permissionInput, policy gate.Policy, queueScope gatefacts.QueueScope) (gate.Facts, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	facts := gate.Facts{
@@ -204,12 +212,7 @@ func gateHookFacts(in permissionInput, policy gate.Policy) (gate.Facts, error) {
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
 	}
-	repository, err := gatefacts.DiscoverForCall(ctx, policy, facts)
-	if err != nil {
-		return gate.Facts{}, err
-	}
-	facts.Repository = repository
-	return facts, nil
+	return gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {
