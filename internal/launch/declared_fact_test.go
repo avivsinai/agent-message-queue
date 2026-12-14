@@ -133,7 +133,7 @@ func TestCheckDeclarationRecoveryRefusesUnreadableJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = CheckDeclarationRecovery(root, lease, "root")
-	if err == nil || !strings.Contains(err.Error(), "cannot verify the launch journal") {
+	if err == nil || !strings.Contains(err.Error(), "declare the fleet in a new session") || strings.Contains(err.Error(), "cleanup --launch-journal") {
 		t.Fatalf("recovery error = %v", err)
 	}
 	if err := lease.Release(); err != nil {
@@ -169,6 +169,32 @@ func quotedExecutionFixture(t *testing.T) executionFixture {
 	fixture.root = root
 	t.Cleanup(func() { _ = root.Close() })
 	return fixture
+}
+
+func TestCheckDeclarationRecoveryOffersCleanupForReadableInvalidJournal(t *testing.T) {
+	_, root := openTestRoot(t)
+	lease, err := AcquireDeclarationLease(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := JournalPath(root.Base())
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckDeclarationRecovery(root, lease, "root")
+	if err == nil || !strings.Contains(err.Error(), "cleanup --launch-journal") || strings.Contains(err.Error(), "new session") {
+		t.Fatalf("recovery error = %v", err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != "{}" {
+		t.Fatalf("readable invalid journal changed: %q, %v", after, err)
+	}
 }
 
 func TestCheckDeclarationRecoveryRefusesOpenExecutionTicket(t *testing.T) {

@@ -79,6 +79,18 @@ func runTeamClose(args []string) error {
 		return err
 	}
 	_, base, err := resolveTeamSession(common, session)
+	if err != nil && GetExitCode(err) == ExitNotFound {
+		// Closing an existing declaration must not require its child folder.
+		// Re-resolve only the base through the same pins and owner context.
+		var root string
+		root, _, err = resolveMailboxRoot(common, "")
+		if err == nil {
+			err = guardMailboxContext("team", root, false, false, common.rootExplicit())
+		}
+		if err == nil {
+			base, err = sessionBaseRoot(root)
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -97,6 +97,9 @@ func CheckDeclarationRecovery(root *fsq.DeliveryRoot, lease *Lease, session stri
 	if _, err := LoadJournal(root); err == nil {
 		return fmt.Errorf("session %s has an unresolved launch journal; inspect it with %s and resolve it before declaring the team", session, journalRemedy)
 	} else if !errors.Is(err, fs.ErrNotExist) {
+		if _, _, readErr := readJournalUnvalidated(root); readErr != nil {
+			return fmt.Errorf("session %s keeps an unreadable launch journal that no cleanup command removes: %v; declare the fleet in a new session", session, readErr)
+		}
 		return fmt.Errorf("cannot verify the launch journal for session %s: %v; inspect it with %s and resolve it before declaring the team", session, err, journalRemedy)
 	}
 	entries, err := root.ReadDir(executionDirectory)

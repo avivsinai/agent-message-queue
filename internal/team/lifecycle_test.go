@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
@@ -130,6 +133,40 @@ func TestCloseDeclaredRecordWithoutSessionFolder(t *testing.T) {
 	}
 }
 
+func TestCloseDeclaredRecordRefusesHeldSessionLease(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err != nil {
+		t.Fatal(err)
+	}
+	sessionPath := filepath.Join(root, "alpha")
+	identity, err := fsq.SnapshotDeliveryRoot(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := fsq.OpenDeliveryRoot(sessionPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	lease, err := launch.AcquireDeclarationLease(session, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil {
+		t.Fatal("close bypassed a held session lease")
+	}
+	stored, err := ReadRecord(root, "alpha")
+	if err != nil || stored.State != "open" {
+		t.Fatalf("held-lease close changed the record: %+v, %v", stored, err)
+	}
+}
+
 func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
 	root := initializedRoot(t)
 	initializeDeclaredSession(t, root, "alpha")
@@ -145,7 +182,7 @@ func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = EnsureRecord(root, declaration)
-	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "managed launch state exists") || !strings.Contains(err.Error(), "amq cleanup --launch-journal") {
+	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "managed launch state exists") || !strings.Contains(err.Error(), "declare the fleet in a new session") || strings.Contains(err.Error(), "cleanup --launch-journal") {
 		t.Fatalf("declaration error = %v", err)
 	}
 	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
@@ -153,6 +190,33 @@ func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
 	}
 	after, err := os.ReadFile(journalPath)
 	if err != nil || string(after) != "{" {
+		t.Fatalf("journal changed after declaration refusal: %q, %v", after, err)
+	}
+}
+
+func TestDeclareOffersCleanupForReadableInvalidJournal(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	journalPath := filepath.Join(root, "alpha", "meta", "launch", "journal.json")
+	if err := os.MkdirAll(filepath.Dir(journalPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = EnsureRecord(root, declaration)
+	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "amq cleanup --launch-journal") || strings.Contains(err.Error(), "new session") {
+		t.Fatalf("declaration error = %v", err)
+	}
+	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
+		t.Fatalf("declaration published after invalid journal: present=%t, %v", present, err)
+	}
+	after, err := os.ReadFile(journalPath)
+	if err != nil || string(after) != "{}" {
 		t.Fatalf("journal changed after declaration refusal: %q, %v", after, err)
 	}
 }

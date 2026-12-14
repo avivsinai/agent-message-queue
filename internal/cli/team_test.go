@@ -96,6 +96,22 @@ func TestTeamCloseUsesTheOwnerRouteAndKeepsHistory(t *testing.T) {
 	}
 }
 
+func TestTeamCloseWithMissingSessionFolder(t *testing.T) {
+	base, _ := teamCLIFixture(t, "alpha", team.OriginDeclared)
+	t.Setenv(envRoot, base)
+	if err := os.Rename(filepath.Join(base, "alpha"), filepath.Join(base, "alpha-gone")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error { return runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}) })
+	if err != nil || !strings.Contains(out, "Closed alpha") {
+		t.Fatalf("close with missing session folder = %q, %v", out, err)
+	}
+	record, err := team.ReadRecord(base, "alpha")
+	if err != nil || record.State != "closed" {
+		t.Fatalf("stored close = %+v, %v", record, err)
+	}
+}
+
 func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 	base, _ := teamCLIFixture(t, "alpha", team.OriginLaunched)
 	t.Setenv(envRoot, base)
