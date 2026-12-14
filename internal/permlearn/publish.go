@@ -257,12 +257,30 @@ func deliverQuestion(root *fsq.DeliveryRoot, question Question, data []byte) err
 	return fmt.Errorf("permission learning question identity changed")
 }
 
+func closeQuestionID(questionID string) (string, error) {
+	if !validMessageID(questionID) {
+		return "", fmt.Errorf("permission learning question identity is invalid")
+	}
+	separator := strings.LastIndex(questionID, "_")
+	if separator <= 0 {
+		return "", fmt.Errorf("permission learning question identity is invalid")
+	}
+	digest := sha256.Sum256([]byte("permlearn-close\x00" + questionID))
+	return questionID[:separator+1] + hex.EncodeToString(digest[:])[:8], nil
+}
+
 // CloseQuestion withdraws one published learning ask through the ordinary
-// settled-through decision marker. It grants no permission by itself.
+// settled-through decision marker. One deterministic close ID makes retries
+// and concurrent publishers idempotent. It grants no permission by itself.
 func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) error {
-	id, err := format.NewMessageID(time.Now())
+	id, err := closeQuestionID(question.ID)
 	if err != nil {
 		return err
+	}
+	if exists, known := questionFilePresence(root, id); known && exists {
+		return nil
+	} else if !known {
+		return fmt.Errorf("permission learning close state is unreadable")
 	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: id, From: question.From, To: []string{thread.HumanHandle},
@@ -275,7 +293,13 @@ func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) err
 		return err
 	}
 	_, err = fsq.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data)
-	return err
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if exists, known := questionFilePresence(root, id); known && exists {
+		return nil
+	}
+	return fmt.Errorf("permission learning close delivery is uncertain")
 }
 
 // SuppressQuestionAfterClose records that the phone question already closed.
