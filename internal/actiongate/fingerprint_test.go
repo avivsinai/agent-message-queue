@@ -1,6 +1,7 @@
 package actiongate
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
@@ -109,33 +111,69 @@ func TestFingerprintBindsResolvedDirectoryIdentity(t *testing.T) {
 	}
 }
 
-func TestFailedRunWithIncompleteDirectorySnapshotReusesApproval(t *testing.T) {
-	policy, seat, facts := fingerprintFixture()
-	facts.ToolInput = json.RawMessage(`{"command":"rm -rf build/*"}`)
-	facts.Repository.ResolvedWorktree = facts.Repository.Worktree
-	facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{"/workspace/seat/subdir/build/*": {}}
-	facts.DirectoryResolutionComplete = false
-	call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-incomplete-1", PermissionMode: "default"}
-	call.Match, _ = gate.Decide(policy, facts)
-	s := newTestStore(t)
-	first, err := s.Prepare(call, testTime)
-	if err != nil || first.Decision != gate.Ask {
-		t.Fatalf("incomplete snapshot did not reach an owner prompt: %+v, %v", first, err)
-	}
-	approve(t, s, call, first.RequestID, dialog.ByBuzz)
-	if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	retry := call
-	retry.ToolCallID = "tool-incomplete-2"
-	retry.Match, _ = gate.Decide(policy, retry.Facts)
-	authorization, err := s.Prepare(retry, testTime.Add(5*time.Second))
-	if err != nil || authorization.Decision != gate.Allow || authorization.RequestID != first.RequestID {
-		t.Fatalf("failed run with incomplete snapshot = %+v, %v; want the same approval", authorization, err)
-	}
-	original, err := s.View(first.RequestID, testTime.Add(5*time.Second))
-	if err != nil || original.Status != Approved {
-		t.Fatalf("original incomplete approval = %+v, %v; want approved", original, err)
+func TestDirectoryEvidenceControlsApprovalReuse(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		complete      bool
+		finish        bool
+		sameToolCall  bool
+		before        Status
+		after         Status
+		decision      string
+		sameRequestID bool
+	}{
+		{name: "incomplete after failure is one time", finish: true, before: Expired, after: Expired, decision: gate.Ask},
+		{name: "incomplete without finish is one time", sameToolCall: true, before: Approved, after: Expired, decision: gate.Ask},
+		{name: "complete reuses after failure", complete: true, finish: true, before: Approved, after: Approved, decision: gate.Allow, sameRequestID: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy, seat, facts := fingerprintFixture()
+			facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+			if test.complete {
+				facts.ToolInput = json.RawMessage(`{"command":"rm -rf build/*"}`)
+				key := "/workspace/seat/subdir/build"
+				facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{
+					key: {Logical: "/workspace/seat/subdir/build", Physical: "/workspace/seat/subdir/build"},
+				}
+				facts.DirectoryResolutionComplete = true
+			} else {
+				facts.ToolInput = json.RawMessage(`{"command":"cd missing && rm -f ../x"}`)
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				facts = gatefacts.ResolveDirectories(ctx, facts)
+			}
+			call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-directory-1", PermissionMode: "default"}
+			call.Match, _ = gate.Decide(policy, facts)
+			s := newTestStore(t)
+			first, err := s.Prepare(call, testTime)
+			if err != nil || first.Decision != gate.Ask {
+				t.Fatalf("first request = %+v, %v", first, err)
+			}
+			approve(t, s, call, first.RequestID, dialog.ByBuzz)
+			if test.finish {
+				if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			original, err := s.View(first.RequestID, testTime.Add(5*time.Second))
+			if err != nil || original.Status != test.before || original.DirectoryEvidenceIncomplete == test.complete {
+				t.Fatalf("original approval = %+v, %v; want %s", original, err, test.before)
+			}
+			retry := call
+			if !test.sameToolCall {
+				retry.ToolCallID = "tool-directory-2"
+			}
+			retry.Match, _ = gate.Decide(policy, retry.Facts)
+			authorization, err := s.Prepare(retry, testTime.Add(5*time.Second))
+			sameRequestID := authorization.RequestID == first.RequestID
+			if err != nil || authorization.Decision != test.decision || sameRequestID != test.sameRequestID {
+				t.Fatalf("retry = %+v, %v", authorization, err)
+			}
+			original, err = s.View(first.RequestID, testTime.Add(5*time.Second))
+			if err != nil || original.Status != test.after {
+				t.Fatalf("approval after retry = %+v, %v; want %s", original, err, test.after)
+			}
+		})
 	}
 }
 

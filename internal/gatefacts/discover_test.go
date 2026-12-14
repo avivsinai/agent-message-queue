@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
@@ -73,6 +74,34 @@ func TestDiscoverForCallResolvesDirectoryFacts(t *testing.T) {
 	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
 	if err != nil || result.Decision != gate.Allow {
 		t.Fatalf("resolved inside cd and deletion = %+v, %v; want allow", result, err)
+	}
+}
+
+type directoryDeadlineContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *directoryDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *directoryDeadlineContext) Err() error {
+	c.once.Do(func() { close(c.done) })
+	return context.DeadlineExceeded
+}
+
+func TestDiscoverForCallDropsLateDirectoryEvidence(t *testing.T) {
+	input, _ := json.Marshal(map[string]string{"command": "cd missing && git status"})
+	ctx := &directoryDeadlineContext{Context: context.Background(), done: make(chan struct{})}
+	facts, err := DiscoverForCall(ctx, gate.Policy{Enabled: true}, gate.Facts{
+		Cwd: t.TempDir(), OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input,
+	}, QueueScope{})
+	if err != nil || facts.DirectoryResolutionComplete || len(facts.ResolvedDirectories) != 0 {
+		t.Fatalf("late directory discovery = %+v, %v", facts, err)
+	}
+	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Ask {
+		t.Fatalf("late directory decision = %+v, %v", result, err)
 	}
 }
 

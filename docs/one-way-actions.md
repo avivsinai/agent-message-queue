@@ -241,10 +241,15 @@ pre-tool hook alone: a call without its completion result cannot reuse its
 approval safely.
 
 The installed hooks set `onFailure: block`. Their ten-second harness timeout
-contains a three-second local Git discovery budget. A crash, timeout, or
-nonzero exit cannot silently permit the call. If the installed executable is
-missing, a selected queue root or a present native policy file produces an
-`ask` through the normal terminal flow; otherwise the guard stays quiet. This
+contains a cooperative three-second local Git and directory-evidence discovery
+deadline. Discovery drops resolved directory evidence that arrives after that
+deadline, leaving an incomplete observation and an ordinary owner prompt. Pure
+command parsing and classification are bounded by `maxGateInput` and
+`maxGateHookInput` (1 MiB), `maxInlineNesting` (4), `maxOpaqueCommands` (64),
+and `maxResolvedDirectories` (64), not by that wall-clock deadline. A crash,
+timeout, or nonzero exit cannot silently permit the call. If the installed
+executable is missing, a selected queue root or a present native policy file
+produces an `ask` through the normal terminal flow; otherwise the guard stays quiet. This
 native fallback tests file presence, not the policy's `enabled` value. A
 missing completion executable reports an error and cannot settle approval
 state. Repair the installation rather than treating either fallback as gate
@@ -263,8 +268,11 @@ destination. Policy or repository changes while the owner decides deny a stale
 request. A changed call requires a new request. Only an exact allow-once owner
 choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
-policy within the TTL can reuse its failed approval. A verified late owner
-denial closes an idle approved request instead of leaving retries open.
+policy within the TTL can reuse its failed approval only with complete,
+verified directory evidence. An incomplete observation grants one execution;
+a failed result expires it, and the next identical call asks even when no
+completion arrives. A verified late owner denial closes an idle approved
+request instead of leaving retries open.
 Every non-external initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
 ID, session, harness, tool, and a SHA-256 digest of the complete published

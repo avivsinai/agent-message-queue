@@ -26,9 +26,9 @@ const (
 	maxAttempts  = 4096
 )
 
-// Status is the persisted lifecycle of one request. An approved request is
-// reusable only after a failed execution and before its expiry. Spending it
-// on success is permanent.
+// Status is the persisted lifecycle of one request. An approved request with
+// complete directory evidence is reusable only after a failed execution and
+// before its expiry. Incomplete evidence is one-time. Success is always spent.
 type Status string
 
 const (
@@ -82,6 +82,9 @@ type Request struct {
 	DialogID             string `json:"dialog_id,omitempty"`
 	DialogDigest         string `json:"dialog_digest,omitempty"`
 	PrivateDecision      bool   `json:"private_decision,omitempty"`
+	// DirectoryEvidenceIncomplete makes the owner decision one-time. Complete
+	// verified directory evidence is required for failed-run reuse.
+	DirectoryEvidenceIncomplete bool `json:"directory_evidence_incomplete,omitempty"`
 }
 
 // Attempt is the audit record for one execution attempt. It never contains

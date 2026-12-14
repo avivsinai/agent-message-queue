@@ -78,6 +78,7 @@ func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Req
 		HarnessSession: call.Facts.Session, Harness: call.Facts.Harness,
 		Action: call.Match.Action, Target: boundedSummary(call.Match.Target),
 		ToolCallID: call.ToolCallID, PermissionMode: call.PermissionMode,
+		DirectoryEvidenceIncomplete: incompleteDirectorySnapshot(call.Facts),
 	}
 	if call.Match.PullRequest != nil {
 		request.PullRequestTarget = boundedSummary(call.Match.PullRequest.Target)
@@ -186,6 +187,18 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 			}
 			if err := expireAtDeadline(state, r, now); err != nil {
 				return err
+			}
+		}
+		// This lookup is the only stored-grant reuse path: failed-run retry,
+		// identical-call reservation replay, and signed external retry all pass
+		// through it. ResolveOwner replay can return only the already-reserved
+		// attempt, never a new execution. Incomplete evidence is one-time even
+		// when no Finish arrived, so expire it before any Approved selection.
+		for _, r := range state.Requests {
+			if r.Fingerprint == fp && r.Status == Approved && r.DirectoryEvidenceIncomplete {
+				if err := expireAtDeadline(state, r, now); err != nil {
+					return err
+				}
 			}
 		}
 		if external != nil {
@@ -697,9 +710,10 @@ func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, 
 		RequestID: r.ID, AttemptID: a.ID, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
 }
 
-// Finish spends an approved active attempt on success or releases it for a
-// failed retry within its TTL. Replaying the already-recorded identical result
-// is idempotent; any other mutation of spent state is refused.
+// Finish spends an approved active attempt on success. After failure it
+// releases only complete directory evidence for retry within its TTL; an
+// incomplete-evidence decision is one-time and expires. Identical result
+// replay is idempotent; any other mutation of spent state is refused.
 func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Time) error {
 	if now.IsZero() || !validID(toolCallID) {
 		return fmt.Errorf("invalid completion metadata")
@@ -755,6 +769,8 @@ func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Ti
 		r.ActiveAttempt = ""
 		if succeeded {
 			r.Status, r.SpentAt = Spent, at(now)
+		} else if r.DirectoryEvidenceIncomplete {
+			r.Status = Expired
 		} else {
 			r.Status = r.StatusAt(now)
 		}
