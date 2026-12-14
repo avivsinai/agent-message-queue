@@ -108,7 +108,8 @@ func CheckDeclarationRecovery(root *fsq.DeliveryRoot, lease *Lease, session stri
 	if err != nil {
 		return fmt.Errorf("cannot verify launch execution tickets for session %s: %v; run amq launch close --session %s before declaring the team", session, err, session)
 	}
-	for _, entry := range entries {
+	if len(entries) > 0 {
+		entry := entries[0]
 		handle, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || fsq.ValidateHandle(handle) != nil {
 			return fmt.Errorf("cannot verify launch execution tickets for session %s; run amq launch close --session %s before declaring the team", session, session)
