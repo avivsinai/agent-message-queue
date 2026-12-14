@@ -181,7 +181,6 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
-
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
 			return refuse(amqChanged)

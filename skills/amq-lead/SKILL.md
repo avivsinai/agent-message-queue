@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.272.0 # x-release-please-version
+version: 0.273.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -133,12 +133,10 @@ Every quality-loop owner question carries the `quality-loop` label. The
 existing `quality-proposal` label also marks a tuner question. Open audit or
 quality-loop questions suppress a new batch; an answered one does not. An
 open or declined batch also retains the seven-day cooldown. Do not bypass a
-not-due reason. A board carrying a harness session marker refuses every new
-owner write before reservation or dispatch with `Restart the board from the
-service or an owner terminal`. This includes plain answers, audit decisions,
-sends, model changes, launch actions, dispatch, orders, and retro fixes. Saved
-terminal results still replay. Restart the board from the service or an owner
-terminal; do not strip the marker.
+not-due reason. A board carrying a harness session marker refuses only
+owner-proof audit decisions and declines with `Restart the board from the
+service or an owner terminal`. Plain answers, sends, dispatch, and retro fixes
+keep their normal behavior. Do not strip the marker.
 
 ## Completion check
 

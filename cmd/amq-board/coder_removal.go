@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -178,6 +179,9 @@ func ownerCoderRemovalSpec() ownerActionSpec {
 			return plan, ""
 		},
 		preReserve: func(_ context.Context, store board.Store, _ board.Model, env board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+			if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+				return "coder removal requires an unpinned owner terminal"
+			}
 			if plan.resume {
 				_, found, err := findCoderRemovalMessage(plan, q.ActionID)
 				if err != nil {
