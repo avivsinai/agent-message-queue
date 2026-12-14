@@ -146,10 +146,11 @@ The first answer wins, in Buzz or in the terminal; a later typed answer gets
 
 In Buzz, the owner's message that is one line starting with `/` is typed
 into a Claude Code session in mailbox mode like Remote Control. A referenced
-reply first resolves its live mirror, dialog or ask. A reply to an unexpired
-prune tombstone, or to an unreadable or stale-signed ask record, is an orphan
-and is never typed. Other thread replies, including `/compact` to a carrier
-answer, keep the normal command path. The session's wake types exactly that line
+reply resolves its dialog or ask before any mirror switch. Thus `mirror off`
+in a live ask thread answers that ask. A reply to an unexpired prune tombstone,
+or to an unreadable or stale-signed ask record, is an orphan and is never typed.
+Other thread replies, including `/compact` to a carrier answer, keep the normal
+command path. The session's wake types exactly that line
 and Enter, by the same injection as its
 doorbell, and Buzz gets "Typed /compact into the terminal." Any command is
 typed, `/clear` and `/exit` too; the Buzz link survives `/clear`, and

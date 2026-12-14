@@ -13,14 +13,13 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 const (
 	orphanReplyReason  = "the question this answers expired or its record is unreadable"
 	orphanTombstoneDir = "_tombstones" // binding.ValidName refuses the leading underscore
-	// SHORTCUT: tombstones cover only prunes after this change and expire
-	// after 30 days; older replies return to main routing. A durable post
-	// index is the upgrade if complete history is required.
+	// Refusal evidence expires after 30 days; older tombstones do not alter routing.
 	orphanTombstoneKeep = 30 * 24 * time.Hour
 )
 
@@ -114,7 +113,59 @@ func (s *Agent) orphanReplyOf(m ownerMsg) (decision, bool) {
 			}
 		}
 	}
+	d, ok := s.resolvedDialogReplyOf(refs)
+	d.orphan = m.event
+	return d, ok
+}
+
+// resolvedDialogReplyOf covers a saved dialog after resolution and before
+// pruning. Its post and resolution records are positive stale evidence.
+func (s *Agent) resolvedDialogReplyOf(refs []string) (decision, bool) {
+	dialogRoot, err := dialog.Root()
+	if err != nil {
+		return decision{}, false
+	}
+	postRoot := filepath.Join(s.stateDir, "dialogs")
+	entries, err := os.ReadDir(postRoot)
+	if err != nil {
+		return decision{}, false
+	}
+	for _, session := range entries {
+		if !session.IsDir() || session.Name() == orphanTombstoneDir {
+			continue
+		}
+		for _, folder := range []string{session.Name(), filepath.Join(session.Name(), "done")} {
+			posts, _ := os.ReadDir(filepath.Join(postRoot, folder))
+			for _, entry := range posts {
+				id, ok := strings.CutSuffix(entry.Name(), ".json")
+				if !ok || !entry.Type().IsRegular() {
+					continue
+				}
+				post, found := readDialogPost(filepath.Join(postRoot, folder, entry.Name()))
+				if !found || !replyNamesEvent(refs, post.Event) {
+					continue
+				}
+				phase, _, _, _, err := dialog.Lookup(filepath.Join(dialogRoot, session.Name()), id)
+				if err != nil {
+					return decision{kind: decidedOrphan, orphanErr: err}, true
+				}
+				if phase != dialog.PhaseOpen {
+					return decision{kind: decidedOrphan}, true
+				}
+			}
+		}
+	}
 	return decision{}, false
+}
+
+func replyNamesEvent(refs []string, event string) bool {
+	for _, ref := range refs {
+		id, err := nostr.IDFromHex(ref)
+		if err == nil && id.Hex() == event {
+			return true
+		}
+	}
+	return false
 }
 
 func orphanReplyAckReason(text, reason string) string {

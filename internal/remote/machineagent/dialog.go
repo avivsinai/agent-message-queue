@@ -430,6 +430,10 @@ func (s *Agent) dropGoneDialogs(served map[string]bool, now time.Time) (waiting 
 			waiting = true
 			continue
 		}
+		if err := s.tombstoneDialogPosts(name, now); err != nil {
+			waiting = true
+			continue
+		}
 		_ = os.RemoveAll(dir)
 		_ = os.RemoveAll(s.dialogPostDir(name))
 	}
@@ -528,6 +532,32 @@ func (s *Agent) writeDialogOrphanTombstone(name, id, event string, now time.Time
 		s.dialogs.tombstoneFailed[key] = true
 	}
 	return err
+}
+
+func (s *Agent) tombstoneDialogPosts(name string, now time.Time) error {
+	for _, folder := range []string{s.dialogPostDir(name), filepath.Join(s.dialogPostDir(name), "done")} {
+		entries, err := os.ReadDir(folder)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			id, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || !entry.Type().IsRegular() {
+				continue
+			}
+			post, found := readDialogPost(filepath.Join(folder, entry.Name()))
+			if !found {
+				continue
+			}
+			if err := s.writeDialogOrphanTombstone(name, id, post.Event, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // pruneDialogs removes the files of each dialog resolved more than
@@ -932,17 +962,11 @@ type decision struct {
 	orphanErr error
 }
 
-// decideOwner reads m as a live mirror switch, a dialog answer, a readable
-// ask answer, an orphan refusal or a slash command, in that order for
-// referenced replies. Refs-less slash commands keep priority over dialogs.
+// decideOwner reads a referenced reply as a dialog answer, readable ask,
+// orphan refusal or mirror switch, in that order. Refs-less slash commands
+// keep priority over dialogs.
 // ok is false when m is ordinary session input.
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
-	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
-		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
-	}
-	if s.legacyMirrorPeopleOf(m) {
-		return decision{kind: decidedMirrorPeople}, true
-	}
 	_, tagged := replyRefs(m.event)
 	if tagged {
 		if dir, answer, ok := s.dialogReplyOf(m); ok {
@@ -955,6 +979,12 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	}
 	if d, ok := s.orphanReplyOf(m); ok {
 		return d, true
+	}
+	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
+		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
+	}
+	if s.legacyMirrorPeopleOf(m) {
+		return decision{kind: decidedMirrorPeople}, true
 	}
 	// A refs-less slash command keeps its priority over a free-text dialog.
 	if cmd, ok := s.ownerCommandOf(m); ok {

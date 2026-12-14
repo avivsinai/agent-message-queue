@@ -68,7 +68,7 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 		return done
 	}
 	if found {
-		if c == nil || c.Decided != "" || !s.ownsClaim(*c) {
+		if c == nil || c.Decided != "" || !s.ownsClaim(*c) || !routed {
 			close(done)
 			return done
 		}
@@ -76,7 +76,14 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 		return done
 	}
 	m := ownerMsg{channel: ch, words: dropMentions(evt.Content), event: evt}
-	if d, ok := s.decideOwner(m); ok {
+	var d decision
+	var decided bool
+	if routed {
+		d, decided = s.decideOwner(m)
+	} else {
+		d, decided = s.orphanReplyOf(m)
+	}
+	if decided {
 		won, err := writeClaim(path, eventClaim{Name: r.Name, Agent: s.id.Agent, Decided: d.kind})
 		switch {
 		case err != nil:
@@ -97,10 +104,6 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 			fmt.Fprintf(os.Stderr, "machine agent: the owner's %s in %s was not carried out: the machine agent stopped\n", d.kind, ch)
 			close(done)
 		}
-		return done
-	}
-	if !routed {
-		close(done)
 		return done
 	}
 	// A claim that cannot be written here is written, or refused, by

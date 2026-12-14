@@ -1431,8 +1431,8 @@ The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 when the requester closes it, or `→ Expired` after 14 days.
 
 Pruning an ask or dialog leaves a 30-day tombstone with its event id, kind
-and pruning time, but no words. A reply to an unexpired tombstone, or to an
-unreadable or stale-signed ask record, is an orphan. It never runs a command,
+and pruning time, but no words. A reply to an unexpired tombstone, a resolved
+dialog awaiting pruning, or an unreadable or stale-signed ask record is an orphan. It never runs a command,
 answers a dialog, or becomes session input. The owner gets one not-delivered
 acknowledgement with an 80-rune excerpt and a reason. The `Owner` handler gives
 that acknowledgement even without an active route; machine subscriptions still

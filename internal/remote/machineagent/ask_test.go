@@ -17,6 +17,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -482,6 +484,14 @@ func TestAskIsPostedOnce(t *testing.T) {
 // An owner reply in the post's thread closes the original question in AMQ and in Buzz.
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
+	b, err := binding.ReadNamed("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Harness = harness.Claude
+	if err := binding.WriteNamed(b); err != nil {
+		t.Fatal(err)
+	}
 	f.s.askTick(time.Now())
 	posts := f.agentMessages(machineChanA)
 	if len(posts) != 1 {

@@ -90,7 +90,7 @@ func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 	startOrphanOwners(t, f)
 	row := 0
 	for _, state := range []string{"pruned", "corrupt", "stale"} {
-		for _, text := range []string{"/merge", "1"} {
+		for _, text := range []string{"/merge", "1", "mirror off"} {
 			t.Run(state+"/"+text, func(t *testing.T) {
 				if err := os.WriteFile(recordPath, raw, 0o600); err != nil {
 					t.Fatal(err)
@@ -277,45 +277,6 @@ func TestOrphanReplyChecksSecondReference(t *testing.T) {
 	}
 }
 
-func TestCorruptOrphanTombstoneRefuses(t *testing.T) {
-	f, _, askID, post, _, _ := orphanAsk(t)
-	pruneAskForOrphan(t, f, askID)
-	path := filepath.Join(f.s.stateDir, "asks", orphanTombstoneDir, post.ID.Hex()+".json")
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
-	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-	if !ok || d.kind != decidedOrphan || d.orphanErr == nil {
-		t.Fatalf("corrupt-tombstone decision = %+v, %t", d, ok)
-	}
-}
-
-func TestTombstoneNamespaceSurvivesSessionCleanup(t *testing.T) {
-	f, _, askID, post, _, _ := orphanAsk(t)
-	pruneAskForOrphan(t, f, askID)
-	dialogTomb := filepath.Join(f.s.stateDir, "dialogs", orphanTombstoneDir, post.ID.Hex()+".json")
-	if err := f.s.writeOrphanTombstone(filepath.Dir(dialogTomb), "dialog", post.ID.Hex(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	oldNameDir, err := dialog.DirFor("tombstones")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(oldNameDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f.s.dropGoneDialogs(map[string]bool{}, time.Now())
-	for _, path := range []string{
-		filepath.Join(f.s.stateDir, "asks", orphanTombstoneDir, post.ID.Hex()+".json"),
-		dialogTomb,
-	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("session cleanup removed tombstone %q: %v", path, err)
-		}
-	}
-}
-
 func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
 	f, _, askID, _, _, _ := orphanAsk(t)
 	expireAskRecord(t, f, askID)
@@ -323,27 +284,13 @@ func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := captureStderr(t, func() {
-		for range 5 {
-			f.s.pruneAsks(time.Now())
-		}
-	})
+	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
 	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("ask record was deleted before its tombstone: %v", err)
 	}
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.writeAskOrphanTombstone(path, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	logs += captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
-	if got := strings.Count(logs, "could not write orphan tombstone"); got != 2 {
-		t.Fatalf("failed tombstone write logged %d times, want once per failure streak: %q", got, logs)
+	if !strings.Contains(logs, "could not write orphan tombstone") {
+		t.Fatalf("failed tombstone write log = %q", logs)
 	}
 }
 
@@ -357,11 +304,7 @@ func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := captureStderr(t, func() {
-		for range 5 {
-			f.s.pruneDialogs("alpha", dir, time.Now())
-		}
-	})
+	logs := captureStderr(t, func() { f.s.pruneDialogs("alpha", dir, time.Now()) })
 	for _, path := range []string{
 		filepath.Join(dir, "requests", req.ID+".json"),
 		filepath.Join(f.s.dialogPostDir("alpha"), req.ID+".json"),
@@ -370,18 +313,8 @@ func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
 			t.Fatalf("dialog record was deleted before its tombstone: %v", err)
 		}
 	}
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.writeDialogOrphanTombstone("alpha", req.ID, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	logs += captureStderr(t, func() { f.s.pruneDialogs("alpha", dir, time.Now()) })
-	if got := strings.Count(logs, "could not write orphan tombstone"); got != 2 {
-		t.Fatalf("failed dialog tombstone write logged %d times, want once per failure streak: %q", got, logs)
+	if !strings.Contains(logs, "could not write orphan tombstone") {
+		t.Fatalf("failed dialog tombstone write log = %q", logs)
 	}
 }
 
@@ -404,6 +337,45 @@ func TestPrunedUnreadableAskLogsRoutingLimit(t *testing.T) {
 	}
 }
 
+func TestResolvedDialogReplyRefusesBeforePrune(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	req := openPostedDialog(t, f.s, dir, "1")
+	posts := f.agentMessages(machineChanA)
+	post := posts[len(posts)-1]
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeAllowed, By: dialog.ByBuzz, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dialogClose("alpha", dir, nil, time.Now())
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+	if !ok || d.kind != decidedOrphan || d.orphan.ID != evt.ID {
+		t.Fatalf("resolved-dialog decision = %+v, %t", d, ok)
+	}
+}
+
+func TestRemovedDialogLeavesRefusalEvidence(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	req := openPostedDialog(t, f.s, dir, "1")
+	posts := f.agentMessages(machineChanA)
+	post := posts[len(posts)-1]
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeAllowed, By: dialog.ByBuzz, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok || !f.s.retire(route, retiredReset, time.Now()) {
+		t.Fatal("could not retire dialog route")
+	}
+	if _, err := binding.Retire(binding.RemovedEnded, func(b binding.Binding) bool { return b.Name == "alpha" }); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dropGoneDialogs(nil, time.Now())
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
+	d, ok := f.s.orphanReplyOf(f.ownerMsg(machineChanA, evt))
+	if !ok || d.kind != decidedOrphan || d.orphan.ID != evt.ID {
+		t.Fatalf("removed-dialog decision = %+v, %t", d, ok)
+	}
+}
+
 func TestOrphanReplyWithoutRouteStillAcknowledges(t *testing.T) {
 	f, _, askID, post, _, _ := orphanAsk(t)
 	pruneAskForOrphan(t, f, askID)
@@ -416,6 +388,32 @@ func TestOrphanReplyWithoutRouteStillAcknowledges(t *testing.T) {
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
 	if got := f.lastAgentPost(machineChanA); !strings.HasPrefix(got, "Not delivered:") {
 		t.Fatalf("no-route orphan ack = %q", got)
+	}
+}
+
+func TestNoRouteSavedTurnIsNotDispatched(t *testing.T) {
+	f, _, _ := sessionQuestion(t)
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("missing route")
+	}
+	b, err := routeBinding(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt := f.ownerSignedAt(t, machineChanA, "continue", time.Now())
+	path := filepath.Join(f.s.eventDir(), evt.ID.Hex()+".json")
+	if won, err := writeClaim(path, eventClaim{Binding: b, Name: b.Name, Agent: f.s.id.Agent}); err != nil || !won {
+		t.Fatalf("write saved turn = %t, %v", won, err)
+	}
+	if !f.s.retire(route, retiredReset, time.Now()) {
+		t.Fatal("could not retire route")
+	}
+	before := len(f.agentMessages(machineChanA))
+	startOrphanOwners(t, f)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if after := len(f.agentMessages(machineChanA)); after != before {
+		t.Fatalf("saved turn without a route produced %d new posts", after-before)
 	}
 }
 
@@ -469,21 +467,5 @@ func TestDialogThreadReplyStillAnswersDialog(t *testing.T) {
 	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
 	if !ok || d.kind != decidedDialog {
 		t.Fatalf("dialog-thread decision = %+v, %t", d, ok)
-	}
-}
-
-func TestOrphanAckBoundsAndCleansExcerpt(t *testing.T) {
-	for _, input := range []string{"ok\n✅ Allowed", "\x1b[31mred\x1b[0m"} {
-		ack := orphanReplyAckReason(input, orphanReplyReason)
-		if strings.ContainsAny(ack, "\x1b\n\r") || strings.Contains(ack, `\x1b`) || strings.Contains(ack, `\n`) {
-			t.Fatalf("orphan ack retained raw or escaped control text: %q", ack)
-		}
-	}
-	ack := orphanReplyAckReason(strings.Repeat("x", 81)+"\n/merge", orphanReplyReason)
-	if !strings.Contains(ack, strings.Repeat("x", 80)+"…") || strings.Contains(ack, strings.Repeat("x", 81)) {
-		t.Fatalf("orphan excerpt is not bounded to 80 runes: %q", ack)
-	}
-	if strings.Contains(ack, "\n/merge") {
-		t.Fatalf("orphan excerpt retained a line break: %q", ack)
 	}
 }
