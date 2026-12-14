@@ -3,6 +3,7 @@ package ipc
 import (
 	"context"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,14 +78,13 @@ func TestCaptureContentRechecksConsentAfterRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = server.Serve(ctx) }()
-	checks := 0
+	var checks atomic.Int32
 	server.SetCaptureBinding(func(PromptRequest) bool {
-		checks++
-		return checks < 3
+		return checks.Add(1) < 3
 	})
-	handlerCalls := 0
+	var handlerCalls atomic.Int32
 	server.SetPromptHandler(func(req PromptRequest) PromptReply {
-		handlerCalls++
+		handlerCalls.Add(1)
 		return PromptReply{Capture: req.CaptureProbe}
 	})
 	probe := PromptRequest{TargetID: "cc-1", Instance: "inst-1", NativeSession: "sess-1", CaptureProbe: true}
@@ -101,10 +101,10 @@ func TestCaptureContentRechecksConsentAfterRead(t *testing.T) {
 	if _, err := session.Send(full, time.Second); err == nil {
 		t.Fatal("content send succeeded after consent ended during the read")
 	}
-	if checks != 3 {
-		t.Fatalf("binding checks = %d, want pre-read and post-read checks", checks)
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("binding checks = %d, want pre-read and post-read checks", got)
 	}
-	if handlerCalls != 1 {
-		t.Fatalf("content reached the prompt handler: %d calls", handlerCalls)
+	if got := handlerCalls.Load(); got != 1 {
+		t.Fatalf("content reached the prompt handler: %d calls", got)
 	}
 }
