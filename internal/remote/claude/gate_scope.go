@@ -95,7 +95,7 @@ func (s *gateScope) refresh() {
 		policy = gate.Policy{}
 	} else if s.queue {
 		if err = sessionguard.VerifyEnvPinOn(s.root); err == nil {
-			policy, _, _, err = gateconfig.RootWithAgents(s.root)
+			policy, err = gateconfig.Root(s.root)
 		}
 	} else {
 		policy, err = gateconfig.NativeRoot(s.root)

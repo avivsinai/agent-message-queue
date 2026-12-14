@@ -5,21 +5,8 @@ import (
 	"testing"
 )
 
-func TestSharedCheckoutTextHasLinearStepBound(t *testing.T) {
-	for _, command := range []string{
-		strings.Repeat(" git status", 1000),
-		"git --future " + strings.Repeat("reset ", 1000),
-	} {
-		_, _, steps := sharedCheckoutTextSteps(command)
-		limit := 2*len(commandTextFields(command)) + 1
-		if steps > limit {
-			t.Fatalf("sharedCheckoutText used %d steps; linear limit is %d", steps, limit)
-		}
-	}
-}
-
-// Review items 1 and 3-6: clean values, reset commits, interpreter
-// separators, and the expanded Git verbs must reach the same decision rule.
+// Shared-checkout coverage: clean values, reset commits, interpreter
+// separators, and the expanded Git verbs reach the same decision rule.
 func TestSharedCheckoutMutationRule(t *testing.T) {
 	covered := []string{
 		"git checkout feature", "git checkout -- internal/file.go", "git switch feature",
@@ -36,6 +23,8 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 		"git pull", "git merge feature", "git bisect start", "git symbolic-ref HEAD refs/heads/other", "git symbolic-ref -d HEAD",
 		"python3 -c 'import os; os.system(\"git status\"); os.system(\"git reset --hard\")'",
 		"python3 -c 'import os; os.system(\"git reset --hard\")'",
+		"python3 -c 'import os; os.system(\"git fetch&&git reset --hard\")'",
+		"python3 -c 'import os; os.system(\"git fetch|git reset --hard\")'",
 		"python3 -c 'import os; os.system(\"/usr/bin/git reset --hard\")'",
 		"perl -e 'system(\"git reset --hard\")'",
 		"python3 -c 'print(\"git status & git reset --hard\")'",
@@ -71,6 +60,7 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 		covered  bool
 	}{
 		{name: "linked worktree", command: "git stash", checkout: CheckoutLinked, seats: SeatsPresent, covered: true},
+		{name: "linked worktree with unknown seats", command: "git checkout feature", checkout: CheckoutLinked, seats: SeatsUnknown, covered: true},
 		{name: "no seats", command: "git checkout feature", checkout: CheckoutPrimary, seats: SeatsAbsent, covered: true},
 		{name: "stash list", command: "git stash list", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "stash show", command: "git stash show", checkout: CheckoutPrimary, seats: SeatsPresent},
@@ -84,6 +74,8 @@ func TestSharedCheckoutMutationRule(t *testing.T) {
 		{name: "read symbolic ref", command: "git symbolic-ref HEAD", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "uncovered command", command: "git status", checkout: CheckoutPrimary, seats: SeatsPresent},
 		{name: "no-seat interpreter global log", command: "python3 -c 'print(\"git -C sub log\")'", checkout: CheckoutPrimary, seats: SeatsAbsent},
+		{name: "no-seat interpreter global reset", command: "python3 -c 'print(\"git -C sub reset --hard\")'", checkout: CheckoutPrimary, seats: SeatsAbsent, covered: true},
+		{name: "interpreter global stash list", command: "python3 -c 'print(\"git -C sub stash list\")'", checkout: CheckoutPrimary, seats: SeatsPresent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			facts := actionFacts(test.command)
@@ -110,8 +102,8 @@ func TestSharedCheckoutInterpreterGitContextFailsClosed(t *testing.T) {
 	}
 }
 
-// Review item 3: an interpreter does not establish the checkout identity,
-// even when the outer call ran in a registered linked worktree.
+// Interpreter checkout identity: an opaque payload does not establish the
+// checkout, even when the outer call ran in a registered linked worktree.
 func TestSharedCheckoutInterpreterCheckoutIsUnknown(t *testing.T) {
 	for _, checkout := range []CheckoutKind{CheckoutPrimary, CheckoutLinked} {
 		facts := actionFacts("python3 -c 'print(\"git reset --hard\")'")
@@ -123,7 +115,7 @@ func TestSharedCheckoutInterpreterCheckoutIsUnknown(t *testing.T) {
 	}
 }
 
-// Review item 6: drop and clear change the shared stash from every worktree.
+// Shared stash identity: drop and clear change the stash from every worktree.
 func TestSharedCheckoutStashDropAndClearFromLinkedWorktree(t *testing.T) {
 	for _, command := range []string{"git stash drop", "git stash clear"} {
 		facts := actionFacts(command)

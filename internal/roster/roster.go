@@ -43,7 +43,6 @@ type Roster struct {
 	Path         string
 	Present      bool
 	Agents       []string
-	AgentsKnown  bool
 	SendPeers    config.SendPeers
 	SendPeersErr error
 	Err          error
@@ -87,18 +86,7 @@ func parse(path string, data []byte, readErr error) Roster {
 		if err := json.Unmarshal(cfg.Agents, &agents); err != nil {
 			roster.Err = fmt.Errorf("invalid agents in %s: %w", path, err)
 		} else {
-			seen := map[string]bool{}
-			for _, agent := range agents {
-				if seen[agent] {
-					roster.Err = fmt.Errorf("duplicate agent %s in %s", agent, path)
-					break
-				}
-				seen[agent] = true
-			}
-			if roster.Err == nil {
-				roster.Agents = agents
-				roster.AgentsKnown = true
-			}
+			roster.Agents = agents
 		}
 	}
 	if len(cfg.SendPeers) > 0 && string(cfg.SendPeers) != "null" {

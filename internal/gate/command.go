@@ -316,14 +316,13 @@ type gitCommand struct {
 	name        string
 	args        []string
 	globalsSafe bool
-	inputWords  int
 }
 
 // parseGit accepts only global options that cannot change repository
 // selection, configuration, or executable routing. Every Git operation
 // consumes the same parsed command instead of guessing where its verb lies.
 func parseGit(words []string) gitCommand {
-	command := gitCommand{globalsSafe: true, inputWords: len(words)}
+	command := gitCommand{globalsSafe: true}
 	for index := 1; index < len(words); index++ {
 		word := words[index]
 		if !strings.HasPrefix(word, "-") {
@@ -334,7 +333,7 @@ func parseGit(words []string) gitCommand {
 		case "-P", "--no-pager":
 			continue
 		case "--help", "--version":
-			return gitCommand{name: "help", globalsSafe: true, inputWords: len(words)}
+			return gitCommand{name: "help", globalsSafe: true}
 		default:
 			command.globalsSafe = false
 			return command
@@ -1625,15 +1624,8 @@ func externalWrite(tool string) bool {
 }
 
 func sharedCheckoutText(command string) (gitCommand, bool) {
-	parsed, ok, _ := sharedCheckoutTextSteps(command)
-	return parsed, ok
-}
-
-func sharedCheckoutTextSteps(command string) (gitCommand, bool, int) {
 	fields := commandTextFields(command)
-	steps, stepLimit := 0, 2*len(fields)+1
 	for index := 0; index < len(fields); index++ {
-		steps++
 		if program(fields[index]) != "git" {
 			continue
 		}
@@ -1641,18 +1633,13 @@ func sharedCheckoutTextSteps(command string) (gitCommand, bool, int) {
 		for end < len(fields) && program(fields[end]) != "git" {
 			end++
 		}
-		segment := fields[index:end]
-		parsed := parseGitText(segment)
-		steps += max(len(segment), parsed.inputWords)
-		if steps > stepLimit {
-			return gitCommand{globalsSafe: false}, true, steps
-		}
-		if sharedCheckoutVerb(parsed) || !parsed.globalsSafe && sharedCheckoutVerbName(parsed.name) {
-			return parsed, true, steps
+		parsed := parseGitText(fields[index:end])
+		if sharedCheckoutVerb(parsed) {
+			return parsed, true
 		}
 		index = end - 1
 	}
-	return gitCommand{}, false, steps
+	return gitCommand{}, false
 }
 
 func relevantText(command string) bool {

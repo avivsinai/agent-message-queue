@@ -269,8 +269,8 @@ func TestGateApprovalRejectsChangedAllowWithPendingReservation(t *testing.T) {
 	approval, err := openGateApproval(home, in, "gate-native", dialog.Request{ID: dialog.NewID()}, time.Now(), func(dialog.Request) error {
 		return fmt.Errorf("unexpected dialog publish")
 	})
-	if err == nil || approval == nil {
-		t.Fatalf("changed Allow with a pending reservation = approval %p, err %v", approval, err)
+	if approval == nil || err == nil || !strings.Contains(err.Error(), "facts changed") {
+		t.Fatalf("changed Allow with a pending reservation = approval %p, err %v; want facts-changed error", approval, err)
 	}
 	handled, allowed, reason := approval.deny("stale approval facts", time.Now())
 	if !handled || allowed || reason != "stale approval facts" {

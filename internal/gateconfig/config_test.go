@@ -28,39 +28,6 @@ func TestRootAndNativeLoadEnabledPolicy(t *testing.T) {
 	}
 }
 
-func TestRootWithAgentsSeparatesRosterEvidenceFailure(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "meta", "config.json")
-	writeConfig(t, path, `{"agents":["user","lead"],"one_way_actions":{"enabled":true}}`)
-	handle := openRoot(t, root)
-	defer func() { _ = handle.Close() }()
-	policy, agents, agentsErr, err := RootWithAgents(handle)
-	if err != nil || agentsErr != nil || !policy.Enabled || len(agents) != 2 {
-		t.Fatalf("valid policy and agents = %+v, %v, %v, %v", policy, agents, agentsErr, err)
-	}
-	for _, test := range []struct {
-		name, declarations string
-		wantErr            bool
-	}{
-		{name: "wrong type", declarations: `"agents":"not-a-list"`, wantErr: true},
-		{name: "missing", declarations: `"other":[]`, wantErr: true},
-		{name: "null", declarations: `"agents":null`, wantErr: true},
-		{name: "duplicate", declarations: `"agents":["lead","lead"]`, wantErr: true},
-		{name: "empty", declarations: `"agents":[]`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			writeConfig(t, path, `{`+test.declarations+`,"one_way_actions":{"enabled":true}}`)
-			policy, agents, agentsErr, err = RootWithAgents(handle)
-			if err != nil || (agentsErr != nil) != test.wantErr || !policy.Enabled {
-				t.Fatalf("declarations = %+v, %v, agentsErr=%v, err=%v", policy, agents, agentsErr, err)
-			}
-			if !test.wantErr && len(agents) != 0 {
-				t.Fatalf("empty declarations = %v", agents)
-			}
-		})
-	}
-}
-
 func TestAbsentPolicyIsOff(t *testing.T) {
 	root := t.TempDir()
 	handle := openRoot(t, root)

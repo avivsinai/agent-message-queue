@@ -440,7 +440,9 @@ other than the actor, mutations in the primary checkout ask: `checkout` and
 flag or named commit, every non-dry-run `clean`, `bisect` except `log`, `view`
 and `visualize`, and `symbolic-ref` deletion or its two-operand write form.
 Declared seats include exited seats. Valid observed identity-only seats also
-count; no liveness is inferred. A verified linked worktree keeps ordinary
+count; no liveness is inferred. A missing roster or missing `agents` key
+declares nothing. A roster that fails to parse makes seat evidence unknown. A
+verified linked worktree keeps ordinary
 handling except for `stash drop` and `stash clear`, which change the shared
 stash. Help, read-only forms, and known clean dry runs stay unchanged. Unknown
 checkout or roster evidence asks only for covered commands. Interpreter

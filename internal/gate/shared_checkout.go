@@ -170,7 +170,7 @@ func sharedCheckoutMatch(command gitCommand, facts Facts) (match, bool) {
 	if !sharedCheckoutCommand(command) || facts.Seats == SeatsAbsent {
 		return match{}, false
 	}
-	if facts.Checkout == CheckoutLinked && facts.Seats == SeatsPresent && !sharedCheckoutAnyWorktree(command) {
+	if facts.Checkout == CheckoutLinked && !sharedCheckoutAnyWorktree(command) {
 		return match{}, false
 	}
 	checkout, seats := facts.Checkout, facts.Seats

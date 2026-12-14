@@ -3,7 +3,6 @@
 package gateconfig
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,89 +24,46 @@ const maxPolicyBytes = 1 << 20
 // Root reads root/meta/config.json and preserves an absent or empty policy as
 // disabled. Unknown settings remain outside this package's model.
 func Root(root *fsq.DeliveryRoot) (gate.Policy, error) {
-	policy, _, _, err := RootWithAgents(root)
-	return policy, err
-}
-
-// RootWithAgents reads policy and declared agents from the same pinned config
-// read. A malformed agents list is separate evidence failure, not a policy
-// failure: only rules that need seat evidence consume agentsErr.
-func RootWithAgents(root *fsq.DeliveryRoot) (policy gate.Policy, agents []string, agentsErr, err error) {
 	data, err := readBounded(root, "meta/config.json")
 	if errors.Is(err, fs.ErrNotExist) {
-		return gate.Policy{}, nil, nil, nil
+		return gate.Policy{}, nil
 	}
 	if err != nil {
-		return gate.Policy{}, nil, nil, err
+		return gate.Policy{}, err
 	}
 	var config struct {
 		Policy *gate.Policy `json:"one_way_actions"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return gate.Policy{}, nil, nil, fmt.Errorf("decode gate policy: %w", err)
+		return gate.Policy{}, fmt.Errorf("decode gate policy: %w", err)
 	}
-	agents, agentsErr = decodeDeclaredAgents(data)
 	if config.Policy == nil {
-		return gate.Policy{}, agents, agentsErr, nil
+		return gate.Policy{}, nil
 	}
-	policy, err = config.Policy.Normalize()
-	return policy, agents, agentsErr, err
-}
-
-func decodeDeclaredAgents(data []byte) ([]string, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil, fmt.Errorf("decode declared agents: %w", err)
-	}
-	raw, ok := fields["agents"]
-	if !ok {
-		return nil, errors.New("declared agents are missing")
-	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, errors.New("declared agents are null")
-	}
-	var agents []string
-	if err := json.Unmarshal(raw, &agents); err != nil {
-		return nil, fmt.Errorf("decode declared agents: %w", err)
-	}
-	seen := make(map[string]struct{}, len(agents))
-	for _, handle := range agents {
-		if _, duplicate := seen[handle]; duplicate {
-			return nil, fmt.Errorf("declared agent %q is duplicated", handle)
-		}
-		seen[handle] = struct{}{}
-	}
-	return agents, nil
+	return config.Policy.Normalize()
 }
 
 // RootAtPath reads a selected root's policy. The optional verifier runs
 // against the open root capability, before any policy file is read.
 func RootAtPath(root string, verify func(*fsq.DeliveryRoot) error) (gate.Policy, error) {
-	policy, _, _, err := RootAtPathWithAgents(root, verify)
-	return policy, err
-}
-
-// RootAtPathWithAgents opens one identified root and reads policy and agents
-// through that same pinned capability.
-func RootAtPathWithAgents(root string, verify func(*fsq.DeliveryRoot) error) (gate.Policy, []string, error, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		if verify == nil && errors.Is(err, fs.ErrNotExist) {
-			return gate.Policy{}, nil, nil, nil
+			return gate.Policy{}, nil
 		}
-		return gate.Policy{}, nil, nil, err
+		return gate.Policy{}, err
 	}
 	handle, err := fsq.OpenDeliveryRoot(root, identity)
 	if err != nil {
-		return gate.Policy{}, nil, nil, err
+		return gate.Policy{}, err
 	}
 	defer func() { _ = handle.Close() }()
 	if verify != nil {
 		if err := verify(handle); err != nil {
-			return gate.Policy{}, nil, nil, err
+			return gate.Policy{}, err
 		}
 	}
-	return RootWithAgents(handle)
+	return Root(handle)
 }
 
 // ForHook selects the environment root or native home for a harness receiver.

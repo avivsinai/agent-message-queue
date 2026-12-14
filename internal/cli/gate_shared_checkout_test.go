@@ -54,16 +54,33 @@ func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name     string
-		cwd      string
-		root     string
-		decision string
+		name       string
+		cwd        string
+		root       string
+		decision   string
+		policyOnly bool
 	}{
 		{name: "primary", cwd: repo, root: root, decision: gate.Ask},
 		{name: "linked", cwd: linked, root: root, decision: gate.Allow},
 		{name: "primary with base-only seat", cwd: repo, root: sessionRoot, decision: gate.Ask},
+		{name: "linked with session policy only", cwd: linked, root: sessionRoot, decision: gate.Allow, policyOnly: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.policyOnly {
+				path := filepath.Join(sessionRoot, "meta", "config.json")
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.WriteFile(path, original, 0o600); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
 			var output bytes.Buffer
 			args := []string{"--root", test.root, "--owner-channel", "terminal", "--json"}
 			if err := runGateCheck(args, strings.NewReader(gateCall(test.cwd, "Bash", map[string]string{"command": "git checkout -- internal/file.go"})), &output); err != nil {

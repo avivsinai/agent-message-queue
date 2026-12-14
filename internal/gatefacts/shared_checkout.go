@@ -1,7 +1,6 @@
 package gatefacts
 
 import (
-	"context"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -21,18 +20,17 @@ type QueueScope struct {
 	Actor    string
 }
 
-func resolveSharedCheckout(ctx context.Context, repository gate.Repository, scope QueueScope) (gate.CheckoutKind, gate.SeatPresence) {
+func resolveSharedCheckout(repository gate.Repository, scope QueueScope, registry workspace.RegisteredWorktreeFacts, registryErr error) (gate.CheckoutKind, gate.SeatPresence) {
 	if !scope.Queue {
 		return gate.CheckoutUnknown, gate.SeatsAbsent
 	}
 	checkout := gate.CheckoutUnknown
-	primary, worktrees, err := workspace.DiscoverRegisteredWorktrees(ctx, repository.Worktree)
-	if err == nil {
-		switch (route.Walker{}).RelateTrees(repository.Worktree, primary) {
+	if registryErr == nil {
+		switch (route.Walker{}).RelateTrees(repository.Worktree, registry.Primary) {
 		case route.TreeRelationSame:
 			checkout = gate.CheckoutPrimary
 		case route.TreeRelationDifferent:
-			for _, worktree := range worktrees[1:] {
+			for _, worktree := range registry.Worktrees[1:] {
 				if (route.Walker{}).RelateTrees(repository.Worktree, worktree) == route.TreeRelationSame {
 					checkout = gate.CheckoutLinked
 					break
@@ -64,7 +62,6 @@ func sharedSeatPresence(scope QueueScope) gate.SeatPresence {
 	known := declarations.Err() == nil
 	handles := map[string]bool{}
 	for _, declaration := range declarations {
-		known = known && declaration.AgentsKnown
 		for _, handle := range declaration.Agents {
 			handles[handle] = true
 		}

@@ -175,7 +175,7 @@ func loadGatePolicyAndScope(path string, explicit bool) (gate.Policy, gatefacts.
 	if err := guardPinnedSourceContext("gate check", root, false, false, explicit); err != nil {
 		return gate.Policy{}, gatefacts.QueueScope{}, err
 	}
-	policy, _, _, err := gateconfig.RootAtPathWithAgents(root, nil)
+	policy, err := gateconfig.RootAtPath(root, nil)
 	if err != nil {
 		return gate.Policy{}, gatefacts.QueueScope{}, err
 	}
