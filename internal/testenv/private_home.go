@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,18 @@ func RunWithPrivateHomeAndSetup(m *testing.M, setup func(), cleanup ...func()) {
 	base, err := filepath.Abs(os.TempDir())
 	if err == nil {
 		base, err = filepath.EvalSymlinks(base)
+	}
+	if err == nil && runtime.GOOS != "windows" && homeErr == nil {
+		canonicalHome := realHome
+		if resolved, resolveErr := filepath.EvalSymlinks(realHome); resolveErr == nil {
+			canonicalHome = resolved
+		}
+		if privatePathWithin(canonicalHome, base) {
+			// Do not nest the replacement HOME inside the original HOME.
+			// Windows has no unverified volume-root fallback; use a temp
+			// directory outside USERPROFILE there.
+			base, err = filepath.EvalSymlinks("/tmp")
+		}
 	}
 	var root string
 	if err == nil {
@@ -116,6 +129,11 @@ func removePrivateTree(root string) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return err
+}
+
+func privatePathWithin(base, path string) bool {
+	rel, err := filepath.Rel(base, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 const privateRootPattern = ".amq-t-"

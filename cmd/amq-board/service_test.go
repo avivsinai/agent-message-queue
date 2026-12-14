@@ -128,7 +128,7 @@ func TestBoardServiceStatus(t *testing.T) {
 	t.Chdir(dir)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, path := range []string{amqhome.Under(home), filepath.Join(dir, "extensions", "board"), filepath.Join(dir, ".git")} {
+	for _, path := range []string{amqhome.Under(home), filepath.Join(dir, "extensions", "board")} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}

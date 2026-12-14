@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -39,8 +40,14 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	if err == nil {
 		base, err = filepath.EvalSymlinks(base)
 	}
+	if err == nil && runtime.GOOS != "windows" {
+		originalHome, homeErr := filepath.EvalSymlinks(testOriginalHome)
+		if homeErr == nil && testPathWithin(originalHome, base) {
+			base, err = filepath.EvalSymlinks("/tmp")
+		}
+	}
 	if err != nil || !testPathWithin(base, root) {
-		t.Fatal("private root is outside the caller's temp directory")
+		t.Fatal("private root is outside the expected temp directory")
 	}
 	if ceiling := os.Getenv(testWalkCeilingEnv); ceiling != root {
 		t.Fatalf("walk ceiling = %q, want private root %q", ceiling, root)
@@ -107,6 +114,22 @@ func TestPrivateHomeWithoutOriginalHome(t *testing.T) {
 	cmd.Env = append(cmd.Env, "GOPATH="+os.Getenv("GOPATH"), "GOMODCACHE="+os.Getenv("GOMODCACHE"), "GOCACHE="+os.Getenv("GOCACHE"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run without HOME: %v\n%s", err, out)
+	}
+}
+
+func TestPrivateHomeTempInsideOriginalHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows requires TMPDIR outside USERPROFILE")
+	}
+	home := t.TempDir()
+	temp := filepath.Join(home, "t")
+	if err := os.Mkdir(temp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateHomeContainsTempAndStatePaths$")
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "TMPDIR="+temp, "GOTMPDIR="+temp)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run with TMPDIR inside HOME: %v\n%s", err, out)
 	}
 }
 

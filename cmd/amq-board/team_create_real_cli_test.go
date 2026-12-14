@@ -42,6 +42,9 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if out, err := exec.Command("git", "init", "-q", outer).CombinedOutput(); err != nil {
+		t.Fatalf("git init outer: %v: %s", err, out)
+	}
 	baseParent := filepath.Join(outer, "project")
 	base := filepath.Join(baseParent, ".agent-mail")
 	if err := os.MkdirAll(base, 0o700); err != nil {
