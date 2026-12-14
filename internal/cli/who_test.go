@@ -114,3 +114,29 @@ func TestRunWhoTextNotesUnreadableRoster(t *testing.T) {
 		t.Fatalf("who text = %q, want the note to name the roster file", output)
 	}
 }
+
+func TestWhoSelectsOneSession(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"first", "second"} {
+		if err := fsq.EnsureAgentDirs(filepath.Join(base, name), "lead"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := captureEnvStdout(t, func() error {
+		return runWho([]string{"--root", base, "--session", "second", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct{ Name string }
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 || rows[0].Name != "second" {
+		t.Fatalf("who --session: %v %s", err, out)
+	}
+
+	_, err = captureEnvStdout(t, func() error {
+		return runWho([]string{"--root", base, "--session", "absent", "--json"})
+	})
+	if err == nil || GetExitCode(err) != ExitNotFound || !strings.Contains(err.Error(), "absent") {
+		t.Fatalf("unknown session: %v", err)
+	}
+}

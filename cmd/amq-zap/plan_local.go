@@ -17,6 +17,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
+type planDestination struct {
+	zaptx.ProbeOK
+	PendingTransfers *zaptx.ProbeTransfers `json:"pending_transfers,omitempty"`
+}
+
 type planReport struct {
 	Scope        planScope                              `json:"scope"`
 	Source       zapgate.Gate                           `json:"source"`
@@ -24,7 +29,7 @@ type planReport struct {
 	Version      string                                 `json:"version"`
 	Classes      map[string]int                         `json:"classes"`
 	Repositories map[string][]workspace.ZapWorktreePlan `json:"repositories"`
-	Destination  zaptx.ProbeOK                          `json:"destination"`
+	Destination  planDestination                        `json:"destination"`
 	Handoffs     []zapstate.Handoff                     `json:"handoffs"`
 	roots        []zapstate.Root
 }
@@ -109,12 +114,15 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 	return nil
 }
 
-func (repo planRepository) paths(dir, control string) ([]string, error) {
+func (repo planRepository) paths(ctx context.Context, dir, control string) ([]string, error) {
 	paths := make([]string, len(repo.Worktrees))
 	for i, path := range repo.Worktrees {
 		paths[i] = filepath.Join(dir, filepath.FromSlash(path))
 		info, err := os.Lstat(paths[i])
 		if err != nil {
+			return nil, err
+		}
+		if err := workspace.ZapCheckTransferSource(ctx, paths[i], path, repo.ID); err != nil {
 			return nil, err
 		}
 		if !info.IsDir() || zapgate.CheckOutside(control, info) != nil {
@@ -127,7 +135,7 @@ func (repo planRepository) paths(dir, control string) ([]string, error) {
 func (p *planReport) inspectGit(ctx context.Context, dir, control string) error {
 	p.Repositories = make(map[string][]workspace.ZapWorktreePlan)
 	for _, repo := range p.Scope.Repositories {
-		paths, err := repo.paths(dir, control)
+		paths, err := repo.paths(ctx, dir, control)
 		if err != nil {
 			return err
 		}
@@ -168,6 +176,6 @@ func (p *planReport) checkDestination(m zapgate.Marker, dst zaptx.ProbeOK) error
 	if err != nil || current != m || g != p.Source {
 		return fmt.Errorf("SLOT_MOVED: source changed during plan")
 	}
-	p.Destination = dst
+	p.Destination.ProbeOK = dst
 	return nil
 }

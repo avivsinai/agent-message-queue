@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -48,6 +49,45 @@ func TestDoctorFactsReadsTheSelectedProject(t *testing.T) {
 		if row.Ops == nil || len(row.Ops.Agents) != 1 || row.Ops.Agents[0].Handle != "worker" {
 			t.Fatalf("missing worker at %s: %s", root, raw)
 		}
+	}
+}
+
+func TestRunOpsChecksNamesPiSeatWithoutBridge(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		remedy  string
+	}{
+		{name: "release", version: "v0.260.1", remedy: "run pi install git:github.com/avivsinai/agent-message-queue@v0.260.1, then restart the Pi seat"},
+		{name: "development", version: "dev", remedy: "install the AMQ Pi package using integrations/pi/README.md#install, then restart the Pi seat"},
+		{name: "pseudo version", version: "v0.260.1-0.20261212120000-abcdefabcdef", remedy: "install the AMQ Pi package using integrations/pi/README.md#install, then restart the Pi seat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previousVersion := cliVersion
+			cliVersion = tc.version
+			defer func() { cliVersion = previousVersion }()
+			root := secureTempDirForTest(t)
+			if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+				t.Fatal(err)
+			}
+			if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"worker"}}, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := agentidentity.Publish(openDeliveryRootForCLITest(t, root), agentidentity.New("worker", "pi", "", time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			result := runOpsChecks(root, "test_source", false)
+			if len(result.Agents) != 1 || result.Agents[0].PiBridge != "not_loaded" {
+				t.Fatalf("agents = %+v, want pi bridge not loaded", result.Agents)
+			}
+			want := `seat worker: AMQ Pi bridge not loaded (no wake or owner channel, no in-place recovery); ` + tc.remedy
+			for _, hint := range result.Hints {
+				if hint.Code == "pi_bridge_not_loaded" && hint.Status == "warn" && hint.Message == want {
+					return
+				}
+			}
+			t.Fatalf("hints = %+v, want %q", result.Hints, want)
+		})
 	}
 }
 
