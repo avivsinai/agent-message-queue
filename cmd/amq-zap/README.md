@@ -246,12 +246,20 @@ exporting data or pausing the queue. For an explicit exception, repeat
 `--no-handoff SEAT` for base mailboxes or `--no-handoff session/NAME:SEAT`
 for child mailboxes on both plan and push. Pull accepts no waivers.
 
-If you see `WRITERS_UNRESOLVED`, check the reported PID and command.
-A different process started in the same second as slot registration
-can also trigger this check. The [process scan](../../internal/zapprocess/writers.go) can flag an
-older `amq-remote up` even for a different queue. Wait for the command
-to finish or arrange a safe stop with its owner before repeating the
-plan. Do not stop a shared service without coordinating with its users.
+On macOS and Linux, a current AMQ Remote login service can keep running
+on a separate queue. The [process scan](../../internal/zapprocess/writers.go)
+checks the supervisor and child against the user-owned `amq-remote` installed
+beside `amq-zap`, verifies the child's writer lease, and checks that the
+moving queue and its sessions have no active writers.
+
+If you see `WRITERS_ACTIVE`, let routed writes finish. If a service holds a
+lease on the moving queue, coordinate a stop with its owner. If Zap then
+reports unsupported Remote files, keep the family on its host.
+If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
+started in the registration second or a service whose identity or lease
+cannot be verified can trigger this check. Wait for it to finish or arrange
+a safe stop with its owner before repeating the plan. Do not stop a shared
+service without coordinating with its users.
 
 ### Push a transfer
 
