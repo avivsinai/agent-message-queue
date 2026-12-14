@@ -533,35 +533,49 @@ func (r *DeliveryRoot) EnsureRootDirs() error {
 // EnsureAgentDirs creates one agent's mailbox layout through the pinned root
 // capability.
 func (r *DeliveryRoot) EnsureAgentDirs(agent string) error {
-	if err := ValidateHandle(agent); err != nil {
-		return err
-	}
-	if err := r.VerifyBase(); err != nil {
-		return err
-	}
-	dirs := make([]string, 0, len(requiredMailboxLeaves))
-	for _, leaf := range requiredMailboxLeaves {
-		dirs = append(dirs, MailboxRootRelativePath(agent, leaf))
-	}
-	return r.mkdirAllSynced(syncIfCreated, dirs...)
+	return r.ensureAgentDirs(agent, syncIfCreated)
 }
 
-// EnsureAgentDirsSynced is EnsureAgentDirs for a caller about to publish the
-// mailbox: it re-syncs the whole ancestor chain even when every directory
-// already exists, because an earlier call may have created a level and died
-// before syncing it. Use it before a roster write names the handle.
+// EnsureAgentDirsSynced re-syncs all ancestors before publishing a mailbox,
+// even on retry after an interruption between creation and sync.
 func (r *DeliveryRoot) EnsureAgentDirsSynced(agent string) error {
-	if err := ValidateHandle(agent); err != nil {
+	return r.ensureAgentDirs(agent, syncAlways)
+}
+
+func (r *DeliveryRoot) ensureAgentDirs(agent string, mode durability) error {
+	dirs, err := r.mailboxDirs("", agent)
+	if err != nil {
 		return err
 	}
-	if err := r.VerifyBase(); err != nil {
+	return r.mkdirAllSynced(mode, dirs...)
+}
+
+// EnsureAgentDirsTransfer provisions only the prepared mailbox while the
+// destination holds its control lock and the transfer fence is closed.
+// Ordinary writers must use EnsureAgentDirs or EnsureAgentDirsSynced.
+func (r *DeliveryRoot) EnsureAgentDirsTransfer(session, agent string) error {
+	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session) || session == "threads") {
+		return fmt.Errorf("invalid mailbox session %q", session)
+	}
+	dirs, err := r.mailboxDirs(session, agent)
+	if err != nil {
 		return err
+	}
+	return r.mkdirAllSyncedHeld(syncAlways, dirs...)
+}
+
+func (r *DeliveryRoot) mailboxDirs(session, agent string) ([]string, error) {
+	if err := ValidateHandle(agent); err != nil {
+		return nil, err
+	}
+	if err := r.VerifyBase(); err != nil {
+		return nil, err
 	}
 	dirs := make([]string, 0, len(requiredMailboxLeaves))
 	for _, leaf := range requiredMailboxLeaves {
-		dirs = append(dirs, MailboxRootRelativePath(agent, leaf))
+		dirs = append(dirs, filepath.Join(session, MailboxRootRelativePath(agent, leaf)))
 	}
-	return r.mkdirAllSynced(syncAlways, dirs...)
+	return dirs, nil
 }
 
 // EnsureAgentDir creates exactly one mailbox leaf for an agent through the
@@ -710,6 +724,10 @@ func (r *DeliveryRoot) mkdirAllSynced(mode durability, dirs ...string) error {
 		return guardErr
 	}
 	defer release()
+	return r.mkdirAllSyncedHeld(mode, dirs...)
+}
+
+func (r *DeliveryRoot) mkdirAllSyncedHeld(mode durability, dirs ...string) error {
 	created := false
 	for _, dir := range dirs {
 		made, err := r.mkdirHeld(dir)
