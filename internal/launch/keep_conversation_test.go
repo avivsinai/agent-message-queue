@@ -194,22 +194,32 @@ func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T
 	}
 	req := &SeatReplaceRequest{Root: f.Root, Handle: "worker", KeepConversation: true, Config: ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "worker", Adapter: PiProvider, Command: []string{PiProvider, "--model", "provider/model:high"}, ResumePolicy: ResumeEnabled}}}}
 	for _, tt := range []struct {
-		name            string
-		oldEnv          map[string]string
-		planEnv         map[string]string
-		dropSessionSlot bool
-		wantErr         bool
+		name      string
+		oldEnv    map[string]string
+		planEnv   map[string]string
+		slotShape string
+		wantErr   bool
+		wantText  string
 	}{
 		{name: "missing marker after upgrade"},
 		{name: "another old environment value", oldEnv: map[string]string{"LANG": "C"}, wantErr: true},
 		{name: "new plan adds another key", planEnv: map[string]string{"LANG": "C", sessionguard.PiSessionEnv: fresh.ConversationID}, wantErr: true},
 		{name: "different existing marker", oldEnv: map[string]string{sessionguard.PiSessionEnv: testConversationID}, wantErr: true},
-		{name: "old ticket lacks session carrier", dropSessionSlot: true, wantErr: true},
+		{name: "old ticket lacks session carrier", slotShape: "missing", wantErr: true, wantText: "previous Pi ticket has no single dynamic --session-id carrier"},
+		{name: "old ticket has two session carriers", slotShape: "duplicate", wantErr: true, wantText: "previous Pi ticket has no single dynamic --session-id carrier"},
+		{name: "old ticket carrier follows another flag", slotShape: "wrong_flag", wantErr: true, wantText: "previous Pi ticket has no single dynamic --session-id carrier"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			targetArgv, dynamicArgv := fresh.Argv, fresh.DynamicArgv
-			if tt.dropSessionSlot {
+			switch tt.slotShape {
+			case "missing":
 				targetArgv, dynamicArgv = []string{provider}, nil
+			case "duplicate":
+				targetArgv = []string{provider, "--session-id", fresh.ConversationID, "--session-id", fresh.ConversationID}
+				dynamicArgv = []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}, {Index: 4, Kind: DynamicArgConversationID}}
+			case "wrong_flag":
+				targetArgv = []string{provider, "--resume", fresh.ConversationID}
+				dynamicArgv = []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}}
 			}
 			ticket, err := NewExecutionTicket(ExecutionTicketRequest{Handle: "worker", LaunchNonce: testLaunchNonce, Mode: fresh.AdapterMode, Provider: PiProvider, ProviderVersion: "1.2.0", ConversationID: fresh.ConversationID, State: ExecutionAcknowledged, Reason: "acknowledged", Backend: CommandsBackendName, Profile: CommandsProfile().Identity(), ProjectRoot: f.ProjectRoot, SessionRoot: f.Root.Base(), Cwd: f.ProjectRoot, ProviderExecutable: provider, AMQExecutable: f.AMQPath, TargetArgv: targetArgv, DynamicArgv: dynamicArgv, DeclaredInputs: declaredConversationInputs(nil, nil), TargetEnv: tt.oldEnv})
 			if err != nil {
@@ -221,7 +231,11 @@ func TestKeepConversationPreflightAcceptsOnlyMissingPiMarkerUpgrade(t *testing.T
 			}
 			err = validateKeepConversationPreflight(req, ticket, plannedAgent{plan: plan})
 			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "environment changed") {
+				wantText := tt.wantText
+				if wantText == "" {
+					wantText = "environment changed"
+				}
+				if err == nil || !strings.Contains(err.Error(), wantText) {
 					t.Fatalf("error = %v", err)
 				}
 			} else if err != nil {

@@ -71,6 +71,11 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if !reflect.DeepEqual(target.plan.Wrapper, ticket.Wrapper) {
 		return fmt.Errorf("keep_conversation_requires_model_only: wrapper changed")
 	}
+	if ticket.Provider == PiProvider {
+		if _, marked := ticket.TargetEnv[sessionguard.PiSessionEnv]; !marked && !hasPriorPiSessionSlot(ticket, target.plan.ConversationID) {
+			return fmt.Errorf("previous Pi ticket has no single dynamic --session-id carrier; run amq launch seat replace without --keep-conversation to start a fresh conversation")
+		}
+	}
 	if !keepConversationEnvironmentMatches(ticket, target.plan) {
 		return fmt.Errorf("keep_conversation_requires_model_only: environment changed")
 	}

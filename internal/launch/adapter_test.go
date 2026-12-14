@@ -530,11 +530,23 @@ func TestPiSessionMarkerUsesDynamicTrustDigestValue(t *testing.T) {
 	if err != nil || changedOtherDigest == literalOtherDigest {
 		t.Fatalf("undeclared literal environment shared dynamic digest %s, %v", changedOtherDigest, err)
 	}
+	withoutMarker := first
+	withoutMarker.ConversationEnv = nil
+	withoutMarker.EnvOverlay = cloneEnv(first.EnvOverlay)
+	delete(withoutMarker.EnvOverlay, sessionguard.PiSessionEnv)
+	withoutMarkerDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{withoutMarker}}).TrustSemanticDigest()
+	if err != nil || withoutMarkerDigest == firstDigest {
+		t.Fatalf("removing the Pi marker kept trust digest %s, %v", withoutMarkerDigest, err)
+	}
 	missingMarker := first
 	missingMarker.EnvOverlay = cloneEnv(first.EnvOverlay)
 	delete(missingMarker.EnvOverlay, sessionguard.PiSessionEnv)
 	if err := missingMarker.Validate(); err == nil {
 		t.Fatal("declared conversation environment accepted a missing overlay key")
+	}
+	preview := previewStaticCommand(first)
+	if preview.EnvOverlay[sessionguard.PiSessionEnv] != "${conversation_id}" {
+		t.Fatalf("preview Pi environment = %#v", preview.EnvOverlay)
 	}
 }
 
