@@ -46,6 +46,7 @@ type SourceIntent struct {
 
 type Record struct {
 	Intent             *SourceIntent `json:"intent,omitempty"`
+	Reclaimed          *Reclaimed    `json:"reclaimed,omitempty"`
 	PullHello          string        `json:"pull_hello,omitempty"`
 	At                 time.Time     `json:"at,omitzero"`
 	Prior              *zapgate.Gate `json:"prior,omitempty"`
@@ -209,6 +210,12 @@ func (s *state) advance(r Record) error {
 		if s.phase == "" || s.phase == "superseded" || r.Reason != "reclaim" || r.At.IsZero() || r.At.Location() != time.UTC || r.ReclaimFirst.IsZero() || r.ReclaimFirst.Location() != time.UTC || !hexID(r.ReclaimIncarnation, 32) || r.ReclaimIncarnation == s.begin.local() {
 			return ErrConflict
 		}
+		if a := r.Reclaimed; a != nil {
+			if !s.lostOwner(zapgate.Gate{State: r.ReclaimPriorState, Reason: r.ReclaimPriorReason}) || *a != s.attestation(a.NewEnv, a.GateGrant) || a.NewEnv != "" && (a.NewEnv == a.Env || !label(a.NewEnv) || r.At != r.ReclaimFirst) || a.GateGrant != "" && !hexID(a.GateGrant, 64) {
+				return ErrConflict
+			}
+			expected.Reclaimed = a
+		}
 		expected.Reason, expected.At, expected.ReclaimFirst, expected.ReclaimIncarnation = r.Reason, r.At, r.ReclaimFirst, r.ReclaimIncarnation
 		expected.ReclaimPriorState, expected.ReclaimPriorReason = r.ReclaimPriorState, r.ReclaimPriorReason
 		if r.ReclaimPriorState != zapgate.StateClosed || (r.ReclaimPriorReason != zapgate.ReasonTransferFence && r.ReclaimPriorReason != zapgate.ReasonSurrendered) {
@@ -234,6 +241,9 @@ func (s *state) advance(r Record) error {
 	s.records = append(s.records, r)
 	if r.Phase == "superseded" {
 		g := zapgate.Gate{State: r.ReclaimPriorState, Reason: r.ReclaimPriorReason, Generation: s.generation, Env: s.begin.Env, Incarnation: s.begin.local()}
+		if r.Reclaimed != nil {
+			g.GrantHash = r.Reclaimed.GateGrant
+		}
 		s.priorGate = &g
 	}
 	s.phase = r.Phase
@@ -254,7 +264,7 @@ type View struct {
 }
 
 func (v View) CanAbort() bool {
-	return !v.Pull && v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
+	return v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
 }
 
 func (s state) view(g zapgate.Gate) View {
@@ -262,7 +272,9 @@ func (s state) view(g zapgate.Gate) View {
 	// The pull caller owns the reconnect. Terminal gate cleanup stays local.
 	if v.Pull && v.Role == Source && !s.terminal() && v.Next != "inspect" {
 		v.PullCaller = s.begin.Peer
-		v.Next = "recover-on-peer"
+		if s.phase != "aborting" {
+			v.Next = "recover-on-peer"
+		}
 	}
 	return v
 }

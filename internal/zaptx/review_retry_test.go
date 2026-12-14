@@ -36,18 +36,22 @@ func TestReviewReclaimAfterAbort(t *testing.T) {
 	g, m, err := zapgate.Status(root)
 	must(err)
 	must(FenceSource(m, tx, g))
+	prepared := Prepared{Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("4", 32)}
+	begin := Begin{Env: "demo", SrcSlot: "a", DstSlot: "b", Peer: "other", Role: Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: tx}
+	grant := GrantDigest(tx, begin, prepared)
+	must(Append(root, tx, Record{Phase: "sealed", Digest: prepared.Digest}))
+	must(Append(root, tx, Record{Phase: "prepared", Digest: prepared.Digest, Nonce: prepared.Nonce}))
+	must(Append(root, tx, Record{Phase: "granted", GrantHash: grant}))
 	must(WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		ev, err := InspectReclaimLocked(c, g)
+		ev, err := InspectOwnershipLocked(c, g, root)
 		if err != nil || ev.Tx != tx {
 			t.Fatalf("fenced retry: want %s got %+v err=%v", tx, ev, err)
 		}
 		now := time.Now().UTC()
-		_, next, err := ReclaimLocked(c, g, ev, strings.Repeat("f", 32), now, now)
-		if err != nil {
-			return err
-		}
-		_, err = zapgate.ReclaimLocked(m, g, next.Incarnation)
-		return err
+		return zapgate.RecoverBindingLocked(c, m, g, func() (zapgate.Gate, error) {
+			_, next, err := RecoverOwnershipLocked(c, g, ev, strings.Repeat("f", 32), now, now, "")
+			return next, err
+		})
 	}))
 	if _, err := Read(root, tx); !errors.Is(err, ErrSuperseded) {
 		t.Errorf("read retired transfer: %v", err)
@@ -60,7 +64,7 @@ func TestReviewReclaimAfterAbort(t *testing.T) {
 	}
 	successor := strings.Repeat("3", 32)
 	must(WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		begin := Begin{Env: "demo", SrcSlot: strings.Repeat("f", 32), DstSlot: "b", Peer: "other", Role: Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: successor}
+		begin := Begin{Env: "demo", SrcSlot: strings.Repeat("f", 32), DstSlot: "c", Peer: "other", Role: Source, Epoch: 2, Predecessor: grant, Nonce: successor}
 		line, err := json.Marshal(entry{Tx: successor, Generation: g.Generation, Record: Record{Phase: "begin", At: time.Now().UTC(), Begin: &begin}})
 		if err != nil {
 			return err

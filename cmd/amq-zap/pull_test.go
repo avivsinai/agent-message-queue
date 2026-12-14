@@ -131,7 +131,7 @@ func TestPullRefusesOccupiedSlotBeforePrecheck(t *testing.T) {
 	}
 }
 
-func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
+func pushPair(t *testing.T) (zapslot.Slot, zapslot.Slot) {
 	t.Helper()
 	aKey, err := bridge.GenerateHostKey("alpha")
 	mustOK(t, err)
@@ -149,6 +149,12 @@ func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
 	mustOK(t, err)
 	_, err = bridge.SaveDialConfig(cfg)
 	mustOK(t, err)
+	return a, b
+}
+
+func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
+	t.Helper()
+	a, b := pushPair(t)
 	if code := run([]string{"push", a.Env, "--to", "b", "--no-handoff", "builder"}); code != 0 {
 		t.Fatalf("push exit %d", code)
 	}
@@ -213,9 +219,42 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 		return nil
 	})
 	want := "UNSETTLED_STATE: run amq-zap recover " + tx + " on a"
-	if err == nil || err.Error() != want || v.CanAbort() || v.Next != "recover-on-peer" {
+	if err == nil || err.Error() != want || v.Next != "recover-on-peer" {
 		t.Fatalf("source recovery = %v, status %+v, want %s", err, v, want)
 	}
+	// Review found a permanently lost caller left the pull source fenced
+	// with neither a grant to reclaim nor an abort to settle.
+	t.Run("source can settle when the caller is lost", func(t *testing.T) {
+		_, err := zapslot.InspectRecovery(b.Root, b.Env, "")
+		var pending *zaptx.PendingRecovery
+		if !errors.As(err, &pending) || pending.Tx != tx {
+			t.Fatalf("reclaim before abort: %v", err)
+		}
+		lost := errors.New("caller unreachable")
+		err = abortSourceDial(t.Context(), b.Root, tx, func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error {
+			return lost
+		})
+		if !errors.Is(err, lost) || !strings.Contains(err.Error(), "--settle-local") || !v.CanAbort() {
+			t.Fatalf("abort on source: %v, status %+v", err, v)
+		}
+		pendingView, err := zaptx.Read(b.Root, tx)
+		mustOK(t, err)
+		if pendingView.Phase != "aborting" || pendingView.Next != "abort" {
+			t.Fatalf("pending abort: %+v", pendingView)
+		}
+		e, err := zaptx.InspectLocalAbort(b.Root, tx)
+		mustOK(t, err)
+		mustOK(t, zaptx.SettleLocalAbort(b.Root, e))
+		v, err := zaptx.Read(b.Root, tx)
+		mustOK(t, err)
+		if v.Phase != "aborted" || v.Next != "none" || v.Gate != zapgate.StateOpen {
+			t.Fatalf("after local settlement: %+v", v)
+		}
+		_, err = zapslot.InspectRecovery(b.Root, b.Env, "")
+		if err == nil || err.Error() != "this host already owns "+b.Env {
+			t.Fatalf("reclaim after settlement: %v", err)
+		}
+	})
 }
 
 // Review found that losing the grant left both slots fenced because only

@@ -26,8 +26,17 @@ func localAbort(c *fsq.DeliveryRoot, g zapgate.Gate, s state, idx index) (LocalA
 	if idx.epoch == 0 && s.begin.Predecessor != strings.Repeat("0", 64) {
 		return LocalAbort{}, ErrConflict
 	}
-	if idx.epoch != 0 && (s.begin.Predecessor != idx.grant || s.begin.Peer != idx.lastPeer || s.begin.DstSlot != idx.lastRemote) {
-		return LocalAbort{}, ErrConflict
+	if idx.epoch != 0 {
+		b := s.begin
+		matches := b.Peer == idx.lastPeer && b.DstSlot == idx.lastRemote
+		if idx.reclaimed() {
+			// The pending begin binds the replacement slot. The retired one cannot return.
+			prior := idx.retiredOwners[len(idx.retiredOwners)-1]
+			matches = b.Peer == prior.Peer && b.Env == prior.Env && !idx.superseded(b.Env, b.Peer, b.DstSlot, b.Epoch)
+		}
+		if b.Predecessor != idx.grant || !matches {
+			return LocalAbort{}, ErrConflict
+		}
 	}
 	return LocalAbort{Tx: s.tx, Begin: s.begin, Gate: g, Control: c.Base()}, nil
 }

@@ -72,7 +72,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	if op == "status" {
 		return zapPrintTransaction(view, jsonOut)
 	}
-	if view.Next == "recover-on-peer" {
+	if op == "recover" && view.PullCaller != "" {
 		return reportRootError(pullCallerRemedy(view), exitcode.ExitActionRequired, jsonOut)
 	}
 	if view.Next == "inspect" && op != "recover" {
@@ -135,7 +135,7 @@ func zapPrintTransaction(view zaptx.View, jsonOut bool) int {
 	if view.Digest != "" {
 		fmt.Printf(" digest %s", view.Digest)
 	}
-	if view.Next == "recover-on-peer" {
+	if view.PullCaller != "" {
 		fmt.Printf(" caller %s", view.PullCaller)
 	}
 	fmt.Printf(" can_abort %t next %s\n", view.CanAbort(), view.Next)

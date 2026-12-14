@@ -173,6 +173,7 @@ type Activated struct {
 // any outstanding attempt, under the same slot lock.
 type Slot struct{ Env, Local, Remote, Peer, Role string }
 type History struct {
+	Reclaimed bool
 	Epoch     uint64
 	GrantHash string
 	PendingTx string

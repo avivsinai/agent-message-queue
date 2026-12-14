@@ -211,29 +211,46 @@ a peer acknowledgement. It reopens only this transfer’s fence and cannot
 cancel a grant.
 The old peer may still be fenced. Resolve its reservation before reuse.
 
-## Reclaim a retired owner
+## Recover from the local checkpoint
 
-Use `amq-zap reclaim ENV` only after the owner has confirmed that the
-recorded peer and every copy that can restart it are stopped. Reclaim never
-uses a timeout, bridge failure, or unreachable dial as evidence that an
-owner is gone. The local slot must be registered and closed with
-`transfer-fence` or `surrendered`, and its journal must contain a locally
-held transaction. An open gate refuses with `this host already owns ENV`.
+Use this procedure when the remote host is permanently gone. A timeout,
+an unreachable dial or bridge status cannot establish whether the remote
+host can restart. The local slot must have surrendered the environment or
+recorded the grant while waiting for the remote acknowledgement.
+Resolve pending transfers that have no grant first. For a pending abort with a permanently
+lost peer, follow the local settlement procedure above.
 
-Both standard input and standard output must be terminals. The command
-first shows the last transaction, peer host, and last locally held record
-time. Type the environment name after `Work done on PEER after TIME is
-lost.`, then type `retired PEER` after `Stop every seat on PEER and any
-copy that can restart them.` There is no `--yes`, environment-variable, or
-JSON bypass. A mismatched confirmation changes nothing.
+Both commands use the local copy parked at the last grant. Check the
+transaction and epoch printed at the terminal. Type the exact
+`lose work after TX epoch E` line shown. Any work done on the remote
+host after that checkpoint is absent from this copy. Standard input and
+output must both be terminals. No flag or environment variable can supply
+the confirmations.
 
-Reclaim durably records both UTC confirmation times and a `superseded`
-journal record with reason `reclaim`, then mints a new incarnation. The
-gate remains closed with reason `recovery`; it does not reopen ordinary
-writes. A retry after a crash resumes the same attested incarnation.
-Historical transactions remain readable as lineage, but a late transaction
-or recovery from the retired incarnation returns `SUPERSEDED` and sends no
-grant. Use the owner terminal to reconcile the reclaimed checkpoint.
+- **Reclaim the same environment** with `amq-zap reclaim --root R ENV`.
+  The shorter `amq-zap reclaim ENV` uses the registered root. Stop every
+  seat on the remote host and every copy that can restart it. Only when
+  you can confirm this, type the second line
+  `retired HOST SLOT epoch E checkpoint TX` using the displayed host ID, slot and last
+  granted epoch. Reclaim records the retirement, gives the local slot a
+  new incarnation and keeps the old history read-only. A late recovery
+  of a retired transaction returns `SUPERSEDED` without sending a grant.
+  After discharge, push to a new, empty slot on the pinned peer. The
+  replacement slot must have no transaction history. The first push uses
+  the retired grant as its predecessor and advances the epoch by one.
+  If you cannot confirm retirement, decline the prompt. The command
+  changes nothing and prints the fork command.
+- **Start a separate environment** with
+  `amq-zap fork --root R ENV --as NEWENV`. This needs only the checkpoint
+  confirmation. It registers the same local root under a fresh environment
+  and slot with no prior grants. The old local history stays read-only.
+  The remote host keeps ownership of ENV if it returns.
+
+### Archive the checkpoint and review outstanding work
+
+Both commands leave the gate closed for recovery. Use the resulting
+environment name for ENV below, including NEWENV after a fork. Archive
+and discharge are separate operations. Only discharge opens the gate.
 
 1. Run `amq-zap reconcile ENV` to inspect the transaction, checkpoint digest
    and number of messages with unknown outcomes.
@@ -246,7 +263,7 @@ grant. Use the owner terminal to reconcile the reclaimed checkpoint.
    inspection again and follow the printed command.
 3. Run `amq-zap reconcile ENV --discharge DIGEST`. Review every inbox/new
    entry, including the archive path and the optional resend command.
-   Check whether the work already happened on the retired host. Type
+   Check whether the work already happened on the remote host. Type
    `discharge DIGEST` to reopen the queue. No messages or receipts are
    created. To repeat selected work after discharge, run its printed
    command as the owner. Each send creates a new message from `user`.
