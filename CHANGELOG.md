@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.269.0](https://github.com/avivsinai/agent-message-queue/compare/v0.268.0...v0.269.0) (2026-12-14)
+
+
+### Features
+
+* **zap:** print the destination registration command on the source ([#2512](https://github.com/avivsinai/agent-message-queue/issues/2512)) ([12d3152](https://github.com/avivsinai/agent-message-queue/commit/12d315206f560a38f5bf38036c26742a950be5a4))
+* **zap:** reclaim or fork a checkpoint after permanent host loss ([#2510](https://github.com/avivsinai/agent-message-queue/issues/2510)) ([c703506](https://github.com/avivsinai/agent-message-queue/commit/c70350692bc11f70e07d8e57ea14733b1806bf4c))
+* **zap:** return an environment on the original authenticated connection ([#2509](https://github.com/avivsinai/agent-message-queue/issues/2509)) ([f1a570b](https://github.com/avivsinai/agent-message-queue/commit/f1a570b6375cae13faec2e5b33dbaf3242fecb07))
+
 ## [0.268.0](https://github.com/avivsinai/agent-message-queue/compare/v0.267.0...v0.268.0) (2026-12-14)
 
 
