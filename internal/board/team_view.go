@@ -48,12 +48,12 @@ func (s Snapshot) fillTeam(m *Model) {
 		projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
 	}
 	// The shared projection drops unmeasured role-less seats. Recover only
-	// exact nonhuman roster seats backed by an open record for this Team view.
+	// exact nonhuman roster seats backed by an open readable record for Team.
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
 			key := usage.RosterKey{Session: agent.Session, Handle: agent.Handle}
 			record, recorded := records[agent.Session]
-			if agent.Human || agent.Role != "" || projectedSeats[key] || !recorded || record.closed {
+			if agent.Human || agent.Role != "" || projectedSeats[key] || !recorded || record.closed || record.unreadable {
 				continue
 			}
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}

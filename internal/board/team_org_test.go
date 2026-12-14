@@ -298,6 +298,9 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	writeTeamRecordAt(t, root, "tau", "", "2026-12-01T09:00:00Z")
 	setTeamRecordState(t, root, "tau", "closed")
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	if err := os.WriteFile(filepath.Join(root, "extensions", "amq-team", "teams", "broken.json"), []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m := Model{
 		BaseRoot: root, GeneratedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
 		Roster: []RosterSession{
@@ -309,6 +312,7 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			{Session: "psi", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "psi", Handle: "psi-lead"}}}},
 			{Session: "tau", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "tau", Handle: "tau-unmeasured"}}}},
 			{Session: "sigma", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "sigma", Handle: "sigma-unmeasured"}}}},
+			{Session: "broken", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "broken", Handle: "broken-unmeasured"}}}},
 			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder"}}}},
 			{Session: "rho", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "rho", Handle: "rho-lead"}}}},
 		},
@@ -330,8 +334,13 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	for _, session := range m.TeamPage.Sessions {
 		sessionNames = append(sessionNames, session.Session)
 	}
-	if strings.Join(sessionNames, ",") != "alpha,omega" {
-		t.Fatalf("open, closed, and record-less role-less sessions = %v", sessionNames)
+	if strings.Join(sessionNames, ",") != "alpha,omega,broken" {
+		t.Fatalf("open, closed, unreadable, and record-less role-less sessions = %v", sessionNames)
+	}
+	for _, session := range m.TeamPage.Sessions {
+		if session.Session == "broken" && (!session.RecordReadError || len(session.Agents) != 0) {
+			t.Fatalf("unreadable record gained a seat or lost its read error: %+v", session)
+		}
 	}
 	if m.TeamPage.Org == nil {
 		t.Fatal("open role-less records have no chart")
