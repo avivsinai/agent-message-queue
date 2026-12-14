@@ -84,7 +84,7 @@ func TestStatusProblemsUsePublicMessageKeys(t *testing.T) {
 	msg := Message{Namespace: base, Key: msgKey, Root: sessionRoot, ID: "req-1", Thread: "p2p/builder__lead", From: "lead", To: []string{"builder"},
 		Subject: "Ship silence check", Kind: "todo", Created: now.Add(-45 * time.Minute).Format(time.RFC3339Nano),
 		Copies: []MessageCopy{{Root: sessionRoot, Session: "s1", Agents: []string{"lead", "builder"}}}}
-	snap := Snapshot{Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Messages: map[string]Message{msgKey: msg},
+	snap := Snapshot{labelKey: testLabelKey, Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Messages: map[string]Message{msgKey: msg},
 		Input: Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{
 			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
 			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now,
@@ -114,7 +114,7 @@ func TestStatusProblemsUsePublicMessageKeys(t *testing.T) {
 			t.Fatalf("Status lost the silent-seat problem: %s", output)
 		}
 	}
-	if !bytes.Contains(data, []byte(publicMessageKey(msgKey))) {
+	if !bytes.Contains(data, []byte(publicMessageKey(msgKey, testLabelKey))) {
 		t.Fatalf("Status JSON lost the public request key: %s", data)
 	}
 }
@@ -123,7 +123,7 @@ func TestStatusCoverageOmitsNativeListLocations(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 10, 0, 0, 0, time.UTC)
 	m := statusFixture(now)
 	const home, list = "/private/claude-home", "private-list"
-	gap := UnboundClaudeListGap(home, list) + "; two unreadable lists"
+	gap := UnboundClaudeListGap(testLabelKey, home, list) + "; two unreadable lists"
 	m.Sources = []SourceView{{Name: "claude-tasks", Status: StatusDegraded, Partial: true, Detail: gap, Coverage: Coverage{Detail: gap}}}
 	v := statusFromModel(m, nil)
 	raw, err := json.Marshal(v)

@@ -10,7 +10,7 @@ import (
 
 func TestMachineHistoryHealthyPublicationWithinCadence(t *testing.T) {
 	view := machineHistoryFixture(t)
-	model := WithMachineHistorySnapshot(Model{GeneratedAt: view.SourceTime, UsageState: "ready"}, &view)
+	model := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: view.SourceTime, UsageState: "ready"}, &view)
 	model = WithMachineHistoryPublication(model, view.SourceTime.Add(-5*time.Minute), "")
 	history := machineHistoryFields(model)
 	if history.Stale || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 300 {
@@ -34,7 +34,7 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 		Merge: usage.HistoryMerge{Stats: usage.HistoryMergeStats{Revision: 9, CacheHit: true}, Buckets: []usage.HistoryBucket{{
 			Time: now.Add(-time.Minute), Model: "demo", Harness: "pi", Counts: usage.Counts{In: 129_000, Cost: &cost}, CostKind: usage.ListPrice,
 		}}}, Pass: completeHistoryPass(now)}
-	model := WithMachineHistorySnapshot(Model{GeneratedAt: now}, &document)
+	model := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: now}, &document)
 	model = WithMachineHistoryPublication(model, now.Add(-21*time.Minute), "")
 	history := machineHistoryFields(model)
 	if !history.Stale || history.State != "stale" || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 1260 {
@@ -64,7 +64,7 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	}
 	oldDocument := document
 	oldDocument.SourceTime = now.Add(-40 * time.Minute)
-	model = WithMachineHistorySnapshot(Model{GeneratedAt: now, UsageState: "ready"}, &oldDocument)
+	model = WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, &oldDocument)
 	model = WithMachineHistoryPublication(model, now.Add(-10*time.Second), "history_write")
 	history = machineHistoryFields(model)
 	if history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 2400 || history.PublishedAt == nil || !history.PublishedAt.Equal(now.Add(-10*time.Second)) {
@@ -81,7 +81,7 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	if history.PublishedAt == nil || !history.PublishedAt.Equal(now) {
 		t.Fatalf("publication timestamp was not refreshed: %+v", history.PublishedAt)
 	}
-	withoutCache := WithMachineHistoryStatus(Model{GeneratedAt: now, UsageState: "ready"}, true, true)
+	withoutCache := WithMachineHistoryStatus(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, true, true)
 	withoutCache = WithMachineHistoryPublication(withoutCache, now.Add(-3*time.Minute), "history_write")
 	html = renderedMachineHistory(t, withoutCache)
 	if !strings.Contains(html, `id="history-status"`) || !strings.Contains(html, "History document write failed (history_write).") {
