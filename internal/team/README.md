@@ -80,7 +80,8 @@ it.
 `CloseDeclaredRecord` closes only a declared record, keeps its model history,
 and leaves harness and launch processes alone. Close still serializes with the
 session lease when the session folder exists. If that folder is absent, close
-writes only the closed team record. Closing a launched record refers the owner
+writes the closed team record and keeps the base name reservation. Closing a
+launched record refers the owner
 to `amq launch close --session <session>`.
 Every declared write also stores a launch-owned name reservation in the base
 root under `WithSessionCreationLock`. The reservation survives child removal,

@@ -105,6 +105,24 @@ func TestDeclarationReplayMigratesMissingLaunchFact(t *testing.T) {
 	if _, err := os.Stat(factPath); err != nil {
 		t.Fatalf("replayed declaration did not restore the launch fact: %v", err)
 	}
+	// An identical replay writes no record but restores both launch blockers.
+	reservations, err := filepath.Glob(filepath.Join(root, "meta", "launch", "declared-*.json"))
+	if err != nil || len(reservations) != 1 {
+		t.Fatalf("declared reservations = %v, %v", reservations, err)
+	}
+	for _, path := range []string{factPath, reservations[0]} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EnsureRecord(root, migrated); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{factPath, reservations[0]} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("identical replay did not restore %s: %v", path, err)
+		}
+	}
 }
 
 func TestDeclarationRejectsOversizedHistoryBeforePublishing(t *testing.T) {

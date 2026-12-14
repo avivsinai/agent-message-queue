@@ -203,6 +203,17 @@ func TestClosedDeclarationWithoutChildStopsPublicApply(t *testing.T) {
 	if err != nil || result.Outcome != "action_required" || result.ReasonCode != "session_declared" {
 		t.Fatalf("Apply with a recreated child = %+v, %v", result, err)
 	}
+	reservation := filepath.Join(project, defaultCoopRoot, launch.DeclaredReservationPath("collab"))
+	if err := os.WriteFile(reservation, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = launchapi.Apply(context.Background(), launchapi.ApplyRequestV1{
+		RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []launchapi.DecisionV1{},
+	})
+	if err != nil || result.ReasonCode != "session_declared" || result.FailureDetail != "session collab is reserved by a declared team; launch into a new session" {
+		t.Fatalf("Apply with a corrupt reservation = %+v, %v", result, err)
+	}
 }
 
 func TestUnreadableRecordStopsLaunchBeforePlanning(t *testing.T) {

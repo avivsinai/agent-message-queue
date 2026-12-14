@@ -876,8 +876,10 @@ func WithSessionCreationLock(base *fsq.DeliveryRoot, session string, operation f
 
 func applyDeclaredReservationRefusal(base *fsq.DeliveryRoot, session string, subjectSchema int) (ApplyResult, bool) {
 	if err := CheckDeclaredReservation(base, session); err != nil {
+		// The public result names the typed cause only, like the declared-fact
+		// refusal: the raw diagnostic can hold local paths and file content.
 		result := applyActionResult(PrepareResult{SubjectSchema: subjectSchema}, "session_declared")
-		result.FailureDetail = err.Error()
+		result.FailureDetail = fmt.Sprintf("session %s is reserved by a declared team; launch into a new session", session)
 		return result, true
 	}
 	return ApplyResult{}, false

@@ -482,12 +482,14 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 			return fmt.Errorf("read team record %s: %w", record.Name, readErr)
 		}
+		// An identical replay writes no record but still republishes both
+		// launch blockers below, so it repairs a missing fact or reservation.
+		var finalData []byte
+		var err error
 		manifest := false
-		if readErr == nil {
-			if stored.Origin == OriginDeclared && record.State == "closed" {
-				if recordsEqual(stored, record) {
-					return nil
-				}
+		switch {
+		case readErr == nil && stored.Origin == OriginDeclared && record.State == "closed":
+			if !recordsEqual(stored, record) {
 				if stored.State != "open" {
 					return fmt.Errorf("%w: closed declaration is preserved", ErrRecordExists)
 				}
@@ -496,17 +498,15 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 				if !recordsEqual(stored, reopened) {
 					return fmt.Errorf("%w: close changes only declaration lifecycle", ErrRecordExists)
 				}
-			} else {
-				updated, err := mergeModelChanges(stored, record, modelHistoryClock())
-				if err != nil {
-					return err
-				}
-				if recordsEqual(stored, updated) {
-					return nil
-				}
-				record = updated
+				finalData, err = marshal(record)
 			}
-		} else {
+		case readErr == nil:
+			var updated Record
+			updated, err = mergeModelChanges(stored, record, modelHistoryClock())
+			if err == nil && !recordsEqual(stored, updated) {
+				finalData, err = marshal(updated)
+			}
+		default:
 			for _, seat := range record.seats() {
 				if len(seat.Models) > 0 {
 					return errors.New("invalid team record: model history is owned by internal/team")
@@ -514,8 +514,8 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 			}
 			record.initModelHistory()
 			manifest = true
+			finalData, err = marshal(record)
 		}
-		finalData, err := marshal(record)
 		if err != nil {
 			return err
 		}
@@ -542,6 +542,9 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 			if err := launch.WriteDeclaredReservation(root, record.Session); err != nil {
 				return err
 			}
+		}
+		if finalData == nil {
+			return nil
 		}
 		if manifest {
 			if err := writeManifest(layer); err != nil {
