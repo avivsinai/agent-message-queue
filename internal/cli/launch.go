@@ -63,7 +63,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	sessionFlag := fs.String("session", options.session, "Named session to launch or resume")
-	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend (auto or commands)")
+	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend ("+strings.Join(append([]string{launch.LauncherAuto}, launch.KnownLaunchers()...), ", ")+")")
 	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.")
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
 	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
