@@ -20,7 +20,7 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	_, _ = captureOutput(t, func() error {
-		return runInit([]string{"--root", root, "--agents", "user,lead,coder"})
+		return runInit([]string{"--root", root, "--agents", "user,lead,coder,lead2"})
 	})
 	promote := func(id string) instructionCLIResult {
 		t.Helper()
@@ -39,20 +39,20 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 	}
 	linked := promote("linked-order")
 	unlinked := promote("unlinked-order")
+	otherRecipient := promote("other-recipient-order")
 
-	send := func(from, refs string) string {
+	send := func(from, to, refs string) string {
 		t.Helper()
 		args := []string{"--root", root, "--me", from, "--kind", "todo", "--body", "dispatch order", "--json"}
-		if from == "coder" {
+		if from != "lead" {
 			args = []string{"--root", root, "--me", from, "--kind", "status", "--body", "progress", "--json"}
 		}
 		if refs != "" {
 			args = append(args, "--refs", refs)
 		}
-		if from == "lead" {
-			args = append(args, "--to", "coder")
-		} else {
-			args = append(args, "--to", "lead")
+		args = append(args, "--to", to)
+		if to == "coder,lead2" {
+			args = append(args, "--thread", "owner-instructions")
 		}
 		stdout, stderr := captureOutput(t, func() error { return runSend(args) })
 		if stderr != "" {
@@ -64,10 +64,12 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 		}
 		return result.ID
 	}
-	linkedTodo := send("lead", linked.Record.MessageID)
-	linkedStatus := send("coder", linkedTodo)
-	plainTodo := send("lead", "")
-	plainStatus := send("coder", plainTodo)
+	linkedTodo := send("lead", "coder", linked.Record.MessageID)
+	linkedStatus := send("coder", "lead", linkedTodo)
+	plainTodo := send("lead", "coder", "")
+	plainStatus := send("coder", "lead", plainTodo)
+	otherTodo := send("lead", "coder,lead2", otherRecipient.Record.MessageID)
+	otherStatus := send("lead2", "lead", otherTodo)
 
 	messages := map[string]board.Message{}
 	for _, stored := range []struct {
@@ -79,6 +81,8 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 		{handle: "lead", id: linkedStatus, inbox: true},
 		{handle: "coder", id: plainTodo, inbox: true},
 		{handle: "lead", id: plainStatus, inbox: true},
+		{handle: "coder", id: otherTodo, inbox: true},
+		{handle: "lead", id: otherStatus, inbox: true},
 	} {
 		path := filepath.Join(fsq.AgentOutboxSent(root, stored.handle), stored.id+".md")
 		if stored.inbox {
@@ -101,7 +105,7 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 			{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
 		}},
 		Tasks: map[string]board.Task{}, Facts: map[string]board.AliasFact{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}}
-	for _, result := range []instructionCLIResult{linked, unlinked} {
+	for _, result := range []instructionCLIResult{linked, unlinked, otherRecipient} {
 		snapshot.Input.Results[0].Result.Instructions = append(snapshot.Input.Results[0].Result.Instructions, board.OwnerInstruction{
 			ID: result.Record.MessageID, Type: result.Lifecycle.Type, State: result.Lifecycle.State,
 			Created: result.Record.Created, PromotionID: result.Lifecycle.PromotionID, CurrentID: result.Lifecycle.CurrentID,
@@ -125,11 +129,12 @@ func TestInstructionProgressUsesReferencedDispatchFlow(t *testing.T) {
 				overdue = append(overdue, problem.Request)
 			}
 		}
-		if len(overdue) != 1 || overdue[0] != unlinked.Record.MessageID {
-			t.Fatalf("%s overdue = %v, want only the order without a referenced dispatch todo; instructions=%+v", name, overdue, model.Instructions)
+		if len(overdue) != 2 || overdue[0] != unlinked.Record.MessageID || overdue[1] != otherRecipient.Record.MessageID {
+			t.Fatalf("%s overdue = %v, want unlinked and other-recipient orders; instructions=%+v", name, overdue, model.Instructions)
 		}
-		if model.Instructions[0].ProgressAt == "" || model.Instructions[1].ProgressAt != "" {
-			t.Fatalf("%s progress = %q and %q, want linked only", name, model.Instructions[0].ProgressAt, model.Instructions[1].ProgressAt)
+		if model.Instructions[0].ProgressAt == "" || model.Instructions[1].ProgressAt != "" || model.Instructions[2].ProgressAt != "" {
+			t.Fatalf("%s progress = %q, %q, %q; want linked only", name,
+				model.Instructions[0].ProgressAt, model.Instructions[1].ProgressAt, model.Instructions[2].ProgressAt)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(fsq.AgentInboxNew(root, "coder"), linkedTodo+".md")); err != nil {

@@ -211,7 +211,6 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 }
 
 func projectPromotionOnly(root *fsq.DeliveryRoot, record Record, messages []ownerMessage) (Lifecycle, error) {
-	promotions := make([]ownerMessage, 0, 1)
 	for _, stored := range messages {
 		raw, present := stored.message.Header.Context[LifecycleContext]
 		if !present {
@@ -221,9 +220,12 @@ func projectPromotionOnly(root *fsq.DeliveryRoot, record Record, messages []owne
 		if !ok || object["operation"] != ActionPromote || !slices.Contains(stored.message.Header.Refs, record.MessageID) {
 			continue
 		}
-		promotions = append(promotions, stored)
+		promoted, err := projectMessagesVisited(root, record, []ownerMessage{stored}, map[string]bool{})
+		if err == nil && promoted.PromotionID != "" {
+			return promoted, nil
+		}
 	}
-	return projectMessagesVisited(root, record, promotions, map[string]bool{})
+	return Lifecycle{}, fmt.Errorf("%w: no valid promotion", ErrConflict)
 }
 
 func projectionErrorCode(err error) string {
@@ -437,7 +439,14 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			id := strings.TrimSuffix(name, ".md")
 			seen[id] = true
 			path := filepath.Join(dir, name)
+			info, err := entry.Info()
+			if err != nil {
+				return instructionHistory{}, false, fmt.Errorf("stat owner instruction history %s: %w", name, err)
+			}
 			flags, cached := cache.Entries[id]
+			if cached && (flags.Size != info.Size() || flags.MTimeNS != info.ModTime().UnixNano()) {
+				cached = false
+			}
 			if !cached {
 				header, err := format.ReadHeaderFileRoot(root, path)
 				if err != nil {
@@ -446,7 +455,8 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				history.headers[path] = header
 				_, lifecycle := header.Context[LifecycleContext]
 				_, capture := header.Context[CaptureContext]
-				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"), Capture: capture}
+				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"), Capture: capture,
+					Size: info.Size(), MTimeNS: info.ModTime().UnixNano()}
 				cache.put(id, flags)
 			}
 			if !flags.Lifecycle {

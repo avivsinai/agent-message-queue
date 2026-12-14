@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	instructionHeaderCacheVersion = 1
+	instructionHeaderCacheVersion = 2
 	maxInstructionHeaderEntries   = 50000
 	maxInstructionHeaderCacheSize = 2 << 20
 )
@@ -16,8 +16,10 @@ const (
 // instructionHeaderFlags is derived from immutable message files. Lifecycle
 // also marks standing-order withdrawals because they affect the projection.
 type instructionHeaderFlags struct {
-	Lifecycle bool `json:"lifecycle,omitempty"`
-	Capture   bool `json:"capture,omitempty"`
+	Lifecycle bool  `json:"lifecycle,omitempty"`
+	Capture   bool  `json:"capture,omitempty"`
+	Size      int64 `json:"size"`
+	MTimeNS   int64 `json:"mtime_ns"`
 }
 
 type instructionHeaderCache struct {
@@ -27,7 +29,7 @@ type instructionHeaderCache struct {
 }
 
 func instructionHeaderCachePath(root string) string {
-	return filepath.Join(root, "extensions", "board", "instruction-headers.json")
+	return filepath.Join(root, "extensions", "instructions", "instruction-headers.json")
 }
 
 func emptyInstructionHeaderCache() *instructionHeaderCache {
@@ -62,7 +64,11 @@ func (cache *instructionHeaderCache) save(root string, seen map[string]bool) {
 			cache.Changed = true
 		}
 	}
-	if !cache.Changed || len(cache.Entries) > maxInstructionHeaderEntries {
+	hasEvidence := false
+	for _, flags := range cache.Entries {
+		hasEvidence = hasEvidence || flags.Lifecycle || flags.Capture
+	}
+	if !hasEvidence || !cache.Changed || len(cache.Entries) > maxInstructionHeaderEntries {
 		return
 	}
 	data, err := json.Marshal(cache)

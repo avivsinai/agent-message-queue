@@ -126,7 +126,8 @@ func runInstructionList(args []string) error {
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction list [--state open] --json [options]",
 		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
-		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.")
+		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
+		"The open filter caches header flags at extensions/instructions/instruction-headers.json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err

@@ -404,7 +404,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return memoProvider{External: e, memo: memo}
 	}
 	projectID := state.ProjectID
-	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	sourceEnv := newEnv(dir, runner)
+	sourceEnv.HasInstructionLifecycle = state.HasInstructionLifecycle()
+	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier

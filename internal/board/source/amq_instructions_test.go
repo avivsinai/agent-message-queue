@@ -24,7 +24,7 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"instruction","promotion_id":"promote-conflict","promoted_at":"2026-01-01T11:00:00Z","assignee":"worker-a"},"error_code":"conflict"}
 		]`),
 	}
-	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner})
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: func() time.Time { return now }, Run: runner, HasInstructionLifecycle: true})
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
@@ -38,6 +38,28 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	}
 	if conflict.ID != "conflict-1" || conflict.State != "error" || conflict.ErrorCode != "conflict" {
 		t.Fatalf("conflict = %#v", conflict)
+	}
+}
+
+func TestAMQInstructionListSkippedWithoutLifecycleEvidence(t *testing.T) {
+	runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+		switch strings.Join(argv, " ") {
+		case "amq env --json":
+			return []byte(`{}`), nil
+		case "amq session list --json":
+			return []byte(`{"sessions":[]}`), nil
+		case "amq who --json":
+			return []byte(`[]`), nil
+		case "amq thread open --all-sessions --json":
+			return []byte(`{"schema":"amq/thread-open/v1"}`), nil
+		default:
+			t.Fatalf("unexpected command without lifecycle evidence: %v", argv)
+			return nil, errors.New("unexpected command")
+		}
+	})
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: time.Now, Run: runner})
+	if result.Status != board.StatusOK || result.ReadFailed || !result.InstructionsRead || len(result.Instructions) != 0 {
+		t.Fatalf("result = %#v", result)
 	}
 }
 
@@ -86,7 +108,7 @@ func TestAMQInstructionListUsesBaseRootForPinnedSession(t *testing.T) {
 			return nil, errors.New("unexpected command")
 		}
 	})
-	result := (AMQ{}).Read(context.Background(), board.Env{Now: time.Now, Run: runner})
+	result := (AMQ{}).Read(context.Background(), board.Env{Now: time.Now, Run: runner, HasInstructionLifecycle: true})
 	if !called || result.Status != board.StatusOK || result.ReadFailed || !result.InstructionsRead {
 		t.Fatalf("called = %v, result = %#v", called, result)
 	}

@@ -2,6 +2,7 @@ package instruction
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -108,13 +109,9 @@ func newTestAction(operation, actor, instructionID string) Action {
 		Created: created}
 }
 
-func TestProjectOpenKeepsPromotedRecordAfterConflict(t *testing.T) {
-	root, input, _, _ := promotedFixture(t, "lead", "coder")
-	stale := newTestAction(ActionResolve, "coder", input.EventID)
-	stale.MessageID = "stale-resolve"
-	stale.ExpectedID = "stale"
-	stale.State = StateDone
-	message, err := actionMessage(stale)
+func writeActionHistory(t *testing.T, root *fsq.DeliveryRoot, action Action) {
+	t.Helper()
+	message, err := actionMessage(action)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,12 +119,21 @@ func TestProjectOpenKeepsPromotedRecordAfterConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.WriteFileAtomic(filepath.Join("agents", "coder", "outbox", "sent"), stale.MessageID+".md", data, 0o600); err != nil {
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", action.Actor, "outbox", "sent"), action.MessageID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, stale.MessageID+".md", data); err != nil {
+	if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestProjectOpenKeepsPromotedRecordAfterConflict(t *testing.T) {
+	root, input, _, _ := promotedFixture(t, "lead", "coder")
+	stale := newTestAction(ActionResolve, "coder", input.EventID)
+	stale.MessageID = "stale-resolve"
+	stale.ExpectedID = "stale"
+	stale.State = StateDone
+	writeActionHistory(t, root, stale)
 	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicted history error = %v", err)
 	}
@@ -139,6 +145,27 @@ func TestProjectOpenKeepsPromotedRecordAfterConflict(t *testing.T) {
 		projections[0].Lifecycle.PromotionID == "" || projections[0].Lifecycle.PromotedAt == "" ||
 		projections[0].Lifecycle.Type != TypeInstruction || projections[0].Lifecycle.Assignee != "coder" {
 		t.Fatalf("conflicted promoted projections = %#v", projections)
+	}
+}
+
+func TestProjectOpenKeepsEarliestValidPromotionDuringRace(t *testing.T) {
+	root, input, first, _ := promotedFixture(t, "lead", "coder")
+	second := newTestAction(ActionPromote, "lead", input.EventID)
+	second.MessageID = "promote-later"
+	second.Created = first.Created.Add(time.Minute)
+	second.Kind = TypeInstruction
+	second.Assignee = "other"
+	writeActionHistory(t, root, second)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("racing promotions error = %v", err)
+	}
+	projections, err := ProjectOpen(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projections) != 1 || projections[0].ErrorCode != "conflict" ||
+		projections[0].Lifecycle.PromotionID != first.MessageID || projections[0].Lifecycle.Assignee != "coder" {
+		t.Fatalf("racing promotion projections = %#v", projections)
 	}
 }
 
@@ -166,7 +193,7 @@ func TestProjectOpenReusesCachedLegacyHeaders(t *testing.T) {
 	setMode := func(mode os.FileMode) {
 		t.Helper()
 		for _, path := range paths {
-			if err := os.Chmod(path, mode); err != nil {
+			if err := os.Chmod(path, mode); err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
 			}
 		}
@@ -175,6 +202,9 @@ func TestProjectOpenReusesCachedLegacyHeaders(t *testing.T) {
 	projections, err := ProjectOpen(root)
 	if err != nil || len(projections) != 1 {
 		t.Fatalf("first projection = %#v, %v", projections, err)
+	}
+	if _, err := os.Stat(filepath.Join(root.Base(), "extensions", "board")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("open projection created the board store: %v", err)
 	}
 	setMode(0o000)
 	projections, err = ProjectOpen(root)
@@ -193,6 +223,108 @@ func TestProjectOpenReusesCachedLegacyHeaders(t *testing.T) {
 	projections, err = ProjectOpen(root)
 	if err != nil || len(projections) != 1 {
 		t.Fatalf("rewritten-cache projection = %#v, %v", projections, err)
+	}
+	setMode(0o600)
+	data, err := os.ReadFile(instructionHeaderCachePath(root.Base()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache instructionHeaderCache
+	if err := json.Unmarshal(data, &cache); err != nil {
+		t.Fatal(err)
+	}
+	cache.Version++
+	data, err = json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(instructionHeaderCachePath(root.Base()), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatalf("wrong-version cache did not rebuild: %v", err)
+	}
+	setMode(0o000)
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatalf("wrong-version cache was not rewritten: %v", err)
+	}
+	setMode(0o600)
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ProjectOpen(root); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(instructionHeaderCachePath(root.Base()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache = instructionHeaderCache{}
+	if err := json.Unmarshal(data, &cache); err != nil {
+		t.Fatal(err)
+	}
+	for i := range paths {
+		if _, found := cache.Entries[fmt.Sprintf("legacy-%02d", i)]; found {
+			t.Fatalf("deleted message remains in cache: legacy-%02d", i)
+		}
+	}
+}
+
+func TestProjectOpenWithoutEvidenceDoesNotWriteCache(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{{name: "empty"}, {name: "legacy only", legacy: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newOwnerFixture(t, format.KindTodo, "legacy\n")
+			if !tc.legacy {
+				if err := os.Remove(filepath.Join(fixture.path, "agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			projections, err := ProjectOpen(fixture.root)
+			if err != nil || len(projections) != 0 {
+				t.Fatalf("projections = %#v, %v", projections, err)
+			}
+			if _, err := os.Stat(filepath.Join(fixture.path, "extensions")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("evidence-free projection wrote cache state: %v", err)
+			}
+		})
+	}
+}
+
+func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "replace the cached legacy ID\n")
+	root := fixture.root
+	legacyID := "legacy-replaced"
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: legacyID,
+		From: thread.HumanHandle, To: []string{"coder"}, Thread: "legacy", Kind: format.KindTodo,
+		Created: "2026-01-02T00:00:00Z"}, Body: "legacy\n"}
+	data, err := legacy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", legacyID+".md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(legacyPath), filepath.Base(legacyPath), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projections, err := ProjectOpen(root)
+	if err != nil || len(projections) != 0 {
+		t.Fatalf("initial projections = %#v, %v", projections, err)
+	}
+	if err := os.Remove(filepath.Join(root.Base(), legacyPath)); err != nil {
+		t.Fatal(err)
+	}
+	promote := newTestAction(ActionPromote, "lead", input.EventID)
+	promote.MessageID = legacyID
+	promote.Kind = TypeInstruction
+	promote.Assignee = "coder"
+	writeActionHistory(t, root, promote)
+	projections, err = ProjectOpen(root)
+	if err != nil || len(projections) != 1 || projections[0].Lifecycle.PromotionID != legacyID {
+		t.Fatalf("replacement projections = %#v, %v", projections, err)
 	}
 }
 

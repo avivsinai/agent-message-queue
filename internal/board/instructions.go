@@ -5,9 +5,22 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 const ownerInstructionOverdueAfter = 24 * time.Hour
+
+// HasInstructionLifecycle reports whether the held publication contains an
+// action that can make an owner instruction visible. Captures alone cannot.
+func (s Snapshot) HasInstructionLifecycle() bool {
+	for _, message := range s.Messages {
+		if _, found := message.Context[instruction.LifecycleContext]; found {
+			return true
+		}
+	}
+	return false
+}
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
