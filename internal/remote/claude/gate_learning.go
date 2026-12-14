@@ -6,16 +6,25 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // LearningQuestionMailbox returns the verified phone target only when the
-// complete current hook group and a live mailbox binding are both present.
-// Publication and status use this one predicate so a partial installation
-// cannot produce a second owner question.
+// effective policy is readable and enabled, the complete current hook group
+// uses one executable, and a live mailbox binding is present. Publication and
+// status share this predicate so neither can claim ownership without the other.
 func LearningQuestionMailbox(home, rootPath, actor, session string) (string, error) {
-	if rootPath == "" || actor == "" || !InstalledGateLearningHook(home) {
+	if rootPath == "" || actor == "" {
+		return "", nil
+	}
+	policy, err := gateconfig.RootAtPath(rootPath, sessionguard.VerifyEnvPinOn)
+	if err != nil {
+		return "", err
+	}
+	if !policy.Enabled || !InstalledGateLearningHook(home) {
 		return "", nil
 	}
 	return dialog.FindMailboxBinding(rootPath, actor, session)

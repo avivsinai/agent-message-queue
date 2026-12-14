@@ -53,6 +53,16 @@ func permissionInstallGateHook(t *testing.T, home string) {
 	}
 }
 
+func permissionEnableQueuePolicy(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func permissionPhoneBinding(t *testing.T, root, actor string) {
 	t.Helper()
 	holder, err := launch.HolderOf(os.Getpid())
@@ -368,6 +378,7 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	t.Setenv("AM_ME", "agent")
 	permissionInstallGateHook(t, home)
 	permissionPhoneBinding(t, root, "agent")
+	permissionEnableQueuePolicy(t, root)
 	settings := claude.SettingsPath(home)
 	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
 	if err != nil {
@@ -405,6 +416,40 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	}
 }
 
+func TestPermissionsQueueStatusPolicyUnavailableKeepsFallback(t *testing.T) {
+	for _, mode := range []string{"disabled", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			home := permissionTestHome(t)
+			root := t.TempDir()
+			if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AM_ROOT", root)
+			t.Setenv("AM_ME", "agent")
+			permissionInstallGateHook(t, home)
+			permissionPhoneBinding(t, root, "agent")
+			if mode == "disabled" {
+				if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":false}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var status struct {
+				OwnsQuestions bool `json:"owns_questions"`
+			}
+			if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+				t.Fatalf("%s policy status = %s, %v", mode, output, err)
+			}
+		})
+	}
+}
+
 func TestPermissionsQueueStatusDifferentDeniedBinaryKeepsFallback(t *testing.T) {
 	home := permissionTestHome(t)
 	root := t.TempDir()
@@ -415,6 +460,7 @@ func TestPermissionsQueueStatusDifferentDeniedBinaryKeepsFallback(t *testing.T) 
 	t.Setenv("AM_ME", "agent")
 	permissionInstallGateHook(t, home)
 	permissionPhoneBinding(t, root, "agent")
+	permissionEnableQueuePolicy(t, root)
 	settings := claude.SettingsPath(home)
 	raw, err := os.ReadFile(settings)
 	if err != nil {
@@ -461,6 +507,7 @@ func TestPermissionsQueueStatusReadOnlyStoreKeepsFallback(t *testing.T) {
 	t.Setenv("AM_ME", "agent")
 	permissionInstallGateHook(t, home)
 	permissionPhoneBinding(t, rootPath, "agent")
+	permissionEnableQueuePolicy(t, rootPath)
 	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
 	if err != nil {
 		t.Fatal(err)
