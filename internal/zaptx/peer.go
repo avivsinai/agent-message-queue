@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
@@ -38,6 +39,21 @@ type ProbeGate struct {
 	Reason string `json:"reason"`
 }
 
+type ProbeTransfer struct {
+	ID  string        `json:"id"`
+	Age time.Duration `json:"age"`
+}
+
+type ProbeTransferPage struct {
+	After string `json:"after,omitempty"`
+}
+
+type ProbeTransfers struct {
+	Count     int             `json:"count"`
+	Transfers []ProbeTransfer `json:"transfers"`
+	More      bool            `json:"more,omitempty"`
+}
+
 type ProbeOK struct {
 	Versions           map[string]string `json:"versions"`
 	DstSlotReserved    bool              `json:"dst_slot_reserved"`
@@ -56,11 +72,13 @@ type ProbeOK struct {
 // destination revalidates gate, epoch, tracker and bindings before HelloOK.
 // No path, waiver or grant is delegated to the frame.
 type Pull struct {
-	Proto    int               `json:"proto"`
-	Env      string            `json:"env"`
-	DstSlot  string            `json:"dst_slot"`
-	Epoch    uint64            `json:"epoch"`
-	Versions map[string]string `json:"versions"`
+	ResumeTx  string            `json:"resume_tx,omitempty"`
+	AbortOnly bool              `json:"abort_only,omitempty"`
+	Proto     int               `json:"proto"`
+	Env       string            `json:"env"`
+	DstSlot   string            `json:"dst_slot"`
+	Epoch     uint64            `json:"epoch"`
+	Versions  map[string]string `json:"versions"`
 }
 
 type Hello struct {
@@ -155,6 +173,7 @@ type Activated struct {
 // any outstanding attempt, under the same slot lock.
 type Slot struct{ Env, Local, Remote, Peer, Role string }
 type History struct {
+	Reclaimed bool
 	Epoch     uint64
 	GrantHash string
 	PendingTx string

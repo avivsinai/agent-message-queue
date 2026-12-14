@@ -1,4 +1,4 @@
-package linkio
+package passkey
 
 import (
 	"encoding/binary"

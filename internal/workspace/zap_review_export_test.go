@@ -12,6 +12,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -136,5 +137,20 @@ func TestZapExportReportsIgnoredPathsForMainAndSibling(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("omissions lack %q for the real worktree path: %v", want, manifest.Omitted)
 		}
+	}
+}
+
+// Source push failed in review because a linked checkout has a .git file.
+func TestZapExportFromLinkedCheckoutReportsSharedHooks(t *testing.T) {
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "linked-z")
+	sibling := zapAddWorktree(t, repo, "linked-a")
+	zapWrite(t, filepath.Join(repo, ".git", "hooks", "pre-commit"), "exit 1\n", 0o755)
+	result, err := ZapWorktreeExport(zapTestContext(t), wt, []string{wt, sibling}, filepath.Join(t.TempDir(), "zap.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(result.Omitted, "1 non-sample Git hook") {
+		t.Fatalf("missing shared hook in %v", result.Omitted)
 	}
 }
