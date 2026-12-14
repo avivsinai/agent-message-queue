@@ -32,6 +32,16 @@ func (r *DeliveryRoot) RenameNoReplace(oldPath, newPath string) error {
 	return r.renameNoReplace(oldPath, newPath)
 }
 
+// RenameNoReplaceTransfer moves prepared bytes while the caller holds the
+// destination control lock and a closed transfer-fence gate. Ordinary writers
+// must use RenameNoReplace, which checks admission.
+func (r *DeliveryRoot) RenameNoReplaceTransfer(oldPath, newPath string) error {
+	if err := r.VerifyBase(); err != nil {
+		return err
+	}
+	return r.renameNoReplace(oldPath, newPath)
+}
+
 // RemoveAllDirectChild removes one direct child and everything below it.
 // Symlinks inside the tree are removed, never followed.
 func (r *DeliveryRoot) RemoveAllDirectChild(name string) error {

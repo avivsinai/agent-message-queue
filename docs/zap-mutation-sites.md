@@ -56,7 +56,7 @@ outside portable mailbox state.
 | drain, read, monitor | Admit each collection through claims, receipts and follow-ups. Monitor waits outside admission. | TestQueueCommandsRespectPause, TestRegisteredDrainPresence, TestMonitor_ExistingMessages |
 | Approval state | Admit each actiongate transaction before the config lock for the pre-tool hook, board denial and external approval. A paused slot denies the action. | TestRegisteredSlotPrepare |
 | Rules-change notices | Skip current versions. Admit before the seat lock, recheck the version and hold through the self-send and record update. | TestRegisteredRulesChangeOnce |
-| wake | Admit mailbox creation before mkdir. Wake can start or restart while paused. | TestWakeQueuePause, TestPausedWakeStartup |
+| wake | Admit mailbox creation before mkdir. Manual pause permits startup. Recovery blocks startup, Stop and wait hook doorbells, and new mail notifications until discharge. | TestStopIgnoresUndischargedMail, TestWakeRefusesUndischargedRecovery, TestWakeQueuePause, TestPausedWakeStartup |
 | wake, coop hook | One follow-up promotion pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
 | init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
 | setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |

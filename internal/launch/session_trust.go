@@ -53,7 +53,7 @@ func (r ReconcileRequest) planTrust(plan Plan) (planTrust, error) {
 		RecoverExitedSeats bool
 		Agents             []staticAgentPlan
 		ApprovalReviewers  map[string]string
-	}{r.Config, amq, plan.Version, plan.RecoverExitedSeats, agents, reviewers})
+	}{r.Config.executionDeclaration(), amq, plan.Version, plan.RecoverExitedSeats, agents, reviewers})
 	if err != nil {
 		return planTrust{}, err
 	}

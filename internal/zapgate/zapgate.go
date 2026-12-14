@@ -87,7 +87,10 @@ func (r *Refusal) Error() string {
 	return fmt.Sprintf("ZAP_GATE_CLOSED: %s gate %s/%s; %s", r.Root, r.State, r.Reason, r.Remedy)
 }
 
-func remedyFor(reason, base string) string {
+func remedyFor(reason, base, env string) string {
+	if reason == ReasonRecovery && env != "" {
+		return "run amq-zap reconcile " + env
+	}
 	if reason == ReasonManualPause {
 		return "run amq-zap resume --root " + base
 	}
@@ -226,7 +229,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 		return nil, err
 	}
 	if g.State != StateOpen {
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	lockPath := filepath.Join(m.Control, AdmissionLockName)
 	// No O_CREATE: slot add already created the lock file.
@@ -248,7 +251,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 	if g.State != StateOpen {
 		_ = lock.Unlock(f)
 		_ = f.Close()
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	pinned, err := holdBase(base, m)
 	if err != nil {
@@ -784,7 +787,7 @@ func AcquireWriterLease(root string) (_ *WriterLease, admissionErr error) {
 	if g.State != StateOpen {
 		_ = lock.Unlock(f)
 		_ = f.Close()
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	// Hold the family base in zapfence.
 	pinned, err := holdBase(base, m)
@@ -902,19 +905,12 @@ func withLockedFamily(root string, transfer bool, run func(*fsq.DeliveryRoot, *f
 	if err != nil || control != m.Control {
 		return fmt.Errorf("UNSUPPORTED_STATE: keep the physical control and queue directories separate")
 	}
-	pin := func(path string) (*fsq.DeliveryRoot, error) {
-		id, err := fsq.SnapshotDeliveryRoot(path)
-		if err != nil {
-			return nil, err
-		}
-		return fsq.OpenDeliveryRoot(path, id)
-	}
-	b, err := pin(base)
+	b, err := pinFamilyDirectory(base)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = b.Close() }()
-	c, err := pin(control)
+	c, err := pinFamilyDirectory(control)
 	if err != nil {
 		return err
 	}
@@ -1020,4 +1016,47 @@ func CheckOutside(dir string, excluded ...os.FileInfo) error {
 		}
 		dir = parent
 	}
+}
+
+func pinFamilyDirectory(path string) (*fsq.DeliveryRoot, error) {
+	id, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	return fsq.OpenDeliveryRoot(path, id)
+}
+
+// ProbeIdle checks lifetime leases and routed writes without creating files
+// or waiting. This is a snapshot. The transfer fence takes both locks again.
+func ProbeIdle(root string) error {
+	_, m, err := Status(root)
+	if err != nil {
+		return err
+	}
+	for _, item := range []struct{ dir, name string }{
+		{m.RootPath, filepath.Join("meta", WritersLockName)},
+		{m.Control, AdmissionLockName},
+	} {
+		dir, err := pinFamilyDirectory(item.dir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = dir.Close() }()
+		f, info, err := dir.OpenRegularNoFollow(item.name)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if !fsq.SingleLink(info) {
+			return fmt.Errorf("UNSUPPORTED_STATE: aliased lock %s", item.name)
+		}
+		ok, err := lock.TryLock(f)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return writersActive(m.RootPath)
+		}
+	}
+	return VerifyBinding(m.RootPath, m)
 }
