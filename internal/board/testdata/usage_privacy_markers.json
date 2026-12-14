@@ -180,6 +180,7 @@
     "RetroDelivery.Seats[0].HistoryReason": true,
     "RetroDelivery.Seats[0].Seat": true,
     "RetroDelivery.Seats[0].Session": true,
+    "Snapshot.AwayPeriods[0].ID": false,
     "Snapshot.BaseRoot": false,
     "Snapshot.BaseRootID": false,
     "Snapshot.Coders.Models[0].Alias": true,
