@@ -101,6 +101,26 @@ func amqBoardTestPackageDir() string {
 	return filepath.Dir(file)
 }
 
+func amqTestBuildCommandEnv() []string {
+	env := append([]string(nil), amqTestBuildEnv...)
+	return append(env, "GOTMPDIR="+os.Getenv("GOTMPDIR"), "TMPDIR="+os.Getenv("TMPDIR"), "TMP="+os.Getenv("TMP"), "TEMP="+os.Getenv("TEMP"))
+}
+
+func assertAMQTestBuildTemp(env []string) {
+	check := exec.Command("go", "env", "GOTMPDIR")
+	check.Dir = amqBoardTestPackageDir()
+	check.Env = env
+	out, err := check.CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "check amq test build temp: %v: %s\n", err, out)
+		os.Exit(1)
+	}
+	if got, want := strings.TrimSpace(string(out)), os.Getenv("GOTMPDIR"); got != want {
+		fmt.Fprintf(os.Stderr, "amq test build GOTMPDIR = %q, want private %q\n", got, want)
+		os.Exit(1)
+	}
+}
+
 func buildAMQTestBinary() {
 	amqTestOnce.Do(func() {
 		dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "amq-board-test-bin")
@@ -117,9 +137,11 @@ func buildAMQTestBinary() {
 			name = "amq.exe"
 		}
 		exe := filepath.Join(dir, name)
+		buildEnv := amqTestBuildCommandEnv()
+		assertAMQTestBuildTemp(buildEnv)
 		build := exec.Command("go", "build", "-o", exe, "../amq")
 		build.Dir = amqBoardTestPackageDir()
-		build.Env = amqTestBuildEnv
+		build.Env = buildEnv
 		if out, err := build.CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)

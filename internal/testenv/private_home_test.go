@@ -15,7 +15,7 @@ import (
 var testOriginalHome, testOriginalTempDir string
 
 func TestMain(m *testing.M) {
-	testOriginalHome = os.Getenv("HOME")
+	testOriginalHome, _ = os.UserHomeDir()
 	testOriginalTempDir = os.TempDir()
 	RunWithPrivateHome(m)
 }
@@ -52,7 +52,10 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	if ceiling := os.Getenv(testWalkCeilingEnv); ceiling != root {
 		t.Fatalf("walk ceiling = %q, want private root %q", ceiling, root)
 	}
-	if homeInfo.Mode().Perm() != 0o700 {
+	if !homeInfo.IsDir() {
+		t.Fatal("private home is not a directory")
+	}
+	if runtime.GOOS != "windows" && homeInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("private home mode = %o", homeInfo.Mode().Perm())
 	}
 	for _, path := range []struct{ name, value string }{
@@ -107,7 +110,7 @@ func TestPrivateHomeCeilingBlocksAncestorState(t *testing.T) {
 func TestPrivateHomeWithoutOriginalHome(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateHomeContainsTempAndStatePaths$")
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "USERPROFILE=") {
+		if !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "USERPROFILE=") && !strings.HasPrefix(entry, "HOMEDRIVE=") && !strings.HasPrefix(entry, "HOMEPATH=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
@@ -118,17 +121,46 @@ func TestPrivateHomeWithoutOriginalHome(t *testing.T) {
 }
 
 func TestPrivateHomeTempInsideOriginalHome(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows requires TMPDIR outside USERPROFILE")
-	}
 	home := t.TempDir()
 	temp := filepath.Join(home, "t")
 	if err := os.Mkdir(temp, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateHomeContainsTempAndStatePaths$")
-	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "TMPDIR="+temp, "GOTMPDIR="+temp)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "TMPDIR="+temp, "GOTMPDIR="+temp, "TMP="+temp, "TEMP="+temp)
+	out, err := cmd.CombinedOutput()
+	if runtime.GOOS == "windows" {
+		if err == nil || !strings.Contains(string(out), "private test temp directory is inside the original home") {
+			t.Fatalf("nested TEMP was not refused before tests: %v\n%s", err, out)
+		}
+		entries, readErr := os.ReadDir(temp)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), privateRootPattern) {
+				t.Fatalf("nested TEMP created private root %s before refusal", entry.Name())
+			}
+		}
+		return
+	}
+	if err != nil {
 		t.Fatalf("run with TMPDIR inside HOME: %v\n%s", err, out)
+	}
+}
+
+func TestPrivateHomeTempFallbackStillInsideOriginalHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix /tmp fallback")
+	}
+	home, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateHomeContainsTempAndStatePaths$")
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "TMPDIR="+home, "GOTMPDIR="+home, "TMP="+home, "TEMP="+home)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "private test temp directory is inside the original home") {
+		t.Fatalf("unsafe /tmp fallback was not refused: %v\n%s", err, out)
 	}
 }

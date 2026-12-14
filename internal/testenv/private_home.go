@@ -1,6 +1,7 @@
 package testenv
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,16 +55,18 @@ func RunWithPrivateHomeAndSetup(m *testing.M, setup func(), cleanup ...func()) {
 	if err == nil {
 		base, err = filepath.EvalSymlinks(base)
 	}
-	if err == nil && runtime.GOOS != "windows" && homeErr == nil {
+	if err == nil && homeErr == nil {
 		canonicalHome := realHome
 		if resolved, resolveErr := filepath.EvalSymlinks(realHome); resolveErr == nil {
 			canonicalHome = resolved
 		}
-		if privatePathWithin(canonicalHome, base) {
-			// Do not nest the replacement HOME inside the original HOME.
-			// Windows has no unverified volume-root fallback; use a temp
-			// directory outside USERPROFILE there.
+		if privatePathWithin(canonicalHome, base) && runtime.GOOS != "windows" {
 			base, err = filepath.EvalSymlinks("/tmp")
+		}
+		if err == nil && privatePathWithin(canonicalHome, base) {
+			// Refuse before creating a replacement HOME inside the original
+			// HOME. Windows has no verified fallback; Unix also rechecks /tmp.
+			err = errors.New("private test temp directory is inside the original home")
 		}
 	}
 	var root string
