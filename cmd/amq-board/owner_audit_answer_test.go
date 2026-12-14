@@ -225,7 +225,7 @@ func TestOwnerAnswerRequiresActorWithManagedPins(t *testing.T) {
 	}
 	result := submitAnswer(t.Context(), f.store, f.env, state,
 		board.AnswerRequest{Action: "add-order"}, func(context.Context) bool { return true })
-	if result.Reason != "Restart the board from the service or an owner terminal" || result.ID != "" || result.CheckThread != "" {
+	if result.Reason != boardOwnerIdentityRefusal || result.ID != "" || result.CheckThread != "" {
 		t.Fatalf("managed pin without actor result = %+v", result)
 	}
 }
