@@ -197,7 +197,24 @@ gate remains closed with reason `recovery`; it does not reopen ordinary
 writes. A retry after a crash resumes the same attested incarnation.
 Historical transactions remain readable as lineage, but a late transaction
 or recovery from the retired incarnation returns `SUPERSEDED` and sends no
-grant. Archive and backlog reconciliation are separate follow-up work.
+grant. Use the owner terminal to reconcile the reclaimed checkpoint.
+
+1. Run `amq-zap reconcile ENV` to inspect the transaction, checkpoint digest
+   and number of messages with unknown outcomes.
+2. Run `amq-zap reconcile ENV --archive-all DIGEST` and type
+   `archive-all DIGEST`. The command writes and checks a read-only archive
+   in the slot control directory before removing portable queue records.
+   It keeps the plain roster and empty mailbox directories for the base and
+   each session. The archive preserves message and thread IDs, read mail
+   and receipts. The gate stays closed. After interruption, run the
+   inspection again and follow the printed command.
+3. Run `amq-zap reconcile ENV --discharge DIGEST`. Review every inbox/new
+   entry, including the archive path and the optional resend command.
+   Check whether the work already happened on the retired host. Type
+   `discharge DIGEST` to reopen the queue. No messages or receipts are
+   created. To repeat selected work after discharge, run its printed
+   command as the owner. Each send creates a new message from `user`.
+   Keep the archive and body files private.
 
 ## Check a transfer
 
