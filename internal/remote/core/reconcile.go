@@ -554,8 +554,8 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 		e.transitionLocked(rec, causeAttachmentLost, nativeEvidence{})
 	case !ev.Known || ev.Class == EvidenceNone:
 		if admittingAtLookup || (rec.State == protocol.StateDispatching && e.admitting[key] > 0) {
-			// The native Submit call has not answered in this live process.
-			// A recovered dispatching record has no owner and rejects as before.
+			// Native Submit was running when this pass read its evidence, or is
+			// still running now. A recovered record has no owner and rejects as before.
 			e.mu.Unlock()
 			return nil
 		}
