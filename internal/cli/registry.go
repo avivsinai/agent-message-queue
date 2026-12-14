@@ -69,6 +69,18 @@ func init() {
 			Children: gateChildren(),
 		},
 		{
+			Name:    "permissions",
+			Summary: "Inspect and decide permission-learning patterns",
+			Handler: runPermissions,
+			Children: []CommandInfo{
+				{Name: "status", Summary: "Report whether AMQ owns learning questions"},
+				{Name: "list", Summary: "List permission-learning records"},
+				{Name: "show", Summary: "Show one permission-learning record"},
+				{Name: "decide", Summary: "Record an owner-terminal block decision"},
+				{Name: "reset", Summary: "Preserve and reset permission-learning state"},
+			},
+		},
+		{
 			Name:        "presence",
 			Summary:     "Set or list presence",
 			Description: "Agent presence metadata",

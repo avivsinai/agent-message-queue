@@ -20,6 +20,7 @@ options not repeated here.
 - [amq thread](#amq-thread)
 - [amq trace](#amq-trace)
 - [amq gate](#amq-gate)
+- [amq permissions](#amq-permissions)
 - [amq presence](#amq-presence)
 - [amq cleanup](#amq-cleanup)
 - [amq watch](#amq-watch)
@@ -58,6 +59,11 @@ options not repeated here.
 - [amq thread settle](#amq-thread-settle)
 - [amq gate check](#amq-gate-check)
 - [amq gate status](#amq-gate-status)
+- [amq permissions status](#amq-permissions-status)
+- [amq permissions list](#amq-permissions-list)
+- [amq permissions show](#amq-permissions-show)
+- [amq permissions decide](#amq-permissions-decide)
+- [amq permissions reset](#amq-permissions-reset)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
 - [amq dispatch next](#amq-dispatch-next)
@@ -127,6 +133,7 @@ Commands:
   thread       View a thread
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
+  permissions  Inspect and decide permission-learning patterns
   presence     Set or list presence
   cleanup      Remove selected tmp, wake quarantine, launch recovery, or empty mailbox artifacts
   watch        Wait for new messages (uses fsnotify)
@@ -553,6 +560,22 @@ Subcommands:
   status  Report which harnesses have an action-gate adapter
 
 Use "amq gate <subcommand> --help" for details.
+```
+
+## amq permissions
+
+```text
+$ amq permissions --help
+amq permissions - Inspect and decide permission-learning patterns
+
+Subcommands:
+  status  Report whether AMQ owns learning questions
+  list    List permission-learning records
+  show    Show one permission-learning record
+  decide  Record an owner-terminal block decision
+  reset   Preserve and reset permission-learning state
+
+Use "amq permissions <subcommand> --help" for details.
 ```
 
 ## amq presence
@@ -1897,6 +1920,41 @@ Options:
         Report one harness: claude, pi, codex, or agy
   -json
         Emit JSON output
+```
+
+## amq permissions status
+
+```text
+$ amq permissions status --help
+amq permissions status [--json]
+```
+
+## amq permissions list
+
+```text
+$ amq permissions list --help
+amq permissions list [--json]
+```
+
+## amq permissions show
+
+```text
+$ amq permissions show --help
+amq permissions show [--json] <key>
+```
+
+## amq permissions decide
+
+```text
+$ amq permissions decide --help
+amq permissions decide <key> block
+```
+
+## amq permissions reset
+
+```text
+$ amq permissions reset --help
+amq permissions reset
 ```
 
 ## amq presence set

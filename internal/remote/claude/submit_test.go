@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // fakeTarget wires a full hermetic target: a temp HOME with a session
@@ -39,11 +40,7 @@ func newFakeTarget(t *testing.T, pid int, features []string) *fakeTarget {
 	// Unix socket paths are limited to ~104 bytes on macOS and the t.TempDir
 	// base is too long, so the socket lives in a short directory directly
 	// under the temp root, which honors TMPDIR (agent-message-queue-8p9).
-	sockDir, err := os.MkdirTemp("", "cc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := testenv.ShortSocketDir(t, "cc")
 	sockPath := filepath.Join(sockDir, fmt.Sprintf("%d.sock", pid))
 
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})

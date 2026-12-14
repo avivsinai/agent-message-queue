@@ -34,18 +34,28 @@ import (
 type askPost struct {
 	Channel string `json:"channel"`
 	// Event is empty while publication is in flight or its outcome is unknown.
-	Event          string           `json:"event,omitempty"`
-	Text           string           `json:"text"`
-	Decision       *format.Decision `json:"decision,omitempty"`
-	QuestionDigest string           `json:"question_digest,omitempty"`
-	Answer         *askAnswer       `json:"answer,omitempty"`
-	Closing        bool             `json:"closing,omitempty"`
-	Root           string           `json:"root"`
-	From           string           `json:"from"`
-	Thread         string           `json:"thread"`
-	Kind           string           `json:"kind"`
-	Subject        string           `json:"subject"`
-	Created        string           `json:"created"`
+	Event                string           `json:"event,omitempty"`
+	Text                 string           `json:"text"`
+	Decision             *format.Decision `json:"decision,omitempty"`
+	QuestionDigest       string           `json:"question_digest,omitempty"`
+	Answer               *askAnswer       `json:"answer,omitempty"`
+	Closing              bool             `json:"closing,omitempty"`
+	TaskRef              string           `json:"task_ref,omitempty"`
+	LearningAttempts     int              `json:"learning_attempts,omitempty"`
+	LearningAfter        time.Time        `json:"learning_after,omitempty"`
+	LearningRecorded     bool             `json:"learning_recorded,omitempty"`
+	LearningFailed       bool             `json:"learning_failed,omitempty"`
+	LearningConflict     bool             `json:"learning_conflict,omitempty"`
+	LearningNotice       bool             `json:"learning_notice,omitempty"`
+	LearningNoticeWarned bool             `json:"learning_notice_warned,omitempty"`
+	LearningCloseWarned  bool             `json:"learning_close_warned,omitempty"`
+	LearningClosed       bool             `json:"learning_closed,omitempty"`
+	Root                 string           `json:"root"`
+	From                 string           `json:"from"`
+	Thread               string           `json:"thread"`
+	Kind                 string           `json:"kind"`
+	Subject              string           `json:"subject"`
+	Created              string           `json:"created"`
 }
 
 // A record can repeat the entire subject in its post text. Each input byte
@@ -54,9 +64,11 @@ type askPost struct {
 const maxAskPostSize = 2*6*format.MaxMessageSize + 64*1024
 
 type askAnswer struct {
-	Label     string `json:"label"`
-	Event     string `json:"event"`
-	Delivered bool   `json:"delivered,omitempty"`
+	Label     string    `json:"label"`
+	Event     string    `json:"event"`
+	MessageID string    `json:"message_id,omitempty"`
+	At        time.Time `json:"at,omitempty"`
+	Delivered bool      `json:"delivered,omitempty"`
 }
 
 type askState struct {
@@ -168,6 +180,9 @@ func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time) boo
 		if !s.closeAsks(t, byID, now) {
 			settled = false
 		}
+		if !s.reconcileLearningAsks(t, now) {
+			settled = false
+		}
 	}
 	return settled
 }
@@ -191,7 +206,8 @@ func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
 		return false
 	}
 	text, decision := askDecisionText(t.label, m.Header, m.Body)
-	rec := askPost{Channel: t.channel, Text: text, Decision: decision, Root: t.binding.Root,
+	taskRef, _ := m.Header.Context[format.TaskRefKey].(string)
+	rec := askPost{Channel: t.channel, Text: text, Decision: decision, Root: t.binding.Root, TaskRef: taskRef,
 		From: t.binding.Handle, Thread: opener.Thread, Kind: opener.Kind, Subject: opener.Subject, Created: opener.Created}
 	if decision != nil {
 		rec.QuestionDigest = askQuestionDigest(text)
@@ -710,7 +726,8 @@ func (s *Agent) deliverPlainAskLocked(a askReply, root *fsq.DeliveryRoot) (strin
 		fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable: %v\n", a.id, stateErr)
 		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", stateErr
 	}
-	return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+	_, ack, err := s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+	return ack, err
 }
 
 func publishOrdinaryAsk(a askReply, root *fsq.DeliveryRoot, ack string) (string, error) {
@@ -729,7 +746,12 @@ func publishOrdinaryAsk(a askReply, root *fsq.DeliveryRoot, ack string) (string,
 
 func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	s.asks.mu.Lock()
-	defer s.asks.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.asks.mu.Unlock()
+		}
+	}()
 	fresh, found, err := readAskPost(a.dir, a.id)
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
@@ -786,16 +808,25 @@ func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	}
 	context := eventContext(a.event)
 	context["question_digest"] = a.post.QuestionDigest
-	ack, err := s.publishAsk(a, label, context)
+	answerID, ack, err := s.publishAsk(a, label, context)
 	if err != nil {
 		if clearErr := s.writeAskPostState(a.dir, a.id, a.post); clearErr != nil {
 			err = errors.Join(err, fmt.Errorf("clear answer claim: %w", clearErr))
 		}
 		return ack, err
 	}
+	claim.Answer.MessageID = answerID
+	claim.Answer.At = time.Now().UTC()
 	claim.Answer.Delivered = true
 	if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
 		return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
+	}
+	s.reconcileLearningAskLocked(a.dir, a.id, time.Now())
+	notice, hasNotice, noticeErr := learningNoticeLocked(a.dir, a.id)
+	if noticeErr == nil && hasNotice {
+		s.asks.mu.Unlock()
+		locked = false
+		s.notifyLearningFailure(a.dir, a.id, notice)
 	}
 	return ack, nil
 }
@@ -826,7 +857,7 @@ func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, boo
 	return found.Opener, true, nil
 }
 
-func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, error) {
+func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, string, error) {
 	now := time.Now()
 	id, err := format.NewMessageID(now)
 	if err == nil {
@@ -843,12 +874,12 @@ func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (str
 			Refs: []string{a.id}, Context: context, Body: body})
 	}
 	if err != nil {
-		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+		return "", fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
 	if a.done {
-		return "Delivered. This request was already closed.", nil
+		return id, "Delivered. This request was already closed.", nil
 	}
-	return "Answered.", nil
+	return id, "Answered.", nil
 }
 
 func readAskPost(dir, id string) (askPost, bool, error) {

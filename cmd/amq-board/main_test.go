@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
@@ -100,9 +101,29 @@ func amqBoardTestPackageDir() string {
 	return filepath.Dir(file)
 }
 
+func amqTestBuildCommandEnv() []string {
+	env := append([]string(nil), amqTestBuildEnv...)
+	return append(env, "GOTMPDIR="+os.Getenv("GOTMPDIR"), "TMPDIR="+os.Getenv("TMPDIR"), "TMP="+os.Getenv("TMP"), "TEMP="+os.Getenv("TEMP"))
+}
+
+func assertAMQTestBuildTemp(env []string) {
+	check := exec.Command("go", "env", "GOTMPDIR")
+	check.Dir = amqBoardTestPackageDir()
+	check.Env = env
+	out, err := check.CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "check amq test build temp: %v: %s\n", err, out)
+		os.Exit(1)
+	}
+	if got, want := strings.TrimSpace(string(out)), os.Getenv("GOTMPDIR"); got != want {
+		fmt.Fprintf(os.Stderr, "amq test build GOTMPDIR = %q, want private %q\n", got, want)
+		os.Exit(1)
+	}
+}
+
 func buildAMQTestBinary() {
 	amqTestOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "amq-board-test-bin")
+		dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "amq-board-test-bin")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "amq test binary dir: %v\n", err)
 			os.Exit(1)
@@ -118,13 +139,46 @@ func buildAMQTestBinary() {
 		exe := filepath.Join(dir, name)
 		build := exec.Command("go", "build", "-o", exe, "../amq")
 		build.Dir = amqBoardTestPackageDir()
-		build.Env = amqTestBuildEnv
+		build.Env = amqTestBuildCommandEnv()
+		assertAMQTestBuildTemp(build.Env)
 		if out, err := build.CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
 		}
 		amqTestExe = exe
 	})
+}
+
+func TestProductionAMQChildIgnoresTestWalkCeiling(t *testing.T) {
+	buildAMQTestBinary()
+	outer := filepath.Join(t.TempDir(), "outer")
+	project := filepath.Join(outer, "repo", "nested")
+	if out, err := exec.Command("git", "init", "-q", outer).CombinedOutput(); err != nil {
+		t.Fatalf("git init outer: %v: %s", err, out)
+	}
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	invalid := filepath.Join(outer, ".amqrc")
+	if err := os.WriteFile(invalid, []byte("not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ceiling string) []byte {
+		t.Helper()
+		cmd := exec.Command(amqTestExe, "env", "--json")
+		cmd.Dir = project
+		cmd.Env = append(os.Environ(), "AM_ROOT=", "AM_ME=", "AMQ_NO_UPDATE_CHECK=1", "AMQ_TEST_WALK_CEILING="+ceiling)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("production child accepted ancestor state with ceiling %q: %s", ceiling, out)
+		}
+		return out
+	}
+	withoutCeiling := run("")
+	withCeiling := run(filepath.Join(outer, "repo"))
+	if !bytes.Equal(withCeiling, withoutCeiling) || !strings.Contains(string(withCeiling), invalid) {
+		t.Fatalf("test-only ceiling changed production discovery:\nwithout: %s\nwith: %s", withoutCeiling, withCeiling)
+	}
 }
 
 // Owner-action tests start with the environment of a plain owner terminal.
@@ -206,12 +260,10 @@ func TestMain(m *testing.M) {
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
 	}
-	// Child command modes above and the Team fake keep their forwarded route
-	// pins. The actual test runner starts without the caller's owner identity.
-	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
-		for _, name := range boardOwnerIdentityEnvironment {
-			_ = os.Unsetenv(name)
-		}
+	// This fake CLI is an ordinary selected test in a child process. Its parent
+	// prepares AM_ROOT and the other queue pins for each individual invocation.
+	if os.Getenv("AMQ_TEST_TEAM_CONTROL") == "1" {
+		os.Exit(m.Run())
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
@@ -224,50 +276,40 @@ func TestMain(m *testing.M) {
 	if beforeErr != nil && !os.IsNotExist(beforeErr) {
 		panic(beforeErr)
 	}
-	// Parallel tests cannot call t.Setenv, so the package isolates the homes
-	// once here: in-process sources read HOME, CLAUDE_CONFIG_DIR, and CODEX_HOME
-	// from the environment, and an un-isolated run would touch the caller's real
-	// files or flake on a live session. Child modes above re-exec before this
-	// point and keep the parent's environment. Tests that need a different home
-	// set their own with t.Setenv and stay serial.
-	scratchHome, err := os.MkdirTemp("", "amq-board-test-home")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "amq-board test scratch home: %v\n", err)
-		os.Exit(1)
-	}
+	// Child modes above re-exec before this point and keep the parent's
+	// environment. Tests that need a different home set their own serially.
 	amqTestBuildEnv = os.Environ()
-	for _, home := range []struct{ name, value string }{
-		{"HOME", scratchHome},
-		{"USERPROFILE", scratchHome},
-		{"CLAUDE_CONFIG_DIR", filepath.Join(scratchHome, "claude")},
-		{"CODEX_HOME", filepath.Join(scratchHome, "codex")},
-	} {
-		if err := os.Setenv(home.name, home.value); err != nil {
-			fmt.Fprintf(os.Stderr, "amq-board test home %s: %v\n", home.name, err)
-			os.Exit(1)
+	testenv.RunWithPrivateHomeAndSetup(m, func() {
+		// The real test runner starts without owner identity. Clear the
+		// private queue pins too; owner-action fixtures must look like a
+		// plain owner terminal, while AMQ_GLOBAL_ROOT stays isolated.
+		for _, name := range boardOwnerIdentityEnvironment {
+			_ = os.Unsetenv(name)
 		}
-	}
-	if err := os.Mkdir(filepath.Join(scratchHome, ".amq"), 0o700); err != nil {
-		panic(err)
-	}
-	if err := os.WriteFile(filepath.Join(scratchHome, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	after, afterErr := os.Stat(realKey)
-	switch {
-	case afterErr != nil && !os.IsNotExist(afterErr):
-		panic(afterErr)
-	case beforeErr == nil && afterErr != nil,
-		beforeErr != nil && afterErr == nil,
-		beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
-		panic("test touched the real board label key")
-	}
-	if amqTestDir != "" {
-		_ = os.RemoveAll(amqTestDir)
-	}
-	_ = os.RemoveAll(scratchHome)
-	os.Exit(code)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			panic(err)
+		}
+		if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+			panic(err)
+		}
+	}, func() {
+		after, afterErr := os.Stat(realKey)
+		switch {
+		case afterErr != nil && !os.IsNotExist(afterErr):
+			panic(afterErr)
+		case beforeErr == nil && afterErr != nil,
+			beforeErr != nil && afterErr == nil,
+			beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
+			panic("test touched the real board label key")
+		}
+		if amqTestDir != "" {
+			_ = os.RemoveAll(amqTestDir)
+		}
+	})
 }
 
 // Codex review of PR #1200: provider stdout was buffered in full before the
