@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
-<title>{{.Project}} · AMQ</title>
+<title>{{if .Inbox.Count}}({{.Inbox.Count}}) {{end}}{{.Project}} · AMQ</title>
 <link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>

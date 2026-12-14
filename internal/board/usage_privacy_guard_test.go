@@ -606,6 +606,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	attachToolApprovals(&teamModel, &markedApprovals)
 	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Fingerprint: "fingerprint", RegisteredAt: "registered", Detail: "detail"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
 	model.Passkey = &passkeyStatus
+	const ownerNoticeID = "PageOwnerNotice.ID"
+	marked[ownerNoticeID] = true
+	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
