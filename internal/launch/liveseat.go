@@ -137,8 +137,11 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	if err != nil {
 		return nil, false, ReasonLiveParticipantRefused
 	}
-	foreign := request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity
 	detect := backend.Detect()
+	currentHost := detect.hostIdentity()
+	bindingForeign := compareHostIdentity(binding.HostIdentity, currentHost) != identityMatch
+	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
+	foreign := bindingForeign || requestForeign
 	if detect.InstanceIdentity != "" && binding.InstanceIdentity != detect.InstanceIdentity {
 		foreign = true
 	}

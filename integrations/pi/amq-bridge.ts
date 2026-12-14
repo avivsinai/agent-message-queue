@@ -900,7 +900,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	pi.on("project_trust", () => {
 		if (serving()) {
 			openMarker(WAKE_DIALOG_TRUST, "select");
-			openRemoteDialog(who(), "select", "Trust project folder?", "");
+			openRemoteDialog(who(), "select", "Trust project folder?", "", "permission");
 		}
 		return { trusted: "undecided" };
 	});
@@ -1178,7 +1178,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			)) return Promise.resolve(undefined);
 			if (!serving()) return Promise.resolve(undefined);
 			if (gateOwner && owner && !owns(owner)) return Promise.resolve(undefined);
-			open = openOwnDialog(currentIdentity, d, owner?.sessionId ?? "", promptId);
+			open = openOwnDialog(currentIdentity, d, owner?.sessionId ?? "", promptId, gateOwner ? "permission" : "");
 		} catch (err) {
 			report(`amq-bridge: the Buzz dialog was not opened: ${String(err)}`);
 		}
@@ -2753,7 +2753,7 @@ function remoteBinding(store: string, id: AmqIdentity | undefined): string {
 
 // openRemoteDialog writes a request with no options, so Buzz shows the prompt
 // and says to answer in the terminal.
-function openRemoteDialog(identity: AmqIdentity | undefined, kind: string, title: string, session: string): void {
+function openRemoteDialog(identity: AmqIdentity | undefined, kind: string, title: string, session: string, requestKind = ""): void {
 	closeRemoteDialog();
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
@@ -2761,7 +2761,7 @@ function openRemoteDialog(identity: AmqIdentity | undefined, kind: string, title
 	const dir = path.join(store, "dialogs", name);
 	const id = `d-${randomUUID().replace(/-/g, "")}`;
 	const text = `${title || "a prompt"} (${kind})`;
-	const request = { id, harness: "pi", session, tool: "", text, options: [], opened_at: new Date().toISOString(), pid: process.pid };
+	const request = { id, harness: "pi", session, tool: "", text, options: [], opened_at: new Date().toISOString(), pid: process.pid, ...(requestKind ? { kind: requestKind } : {}) };
 	try {
 		for (const sub of ["requests", "answers", "resolved"]) fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
 		const temp = path.join(dir, "requests", `.${id}.tmp-${randomUUID()}`);
@@ -2812,7 +2812,7 @@ const MAX_DIALOG_TEXT = 64 * 1024;
 
 // openOwnDialog writes a request with d's options for the mailbox binding
 // that serves this pi. It returns null when no binding does.
-function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string, promptId = ""): { dir: string; id: string; options: DialogOption[]; openedAt: string } | null {
+function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session: string, promptId = "", requestKind = ""): { dir: string; id: string; options: DialogOption[]; openedAt: string } | null {
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
 	if (!name) return null;
@@ -2821,7 +2821,7 @@ function openOwnDialog(identity: AmqIdentity | undefined, d: AmqDialog, session:
 	const options: DialogOption[] = d.options.map((o, i) => ({ n: i + 1, label: o.label, value: String(i + 1), ...(o.deny ? { deny: true } : {}) }));
 	const text = truncateUtf8(d.body ? `${d.title}\n${d.body}` : d.title, MAX_DIALOG_TEXT);
 	const openedAt = new Date().toISOString();
-	const request = { id, ...(promptId ? { prompt_id: promptId } : {}), harness: "pi", session, tool: "", text, options, opened_at: openedAt, pid: process.pid };
+	const request = { id, ...(promptId ? { prompt_id: promptId } : {}), harness: "pi", session, tool: "", text, options, opened_at: openedAt, pid: process.pid, ...(requestKind ? { kind: requestKind } : {}) };
 	for (const sub of ["requests", "answers", "resolved"]) fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
 	const temp = writeTemp(path.join(dir, "requests"), JSON.stringify(request));
 	try {

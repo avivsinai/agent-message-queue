@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // OpenRegularNoFollow opens path only if it is a regular file and not a symlink.
@@ -148,6 +149,19 @@ func ReadRegularNoFollowBounded(path string, max int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s: larger than %d bytes after read; refusing: %w", path, max, ErrTooLarge)
 	}
 	return buf.Bytes(), nil
+}
+
+// IsCreateNewTempName reports the private staging name used by CreateNewFile.
+func IsCreateNewTempName(name string) bool {
+	if !strings.HasPrefix(name, ".tmp-") {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, ".tmp-") {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return len(name) > len(".tmp-")
 }
 
 // CreateNewFile publishes data at path only if nothing is there yet, with

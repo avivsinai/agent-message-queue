@@ -170,6 +170,7 @@ func TestSendValidatesContextDecision(t *testing.T) {
 		{"recommended not among the labels", strings.Replace(valid, `"recommended":"Opt-in"`, `"recommended":"Later"`, 1), "context.decision.recommended"},
 		{"one option only", `{"decision":{"options":[{"label":"Opt-in"}]}}`, "context.decision.options"},
 		{"label with a newline", strings.Replace(valid, `"Opt-in"},`, `"Opt\nin"},`, 1), "context.decision.options[0].label"},
+		{"summary with a newline", `{"decision":{"options":[{"label":"On","summary":"a\nb"},{"label":"Off"}],"blocking":true}}`, "context.decision.options[0].summary"},
 		// Pre-merge review of the Inbox: send accepted these labels, which
 		// the board could not answer or told apart.
 		{"label with a line separator", strings.Replace(valid, `"Opt-in"},`, `"Opt\u2028in"},`, 1), "context.decision.options[0].label"},

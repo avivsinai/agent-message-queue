@@ -5,7 +5,12 @@ package zaptx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
 // Peer exchanges a single transaction over an authenticated connection.
@@ -34,6 +39,21 @@ type ProbeGate struct {
 	Reason string `json:"reason"`
 }
 
+type ProbeTransfer struct {
+	ID  string        `json:"id"`
+	Age time.Duration `json:"age"`
+}
+
+type ProbeTransferPage struct {
+	After string `json:"after,omitempty"`
+}
+
+type ProbeTransfers struct {
+	Count     int             `json:"count"`
+	Transfers []ProbeTransfer `json:"transfers"`
+	More      bool            `json:"more,omitempty"`
+}
+
 type ProbeOK struct {
 	Versions           map[string]string `json:"versions"`
 	DstSlotReserved    bool              `json:"dst_slot_reserved"`
@@ -43,6 +63,22 @@ type ProbeOK struct {
 	Activated          bool              `json:"activated"`
 	Surrendered        bool              `json:"surrendered"`
 	TrackerRemote      string            `json:"tracker_remote,omitempty"`
+}
+
+// Pull asks the authenticated peer to become the source of a return
+// transfer. DstSlot is the dialing (destination) side's local incarnation
+// and Epoch is the destination's own reserved epoch from its local evidence;
+// the source never synthesizes the peer epoch from its own history. The
+// destination revalidates gate, epoch, tracker and bindings before HelloOK.
+// No path, waiver or grant is delegated to the frame.
+type Pull struct {
+	ResumeTx  string            `json:"resume_tx,omitempty"`
+	AbortOnly bool              `json:"abort_only,omitempty"`
+	Proto     int               `json:"proto"`
+	Env       string            `json:"env"`
+	DstSlot   string            `json:"dst_slot"`
+	Epoch     uint64            `json:"epoch"`
+	Versions  map[string]string `json:"versions"`
 }
 
 type Hello struct {
@@ -63,11 +99,55 @@ type HelloOK struct {
 	Versions map[string]string `json:"versions"`
 }
 
-type Artifact struct {
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
+// WorktreeBinding connects an export entry to its portable scope path.
+// The receiver resolves that path against its own committed scope.
+type WorktreeBinding struct {
+	EntryID string `json:"entry_id"`
+	Path    string `json:"path"`
 }
+
+type Artifact struct {
+	Name      string            `json:"name"`
+	Size      int64             `json:"size"`
+	SHA256    string            `json:"sha256"`
+	RepoID    string            `json:"repo_id,omitempty"`
+	Worktrees []WorktreeBinding `json:"worktrees,omitempty"`
+}
+
+// ValidateArtifacts checks the same portable descriptor contract on the
+// wire and on return. A destination must also match its committed scope.
+func ValidateArtifacts(artifacts []Artifact) error {
+	if len(artifacts) == 0 {
+		return errors.New("PROTO_MISMATCH: offer carries no artifacts")
+	}
+	repos := make(map[string]bool)
+	for i, a := range artifacts {
+		if a.Size < 0 || !hexID(a.SHA256, 64) {
+			return errors.New("PROTO_MISMATCH: invalid artifact size or digest")
+		}
+		if i == 0 {
+			if a.Name != "root" || a.RepoID != "" || a.Worktrees != nil {
+				return errors.New("PROTO_MISMATCH: invalid root descriptor")
+			}
+			continue
+		}
+		if a.Name != fmt.Sprintf("repo-%d", i-1) || !zapstate.Safe(a.RepoID) || strings.Contains(a.RepoID, "/") || repos[a.RepoID] || len(a.Worktrees) == 0 {
+			return fmt.Errorf("PROTO_MISMATCH: invalid repository descriptor at %d", i)
+		}
+		repos[a.RepoID] = true
+		ids := make(map[string]bool, len(a.Worktrees))
+		prev := ""
+		for _, w := range a.Worktrees {
+			if !hexID(w.EntryID, 12) || ids[w.EntryID] || !zapstate.Safe(w.Path) || w.Path <= prev {
+				return fmt.Errorf("PROTO_MISMATCH: invalid or unordered worktree binding in %s", a.Name)
+			}
+			ids[w.EntryID] = true
+			prev = w.Path
+		}
+	}
+	return nil
+}
+
 type Offer struct {
 	Tx             string     `json:"tx"`
 	ManifestDigest string     `json:"manifest_digest"`
@@ -93,6 +173,7 @@ type Activated struct {
 // any outstanding attempt, under the same slot lock.
 type Slot struct{ Env, Local, Remote, Peer, Role string }
 type History struct {
+	Reclaimed bool
 	Epoch     uint64
 	GrantHash string
 	PendingTx string

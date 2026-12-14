@@ -142,9 +142,26 @@ builds:
       post:
         - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq-chatwatch" "{{ .Os }}"'
 
+  - id: amq-zap
+    main: ./cmd/amq-zap
+    binary: amq-zap
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    hooks:
+      post:
+        - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq-zap" "{{ .Os }}"'
+
 archives:
   - id: amq
-    ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board, amq-chatwatch]
+    ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board, amq-chatwatch, amq-zap]
     # All companions except amq-keepalive are absent on Windows, so the
     # Windows zip holds only amq; Homebrew on macOS and Linux gets all
     # companions except amq-keepalive.
@@ -206,6 +223,11 @@ archives:
     formats: [tar.gz]
     name_template: "amq-chatwatch_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
+  - id: amq-zap
+    ids: [amq-zap]
+    formats: [tar.gz]
+    name_template: "amq-zap_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
 checksum:
   name_template: "checksums.txt"
 
@@ -232,6 +254,7 @@ brews:
       bin.install "amq-bridge"
       bin.install "amq-board"
       bin.install "amq-chatwatch"
+      bin.install "amq-zap"
     test: |
       system "#{bin}/amq", "--version"
       system "#{bin}/amq-acp", "--version"
@@ -240,6 +263,7 @@ brews:
       system "#{bin}/amq-bridge", "--version"
       system "#{bin}/amq-board", "--version"
       system "#{bin}/amq-chatwatch", "--version"
+      system "#{bin}/amq-zap", "--version"
 
 scoops:
   - name: amq
