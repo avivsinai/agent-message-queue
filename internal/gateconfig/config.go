@@ -63,6 +63,9 @@ func RootAtPath(root string, verify func(*fsq.DeliveryRoot) error) (gate.Policy,
 			return gate.Policy{}, err
 		}
 	}
+	// Root handles an absent policy itself. Unlike a preliminary os.Stat,
+	// its no-follow read does not turn a dangling config symlink into an
+	// absent policy.
 	return Root(handle)
 }
 
