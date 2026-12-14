@@ -10,6 +10,26 @@ type secretPattern struct {
 	pattern     *regexp.Regexp
 	replacement string
 	kind        string
+	skip        func(string) bool
+}
+
+func findSecretPattern(value string, item secretPattern) []int {
+	if item.skip == nil {
+		return item.pattern.FindStringIndex(value)
+	}
+	for offset := 0; offset < len(value); {
+		match := item.pattern.FindStringIndex(value[offset:])
+		if match == nil {
+			return nil
+		}
+		match[0] += offset
+		match[1] += offset
+		if !item.skip(value[match[0]:match[1]]) {
+			return match
+		}
+		offset = match[1]
+	}
+	return nil
 }
 
 func replaceSecretPatterns(value, marker string, patterns []secretPattern) string {
@@ -21,7 +41,16 @@ func replaceSecretPatterns(value, marker string, patterns []secretPattern) strin
 		} else {
 			replacement = strings.ReplaceAll(replacement, "$marker", marker)
 		}
-		value = item.pattern.ReplaceAllString(value, replacement)
+		if item.skip == nil {
+			value = item.pattern.ReplaceAllString(value, replacement)
+			continue
+		}
+		value = item.pattern.ReplaceAllStringFunc(value, func(match string) string {
+			if item.skip(match) {
+				return match
+			}
+			return item.pattern.ReplaceAllString(match, replacement)
+		})
 	}
 	return value
 }
@@ -209,13 +238,21 @@ func isJSONValueDelimiter(c byte) bool {
 // non-secret structure such as an Authorization label or webhook host.
 var secretTokenPatterns = []secretPattern{
 	{pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`), kind: "private key"},
-	{pattern: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[A-Za-z0-9_-]{35})`), kind: "token"},
+	{pattern: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[A-Za-z0-9_-]{35})`), kind: "token"},
+	{pattern: regexp.MustCompile(`AKIA[0-9A-Z]{16}([^0-9A-Z]|$)`), replacement: `$marker${1}`, kind: "token"},
 	{pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`), kind: "JWT"},
-	{pattern: regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{20,}`), kind: "bearer/basic token"},
+	{pattern: regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`), kind: "bearer/basic token", skip: ordinaryAuthorizationProse},
 	{pattern: regexp.MustCompile(`://[^\s/@:]+:[^\s/@]+@`), kind: "URL credential"},
 	// SHORTCUT: path-segment secrets are masked only for known webhook hosts;
 	// generalize if another webhook host is added.
 	{pattern: regexp.MustCompile(`(?i)(https?://hooks\.slack\.com)/services/[^\s"'<>]+`), replacement: `${1}/$marker`, kind: "Slack webhook"},
+}
+
+// Pure-letter values keep the 20-character minimum so ordinary
+// authorization prose does not become a credential warning.
+func ordinaryAuthorizationProse(match string) bool {
+	token := match[strings.LastIndexAny(match, " \t\r\n")+1:]
+	return len(token) < 20 && !strings.ContainsAny(token, "0123456789=+/._~-")
 }
 
 var authorizationHeaderPattern = regexp.MustCompile(`(?i)(Authorization\s*:\s*(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+['"]?`)
@@ -238,7 +275,7 @@ func FindSharedSecret(value string) (kind string, line int, ok bool) {
 		kind = "JSON secret"
 	}
 	for _, item := range secretPatterns {
-		match := item.pattern.FindStringIndex(value)
+		match := findSecretPattern(value, item)
 		if match != nil && (start < 0 || match[0] < start) {
 			start, kind = match[0], item.kind
 		}
