@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -79,17 +78,9 @@ func TestGateCheckSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 			}
 		})
 	}
-	_, lazyScope, err := loadGatePolicyAndScope(sessionRoot, true)
-	if err != nil || lazyScope.ReadBase == nil {
-		t.Fatalf("lazy base scope = %+v, %v", lazyScope, err)
-	}
 	lateConfig := `{"version":1,"agents":["user","lead","late-seat"],"one_way_actions":{"enabled":true}}`
 	if err := os.WriteFile(filepath.Join(baseRoot, "meta", "config.json"), []byte(lateConfig), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	lateAgents, known, err := lazyScope.ReadBase()
-	if err != nil || !known || !slices.Contains(lateAgents, "late-seat") {
-		t.Fatalf("base read after scope load = %v, known %t, %v; want late seat", lateAgents, known, err)
 	}
 	if err := os.WriteFile(filepath.Join(baseRoot, "meta", "config.json"), []byte("{bad json"), 0o600); err != nil {
 		t.Fatal(err)

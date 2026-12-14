@@ -10,9 +10,9 @@ func actionFacts(command string) Facts {
 	input, _ := json.Marshal(map[string]any{"command": command})
 	return Facts{
 		Session: "session-a", Harness: "claude", Cwd: "/workspace/seat", OwnerChannel: "terminal",
-		ToolName: "Bash", ToolInput: input,
+		ToolName: "Bash", ToolInput: input, Seats: SeatsAbsent,
 		Repository: Repository{
-			Worktree: "/workspace/seat", CurrentBranch: "feature", Seats: SeatsAbsent,
+			Worktree: "/workspace/seat", CurrentBranch: "feature",
 			Remotes:         map[string]string{"origin": "git@example.test:seat/project.git"},
 			PushRemotes:     map[string][]string{"origin": {"git@example.test:seat/project.git"}},
 			DefaultBranches: map[string]string{"origin": "main"},

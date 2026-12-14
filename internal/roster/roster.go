@@ -43,6 +43,7 @@ type Roster struct {
 	Path         string
 	Present      bool
 	Agents       []string
+	AgentsKnown  bool
 	SendPeers    config.SendPeers
 	SendPeersErr error
 	Err          error
@@ -86,7 +87,18 @@ func parse(path string, data []byte, readErr error) Roster {
 		if err := json.Unmarshal(cfg.Agents, &agents); err != nil {
 			roster.Err = fmt.Errorf("invalid agents in %s: %w", path, err)
 		} else {
-			roster.Agents = agents
+			seen := map[string]bool{}
+			for _, agent := range agents {
+				if seen[agent] {
+					roster.Err = fmt.Errorf("duplicate agent %s in %s", agent, path)
+					break
+				}
+				seen[agent] = true
+			}
+			if roster.Err == nil {
+				roster.Agents = agents
+				roster.AgentsKnown = true
+			}
 		}
 	}
 	if len(cfg.SendPeers) > 0 && string(cfg.SendPeers) != "null" {
@@ -119,6 +131,57 @@ func For(deliveryRoot, base string) Declarations {
 		decls = append(decls, Read(base))
 	}
 	return append(decls, Read(deliveryRoot))
+}
+
+// ForDeliveryRoots applies For through pinned root capabilities.
+func ForDeliveryRoots(deliveryRoot, base *fsq.DeliveryRoot) Declarations {
+	decls := Declarations{}
+	if base != nil && base.Base() != deliveryRoot.Base() {
+		decls = append(decls, ReadDeliveryRoot(base))
+	}
+	return append(decls, ReadDeliveryRoot(deliveryRoot))
+}
+
+// ObservedDeliveryRoot returns handles with valid identity records and no
+// declaration requirement. Invalid records stay errors, never absent seats.
+func ObservedDeliveryRoot(root *fsq.DeliveryRoot) ([]string, error) {
+	agents, err := root.OpenDirectChild("agents")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = agents.Close() }()
+	entries, err := agents.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > 4096 {
+		return nil, errors.New("too many agent identity entries")
+	}
+	observed := []string{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		handle := entry.Name()
+		if err := fsq.ValidateHandle(handle); err != nil {
+			return nil, err
+		}
+		data, err := agents.ReadRegularNoFollow(filepath.Join(handle, agentidentity.FileName))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if _, err := agentidentity.Parse(data, handle); err != nil {
+			return nil, err
+		}
+		observed = append(observed, handle)
+	}
+	return observed, nil
 }
 
 // Declares reports whether any roster declares handle; the reserved human

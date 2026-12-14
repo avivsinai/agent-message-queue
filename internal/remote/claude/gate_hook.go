@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
@@ -92,7 +91,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.readErr != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
 	}
-	facts, err = gateHookFacts(in, scope.policy)
+	facts, err = gateHookFacts(in, scope.policy, scope.factScope())
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
 		return writeDecision(result)
@@ -108,11 +107,6 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	// Decide classifies malformed Bash input so its denied request keeps the
-	// normal invalid-input audit trail.
-	facts = gatefacts.PrepareSharedCheckout(ctx, in.Cwd, scope.policy, facts, scope.factScope())
 	result, _ := gate.Decide(scope.policy, facts)
 	matched = true
 	if result.Decision == gate.Allow {
@@ -202,7 +196,7 @@ func recordExternalRefusal(in permissionInput, auth actiongate.Authorization, no
 	}
 }
 
-func gateHookFacts(in permissionInput, policy gate.Policy) (gate.Facts, error) {
+func gateHookFacts(in permissionInput, policy gate.Policy, queueScope gatefacts.QueueScope) (gate.Facts, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	facts := gate.Facts{
@@ -210,12 +204,7 @@ func gateHookFacts(in permissionInput, policy gate.Policy) (gate.Facts, error) {
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
 	}
-	repository, err := gatefacts.DiscoverForCall(ctx, policy, facts)
-	if err != nil {
-		return gate.Facts{}, err
-	}
-	facts.Repository = repository
-	return facts, nil
+	return gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {
@@ -231,9 +220,6 @@ func writeGateDecision(stdout io.Writer, result gate.Result) int {
 	output.HookSpecificOutput.HookEventName = gateHookType
 	output.HookSpecificOutput.Decision = result.Decision
 	output.HookSpecificOutput.Reason = result.Reason
-	if result.Target != "" && strings.Contains(","+result.Action+",", ",shared_checkout_mutation,") {
-		output.HookSpecificOutput.Reason = strings.TrimSpace(result.Reason + " " + result.Target)
-	}
 	data, err := json.Marshal(output)
 	if err == nil {
 		data = append(data, '\n')

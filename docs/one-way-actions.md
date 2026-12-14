@@ -433,18 +433,21 @@ the splitter cannot classify still asks. The gate is rule-based protection,
 not a general command sandbox. PR creation and read-only calls are not default
 ask rules.
 
-With an authenticated AMQ roster that declares at least one non-human seat,
-mutations in the primary checkout ask: `checkout` and `switch`, including
-pathspec form, `restore`, `stash` except `list` and `show`, `rebase`, `pull`,
-`merge`, `reset --hard`, `reset --merge`, `reset --keep`, every non-dry-run
-`clean`, `bisect` except `log`, `view` and `visualize`, and `symbolic-ref`
-deletion or its two-operand write form. Declared seats include exited seats. A
-verified linked worktree keeps ordinary handling. Help, read-only forms, and
-clean dry runs stay unchanged. Unknown checkout or roster evidence asks only
-for these covered commands. Routine file edits, commits, non-destructive
-reset, and other commands stay unchanged. Primary-checkout and roster reads are lazy:
-an uncovered command causes no additional registry or roster read. With no
-owner channel, the ask is denied as usual.
+With an authenticated AMQ roster that declares at least one non-human seat
+other than the actor, mutations in the primary checkout ask: `checkout` and
+`switch`, including pathspec form, `restore`, `stash` except `list` and `show`,
+`rebase`, `pull`, `merge`, `cherry-pick`, `revert`, `reset` with a destructive
+flag or named commit, every non-dry-run `clean`, `bisect` except `log`, `view`
+and `visualize`, and `symbolic-ref` deletion or its two-operand write form.
+Declared seats include exited seats. Valid observed identity-only seats also
+count; no liveness is inferred. A verified linked worktree keeps ordinary
+handling except for `stash drop` and `stash clear`, which change the shared
+stash. Help, read-only forms, and known clean dry runs stay unchanged. Unknown
+checkout or roster evidence asks only for covered commands. Interpreter
+payloads always use unknown checkout identity. Routine file edits, commits,
+and other commands stay unchanged. Checkout and roster reads are lazy: an
+uncovered command causes no additional registry or roster read. With no owner
+channel, the ask is denied as usual.
 
 ## Check a call
 

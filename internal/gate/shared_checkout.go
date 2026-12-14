@@ -55,7 +55,7 @@ func needsSharedCheckoutWords(words []string, depth int) bool {
 				if needsSharedCheckoutText(script, depth+1) {
 					return true
 				}
-				if command, ok := sharedCheckoutText(script); ok && command.globalsSafe && sharedCheckoutCommand(command) {
+				if _, ok := sharedCheckoutText(script); ok {
 					return true
 				}
 			}
@@ -86,11 +86,15 @@ func needsSharedCheckoutWords(words []string, depth int) bool {
 }
 
 func sharedCheckoutCommand(command gitCommand) bool {
-	if !command.globalsSafe || sharedCheckoutHelp(command.args) {
+	return command.globalsSafe && sharedCheckoutVerb(command)
+}
+
+func sharedCheckoutVerb(command gitCommand) bool {
+	if !sharedCheckoutVerbName(command.name) || sharedCheckoutHelp(command.args) {
 		return false
 	}
 	switch command.name {
-	case "checkout", "switch", "restore", "rebase", "pull", "merge":
+	case "checkout", "switch", "restore", "rebase", "pull", "merge", "cherry-pick", "revert":
 		return true
 	case "stash":
 		return len(command.args) == 0 || command.args[0] != "list" && command.args[0] != "show"
@@ -106,6 +110,14 @@ func sharedCheckoutCommand(command gitCommand) bool {
 	return false
 }
 
+func sharedCheckoutVerbName(name string) bool {
+	switch name {
+	case "checkout", "switch", "restore", "rebase", "pull", "merge", "cherry-pick", "revert", "stash", "reset", "clean", "bisect", "symbolic-ref":
+		return true
+	}
+	return false
+}
+
 func sharedCheckoutHelp(args []string) bool {
 	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help")
 }
@@ -115,8 +127,10 @@ func resetSharedCheckout(args []string) bool {
 		if arg == "--" {
 			break
 		}
+		// A reset that names a commit moves HEAD in every mode. Operands
+		// after -- are pathspecs, not commits.
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			continue
+			return true
 		}
 		// Git accepts unique long-option prefixes. Check destructive modes
 		// before the safe list so --m never becomes an allow by ambiguity.
@@ -132,7 +146,8 @@ func resetSharedCheckout(args []string) bool {
 }
 
 func cleanSharedCheckout(args []string) bool {
-	return !parseCleanOptions(args).dryRun
+	options := parseCleanOptions(args)
+	return options.unknown || !options.dryRun
 }
 
 func symbolicRefSharedCheckout(args []string) bool {
@@ -151,14 +166,14 @@ func symbolicRefSharedCheckout(args []string) bool {
 	return operands >= 2
 }
 
-func sharedCheckoutMatch(command gitCommand, repository Repository) (match, bool) {
-	if !sharedCheckoutCommand(command) || repository.Seats == SeatsAbsent {
+func sharedCheckoutMatch(command gitCommand, facts Facts) (match, bool) {
+	if !sharedCheckoutCommand(command) || facts.Seats == SeatsAbsent {
 		return match{}, false
 	}
-	if repository.Checkout == CheckoutLinked && repository.Seats == SeatsPresent {
+	if facts.Checkout == CheckoutLinked && facts.Seats == SeatsPresent && !sharedCheckoutAnyWorktree(command) {
 		return match{}, false
 	}
-	checkout, seats := repository.Checkout, repository.Seats
+	checkout, seats := facts.Checkout, facts.Seats
 	if checkout == "" {
 		checkout = CheckoutUnknown
 	}
@@ -177,5 +192,9 @@ func sharedCheckoutMatch(command gitCommand, repository Repository) (match, bool
 	}
 	// Empty or unrecognized states fail closed. Unknown evidence never
 	// becomes an allow for a covered shared-checkout mutation.
-	return match{action: sharedCheckoutAction, target: "git " + command.name + " (checkout=" + string(checkout) + ", seats=" + string(seats) + ")"}, true
+	return match{action: sharedCheckoutAction, target: "git " + command.name, detail: "checkout=" + string(checkout) + ", seats=" + string(seats)}, true
+}
+
+func sharedCheckoutAnyWorktree(command gitCommand) bool {
+	return command.name == "stash" && len(command.args) > 0 && (command.args[0] == "drop" || command.args[0] == "clear")
 }

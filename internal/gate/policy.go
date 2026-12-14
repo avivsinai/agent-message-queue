@@ -61,8 +61,6 @@ type Repository struct {
 	CommonDir           string              `json:"common_dir,omitempty"`
 	GitIdentityResolved bool                `json:"git_identity_resolved,omitempty"`
 	NotGitRepository    bool                `json:"not_git_repository,omitempty"`
-	Checkout            CheckoutKind        `json:"checkout_kind,omitempty"`
-	Seats               SeatPresence        `json:"seat_presence,omitempty"`
 	Remotes             map[string]string   `json:"remotes,omitempty"`
 	PushRemotes         map[string][]string `json:"push_remotes,omitempty"`
 	DefaultBranches     map[string]string   `json:"default_branches,omitempty"`
@@ -86,6 +84,8 @@ type Facts struct {
 	ToolName     string
 	ToolInput    json.RawMessage
 	Repository   Repository
+	Checkout     CheckoutKind
+	Seats        SeatPresence
 }
 
 // Result explains why a call is allowed, asked, or denied.

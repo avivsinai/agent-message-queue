@@ -52,7 +52,7 @@ func TestGateHookSharedCheckoutPrimaryAsksLinkedAllows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AM_ME", "seat")
+	t.Setenv("AM_ME", "lead")
 	t.Setenv("AM_ROOT", root)
 	t.Setenv("AM_BASE_ROOT", base)
 	t.Setenv("AM_SESSION", "fleet")
@@ -109,9 +109,9 @@ func setupSharedCheckoutApproval(t *testing.T) (repo, home string) {
 	home, _ = externalGateFixture(t)
 	root := filepath.Join(home, "root")
 	files := map[string]string{
-		filepath.Join(root, "meta", "config.json"):              `{"version":1,"agents":["user","lead"],"one_way_actions":{"enabled":true}}`,
+		filepath.Join(root, "meta", "config.json"):              `{"version":1,"agents":["user","lead","other"],"one_way_actions":{"enabled":true}}`,
 		filepath.Join(root, "agents", "lead", "config.json"):    `{"version":1,"harness":"claude"}`,
-		filepath.Join(root, "agents", "lead", "identity.json"):  `{"handle":"lead","harness":"claude","pid":123,"session_id":"session","started_at":"2026-01-01T00:00:00Z"}`,
+		filepath.Join(root, "agents", "lead", "identity.json"):  `{"schema":1,"handle":"lead","harness":"claude","observed_at":"2026-01-01T00:00:00Z","pid":123,"session_id":"session","started_at":"2026-01-01T00:00:00Z"}`,
 		filepath.Join(root, "meta", "sessions", "session.json"): `{"name":"session","base_root":"` + root + `","harness":"claude","agent":"lead","pid":123,"started_at":"2026-01-01T00:00:00Z"}`,
 	}
 	for name, content := range files {

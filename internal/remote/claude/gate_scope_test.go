@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -56,20 +55,12 @@ func TestGateScopeRecordsVerifiedQueueTuple(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(scope.Close)
-	lazyScope := scope.factScope()
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	baseConfig := `{"version":1,"agents":["user","late-seat"],"one_way_actions":{"enabled":true}}`
 	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte(baseConfig), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if lazyScope.ReadBase == nil {
-		t.Fatal("queue scope has no lazy base reader")
-	}
-	lateAgents, known, err := lazyScope.ReadBase()
-	if err != nil || !known || !slices.Contains(lateAgents, "late-seat") {
-		t.Fatalf("base read after scope load = %v, known %t, %v; want late seat", lateAgents, known, err)
 	}
 	store := scope.Store()
 	if store == nil {

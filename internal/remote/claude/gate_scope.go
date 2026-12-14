@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,15 +22,12 @@ import (
 // mailbox binding determines a queue scope; a native session shares the user
 // policy and approval state under the AMQ home.
 type gateScope struct {
-	actor       string
-	root        *fsq.DeliveryRoot
-	membership  actiongate.RootScope
-	policy      gate.Policy
-	policyRoot  string
-	queue       bool
-	agents      []string
-	agentsKnown bool
-	agentsErr   error
+	actor      string
+	root       *fsq.DeliveryRoot
+	membership actiongate.RootScope
+	policy     gate.Policy
+	policyRoot string
+	queue      bool
 	// readErr refuses new grants while retaining the last good policy. It does
 	// not prevent completion of an already-authorized attempt.
 	readErr error
@@ -99,10 +95,7 @@ func (s *gateScope) refresh() {
 		policy = gate.Policy{}
 	} else if s.queue {
 		if err = sessionguard.VerifyEnvPinOn(s.root); err == nil {
-			var agentsErr error
-			policy, s.agents, agentsErr, err = gateconfig.RootWithAgents(s.root)
-			s.agentsKnown = agentsErr == nil
-			s.agentsErr = agentsErr
+			policy, _, _, err = gateconfig.RootWithAgents(s.root)
 		}
 	} else {
 		policy, err = gateconfig.NativeRoot(s.root)
@@ -123,14 +116,7 @@ func (s *gateScope) factScope() gatefacts.QueueScope {
 	if s == nil || !s.queue || s.root == nil {
 		return gatefacts.QueueScope{}
 	}
-	scope := gatefacts.QueueScope{Queue: true, Agents: s.agents, AgentsKnown: s.agentsKnown, Err: s.agentsErr}
-	if base := s.membership.BaseRoot; base != "" && base != s.root.Base() {
-		scope.ReadBase = func() ([]string, bool, error) {
-			_, agents, agentsErr, err := gateconfig.RootAtPathWithAgents(base, nil)
-			return agents, agentsErr == nil && err == nil, errors.Join(err, agentsErr)
-		}
-	}
-	return scope
+	return gatefacts.QueueScope{Queue: true, Root: s.root.Base(), BaseRoot: s.membership.BaseRoot, Actor: s.actor}
 }
 
 func (s *gateScope) Store() *actiongate.Store {

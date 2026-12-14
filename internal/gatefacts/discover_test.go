@@ -3,7 +3,6 @@ package gatefacts
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -44,11 +43,10 @@ func TestDiscoverForCallPreservesInvalidToolInput(t *testing.T) {
 	input, _ := json.Marshal(map[string]string{"command": ""})
 	policy := gate.Policy{Enabled: true}
 	facts := gate.Facts{Cwd: t.TempDir(), ToolName: "Bash", ToolInput: input}
-	repository, err := DiscoverForCall(context.Background(), policy, facts)
+	facts, err := DiscoverForCall(context.Background(), policy, facts, QueueScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts.Repository = repository
 	result, err := gate.Decide(policy, facts)
 	if err != nil || result.Decision != gate.Deny || result.Action != "invalid_tool_input" {
 		t.Fatalf("invalid Bash input = %+v, %v", result, err)
@@ -65,7 +63,6 @@ func TestDiscoverRequiresAbsoluteWorkingDirectory(t *testing.T) {
 func runGit(t *testing.T, ctx context.Context, dir string, args ...string) {
 	t.Helper()
 	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GIT_CONFIG_NOSYSTEM=1"}
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)

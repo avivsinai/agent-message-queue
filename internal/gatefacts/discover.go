@@ -24,18 +24,22 @@ func Discover(ctx context.Context, cwd string) (gate.Repository, error) {
 	}, err
 }
 
-// DiscoverForCall adds branch claims only when the shared gate parser finds a
-// branch push. Registry failure stays an incomplete fact for gitPush to report.
-func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts) (gate.Repository, error) {
+// DiscoverForCall adds only the evidence needed by the parsed call. Branch
+// claims and shared-checkout mutations each use one worktree-registry read.
+// Roster and identity evidence is separate from Git repository facts.
+func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts, scope QueueScope) (gate.Facts, error) {
 	repository, err := Discover(ctx, facts.Cwd)
-	if err != nil {
-		return repository, err
-	}
 	facts.Repository = repository
+	if err != nil {
+		return facts, err
+	}
 	needed, err := gate.NeedsBranchWorktrees(policy, facts)
 	if err == nil && needed {
-		repository.BranchWorktrees, repository.BranchWorktreesComplete = workspace.DiscoverBranchWorktrees(ctx, repository.Worktree)
+		facts.Repository.BranchWorktrees, facts.Repository.BranchWorktreesComplete = workspace.DiscoverBranchWorktrees(ctx, repository.Worktree)
+	}
+	if gate.NeedsSharedCheckoutFacts(policy, facts) {
+		facts.Checkout, facts.Seats = resolveSharedCheckout(ctx, repository, scope)
 	}
 	// Decide owns the user-facing invalid-input result and its audit action.
-	return repository, nil
+	return facts, nil
 }

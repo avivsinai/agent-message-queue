@@ -109,7 +109,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			out = append(out, forge(part)...)
 		case "git":
 			command := parseGit(part)
-			if shared, ok := sharedCheckoutMatch(command, facts.Repository); ok {
+			if shared, ok := sharedCheckoutMatch(command, facts); ok {
 				out = append(out, shared)
 			}
 			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
@@ -178,19 +178,21 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if !hasCode && nonFileCodeInput(part) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
+			interpreterFacts := facts
+			interpreterFacts.Checkout = CheckoutUnknown
 			var nested []match
 			for _, script := range payloads {
-				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
+				nested = append(nested, classifyInline(script, part[0], depth, policy, interpreterFacts)...)
 			}
 			out = append(out, nested...)
 			if hasCode && len(nested) == 0 {
 				for _, script := range payloads {
-					if command, ok := sharedCheckoutText(script); ok {
+					if command, ok := sharedCheckoutText(script); ok && facts.Seats != SeatsAbsent {
 						if !command.globalsSafe {
 							out = append(out, match{action: "unverified_git_context", target: "git"})
 							continue
 						}
-						if result, matched := sharedCheckoutMatch(command, facts.Repository); matched {
+						if result, matched := sharedCheckoutMatch(command, interpreterFacts); matched {
 							out = append(out, result)
 						}
 					}
@@ -335,6 +337,39 @@ func parseGit(words []string) gitCommand {
 			return gitCommand{name: "help", globalsSafe: true, inputWords: len(words)}
 		default:
 			command.globalsSafe = false
+			return command
+		}
+	}
+	return command
+}
+
+// parseGitText recovers a covered verb after Git global options for opaque
+// interpreter payloads. It never marks those globals safe.
+func parseGitText(words []string) gitCommand {
+	command := parseGit(words)
+	if command.name != "" || command.globalsSafe {
+		return command
+	}
+	for index := 1; index < len(words); index++ {
+		word := words[index]
+		if !strings.HasPrefix(word, "-") {
+			command.name, command.args = word, words[index+1:]
+			return command
+		}
+		switch {
+		case word == "-P" || word == "--no-pager" || word == "--":
+			continue
+		case word == "-C" || word == "-c" || word == "--git-dir" || word == "--work-tree" || word == "--namespace" || word == "--exec-path":
+			index++
+		case strings.HasPrefix(word, "--git-dir=") || strings.HasPrefix(word, "--work-tree=") || strings.HasPrefix(word, "--namespace=") || strings.HasPrefix(word, "--exec-path="):
+			continue
+		default:
+			for next := index + 1; next < len(words); next++ {
+				if sharedCheckoutVerbName(words[next]) {
+					command.name, command.args = words[next], words[next+1:]
+					return command
+				}
+			}
 			return command
 		}
 	}
@@ -882,7 +917,7 @@ func knownWorktreeVerb(verb string) bool {
 }
 
 type cleanOptions struct {
-	destructive, dryRun, force, interactive, unverified bool
+	destructive, dryRun, force, interactive, unknown, unverified bool
 }
 
 func destructiveClean(args []string) string {
@@ -907,6 +942,7 @@ func parseCleanOptions(args []string) cleanOptions {
 			if shellOpaque(word) {
 				options.unverified = true
 			}
+			options.destructive = true
 			options.dryRun = false
 			continue
 		}
@@ -937,10 +973,15 @@ func parseCleanOptions(args []string) cleanOptions {
 			}
 			continue
 		}
+		if strings.HasPrefix(word, "--") {
+			options.destructive, options.unknown = true, true
+			continue
+		}
 		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
 			options.unverified = true
 		}
-		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
+		if len(word) < 2 || word[0] != '-' {
+			options.destructive = true
 			continue
 		}
 	short:
@@ -968,6 +1009,8 @@ func parseCleanOptions(args []string) cleanOptions {
 					}
 				}
 				break short
+			default:
+				options.destructive, options.unknown = true, true
 			}
 		}
 	}
@@ -1599,12 +1642,12 @@ func sharedCheckoutTextSteps(command string) (gitCommand, bool, int) {
 			end++
 		}
 		segment := fields[index:end]
-		parsed := parseGit(segment)
+		parsed := parseGitText(segment)
 		steps += max(len(segment), parsed.inputWords)
 		if steps > stepLimit {
 			return gitCommand{globalsSafe: false}, true, steps
 		}
-		if !parsed.globalsSafe || sharedCheckoutCommand(parsed) {
+		if sharedCheckoutVerb(parsed) || !parsed.globalsSafe && sharedCheckoutVerbName(parsed.name) {
 			return parsed, true, steps
 		}
 		index = end - 1
@@ -1624,7 +1667,7 @@ func relevantText(command string) bool {
 
 func commandTextFields(command string) []string {
 	command = strings.Map(func(char rune) rune {
-		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,;[]{}()", char) {
+		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,;[]{}()&|<>", char) {
 			return ' '
 		}
 		return char
