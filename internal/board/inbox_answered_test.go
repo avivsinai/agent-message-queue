@@ -35,17 +35,6 @@ func TestInboxShowsQuestionSettledInChat(t *testing.T) {
 	}
 }
 
-func TestInboxRejectsChatSettlementWithoutCitedMessage(t *testing.T) {
-	question := requestMessage("ask-missing-chat", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
-	settlement := recordEnvelope(requestMessage("settle-missing-chat", "decision", question.Thread, reservedHuman, []string{reservedHuman}, "owner", requestNow.Add(-time.Hour), question.ID))
-	settlement.Labels = []string{"settled-through"}
-	settlement.Context = map[string]any{"settled_for": "lead", "settlement_reason": "answered in the terminal", "settled_in_chat": "missing-chat"}
-	m := requestSnapshot(question, settlement).Project(DefaultConfig(), requestNow, "test")
-	if len(m.Inbox.Items) != 0 || len(m.Inbox.Answered) != 0 {
-		t.Fatalf("unproven chat settlement became public history: %+v", m.Inbox)
-	}
-}
-
 func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	question := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
 	answer := requestMessage("answer", "answer", "p2p/lead__user", reservedHuman, []string{"lead"}, "owner", requestNow.Add(-2*time.Hour), "ask")

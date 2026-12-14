@@ -612,7 +612,7 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 	if a.done {
 		return true, nil
 	}
-	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root}}, now.Add(-thread.DefaultObligationMaxAge), nil)
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
 	if err != nil {
 		return false, fmt.Errorf("read request state: %w", err)
 	}
@@ -636,33 +636,45 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 // askDeliveryLockedHook is a crash-point seam for lock-order tests.
 // Production leaves it empty.
 var askDeliveryLockedHook = func() {}
-var askReplyLockWait = 5 * time.Second
 
 func (s *Agent) deliverAsk(a askReply) (string, error) {
 	if a.refusal != "" {
 		return a.refusal, nil
 	}
-	if a.post.Decision != nil || a.post.QuestionDigest != "" {
-		return s.deliverDecisionAsk(a)
-	}
+	decision := a.post.Decision != nil || a.post.QuestionDigest != ""
 	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
 	if err != nil {
+		if decision {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+			return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
+		}
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
 	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
 	if err != nil {
+		if decision {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+			return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
+		}
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
 	defer func() { _ = root.Close() }()
 	ack := ""
-	err = thread.WithObligationReplyLockWait(root, a.id, askReplyLockWait, func() error {
+	err = thread.WithObligationReplyLock(root, a.id, func() error {
 		askDeliveryLockedHook()
-		ack, err = s.deliverPlainAskLocked(a, root)
+		if decision {
+			ack, err = s.deliverDecisionAskLocked(a)
+		} else {
+			ack, err = s.deliverPlainAskLocked(a, root)
+		}
 		return err
 	})
 	var lockFailure *thread.ObligationReplyLockError
 	var lockTimeout *thread.ObligationReplyLockTimeoutError
 	if errors.As(err, &lockFailure) || errors.As(err, &lockTimeout) {
+		if decision {
+			return "Answer not sent: the question is busy. Answer in the terminal.", nil
+		}
 		return publishOrdinaryAsk(a, root, "Delivered as an ordinary message; reply lock unavailable.")
 	}
 	return ack, err
@@ -671,8 +683,8 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 func (s *Agent) deliverPlainAskLocked(a askReply, root *fsq.DeliveryRoot) (string, error) {
 	closed, stateErr := a.closedForDelivery(time.Now())
 	if stateErr != nil {
-		fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable; delivering owner text as ordinary mail: %v\n", a.id, stateErr)
-		return publishOrdinaryAsk(a, root, "Delivered as an ordinary message; request state could not be read.")
+		fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable: %v\n", a.id, stateErr)
+		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", stateErr
 	}
 	if closed {
 		return publishOrdinaryAsk(a, root, "Delivered as an ordinary message; request was already closed.")
@@ -694,7 +706,7 @@ func publishOrdinaryAsk(a askReply, root *fsq.DeliveryRoot, ack string) (string,
 	return ack, nil
 }
 
-func (s *Agent) deliverDecisionAsk(a askReply) (string, error) {
+func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	s.asks.mu.Lock()
 	defer s.asks.mu.Unlock()
 	fresh, found, err := readAskPost(a.dir, a.id)
@@ -714,32 +726,6 @@ func (s *Agent) deliverDecisionAsk(a askReply) (string, error) {
 	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
 		return "Answer not sent: the question record changed.", nil
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
-		return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
-	}
-	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
-		return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
-	}
-	defer func() { _ = root.Close() }()
-	ack := ""
-	err = thread.WithObligationReplyLockWait(root, a.id, askReplyLockWait, func() error {
-		askDeliveryLockedHook()
-		ack, err = s.deliverDecisionAskLocked(a)
-		return err
-	})
-	var lockFailure *thread.ObligationReplyLockError
-	var lockTimeout *thread.ObligationReplyLockTimeoutError
-	if errors.As(err, &lockFailure) || errors.As(err, &lockTimeout) {
-		return "Answer not sent: the question is busy. Answer in the terminal.", nil
-	}
-	return ack, err
-}
-
-func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	opener, open, err := openAskOpener(a.post, a.id, time.Now())
 	if err != nil {
 		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", err

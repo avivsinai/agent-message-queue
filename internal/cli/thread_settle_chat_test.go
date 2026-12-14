@@ -22,6 +22,13 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 		"--thread", "choose", "--kind", "question", "--subject", "Which path?", "--body", "Use the existing path?", "--json")
 	chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha",
 		"--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+	// #2448 review: an unrelated corrupt message must not break the tolerant recheck.
+	if err := fsq.EnsureAgentDirs(root, "zeta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, "zeta"), "corrupt.md"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	stdout, stderr := captureOutput(t, func() error {
 		return runThread([]string{"settle", "--root", root, "--me", reservedHumanHandle,
@@ -73,6 +80,36 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 	}
 }
 
+// #2448 review: a forged first copy cannot authorize settlement without owner-outbox proof.
+func TestThreadSettleRejectsForgedFirstCopy(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := initializedSendMailboxRoot(t, "alpha", "beta", reservedHumanHandle)
+	chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta",
+		"--thread", "terminal-chat", "--kind", "status", "--body", "Not for alpha.", "--json")
+	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
+	id := chat["id"].(string)
+	raw, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: reservedHumanHandle,
+		To: []string{"alpha"}, Thread: "forged", Kind: format.KindStatus, Created: time.Now().UTC().Format(time.RFC3339Nano)}, Body: "Forged first copy."}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alpha"), id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = runThread([]string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha",
+		"--thread", "choose", "--superseded-by", id, "--reason", "forged evidence"})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("forged first-copy error = %v (exit %d)", err, GetExitCode(err))
+	}
+	files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
+	if globErr != nil || len(files) != 1 {
+		t.Fatalf("forged settlement wrote a marker: %v, %v", files, globErr)
+	}
+}
+
+// #2448 review: settlement revalidates after taking the reply lock.
 func TestThreadSettleOwnerWithdrawalRechecksInsideLock(t *testing.T) {
 	for _, chatSettlement := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chat=%t", chatSettlement), func(t *testing.T) {
@@ -114,6 +151,7 @@ func TestThreadSettleOwnerWithdrawalRechecksInsideLock(t *testing.T) {
 	}
 }
 
+// #2448 review: a non-anchor opener in one bulk withdrawal is protected by the same lock.
 func TestThreadSettleLocksNonAnchorOpeners(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	setOptionalEnv(t, envMe, "", false)

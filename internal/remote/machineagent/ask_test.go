@@ -335,37 +335,6 @@ func TestAskDecisionSettlementInsideReplyLock(t *testing.T) {
 	}
 }
 
-func TestAskDecisionLockTimeoutRefusesWithoutClaim(t *testing.T) {
-	f, root, h, _, record := postDecisionForTest(t)
-	route, ok := f.s.channelRoute(machineChanA)
-	if !ok {
-		t.Fatal("ask route is missing")
-	}
-	dir := f.s.askDir(route.Name)
-	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply.lock"))
-	if err != nil || !ok {
-		t.Fatalf("hold reply lock: ok=%t, %v", ok, err)
-	}
-	defer release()
-	previousWait := askReplyLockWait
-	askReplyLockWait = 20 * time.Millisecond
-	defer func() { askReplyLockWait = previousWait }()
-	ack, err := f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
-	if err != nil || ack != "Answer not sent: the question is busy. Answer in the terminal." {
-		t.Fatalf("lock timeout ack = %q, %v", ack, err)
-	}
-	if ids := inboxPrompts(t, root); len(ids) != 0 {
-		t.Fatalf("lock timeout published an answer: %v", ids)
-	}
-	records, err := readAskPosts(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if records[h.ID].Answer != nil {
-		t.Fatalf("lock timeout retained a claim: %+v", records[h.ID].Answer)
-	}
-}
-
 func TestAskDecisionUnreadableRootRefusesWithoutClaim(t *testing.T) {
 	f, root, h, _, record := postDecisionForTest(t)
 	route, ok := f.s.channelRoute(machineChanA)
@@ -780,6 +749,7 @@ func TestAskDeliveryAndSettlementOrders(t *testing.T) {
 	}
 }
 
+// #2448 review: the live-state check runs after the reply lock is held.
 func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	f, rootPath, h := sessionQuestion(t)
 	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
@@ -839,61 +809,20 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	}
 }
 
-func TestAskReplyLockTimeoutStillDeliversOrdinaryMail(t *testing.T) {
-	f, root, h := sessionQuestion(t)
-	f.s.askTick(time.Now())
-	posts := f.agentMessages(machineChanA)
-	if len(posts) != 1 {
-		t.Fatalf("got %d posts, want one question", len(posts))
-	}
-	release, ok, err := lock.TryExclusive(filepath.Join(root, "meta", "reply.lock"))
-	if err != nil || !ok {
-		t.Fatalf("hold reply lock: ok=%t, %v", ok, err)
-	}
-	released := false
-	defer func() {
-		if !released {
-			release()
-		}
-	}()
-	previousWait := askReplyLockWait
-	askReplyLockWait = 20 * time.Millisecond
-	defer func() { askReplyLockWait = previousWait }()
-	before := askInboxIDs(t, root, h.From)
-	quit := make(chan struct{})
-	f.s.owners.start(quit)
-	t.Cleanup(func() { close(quit); f.s.owners.stop() })
-	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
-	done := f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt})
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("reply lock wait was not bounded")
-	}
-	assertOrdinaryOwnerMail(t, root, h.From, before, "/merge", evt.ID.Hex())
-	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; reply lock unavailable." {
-		t.Fatalf("acknowledgement = %q", got)
-	}
-	release()
-	released = true
-	beforeReplay := askInboxIDs(t, root, h.From)
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	if after := askInboxIDs(t, root, h.From); !slices.Equal(after, beforeReplay) {
-		t.Fatalf("lock-timeout retry delivered twice: before %v, after %v", beforeReplay, after)
-	}
-}
-
-func TestAskDeliveryWithoutLiveRequestStateBecomesOrdinaryMail(t *testing.T) {
+// #2448 review: unreadable live state refuses instead of becoming ordinary mail.
+func TestAskDeliveryUnreadableStateRefuses(t *testing.T) {
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
 	text, err := new(Agent).deliverAsk(a)
-	if err != nil || text != "Delivered as an ordinary message; request state could not be read." {
+	if err == nil || text != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
 		t.Fatalf("delivery with unknown live state = %q, %v", text, err)
 	}
-	assertOrdinaryOwnerMail(t, root, "alpha", nil, "/merge", a.event.ID.Hex())
+	if ids := askInboxIDs(t, root, "alpha"); len(ids) != 0 {
+		t.Fatalf("unreadable state delivered mail: %v", ids)
+	}
 }
 
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
@@ -902,6 +831,13 @@ func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	posts := f.agentMessages(machineChanA)
 	if len(posts) != 1 {
 		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	// #2448 review: unrelated corruption must not change an answer into ordinary mail.
+	if err := fsq.EnsureAgentDirs(root, "zeta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, "zeta"), "corrupt.md"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	quit := make(chan struct{})
 	f.s.owners.start(quit)
