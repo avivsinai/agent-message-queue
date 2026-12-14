@@ -26,6 +26,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	passkeylock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
@@ -78,7 +79,7 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 			return exitGeneral, err
 		}
 		if store == nil {
-			store = passkey.KeychainStore(route.BaseRootID)
+			store = passkey.KeychainStore(passkeyProfile(route.BaseRoot, route.BaseRootID))
 		}
 		status := passkey.ReadStatus(ctx, store)
 		if *asJSON {
@@ -121,7 +122,7 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 		}
 		defer release()
 		if store == nil {
-			store = passkey.KeychainStore(route.BaseRootID)
+			store = passkey.KeychainStore(passkeyProfile(route.BaseRoot, route.BaseRootID))
 		}
 		switch {
 		case args[0] == "register":
@@ -157,6 +158,14 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 	default:
 		return exitUsage, errors.New("usage: amq-board passkey register|status|remove")
 	}
+}
+
+// passkeyProfile names the Keychain account of one owner profile. APFS can
+// renumber the disk at a reboot or macOS update, which changes the device
+// part of base_root_id, so the name uses the reboot-stable persisted key
+// (inode and path), like other saved root state.
+func passkeyProfile(baseRoot, baseRootID string) string {
+	return fsq.PersistedTreeKey(baseRoot, baseRootID)
 }
 
 func passkeyRoute(ctx context.Context, env board.Env, session string) (boardContext, error) {

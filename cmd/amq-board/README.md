@@ -52,14 +52,16 @@ committing. The CLI-issued browser page uses a random localhost port on
 `127.0.0.1` and tries `[::1]`. A host without IPv6 continues with IPv4 only;
 another bind error refuses the page. No board HTTP route starts registration.
 
-The Keychain account is `board-signoff-<base_root_id>`. The authenticator keeps
-private keys. Keychain stores only the credential ID, SPKI, algorithm,
-relying-party ID, origin, backup-eligibility flag, and registration time. Any
-program that runs as you can read, change or delete this item. This protects
-against accidents and confused agents, not against a program that runs as you
-and changes your Keychain. Recreating a root creates a new ID and leaves the old
-item orphaned. Remove an old item from an owner terminal with
-`security delete-generic-password -a board-signoff-<old-id> -s io.github.avivsinai.amq-board.passkey`.
+The Keychain account is `board-signoff-key1:<os>:<inode>:<base root path>`.
+A reboot or macOS update that renumbers the disk keeps the same account. The
+authenticator keeps private keys. Keychain stores only the
+credential ID, SPKI, algorithm, relying-party ID, origin, backup-eligibility
+flag, and registration time. Any program that runs as you can read, change or
+delete this item. This protects against accidents and confused agents, not
+against a program that runs as you and changes your Keychain. Moving or
+recreating a root gives a new account and leaves the old item orphaned. To
+remove it, search Keychain Access for `io.github.avivsinai.amq-board.passkey`
+and delete the item whose account names a root that moved or no longer exists.
 
 Replacing a registered key creates the new credential, then requires the old
 key to sign a fresh `replace` challenge bound to the CLI challenge and the new

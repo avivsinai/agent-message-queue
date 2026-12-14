@@ -914,3 +914,77 @@ func TestPasskeyLostRecoveryNeedsTypedConfirmation(t *testing.T) {
 		t.Fatalf("recovery output=%q store err=%v", out, store.err)
 	}
 }
+
+func TestPasskeyProfileSurvivesDiskRenumbering(t *testing.T) {
+	const base = "/roots/project/.agent-mail"
+	first := passkeyProfile(base, "v1:darwin:1000010:2a")
+	if first != "key1:darwin:2a:/roots/project/.agent-mail" {
+		t.Fatalf("profile = %q", first)
+	}
+	if renumbered := passkeyProfile(base, "v1:darwin:1000011:2a"); renumbered != first {
+		t.Fatalf("a renumbered disk changed the profile: %q != %q", renumbered, first)
+	}
+	for _, other := range [][2]string{{base, "v1:darwin:1000010:2b"}, {"/roots/other/.agent-mail", "v1:darwin:1000010:2a"}} {
+		if passkeyProfile(other[0], other[1]) == first {
+			t.Fatalf("%v shares the profile of %s", other, base)
+		}
+	}
+}
+
+func TestPasskeyConsentRefusalLeavesNoLock(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	reader, pipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close(); _ = pipe.Close() }()
+	for _, tc := range []struct {
+		name, input, want string
+		piped             bool
+	}{
+		{name: "piped output", input: "LOST\n", want: "interactive owner terminal", piped: true},
+		{name: "wrong word", input: "WRONG\n", want: "not confirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseRoot := t.TempDir()
+			env := passkeyTestEnv(t)
+			raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
+			env.Run = ownerSendFunc(func([]string) ([]byte, error) { return []byte(raw), nil })
+			store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "lost"), Alg: -8,
+				RPID: "localhost", Origin: "http://localhost:43777"}, RegisteredAt: time.Now()}}
+			_, terminal := passkeyTestTerminal(t, tc.input)
+			var output io.Writer = terminal
+			if tc.piped {
+				output = pipe
+			}
+			if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, terminal, output, store, env); err == nil || !strings.Contains(err.Error(), tc.want) || store.loads != 0 || store.deletes != 0 {
+				t.Fatalf("err=%v loads=%d deletes=%d", err, store.loads, store.deletes)
+			}
+			if _, err := os.Stat(filepath.Join(baseRoot, "meta", "passkey-mutation.lock")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("lock file exists after refused consent: %v", err)
+			}
+		})
+	}
+}
+
+func TestPasskeyRemovalRechecksStoredKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
+	oldKey, err := passkey.VerifyRegistration([]byte("old enrollment"), "localhost", origin, oldCD, oldAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCD, otherAtt, _ := passkeyTestRegistrationSeed(t, "concurrent passkey", []byte("other enrollment"), origin)
+	otherKey, err := passkey.VerifyRegistration([]byte("other enrollment"), "localhost", origin, otherCD, otherAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge := bytes.Repeat([]byte{4}, 32)
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: otherKey, RegisteredAt: time.Now()}}
+	p := &passkeyPage{store: store, key: &oldKey, challenge: challenge, origin: origin, now: time.Now}
+	clientData, authData, signature := passkeyTestAssertion(oldPriv, challenge, origin)
+	err = p.finish(base64.RawURLEncoding.EncodeToString(clientData), "", base64.RawURLEncoding.EncodeToString(authData), base64.RawURLEncoding.EncodeToString(signature))
+	if err == nil || !strings.Contains(err.Error(), "changed during removal") || store.deletes != 0 {
+		t.Fatalf("changed key removal: err=%v deletes=%d", err, store.deletes)
+	}
+}
