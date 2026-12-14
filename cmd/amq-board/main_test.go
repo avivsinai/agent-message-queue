@@ -137,7 +137,7 @@ func TestProductionAMQChildIgnoresTestWalkCeiling(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(amqTestExe, "env", "--json")
 		cmd.Dir = project
-		cmd.Env = append(os.Environ(), "AM_ROOT=", "AM_ME=", "AMQ_TEST_WALK_CEILING="+ceiling)
+		cmd.Env = append(os.Environ(), "AM_ROOT=", "AM_ME=", "AMQ_NO_UPDATE_CHECK=1", "AMQ_TEST_WALK_CEILING="+ceiling)
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Fatalf("production child accepted ancestor state with ceiling %q: %s", ceiling, out)
@@ -146,7 +146,7 @@ func TestProductionAMQChildIgnoresTestWalkCeiling(t *testing.T) {
 	}
 	withoutCeiling := run("")
 	withCeiling := run(filepath.Join(outer, "repo"))
-	if !strings.Contains(string(withoutCeiling), invalid) || !strings.Contains(string(withCeiling), invalid) {
+	if !bytes.Equal(withCeiling, withoutCeiling) || !strings.Contains(string(withCeiling), invalid) {
 		t.Fatalf("test-only ceiling changed production discovery:\nwithout: %s\nwith: %s", withoutCeiling, withCeiling)
 	}
 }
