@@ -82,6 +82,29 @@ func TestDeclaredRecordStopsResumeBeforeReconciliation(t *testing.T) {
 	}
 }
 
+func TestBaseReservationStopsReentryDryRuns(t *testing.T) {
+	for _, operation := range []string{"resume", "seat"} {
+		t.Run(operation, func(t *testing.T) {
+			fixture := prepareDeclaredReentry(t, "current")
+			base := filepath.Join(fixture.project, defaultCoopRoot)
+			if err := os.Remove(filepath.Join(base, "extensions", "amq-team", "teams", "collab.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(base, "collab", launch.DeclaredFactPath)); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"resume", "--session", "collab", "--if-generation", fixture.generation, "--dry-run", "--json"}
+			if operation == "seat" {
+				args = []string{"seat", "replace", "--session", "collab", "--handle", "claude", "--dry-run", "--json"}
+			}
+			out, _, err := captureEnvOutput(t, func() error { return runLaunch(args) })
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "declared team name reservation") {
+				t.Fatalf("%s base-reservation dry run = %q, error = %v", operation, out, err)
+			}
+		})
+	}
+}
+
 func TestDeclaredRecordStopsSeatReplacementBeforePlanning(t *testing.T) {
 	fixture := prepareDeclaredReentry(t, "current")
 	created := fixture.backend.created

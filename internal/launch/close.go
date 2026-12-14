@@ -276,7 +276,7 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		worktreeCandidates, worktreeCandidateErr = closeWorktreeCandidates(req, r.Targets)
 	}
 	backend := req.Backends[binding.Backend]
-	if backend == nil || binding.Backend == LauncherCommands || len(r.Targets) == 0 {
+	if backend == nil || !binding.Closable() {
 		r.refuse("backend_unsupported", "Inspect the bound backend and its terminal identities.")
 		return
 	}

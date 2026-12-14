@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -106,12 +107,17 @@ func CheckDeclaredReservation(root *fsq.DeliveryRoot, session string) error {
 }
 
 func checkDeclaredReservationForSession(root *fsq.DeliveryRoot) error {
-	session := filepath.Base(root.Base())
+	// A session root reached through a symlink alias keeps the real child's name.
+	sessionPath, err := filepath.EvalSymlinks(root.Base())
+	if err != nil {
+		return err
+	}
+	session := filepath.Base(sessionPath)
 	if fsq.ValidateHandle(session) != nil {
 		// Apply validates the real base before using an internal staging alias.
 		return nil
 	}
-	basePath := filepath.Dir(root.Base())
+	basePath := filepath.Dir(sessionPath)
 	identity, err := fsq.SnapshotDeliveryRoot(basePath)
 	if err != nil {
 		return err
@@ -121,6 +127,13 @@ func checkDeclaredReservationForSession(root *fsq.DeliveryRoot) error {
 		return err
 	}
 	defer func() { _ = base.Close() }()
+	child, err := base.Stat(session)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(child, root.FileInfo()) {
+		return fmt.Errorf("session %s changed while its declared reservation was checked", session)
+	}
 	return CheckDeclaredReservation(base, session)
 }
 

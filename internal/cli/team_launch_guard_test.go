@@ -221,15 +221,15 @@ func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
 
 func TestClosedDeclarationWithoutChildStopsPublicApply(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
+	request := declaredRequest(project)
+	prepared, err := launchapi.Prepare(context.Background(), request)
+	if err != nil || prepared.Outcome != launchapi.PrepareOutcomeReady {
+		t.Fatalf("prepare before declaration = %+v, %v", prepared, err)
+	}
 	declaredLaunchRecord(t, project, "collab", true)
 	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
 	if err := os.RemoveAll(sessionRoot); err != nil {
 		t.Fatal(err)
-	}
-	request := declaredRequest(project)
-	prepared, err := launchapi.Prepare(context.Background(), request)
-	if err != nil || prepared.Outcome != launchapi.PrepareOutcomeReady {
-		t.Fatalf("prepare with reserved absent child = %+v, %v", prepared, err)
 	}
 	result, err := launchapi.Apply(context.Background(), launchapi.ApplyRequestV1{
 		RequestVersion: launchapi.RequestVersionV1, Prepare: request,

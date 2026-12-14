@@ -127,11 +127,15 @@ func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessio
 // checkDeclaredLaunchBinding refuses to declare over managed launch state.
 // Only a validated binding gets a close remedy; other state has no proven exit.
 func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
-	if _, err := launch.LoadBinding(root); err != nil {
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("%w: session %s has launch binding state that no close command can resolve; declare the fleet in a new session", ErrLaunchBindingExists, session)
+	}
+	if !binding.Closable() {
+		return fmt.Errorf("%w: session %s has a launch binding that amq launch close cannot retire; declare the fleet in a new session", ErrLaunchBindingExists, session)
 	}
 	return fmt.Errorf("%w: session %s has a validated launch binding; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
 }

@@ -204,26 +204,38 @@ func TestDeclareOffersCloseForValidatedBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := launch.BindingRecord{
-		Version: launch.BindingVersion, Backend: "commands", HostIdentity: "host", InstanceIdentity: "instance",
-		Profile: "profile", LaunchNonce: nonce, Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion},
-	}
-	if err := launch.WriteBinding(session, lease, binding); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.Close(); err != nil {
-		t.Fatal(err)
-	}
+	defer func() { _ = lease.Release() }()
+	defer func() { _ = session.Close() }()
 	declaration, err := NewRecord(declaredTestRecord(root))
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = EnsureRecord(root, declaration)
-	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "validated launch binding") || !strings.Contains(err.Error(), "amq launch close --session alpha") {
-		t.Fatalf("validated binding refusal = %v", err)
+	for _, step := range []struct {
+		backend   string
+		resources []launch.ResourceIdentity
+		close     bool
+	}{
+		{backend: "commands", close: false},
+		{backend: "tmux", close: false},
+		{backend: "tmux", resources: []launch.ResourceIdentity{{Agent: "director", OpaqueID: "tmux:v1:pane:%1"}}, close: true},
+	} {
+		binding := launch.BindingRecord{
+			Version: launch.BindingVersion, Backend: step.backend, HostIdentity: "host", InstanceIdentity: "instance",
+			Profile: "profile", LaunchNonce: nonce, Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: step.resources},
+		}
+		if err := launch.WriteBinding(session, lease, binding); err != nil {
+			t.Fatal(err)
+		}
+		if err := lease.Release(); err != nil {
+			t.Fatal(err)
+		}
+		err = EnsureRecord(root, declaration)
+		if !errors.Is(err, ErrLaunchBindingExists) || strings.Contains(err.Error(), "amq launch close --session alpha") != step.close {
+			t.Fatalf("%s binding with %d resources: refusal = %v", step.backend, len(step.resources), err)
+		}
+		if lease, err = launch.AcquireDeclarationLease(session, nonce); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

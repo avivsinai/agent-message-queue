@@ -206,6 +206,31 @@ func TestFailedDeclarationReservationBlocksLeaseWithoutChildFact(t *testing.T) {
 		}
 		t.Fatalf("launch without a child fact bypassed the base reservation: %v", err)
 	}
+	held, err := launch.AcquireDeclarationLease(session, "")
+	if err != nil {
+		t.Fatalf("refused launch left its lease record behind: %v", err)
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedReservationWritePublishesNoChildFact(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, launch.DeclaredReservationPath("alpha"), "block"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err == nil {
+		t.Fatal("declaration with an unwritable base reservation succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(root, "alpha", launch.DeclaredFactPath)); !os.IsNotExist(err) {
+		t.Fatalf("failed reservation write left a child fact without its base reservation: %v", err)
+	}
 }
 
 func TestTeamOriginIsImmutable(t *testing.T) {
