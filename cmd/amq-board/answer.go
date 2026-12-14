@@ -375,7 +375,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	switch q.Action {
 	case "answer", "overrule", "withdraw-order", "change-order":
 		if _, ok := state.ResolvePublicMessageKey(q.Item); !ok {
-			return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+			return ownerMessage{}, state.PublicMessageKeyError(q.Item)
 		}
 	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" || q.Action == "change-order" {
@@ -383,7 +383,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	}
 	message, ok := state.MessageForPublicKey(q.Item)
 	if !ok {
-		return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+		return ownerMessage{}, state.PublicMessageKeyError(q.Item)
 	}
 	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)

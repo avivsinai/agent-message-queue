@@ -1024,6 +1024,7 @@ func TestObligationStatePreservesStoppedSeatProgress(t *testing.T) {
 		},
 	}
 
+	fullSnap = withLabelKeySnapshot(fullSnap, testLabelKey)
 	wantModel := fullSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
 	obs := NewObligationState()
 	gotModel := fullSnap.ProjectCheckWith(DefaultConfig(), now, Freshness{}, obs)
