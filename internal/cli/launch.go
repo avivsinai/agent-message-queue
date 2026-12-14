@@ -363,6 +363,11 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 	if jsonOutput {
 		return writeJSON(os.Stdout, result)
 	}
+	if len(result.External) > 0 {
+		if err := writeStdout("Skipped external mailboxes: %s\n", strings.Join(result.External, ", ")); err != nil {
+			return err
+		}
+	}
 	if result.Backend != "" {
 		if err := writeStdout("Session %s: %s via %s\n", result.Session, result.Outcome, result.Backend); err != nil {
 			return err

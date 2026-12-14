@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
@@ -33,6 +34,7 @@ func KnownLaunchers() []string {
 }
 
 type ProjectConfig struct {
+	External           []string                  `json:"external,omitempty"`
 	RecoverExitedSeats bool                      `json:"recover_exited_seats,omitempty"`
 	Schema             int                       `json:"schema"`
 	DefaultSession     string                    `json:"default_session"`
@@ -215,6 +217,9 @@ func (cfg ProjectConfig) Validate() error {
 	if err != nil {
 		return fmt.Errorf("consultant: %w", err)
 	}
+	reservedConsultant := func(handle string) bool {
+		return len(cfg.Consultants) > 0 && strings.HasPrefix(handle, cfg.DefaultSession+"-consultant-")
+	}
 	derivedConsultants := make(map[string]struct{}, len(cfg.Consultants))
 	for _, consultant := range cfg.Consultants {
 		derivedConsultants[fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)] = struct{}{}
@@ -226,7 +231,7 @@ func (cfg ProjectConfig) Validate() error {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
 		}
-		if _, derived := derivedConsultants[agent.Handle]; len(cfg.Consultants) > 0 && strings.HasPrefix(agent.Handle, cfg.DefaultSession+"-consultant-") && !derived {
+		if _, derived := derivedConsultants[agent.Handle]; reservedConsultant(agent.Handle) && !derived {
 			return fmt.Errorf("agent %d handle %q uses the reserved consultant namespace", i, agent.Handle)
 		}
 		if _, ok := seen[agent.Handle]; ok {
@@ -258,6 +263,18 @@ func (cfg ProjectConfig) Validate() error {
 			}
 			return err
 		}
+	}
+	for _, handle := range cfg.External {
+		if !canonicalSessionPattern.MatchString(handle) || handle == thread.HumanHandle {
+			return fmt.Errorf("invalid external handle %q", handle)
+		}
+		if reservedConsultant(handle) {
+			return fmt.Errorf("external handle %q uses the reserved consultant namespace", handle)
+		}
+		if _, exists := seen[handle]; exists {
+			return fmt.Errorf("duplicate participant handle %q", handle)
+		}
+		seen[handle] = struct{}{}
 	}
 	return ValidateLayoutIntent(cfg.Layout.Type)
 }
@@ -322,6 +339,12 @@ func (agent ProjectAgentConfig) validateExecution() error {
 		return fmt.Errorf("agent %q: an acp seat runs amq-acp as its wrapper and takes no other", agent.Handle)
 	}
 	return nil
+}
+
+// A mailbox has no executable seat to authorize or recover.
+func (cfg ProjectConfig) executionDeclaration() ProjectConfig {
+	cfg.External = nil
+	return cfg
 }
 
 // HasConsultants reports declaration authority, never a seat's handle.

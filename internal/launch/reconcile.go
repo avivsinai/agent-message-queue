@@ -151,11 +151,12 @@ type AgentReconcileResult struct {
 const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
 
 type ReconcileResult struct {
-	Session       string  `json:"session"`
-	Backend       string  `json:"backend"`
-	Outcome       Outcome `json:"outcome"`
-	AggregateCode int     `json:"aggregate_code"`
-	Reason        string  `json:"reason"`
+	External      []string `json:"external,omitempty"`
+	Session       string   `json:"session"`
+	Backend       string   `json:"backend"`
+	Outcome       Outcome  `json:"outcome"`
+	AggregateCode int      `json:"aggregate_code"`
+	Reason        string   `json:"reason"`
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome. Reason stays the stable machine code.
 	Evidence       string                 `json:"evidence,omitempty"`
@@ -220,7 +221,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			markUnattemptedPlannedAgents(&result, planned)
 		}
 	}()
-	result = ReconcileResult{Session: request.Session, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
+	result = ReconcileResult{Session: request.Session, External: request.Config.External, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
 	if request.Context == nil {
 		request.Context = context.Background()
 	}

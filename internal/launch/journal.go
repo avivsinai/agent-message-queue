@@ -727,7 +727,7 @@ func projectConfigDigest(config ProjectConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(config)
+	data, err := json.Marshal(config.executionDeclaration())
 	if err != nil {
 		return "", err
 	}
