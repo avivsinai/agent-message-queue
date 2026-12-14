@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -47,10 +48,20 @@ func TestShortSocketDirStopsAtFixtureBoundary(t *testing.T) {
 func TestShortSocketDirPathBudget(t *testing.T) {
 	const remoteSocketSuffixMax = 73
 	dir := ShortSocketDir(t, "amqcxn")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if privatePathWithin(home, dir) {
+		t.Fatalf("socket dir %q is inside the test home %q", dir, home)
+	}
 	if filepath.Base(dir) != "s" {
 		t.Fatalf("socket dir = %q, want <short>/s", dir)
 	}
 	bytes := len(dir) + remoteSocketSuffixMax
+	if runtime.GOOS == "windows" && bytes > 108 {
+		t.Fatalf("Windows socket path = %d bytes, want <= 108", bytes)
+	}
 	if bytes > 104 {
 		t.Fatalf("worst socket path = %d bytes, want <= 104", bytes)
 	}
