@@ -458,6 +458,12 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 	}
 	e.mu.Lock()
 	t, ok := e.targets[rec.TargetID]
+	admittingAtLookup := e.admitting[key] > 0
+	// The durable revision this Lookup observes, not the sweep's older copy.
+	revisionAtLookup := rec.Revision
+	if cur, exists, err := e.store.Get(key); err == nil && exists {
+		revisionAtLookup = cur.Revision
+	}
 	e.mu.Unlock()
 
 	var ev Evidence
@@ -510,6 +516,8 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 			outcome = &res
 		}
 	}
+	// Compare before this pass writes the record itself.
+	revisionObserved := rec.Revision
 	if ok && lookupErr == nil && e.reconcileInteractionLocked(rec, ev, outcome) {
 		if _, err := e.commitLocked(rec, t); err != nil {
 			e.notifyStorageFailureLocked(rec, err)
@@ -552,6 +560,12 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 		}
 		e.transitionLocked(rec, causeAttachmentLost, nativeEvidence{})
 	case !ev.Known || ev.Class == EvidenceNone:
+		if admittingAtLookup || revisionObserved != revisionAtLookup {
+			// Native Submit was running at the evidence read, or the record revision
+			// changed. An unchanged recovered record rejects.
+			e.mu.Unlock()
+			return nil
+		}
 		// The adapter has a real admission primitive and retains nothing:
 		// admission did not and cannot happen. Positive evidence, not a guess.
 		e.transitionLocked(rec, causeRefused, nativeEvidence{})

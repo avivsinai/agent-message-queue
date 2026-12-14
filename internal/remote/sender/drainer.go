@@ -77,8 +77,10 @@ func NewDrainer(spool *Spool, ep *core.Endpoint) *Drainer {
 // pending for a transient code).
 //
 // A per-envelope error never aborts the sweep: one bad envelope must not stop
-// another's recovery (mirrors the carrier's ImportOnce contract).
-func (d *Drainer) Drain(_ context.Context) (int, error) {
+// another's recovery (mirrors the carrier's ImportOnce contract). A canceled
+// ctx (serve is stopping) ends the sweep before the next envelope; the rest
+// stay pending for the next start.
+func (d *Drainer) Drain(ctx context.Context) (int, error) {
 	d.draining.Add(1)
 	defer d.draining.Add(-1)
 	envs, err := d.pending()
@@ -88,6 +90,9 @@ func (d *Drainer) Drain(_ context.Context) (int, error) {
 	n := 0
 	var errs []error
 	for _, env := range envs {
+		if ctx.Err() != nil {
+			break
+		}
 		if env.State != StatePending {
 			continue
 		}
