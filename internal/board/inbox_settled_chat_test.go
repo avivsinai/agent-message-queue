@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+// #2448 review: public inbox state stays settled-in-chat without private reason text.
 func TestStoreInboxPublishesOnlySettledInChatState(t *testing.T) {
 	store, project := acquisitionTestStore(t)
 	question := thread.Entry{ID: "question", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman},
@@ -73,6 +74,7 @@ func TestStoreInboxPublishesOnlySettledInChatState(t *testing.T) {
 	}
 }
 
+// #2448 review: the board reads the cited owner message from the owner outbox.
 func TestInboxUsesOwnerOutboxForCitedChat(t *testing.T) {
 	root := t.TempDir()
 	question := requestMessage("ask-forged-chat", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))

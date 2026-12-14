@@ -416,14 +416,12 @@ func runThreadSettle(args []string) error {
 		if ownerWithdrawal {
 			beforeThreadSettleReplyLock()
 			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, func() error {
-				for _, ob := range g.Openers {
-					closed, checkErr := threadSettleObligationClosed(root, ob)
-					if checkErr != nil {
-						return checkErr
-					}
-					if closed {
-						return UsageError("request %s is already closed", ob.Opener.ID)
-					}
+				closedID, checkErr := threadSettleClosedOpener(root, g.Openers)
+				if checkErr != nil {
+					return checkErr
+				}
+				if closedID != "" {
+					return UsageError("request %s is already closed", closedID)
 				}
 				return publish()
 			})
@@ -482,20 +480,28 @@ func runThreadSettle(args []string) error {
 // Production leaves it empty.
 var beforeThreadSettleReplyLock = func() {}
 
-// threadSettleObligationClosed re-reads one exact obligation under the reply
-// lock. A missing record fails closed instead of publishing a stale marker.
-func threadSettleObligationClosed(root string, anchor *thread.Obligation) (bool, error) {
+// threadSettleClosedOpener re-reads one withdrawal group in a single scan
+// under the reply lock. A missing record fails closed before any marker.
+func threadSettleClosedOpener(root string, anchors []*thread.Obligation) (string, error) {
 	now := time.Now().UTC()
 	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
 	if err != nil {
-		return false, err
+		return "", err
 	}
+	open := make(map[string]bool, len(reduced.Obligations))
 	for _, current := range reduced.Obligations {
-		if current.Key == anchor.Key {
-			return !current.Open(), nil
+		open[current.Key] = current.Open()
+	}
+	for _, anchor := range anchors {
+		isOpen, found := open[anchor.Key]
+		if !found {
+			return "", UsageError("request %s has no obligation; refusing settlement", anchor.Opener.ID)
+		}
+		if !isOpen {
+			return anchor.Opener.ID, nil
 		}
 	}
-	return false, UsageError("request %s has no obligation; refusing settlement", anchor.Opener.ID)
+	return "", nil
 }
 
 // pluralRequest is `request`/`requests` for the printed case lines.

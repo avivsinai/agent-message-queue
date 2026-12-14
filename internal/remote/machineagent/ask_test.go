@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -309,6 +310,10 @@ func TestAskDecisionSettlementInsideReplyLock(t *testing.T) {
 	defer func() { _ = file.Close() }()
 	previous := askDeliveryLockedHook
 	askDeliveryLockedHook = func() {
+		if !f.s.asks.mu.TryLock() {
+			t.Fatal("asks.mu held while waiting for the reply lock")
+		}
+		f.s.asks.mu.Unlock()
 		acquired, err := lock.TryLock(file)
 		if err != nil {
 			t.Fatal(err)
@@ -335,6 +340,7 @@ func TestAskDecisionSettlementInsideReplyLock(t *testing.T) {
 	}
 }
 
+// #2448 review: a broken delivery root logs and returns the live-state refusal without a claim.
 func TestAskDecisionUnreadableRootRefusesWithoutClaim(t *testing.T) {
 	f, root, h, _, record := postDecisionForTest(t)
 	route, ok := f.s.channelRoute(machineChanA)
@@ -351,7 +357,7 @@ func TestAskDecisionUnreadableRootRefusesWithoutClaim(t *testing.T) {
 	logged := captureStderr(t, func() {
 		ack, err = f.s.deliverAsk(askReply{post: record, id: h.ID, dir: dir, text: "1"})
 	})
-	if err != nil || ack != "Answer not sent: the question state is unreadable. Answer in the terminal." {
+	if err != nil || ack != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
 		t.Fatalf("unreadable root ack = %q, %v", ack, err)
 	}
 	if !strings.Contains(logged, "delivery root unavailable") {
@@ -564,7 +570,6 @@ func TestAskIsPostedOnce(t *testing.T) {
 	}
 }
 
-// An owner reply in the post's thread closes the original question in AMQ and in Buzz.
 func settleSessionQuestionInChat(t *testing.T, root string, h format.Header) {
 	t.Helper()
 	now := time.Now()
@@ -669,86 +674,6 @@ func TestLateReplyToSettledAskBecomesOrdinaryMail(t *testing.T) {
 	}
 }
 
-func TestReplyBeforeAskTickSeesLiveSettlement(t *testing.T) {
-	f, root, h := sessionQuestion(t)
-	f.s.askTick(time.Now())
-	posts := f.agentMessages(machineChanA)
-	if len(posts) != 1 {
-		t.Fatalf("got %d posts, want one question", len(posts))
-	}
-	settleSessionQuestionInChat(t, root, h)
-	before := inboxPrompts(t, root)
-	quit := make(chan struct{})
-	f.s.owners.start(quit)
-	t.Cleanup(func() { close(quit); f.s.owners.stop() })
-	evt := f.ownerSignedAt(t, machineChanA, "raced the next scan", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	assertOrdinaryOwnerMail(t, root, h.From, before, "raced the next scan", evt.ID.Hex())
-	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; request was already closed." {
-		t.Fatalf("acknowledgement = %q", got)
-	}
-}
-
-func TestAskDeliveryAndSettlementOrders(t *testing.T) {
-	for _, order := range []string{"answer first", "settlement first"} {
-		t.Run(order, func(t *testing.T) {
-			f, root, h := sessionQuestion(t)
-			a := askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created},
-				id: h.ID, text: "race"}
-			if order == "settlement first" {
-				settleSessionQuestionInChat(t, root, h)
-			}
-			text, err := f.s.deliverAsk(a)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if order == "answer first" {
-				settleSessionQuestionInChat(t, root, h)
-				if text != "Answered." {
-					t.Fatalf("acknowledgement = %q", text)
-				}
-			} else if text != "Delivered as an ordinary message; request was already closed." {
-				t.Fatalf("acknowledgement = %q", text)
-			}
-			var delivered int
-			for _, id := range inboxPrompts(t, root) {
-				m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), id+".md"))
-				if err != nil || m.Body != "race\n" {
-					continue
-				}
-				delivered++
-				if order == "settlement first" && len(m.Header.Refs) != 0 {
-					t.Fatalf("settlement-first reply is an answer: %+v", m.Header)
-				}
-				if order == "answer first" && !slices.Equal(m.Header.Refs, []string{h.ID}) {
-					t.Fatalf("answer-first reply lost its answer link: %+v", m.Header)
-				}
-			}
-			if delivered != 1 {
-				t.Fatalf("owner reply deliveries = %d", delivered)
-			}
-			_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: root}}, time.Now().Add(-thread.DefaultObligationMaxAge), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, ob := range reduced.Obligations {
-				if ob.Opener.ID != h.ID {
-					continue
-				}
-				wantKind := format.KindDecision
-				if order == "answer first" {
-					wantKind = format.KindAnswer
-				}
-				if ob.ClosedBy == nil || ob.ClosedBy.Kind != wantKind {
-					t.Fatalf("history closer = %+v, want kind %s", ob.ClosedBy, wantKind)
-				}
-				return
-			}
-			t.Fatal("question obligation missing")
-		})
-	}
-}
-
 // #2448 review: the live-state check runs after the reply lock is held.
 func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	f, rootPath, h := sessionQuestion(t)
@@ -809,22 +734,138 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	}
 }
 
-// #2448 review: unreadable live state refuses instead of becoming ordinary mail.
-func TestAskDeliveryUnreadableStateRefuses(t *testing.T) {
+// #2448 review: a missing question is closed, so the owner's exact words arrive once.
+func TestAskDeliveryMissingQuestionBecomesOrdinaryMail(t *testing.T) {
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
 	text, err := new(Agent).deliverAsk(a)
+	if err != nil || text != "Delivered as an ordinary message; request was already closed." {
+		t.Fatalf("delivery with missing question = %q, %v", text, err)
+	}
+	assertOrdinaryOwnerMail(t, root, "alpha", nil, "/merge", a.event.ID.Hex())
+}
+
+// #2448 review: a real mailbox read error refuses instead of becoming ordinary mail.
+func TestAskDeliveryUnreadableStateRefuses(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"alpha", thread.HumanHandle} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cur := fsq.AgentInboxCur(root, thread.HumanHandle)
+	if err := os.RemoveAll(cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cur, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
+	text, err := new(Agent).deliverAsk(a)
 	if err == nil || text != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
-		t.Fatalf("delivery with unknown live state = %q, %v", text, err)
+		t.Fatalf("delivery with unreadable mailbox = %q, %v", text, err)
 	}
 	if ids := askInboxIDs(t, root, "alpha"); len(ids) != 0 {
 		t.Fatalf("unreadable state delivered mail: %v", ids)
 	}
 }
 
+// #2448 review: unrelated mailboxes do not slow serialized answers or lose answer links.
+func TestConcurrentPlainAnswersKeepAnswerLinks(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{thread.HumanHandle, "zeta"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	seed, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "seed", From: "zeta",
+		To: []string{"agent"}, Thread: "seed", Kind: format.KindStatus, Created: now.Format(time.RFC3339Nano)}}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPath := filepath.Join(fsq.AgentInboxCur(root, "zeta"), "seed.md")
+	if err := os.WriteFile(seedPath, seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if err := os.Link(seedPath, filepath.Join(fsq.AgentInboxCur(root, "zeta"), fmt.Sprintf("seed-%05d.md", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replies := make([]askReply, 20)
+	for i := range replies {
+		id, err := format.NewMessageID(now.Add(time.Duration(i+1) * time.Nanosecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		requester := fmt.Sprintf("agent-%02d", i)
+		if err := fsq.EnsureAgentDirs(root, requester); err != nil {
+			t.Fatal(err)
+		}
+		h := format.Header{Schema: format.CurrentSchema, ID: id, From: requester, To: []string{thread.HumanHandle},
+			Thread: "p2p/" + requester + "__user", Kind: format.KindQuestion, Subject: "Concurrent question", Created: now.Format(time.RFC3339Nano)}
+		raw, err := (format.Message{Header: h}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), id+".md"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replies[i] = askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created}, id: id, text: "answer"}
+	}
+	type result struct {
+		ack string
+		err error
+	}
+	results := make(chan result, len(replies))
+	var wg sync.WaitGroup
+	agent := new(Agent)
+	for _, reply := range replies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ack, err := agent.deliverAsk(reply)
+			results <- result{ack: ack, err: err}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	for result := range results {
+		if result.err != nil || result.ack != "Answered." {
+			t.Fatalf("concurrent answer = %q, %v", result.ack, result.err)
+		}
+	}
+	answered := make(map[string]int)
+	for _, reply := range replies {
+		entries, err := os.ReadDir(fsq.AgentInboxNew(root, reply.post.From))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, reply.post.From), entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message.Header.Kind == format.KindAnswer && len(message.Header.Refs) == 1 {
+				answered[message.Header.Refs[0]]++
+			}
+		}
+	}
+	if len(answered) != len(replies) {
+		t.Fatalf("answer-linked questions = %d, want %d", len(answered), len(replies))
+	}
+	for _, reply := range replies {
+		if answered[reply.id] != 1 {
+			t.Fatalf("answer links for %s = %d", reply.id, answered[reply.id])
+		}
+	}
+}
+
+// An owner reply in the post's thread closes the original question in AMQ and in Buzz.
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())

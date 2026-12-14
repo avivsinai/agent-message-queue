@@ -612,7 +612,7 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 	if a.done {
 		return true, nil
 	}
-	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root, Agents: []string{thread.HumanHandle, a.post.From}}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
 	if err != nil {
 		return false, fmt.Errorf("read request state: %w", err)
 	}
@@ -628,7 +628,7 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 		}
 	}
 	if !found {
-		return false, fmt.Errorf("request %s has no obligation in its root", a.id)
+		return true, nil
 	}
 	return true, nil
 }
@@ -646,7 +646,7 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	if err != nil {
 		if decision {
 			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
-			return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
+			return "Answer not sent: the live question state is unreadable. Answer in the terminal.", nil
 		}
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
@@ -654,7 +654,7 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 	if err != nil {
 		if decision {
 			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
-			return "Answer not sent: the question state is unreadable. Answer in the terminal.", nil
+			return "Answer not sent: the live question state is unreadable. Answer in the terminal.", nil
 		}
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
@@ -823,9 +823,6 @@ func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (str
 	}
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
-	}
-	if a.done {
-		return "Delivered. This request was already closed.", nil
 	}
 	return "Answered.", nil
 }

@@ -205,6 +205,7 @@ func TestThreadSettleLocksNonAnchorOpeners(t *testing.T) {
 	}
 }
 
+// #2448 review: an owner message outside the canonical owner outbox cannot authorize settlement.
 func TestThreadSettleRejectsOwnerChatWithoutOwnerOutbox(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	setOptionalEnv(t, envMe, "", false)
