@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestAwayStartControlSubmitsOwnerAction(t *testing.T) {
+func TestAwayControlsSubmitOwnerActions(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal("Node.js is required to exercise the away control")
@@ -31,10 +31,11 @@ func TestAwayStartControlSubmitsOwnerAction(t *testing.T) {
 const vm = require("vm");
 const requests = [];
 const startButton = {hidden:true, dataset:{}, listeners:{}, hasAttribute(name){return name === "data-away-start";}, addEventListener(name, fn){this.listeners[name]=fn;}};
+const returnButton = {hidden:true, dataset:{awayStartedAt:"2026-12-01T10:00:00Z", awayExpectedUntil:"2026-12-01T12:00:00Z"}, listeners:{}, hasAttribute(name){return name === "data-away-return";}, addEventListener(name, fn){this.listeners[name]=fn;}};
 const startField = {value:""}, untilField = {value:""};
 const result = {textContent:"", classList:{toggle(){}}};
 const inbox = {dataset:{writeToken:"token"}, querySelector(selector){
-  return {"[data-away-start]":startButton, "[data-away-return]":null,
+  return {"[data-away-start]":startButton, "[data-away-return]":returnButton,
     "[data-away-start-at]":startField, "[data-away-until]":untilField}[selector] || null;
 }, querySelectorAll(){return [result];}};
 const context = {writeToken:"token", confirmedAt:Date.now(), freshnessWindow:60, say(){},
@@ -57,6 +58,12 @@ vm.createContext(context);
   const payload = JSON.parse(action.payload);
   if (!Date.parse(payload.started_at) || !Date.parse(payload.until)) throw new Error("invalid away timestamps");
   if (context.reloads !== 1) throw new Error("committed away action did not reload");
+  returnButton.listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  if (requests.length !== 2) throw new Error("return control did not submit");
+  const returnAction = JSON.parse(requests[1].init.body), expected = JSON.parse(returnAction.payload);
+  if (returnAction.action !== "away.return" || expected.started_at !== returnButton.dataset.awayStartedAt || expected.until !== returnButton.dataset.awayExpectedUntil) throw new Error("return did not bind the rendered period");
+  if (context.reloads !== 2) throw new Error("committed return action did not reload");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-e", harness)

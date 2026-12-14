@@ -2,11 +2,14 @@ package board
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func awayOwnerQuestion(id string, created, deadline time.Time, human bool) Message {
@@ -138,6 +141,77 @@ func TestAwayLongDecisionReachesReturnGroup(t *testing.T) {
 	}
 }
 
+// Regression for #2533: an indexed decision must retain its paused overrule
+// window when a later Watch commit contains only an unrelated overlay row.
+func TestAwayRetentionKeepsIndexedDecisionAfterIncrementalCommit(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	created := now.Add(-2 * time.Hour)
+	cfg := DefaultConfig()
+	cfg.DecidedWindow = time.Hour
+	state, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := thread.Entry{ID: "indexed-away-decision", Thread: "p2p/lead__user", From: "lead", To: []string{"user"}, Kind: "decision", Priority: "low", Notify: "passive", Subject: "Pick A", Body: "chose A", Created: created.Format(time.RFC3339Nano), Context: map[string]any{"decision": map[string]any{
+		"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
+		"decided": "A", "door": "two-way",
+	}}}
+	wire, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.saveEvidence(ctx, [][]byte{wire}, nil); err != nil {
+		t.Fatal(err)
+	}
+	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(wire))
+	state.Messages[message.Key] = message
+	if state.Observations == nil {
+		state.Observations = make(map[string]MessageObservation)
+	}
+	state.Observations[message.Key] = MessageObservation{FirstSeen: created}
+	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: now.Add(-30 * time.Minute)}}
+	state.Input.Config = cfg
+	raw, err := snapshotBytes(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held.Messages) != 0 {
+		t.Fatal("fixture did not use indexed history")
+	}
+	if _, ok := held.HistoryMeta(message.Key); !ok {
+		t.Fatal("indexed decision missing before the incremental commit")
+	}
+	unrelated := thread.Entry{ID: "unrelated-overlay", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n", Created: now.Format(time.RFC3339Nano)}
+	unrelatedWire, err := json.Marshal(unrelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedMessage := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", unrelated, evidenceDigest(unrelatedWire))
+	if _, err := store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{unrelatedMessage}, Evidence: [][]byte{unrelatedWire}, Input: Input{Config: cfg, Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.AwayPeriods) != 1 {
+		t.Fatal("incremental commit dropped the indexed decision's away period")
+	}
+	model := after.Project(cfg, now, "test")
+	if len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].messageKey != message.Key {
+		t.Fatalf("indexed decision lost its paused overrule window: %+v", model.Inbox.Decided)
+	}
+}
+
 func TestAwayRetentionDropsPeriodsOutsideStaleQuestion(t *testing.T) {
 	for _, withDeadline := range []bool{true, false} {
 		created := requestNow.Add(-30 * 24 * time.Hour)
@@ -150,7 +224,7 @@ func TestAwayRetentionDropsPeriodsOutsideStaleQuestion(t *testing.T) {
 			start := requestNow.Add(time.Duration(i-maxAwayPeriods-1) * time.Hour)
 			state.AwayPeriods = append(state.AwayPeriods, AwayPeriod{StartedAt: start, Until: start.Add(time.Hour)})
 		}
-		if err := state.retainAwayPeriods(requestNow); err != nil {
+		if err := state.retainAwayPeriods(t.Context(), requestNow); err != nil {
 			t.Fatal(err)
 		}
 		if len(state.AwayPeriods) != 0 {
@@ -169,7 +243,7 @@ func TestAwayRetentionKeepsOpenQuestionPeriod(t *testing.T) {
 	state := requestSnapshot(question)
 	state.AwayPeriods = []AwayPeriod{{StartedAt: created.Add(time.Hour), Until: created.Add(2 * time.Hour)}}
 	before := state.Project(DefaultConfig(), requestNow, "test")
-	if err := state.retainAwayPeriods(requestNow); err != nil {
+	if err := state.retainAwayPeriods(t.Context(), requestNow); err != nil {
 		t.Fatal(err)
 	}
 	after := state.Project(DefaultConfig(), requestNow, "test")
@@ -185,7 +259,7 @@ func TestAwayRetentionUsesDefaultDecisionWindow(t *testing.T) {
 	state.Input.Config = DefaultConfig()
 	state.Input.Config.DecidedWindow = 0
 	state.AwayPeriods = []AwayPeriod{{StartedAt: created.Add(-time.Hour), Until: created.Add(time.Hour)}}
-	if err := state.retainAwayPeriods(requestNow); err != nil {
+	if err := state.retainAwayPeriods(t.Context(), requestNow); err != nil {
 		t.Fatal(err)
 	}
 	if len(state.AwayPeriods) != 1 {
@@ -204,7 +278,7 @@ func TestAwayRetentionDoesNotAliasHeldSnapshot(t *testing.T) {
 		t.Fatal("acquisition copy aliased the source period")
 	}
 	copyState.AwayPeriods[0].StartedAt = old.StartedAt
-	if err := copyState.retainAwayPeriods(requestNow); err != nil {
+	if err := copyState.retainAwayPeriods(t.Context(), requestNow); err != nil {
 		t.Fatal(err)
 	}
 	if !held.AwayPeriods[0].StartedAt.Equal(old.StartedAt) || held.validateAwayPeriods() != nil {
@@ -215,7 +289,7 @@ func TestAwayRetentionDoesNotAliasHeldSnapshot(t *testing.T) {
 		t.Fatal("acquisition copy aliased a live away period")
 	}
 	shallow := held
-	if err := shallow.retainAwayPeriods(requestNow); err != nil {
+	if err := shallow.retainAwayPeriods(t.Context(), requestNow); err != nil {
 		t.Fatal(err)
 	}
 	if !held.AwayPeriods[0].StartedAt.Equal(old.StartedAt) || held.validateAwayPeriods() != nil {
@@ -261,20 +335,30 @@ func TestAwayActiveBandAndRetention(t *testing.T) {
 	decision := awayDecision("active-decision", created)
 	question := awayOwnerQuestion("retention-question", created, requestNow.Add(time.Hour), true)
 	state := requestSnapshot(decision, question)
-	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: requestNow.Add(time.Hour)}}
+	awayStart := created.Add(123456789 * time.Nanosecond)
+	awayUntil := requestNow.Add(time.Hour).Add(234567891 * time.Nanosecond)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: awayStart, Until: awayUntil}}
 	model := state.Project(DefaultConfig(), requestNow, "test")
 	if model.Inbox.AwayUntil == nil || len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].Away {
 		t.Fatalf("active away projection = %+v", model.Inbox)
 	}
 	var html strings.Builder
-	if err := WriteHTML(&html, model, ""); err != nil {
+	if err := writeLiveHTML(&html, model, "write-token", ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(html.String(), "Phone questions still mention you") {
 		t.Fatal("active away band does not preserve phone expectations")
 	}
+	for _, identity := range []string{
+		`data-away-started-at="` + awayStart.Format(time.RFC3339Nano) + `"`,
+		`data-away-expected-until="` + awayUntil.Format(time.RFC3339Nano) + `"`,
+	} {
+		if !strings.Contains(html.String(), identity) {
+			t.Fatalf("return control lost the exact period identity %s", identity)
+		}
+	}
 	state.AwayPeriods = []AwayPeriod{{StartedAt: requestNow.Add(-10 * time.Hour), Until: requestNow.Add(-9 * time.Hour)}}
-	if err := state.retainAwayPeriods(requestNow); err != nil {
+	if err := state.retainAwayPeriods(t.Context(), requestNow); err != nil {
 		t.Fatal(err)
 	}
 	if len(state.AwayPeriods) != 0 {

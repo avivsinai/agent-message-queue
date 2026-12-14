@@ -50,7 +50,8 @@ func TestAwayStartReloadAndReturn(t *testing.T) {
 		t.Fatalf("reloaded periods = %+v", state.AwayPeriods)
 	}
 	returned := now.Add(30 * time.Minute)
-	if err := store.returnAway(t.Context(), returned); err != nil {
+	expected := AwayPeriod{StartedAt: start, Until: until}
+	if err := store.returnAway(t.Context(), expected, returned); err != nil {
 		t.Fatal(err)
 	}
 	state, err = store.ReadContext(t.Context())
@@ -112,15 +113,21 @@ func TestAwayRejectsInvalidWrites(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		start, until time.Time
+		wantReason   string
 	}{
 		{name: "future", start: now.Add(5 * time.Hour), until: now.Add(6 * time.Hour)},
 		{name: "end before start", start: now.Add(-2 * time.Hour), until: now.Add(-time.Hour)},
 		{name: "over fourteen days", start: now.Add(-time.Hour), until: now.Add(15 * 24 * time.Hour)},
+		{name: "backdated over fourteen days", start: now.Add(-13 * 24 * time.Hour), until: now.Add(2 * 24 * time.Hour), wantReason: "away requires start <= now < until <= now + 14 days and until - start <= 14 days"},
 		{name: "overlap", start: now.Add(-30 * time.Minute), until: now.Add(time.Hour)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := store.startAway(t.Context(), test.start, test.until, now); err == nil {
+			err := store.startAway(t.Context(), test.start, test.until, now)
+			if err == nil {
 				t.Fatal("invalid away write passed")
+			}
+			if test.wantReason != "" && err.Error() != test.wantReason {
+				t.Fatalf("validation reason = %q, want %q", err, test.wantReason)
 			}
 			state, err := store.ReadContext(t.Context())
 			if err != nil {

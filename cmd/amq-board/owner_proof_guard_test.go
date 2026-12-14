@@ -167,7 +167,7 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 	actions := []map[string]string{
 		{"action": "add-order", "text": "must not write"},
 		{"action": board.ActionStartAway, "payload": awayPayload},
-		{"action": board.ActionReturnAway},
+		{"action": board.ActionReturnAway, "payload": awayPayload},
 		{"action": "withdraw-order", "item": fixture.key},
 		{"action": "answer", "item": fixture.key, "option": "Later"},
 		{"action": "overrule", "item": fixture.key, "option": "Today"},

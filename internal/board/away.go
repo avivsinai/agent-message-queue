@@ -101,8 +101,8 @@ func (s Store) StartAway(ctx context.Context, start, until time.Time) error {
 }
 
 func (s Store) startAway(ctx context.Context, start, until, now time.Time) error {
-	if start.IsZero() || until.IsZero() || start.After(now) || !until.After(start) || !now.Before(until) || until.After(now.Add(maxAwayPeriod)) {
-		return errors.New("away requires start <= now < until <= now + 14 days")
+	if start.IsZero() || until.IsZero() || start.After(now) || !until.After(start) || !now.Before(until) || until.Sub(start) > maxAwayPeriod || until.After(now.Add(maxAwayPeriod)) {
+		return errors.New("away requires start <= now < until <= now + 14 days and until - start <= 14 days")
 	}
 	return s.update(ctx, func(state *Snapshot) error {
 		for _, period := range state.AwayPeriods {
@@ -118,16 +118,19 @@ func (s Store) startAway(ctx context.Context, start, until, now time.Time) error
 	})
 }
 
-// ReturnAway ends the active period immediately through the same commit path.
-func (s Store) ReturnAway(ctx context.Context) error {
-	return s.returnAway(ctx, time.Now().UTC())
+// ReturnAway ends only the exact active period rendered by the owner.
+func (s Store) ReturnAway(ctx context.Context, expected AwayPeriod) error {
+	return s.returnAway(ctx, expected, time.Now().UTC())
 }
 
-func (s Store) returnAway(ctx context.Context, now time.Time) error {
+func (s Store) returnAway(ctx context.Context, expected AwayPeriod, now time.Time) error {
 	return s.update(ctx, func(state *Snapshot) error {
 		for i := range state.AwayPeriods {
 			period := &state.AwayPeriods[i]
 			if !period.StartedAt.After(now) && now.Before(period.end()) {
+				if !period.StartedAt.Equal(expected.StartedAt) || !period.end().Equal(expected.Until) {
+					return errors.New("active away period changed; reload before returning")
+				}
 				period.Until = now.UTC()
 				return nil
 			}
@@ -138,7 +141,7 @@ func (s Store) returnAway(ctx context.Context, now time.Time) error {
 
 // retainAwayPeriods drops only ended periods that cannot affect an open owner
 // deadline or a decision still inside its paused overrule window.
-func (s *Snapshot) retainAwayPeriods(now time.Time) error {
+func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 	if len(s.AwayPeriods) == 0 {
 		return nil
 	}
@@ -157,22 +160,35 @@ func (s *Snapshot) retainAwayPeriods(now time.Time) error {
 		}
 	}
 	window := decidedWindow(s.Input.Config)
-	for key, message := range s.Messages {
-		if message.Kind != format.KindDecision || message.From == reservedHuman || !slices.Contains(message.To, reservedHuman) {
-			continue
+	var historyErr error
+	s.HistoryRange(func(meta Message) bool {
+		if meta.Kind != format.KindDecision || meta.From == reservedHuman {
+			return true
+		}
+		message, err := s.HistoryEnvelope(ctx, meta.Key)
+		if err != nil {
+			historyErr = err
+			return false
+		}
+		if !slices.Contains(message.To, reservedHuman) {
+			return true
 		}
 		created, err := time.Parse(time.RFC3339Nano, message.Created)
 		if err != nil {
-			continue
+			return true
 		}
-		decision, ok, _ := s.messageDecision(key)
+		decision, ok, _ := readDecision(message)
 		if !ok || decision.Decided == "" || decision.IsOneWayDoor() {
-			continue
+			return true
 		}
 		paused := pausedDeadline(created, created.Add(window), s.AwayPeriods)
 		if !paused.Before(now) {
 			clocks = append(clocks, clock{created: created, paused: paused})
 		}
+		return true
+	})
+	if historyErr != nil {
+		return fmt.Errorf("read away decision history: %w", historyErr)
 	}
 	kept := make([]AwayPeriod, 0, len(s.AwayPeriods))
 	for _, period := range s.AwayPeriods {

@@ -34,6 +34,7 @@ type pageInbox struct {
 	DecidedWindow  string
 	DecidedMore    []pageDecided
 	AwayUntil      string
+	AwayStartedAt  string
 	AwayUntilAt    string
 	DecidedAway    []pageDecided
 	Mail           []pageMail
@@ -240,7 +241,8 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p.DecidedWindow = decidedWindowFor(inbox)
 	if inbox.AwayUntil != nil {
 		p.AwayUntil = clockWords(*inbox.AwayUntil)
-		p.AwayUntilAt = inbox.AwayUntil.Format(time.RFC3339)
+		p.AwayStartedAt = inbox.awayStartedAt.Format(time.RFC3339Nano)
+		p.AwayUntilAt = inbox.AwayUntil.Format(time.RFC3339Nano)
 	}
 	regularDecided := make([]DecidedRecord, 0, len(inbox.Decided))
 	for _, rec := range inbox.Decided {

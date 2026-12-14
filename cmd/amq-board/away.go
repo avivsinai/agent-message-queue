@@ -18,11 +18,9 @@ func awayFailure(reason string, err error) board.AnswerResult {
 }
 
 func submitAway(ctx context.Context, store board.Store, request board.AnswerRequest) board.AnswerResult {
+	reason := "away was not set"
 	if request.Action == board.ActionReturnAway {
-		if err := store.ReturnAway(ctx); err != nil {
-			return awayFailure("return was not recorded", err)
-		}
-		return board.AnswerResult{OK: true, Outcome: "away_returned"}
+		reason = "return was not recorded"
 	}
 	var input struct {
 		StartedAt string `json:"started_at"`
@@ -31,18 +29,25 @@ func submitAway(ctx context.Context, store board.Store, request board.AnswerRequ
 	decoder := json.NewDecoder(bytes.NewBufferString(request.Payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		return awayFailure("away was not set", err)
+		return awayFailure(reason, err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return awayFailure("away was not set", err)
+		return awayFailure(reason, err)
 	}
 	start, startErr := time.Parse(time.RFC3339Nano, input.StartedAt)
 	until, untilErr := time.Parse(time.RFC3339Nano, input.Until)
 	if startErr != nil || untilErr != nil {
-		return awayFailure("away was not set", errors.Join(startErr, untilErr))
+		return awayFailure(reason, errors.Join(startErr, untilErr))
+	}
+	if request.Action == board.ActionReturnAway {
+		expected := board.AwayPeriod{StartedAt: start.UTC(), Until: until.UTC()}
+		if err := store.ReturnAway(ctx, expected); err != nil {
+			return awayFailure(reason, err)
+		}
+		return board.AnswerResult{OK: true, Outcome: "away_returned"}
 	}
 	if err := store.StartAway(ctx, start, until); err != nil {
-		return awayFailure("away was not set", err)
+		return awayFailure(reason, err)
 	}
 	return board.AnswerResult{OK: true, Outcome: "away_started"}
 }

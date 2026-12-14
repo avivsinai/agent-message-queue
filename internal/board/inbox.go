@@ -179,8 +179,9 @@ type Inbox struct {
 	Decided  []DecidedRecord `json:"decided,omitempty"`
 	// DecidedWindow is the window the list was built with, so a face can
 	// label it without reading the configuration.
-	DecidedWindow time.Duration     `json:"-"`
-	AwayUntil     *time.Time        `json:"away_until,omitzero"`
+	DecidedWindow time.Duration `json:"-"`
+	AwayUntil     *time.Time    `json:"away_until,omitzero"`
+	awayStartedAt time.Time
 	Mail          []OwnerMail       `json:"mail,omitempty"`
 	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
 	Older         *OlderObligations `json:"older_obligations,omitempty"`
@@ -334,6 +335,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	if away {
 		until := period.end()
 		inbox.AwayUntil = &until
+		inbox.awayStartedAt = period.StartedAt
 	}
 	for _, record := range decided {
 		record.Away = !away && decisionDuringAway(record.Since, s.AwayPeriods)

@@ -451,10 +451,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	switch q.Action {
-	case ActionStartAway:
+	case ActionStartAway, ActionReturnAway:
 		return q, awayFieldsEmpty && q.Payload != ""
-	case ActionReturnAway:
-		return q, awayFieldsEmpty && q.Payload == ""
 	case "withdraw-order":
 		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":

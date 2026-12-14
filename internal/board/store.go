@@ -950,7 +950,7 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		if err = change(&state); err != nil {
 			return err
 		}
-		if err = state.retainAwayPeriods(time.Now().UTC()); err != nil {
+		if err = state.retainAwayPeriods(ctx, time.Now().UTC()); err != nil {
 			return err
 		}
 		if err = state.validateIdentityRecords(); err != nil {
