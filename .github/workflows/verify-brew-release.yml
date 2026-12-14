@@ -142,9 +142,10 @@ jobs:
             board="$(amq-board --version || true)"
             bridge="$(amq-bridge --version || true)"
             chatwatch="$(amq-chatwatch --version || true)"
-            echo "Installed amq: ${actual:-<none>}; amq-acp: ${acp:-<none>}; amq-remote: ${remote:-<none>}; amq-owner-sign: ${signer:-<none>}; amq-board: ${board:-<none>}; amq-bridge: ${bridge:-<none>}; amq-chatwatch: ${chatwatch:-<none>} (expect '${expected_version}', from release tag '${EXPECTED_TAG}')"
-            if [[ "${actual}" == "${expected_version}" && "${acp}" == "${expected_version}" && "${remote}" == "amq-remote ${expected_version}" && "${signer}" == "${expected_version}" && "${board}" == "${expected_version}" && "${bridge}" == "${expected_version}" && "${chatwatch}" == "${expected_version}" ]]; then
-              echo "amq ${actual}, amq-acp ${acp}, amq-remote ${remote}, amq-owner-sign ${signer}, amq-board ${board}, amq-bridge ${bridge}, and amq-chatwatch ${chatwatch} match expected release ${EXPECTED_TAG}."
+            zap="$(amq-zap --version || true)"
+            echo "Installed amq: ${actual:-<none>}; amq-acp: ${acp:-<none>}; amq-remote: ${remote:-<none>}; amq-owner-sign: ${signer:-<none>}; amq-board: ${board:-<none>}; amq-bridge: ${bridge:-<none>}; amq-chatwatch: ${chatwatch:-<none>}; amq-zap: ${zap:-<none>} (expect '${expected_version}', from release tag '${EXPECTED_TAG}')"
+            if [[ "${actual}" == "${expected_version}" && "${acp}" == "${expected_version}" && "${remote}" == "amq-remote ${expected_version}" && "${signer}" == "${expected_version}" && "${board}" == "${expected_version}" && "${bridge}" == "${expected_version}" && "${chatwatch}" == "${expected_version}" && "${zap}" == "amq-zap ${expected_version}" ]]; then
+              echo "amq ${actual}, amq-acp ${acp}, amq-remote ${remote}, amq-owner-sign ${signer}, amq-board ${board}, amq-bridge ${bridge}, amq-chatwatch ${chatwatch}, and ${zap} match expected release ${EXPECTED_TAG}."
               exit 0
             fi
             if [[ "${attempt}" -lt "${max_attempts}" ]]; then
@@ -152,7 +153,7 @@ jobs:
               sleep 60
             fi
           done
-          echo "::error::Homebrew install did not match '${expected_version}' (from published release tag '${EXPECTED_TAG}') after ${max_attempts} attempts. amq='${actual}' amq-acp='${acp}' amq-remote='${remote}' amq-owner-sign='${signer}' amq-board='${board}' amq-bridge='${bridge}' amq-chatwatch='${chatwatch}'."
+          echo "::error::Homebrew install did not match '${expected_version}' (from published release tag '${EXPECTED_TAG}') after ${max_attempts} attempts. amq='${actual}' amq-acp='${acp}' amq-remote='${remote}' amq-owner-sign='${signer}' amq-board='${board}' amq-bridge='${bridge}' amq-chatwatch='${chatwatch}' amq-zap='${zap}'."
           exit 1
 
       - name: End-to-end smoke test on a real queue

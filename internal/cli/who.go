@@ -10,14 +10,20 @@ import (
 func runWho(args []string) error {
 	fs := flag.NewFlagSet("who", flag.ContinueOnError)
 	common := addCommonFlags(fs)
+	session := fs.String("session", "", "Show only the named session")
 
-	usage := usageWithFlags(fs, "amq who [options]",
+	usage := usageWithFlags(fs, "amq who [--session <name>] [options]",
 		"List sessions and agents in the current project.",
 		"Shows active/stale status and whether activity comes from a verified notifier or recent commands.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
 		return nil
+	}
+	if *session != "" {
+		if err := validateSessionName(*session); err != nil {
+			return err
+		}
 	}
 	root := resolveRoot(common.Root)
 
@@ -73,6 +79,9 @@ func runWho(args []string) error {
 	currentRoot := absPath(root)
 
 	for _, scope := range scopes {
+		if *session != "" && scope.Session != *session {
+			continue
+		}
 		var agents []agentInfo
 		for _, row := range scope.Agents {
 			ai := agentInfo{
@@ -118,6 +127,9 @@ func runWho(args []string) error {
 		}
 	}
 
+	if *session != "" && len(sessions) == 0 {
+		return NotFoundError("session %q not found", *session)
+	}
 	if common.JSON {
 		return writeJSON(os.Stdout, sessions)
 	}

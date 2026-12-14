@@ -85,15 +85,16 @@ type rawConfig struct {
 	Identities *struct {
 		GitHub map[string]string `json:"github"`
 	} `json:"identities"`
-	LivenessWindow   *string        `json:"liveness_window"`
-	StaleAfter       *string        `json:"stale_after"`
-	ReadyGrace       *string        `json:"ready_grace"`
-	ShippedWindow    *string        `json:"shipped_window"`
-	DialogWait       *string        `json:"dialog_wait"`
-	AnswerHold       *string        `json:"answer_hold"`
-	ObligationMaxAge *string        `json:"obligation_max_age"`
-	DecidedWindow    *string        `json:"decided_window"`
-	OwnerAudit       *rawOwnerAudit `json:"owner_audit"`
+	LivenessWindow   *string           `json:"liveness_window"`
+	StaleAfter       *string           `json:"stale_after"`
+	ReadyGrace       *string           `json:"ready_grace"`
+	ShippedWindow    *string           `json:"shipped_window"`
+	DialogWait       *string           `json:"dialog_wait"`
+	AnswerHold       *string           `json:"answer_hold"`
+	ObligationMaxAge *string           `json:"obligation_max_age"`
+	DecidedWindow    *string           `json:"decided_window"`
+	OwnerAudit       *rawOwnerAudit    `json:"owner_audit"`
+	Notifications    *rawNotifications `json:"notifications"`
 	Sources          *struct {
 		Beads  *bool `json:"beads"`
 		GitHub *bool `json:"github"`
@@ -108,6 +109,10 @@ type rawConfig struct {
 type rawOwnerAudit struct {
 	Enabled     bool `json:"enabled"`
 	MaxFindings *int `json:"max_findings"`
+}
+
+type rawNotifications struct {
+	Popup *string `json:"popup"`
 }
 
 type rawGitHub struct {
@@ -225,6 +230,14 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.GitHubIdentities[strings.ToLower(login)] = handle
 		}
 	}
+	if raw.Notifications != nil && raw.Notifications.Popup != nil {
+		switch *raw.Notifications.Popup {
+		case "off", NotificationPopupBlocking:
+			cfg.Board.Notifications.Popup = *raw.Notifications.Popup
+		default:
+			warn("%s: notifications.popup %q is not \"off\" or \"blocking\"; ignored", path, *raw.Notifications.Popup)
+		}
+	}
 	if audit := raw.OwnerAudit; audit != nil {
 		maxFindings := 5
 		if audit.MaxFindings != nil {
@@ -307,6 +320,9 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)
+	}
+	if raw.Notifications != nil {
+		warn("%s: notifications may be set only in the user file; ignored", path)
 	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")

@@ -349,25 +349,35 @@ change or disable the policy. Those edits are not themselves default one-way
 rules. Protect the files with harness filesystem permissions and private OS
 ownership, just as for any other permission configuration.
 
-`Edit` and `Write` calls that target recognized Git configuration paths ask.
-These include `.git/config`, `.git/config.worktree`, configurations under
-`.git/worktrees`, `.gitconfig`, and `.config/git/config`, including their
-absolute and project-relative forms. Missing or ambiguous targets are denied.
-The path check is not a general filesystem sandbox; other filesystem
+`Edit` and `Write` calls that target recognized Git or agent configuration
+paths ask. Git paths include `.git/config`, `.git/config.worktree`,
+configurations under `.git/worktrees`, `.gitconfig`, and `.config/git/config`.
+Agent paths are `.claude/settings*.json` and `.codex/config.toml` directly in
+those directories. Absolute, project-relative, and Windows path forms are
+covered. A relative file name resolves lexically against the supplied working
+directory without filesystem reads. Missing or ambiguous targets or working
+directories are denied. Only `Edit` and `Write`
+tool calls are covered: shell writes such as `sed -i`, redirection, `tee`,
+`cp`, `mv`, and `ln -s` are out of scope. The path check does not resolve
+symlinks and is not a general filesystem sandbox; other filesystem
 indirection remains subject to harness and OS permissions.
 
 ## Default rules
 
 Program matching uses the normalized executable name, including full and
 relative paths. Matching `gh` and `glab` pull/merge-request merges, approvals, closes,
-reopens, and write-method API calls ask. API data flags (`-f`, `-F`,
+reopens, and write-method API calls ask. `gh pr ready` and `gh pr edit` ask.
+A non-approve `gh pr review` with `--body` or `--body-file` asks; the same
+review without a body keeps ordinary handling. API data flags (`-f`, `-F`,
 `--field`, `--raw-field`, `--input`) imply POST without an explicit method.
 GET, HEAD, and OPTIONS keep ordinary harness handling; other, missing, or
 conflicting explicit methods ask. `gh alias set` and `gh alias import`, and
 `gh extension install`, ask because they can install a new command. Unknown
 top-level `gh` commands ask for the same reason. Matching releases, tag pushes, forced
 pushes, protected/default-branch pushes, pushes to a non-owned remote, remote
-branch deletion, and deletion outside the working tree ask too. Recognized
+branch deletion, and deletion outside the working tree ask too. Forced
+worktree removal asks. `git clean` with `-d`, `-x`, or `-X` asks unless a
+dry-run flag is present; force is not required. Recognized
 Slack/Discord/webhook and external-message tools ask.
 
 An ordinary origin push to the current non-default, non-protected branch is
@@ -379,7 +389,18 @@ silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 Direct URL or path push targets ask because this discovery verifies configured
-remotes. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
+remotes. A parsed branch push also makes one local `git worktree list` call.
+When its destination branch is checked out in another worktree, the gate asks
+and names the branch and claiming paths. The current worktree is excluded.
+An unreadable registry asks with `branch_ownership_unverified` instead of
+allowing. Branches not checked out anywhere have no claim. Non-push calls do
+not list worktrees, so unrelated worktree changes do not stale their pending
+approvals. A changed claim or registry completeness does stale a push approval.
+Unknown pull-request and worktree subcommands ask. Shell expansions
+in those verb positions and in clean or PR-review option positions ask. Quoted
+simple scalar values of known data options, in attached or separate form, and
+other known data operands stay ordinary. Unquoted, array, and operator
+expansions ask because shell word splitting can create new options. Git remote `add`, `set-url`, and `rename`, plus writes to `remote.*`,
 `url.*`, `push.*`, or `branch.*.push*` configuration ask; the corresponding
 reads do not. Unknown Git verbs ask because they can be aliases or external
 commands. Except for help and version, only `-P` and `--no-pager` are safe
@@ -424,7 +445,9 @@ amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
 JSON
 ```
 
-The result is `allow`, `ask`, or `deny`, with an action and bounded reason.
+The result is `allow`, `ask`, or `deny`, with an action and sanitized reason.
+Optional `detail` carries typed branch-claim text for owner dialog display;
+`target` omits the claiming worktree paths, so board titles do not expose them.
 For a matched call, `display_input` contains the complete sanitized JSON input
 for owner display. This command does not grant permission, execute the call, create an approval,
 or spend an existing approval. With no root, use

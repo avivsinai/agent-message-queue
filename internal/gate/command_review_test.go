@@ -16,6 +16,9 @@ func TestDecisionInspectsShellWrappersAndInterpreterPayloads(t *testing.T) {
 		{"timeout 60 gh pr merge 42", "pr_merge"},
 		{"nice -n 5 gh pr merge 42", "pr_merge"},
 		{"eval 'gh pr merge 42'", "pr_merge"},
+		{"eval echo $X", "unverified_shell"},
+		{"git rebase -x $C main", "unverified"},
+		{`env -S "git clean -e $X"`, "unverified_shell"},
 		{"$(echo gh) pr merge 42", "unverified_shell"},
 		{"$GH pr merge 42", "unverified_shell"},
 		{"env $GH pr merge 42", "unverified_shell"},
@@ -25,6 +28,8 @@ func TestDecisionInspectsShellWrappersAndInterpreterPayloads(t *testing.T) {
 		{"node -p 'gh pr merge 42'", "pr_merge"},
 		{"node --print '[\"gh\",\"pr\",\"merge\"]'", "unverified_shell"},
 		{"perl -E 'qx{gh pr merge 42}'", "pr_merge"},
+		{"python3 -c 'subprocess.run([\"git\",\"clean\",\"-fd\"])'", "unverified_shell"},
+		{"python3 -c 'subprocess.run([\"git\",\"worktree\",\"remove\",\"--force\",\"old\"])'", "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))

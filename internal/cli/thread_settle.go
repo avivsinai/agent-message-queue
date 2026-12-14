@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -61,7 +62,7 @@ func runThreadSettle(args []string) error {
 	requesterFlag := fs.String("requester", "", "Withdraw this requester's asks; requires --me user")
 	allRequestersFlag := fs.Bool("all-requesters", false, "Withdraw every requester's asks to one --owed-by handle; requires --me user")
 	yesFlag := fs.Bool("yes", false, "Write the withdrawals selected by --all-requesters; otherwise preview only")
-	successorID := fs.String("superseded-by", "", "Newer request replacing the selected request")
+	successorID := fs.String("superseded-by", "", "Newer request or owner chat message replacing the selected request")
 	reasonFlag := fs.String("reason", "", "Reason for a withdrawal or replacement")
 	jsonSchemaFlag := fs.Int("json-schema", 0, "JSON schema 1")
 	// --me is provided by addCommonFlags.
@@ -71,8 +72,9 @@ func runThreadSettle(args []string) error {
 		"Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.",
 		"Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].",
 		"Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.",
-		"This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.",
+		"This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason. Withdrawal bodies include the reason; chat-settlement markers keep it in context only; thread and trace display it.",
 		"Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.",
+		"An owner terminal can settle one question owed to user with --me user --requester <handle> --thread <id> --superseded-by <owner-message-id> --reason <text>. The owner message must be newer than the question and addressed to the requester. The marker records context.settled_in_chat; board and Buzz show 'settled in chat', and a late plain Buzz reply keeps main's answer-linked closing reply.",
 		"Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.")
 	if handled, err := parseFlags(fs, args, fsUsage); err != nil {
 		return err
@@ -210,11 +212,12 @@ func runThreadSettle(args []string) error {
 	mine := thread.Participant{Session: scanRoots[0].Session, Handle: requesterHandle}
 	now := time.Now().UTC()
 	// Settle within the default window used by thread open.
-	_, red, err := thread.ScanObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	scan, red, err := thread.ScanObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
 	if err != nil {
 		return err
 	}
 	var successor *thread.Entry
+	chatSettlement := false
 	if replacing {
 		for _, ob := range red.Obligations {
 			if ob.Opener.ID == *successorID && ob.Requester == mine {
@@ -222,8 +225,21 @@ func runThreadSettle(args []string) error {
 				break
 			}
 		}
+		if successor == nil && ownerWithdrawal {
+			for i := range scan.Entries {
+				if scan.Entries[i].ID == *successorID {
+					ownerMessage, readErr := thread.ReadOwnerChatMessage(scanRoots, *successorID)
+					if readErr != nil {
+						return UsageError("--superseded-by: %v", readErr)
+					}
+					successor = &ownerMessage
+					chatSettlement = true
+					break
+				}
+			}
+		}
 		if successor == nil {
-			return UsageError("--superseded-by must name a request from %s in this root", requesterHandle)
+			return UsageError("--superseded-by must name a request from %s or, for an owner withdrawal, an owner chat message in this root", requesterHandle)
 		}
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(root)
@@ -268,7 +284,10 @@ func runThreadSettle(args []string) error {
 			continue
 		}
 		if successor != nil {
-			if !thread.ValidSuccessor(ob.Opener, successor) {
+			if chatSettlement && (ob.Owner.Handle != thread.HumanHandle || !thread.ValidChatSettlement(ob.Opener, successor)) {
+				return UsageError("--superseded-by must name a newer owner chat message for a question owed to user")
+			}
+			if !chatSettlement && !thread.ValidSuccessor(ob.Opener, successor) {
 				return UsageError("--superseded-by must name a newer request from the same requester")
 			}
 			if originalID != "" && originalID != ob.Opener.ID {
@@ -300,6 +319,14 @@ func runThreadSettle(args []string) error {
 		sortingKeys = append(sortingKeys, key)
 	}
 	sort.Strings(sortingKeys)
+	queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
+	owners := make([]string, 0, len(sortingKeys))
+	for _, key := range sortingKeys {
+		owners = append(owners, groups[key].OwnerHandle)
+	}
+	if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, false, owners...); err != nil {
+		return err
+	}
 	var firstErr error
 	for _, key := range sortingKeys {
 		g := groups[key]
@@ -322,10 +349,16 @@ func runThreadSettle(args []string) error {
 		body := fmt.Sprintf("These requests from %s need nothing more from you; each one in this thread up to and including %s is closed.\n", g.Requester, anc.Opener.ID)
 		var context map[string]any
 		if ownerWithdrawal {
-			body = fmt.Sprintf("Owner withdrawn by user: %s\n\n%s", reason, body)
+			if chatSettlement {
+				body = fmt.Sprintf("Owner settled in chat.\n\n%s", body)
+			} else {
+				body = fmt.Sprintf("Owner withdrawn by user: %s\n\n%s", reason, body)
+			}
 			context = map[string]any{thread.SettledForContextKey: g.Requester, "settlement_reason": reason}
 		}
-		if successor != nil {
+		if chatSettlement {
+			context[thread.SettledInChat] = successor.ID
+		} else if successor != nil {
 			if context == nil {
 				context = map[string]any{"settlement_reason": reason}
 			}
@@ -358,27 +391,51 @@ func runThreadSettle(args []string) error {
 			continue
 		}
 		msgID := ""
-		err := deliverOutgoing(outgoingMessage{
-			deliveryFS:   deliveryFS,
-			sourceFS:     deliveryFS,
-			deliveryRoot: root,
-			verb:         "settled",
-			me:           me,
-			recipients:   []string{anc.Owner.Handle},
-			thread:       anc.Opener.Thread,
-			subject:      subject,
-			body:         body,
-			refs:         append(append([]string{}, anc.Opener.Refs...), anc.Opener.ID),
-			kind:         format.KindDecision,
-			priority:     format.PriorityLow,
-			labels:       []string{thread.SettledThrough},
-			context:      context,
-			notify:       format.NotifyPassive,
-			outID:        &msgID,
-			silent:       true,
-			admission:    admission,
-		})
+		publish := func() error {
+			return deliverOutgoing(outgoingMessage{
+				deliveryFS:   deliveryFS,
+				sourceFS:     deliveryFS,
+				deliveryRoot: root,
+				verb:         "settled",
+				me:           me,
+				recipients:   []string{anc.Owner.Handle},
+				thread:       anc.Opener.Thread,
+				subject:      subject,
+				body:         body,
+				refs:         append(append([]string{}, anc.Opener.Refs...), anc.Opener.ID),
+				kind:         format.KindDecision,
+				priority:     format.PriorityLow,
+				labels:       []string{thread.SettledThrough},
+				context:      context,
+				notify:       format.NotifyPassive,
+				outID:        &msgID,
+				silent:       true,
+				admission:    admission,
+			})
+		}
+		if ownerWithdrawal {
+			beforeThreadSettleReplyLock()
+			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, func() error {
+				closedID, checkErr := threadSettleClosedOpener(root, g.Openers)
+				if checkErr != nil {
+					return checkErr
+				}
+				if closedID != "" {
+					return UsageError("request %s is already closed", closedID)
+				}
+				return publish()
+			})
+		} else {
+			err = publish()
+		}
 
+		if err != nil {
+			_ = writeStderr("settle %s: %v\n", strings.TrimSuffix(text, " as %s"), err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		result.Settled = append(result.Settled, threadSettleEntryJSON{
 			Thread:    g.Thread,
 			OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
@@ -387,13 +444,6 @@ func runThreadSettle(args []string) error {
 			OpenerIDs: openerIDs,
 			MessageID: msgID,
 		})
-		if err != nil {
-			_ = writeStderr("settle %s: %v\n", text, err)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
 		if !common.JSON {
 			if *allRequestersFlag {
 				for _, ob := range g.Openers {
@@ -424,6 +474,34 @@ func runThreadSettle(args []string) error {
 		_ = writeStdout("kept: %d %s newer than %s\n", result.Kept, pluralRequest(result.Kept), *olderThanFlag)
 	}
 	return firstErr
+}
+
+// beforeThreadSettleReplyLock is a crash-point seam for lock-order tests.
+// Production leaves it empty.
+var beforeThreadSettleReplyLock = func() {}
+
+// threadSettleClosedOpener re-reads one withdrawal group in a single scan
+// under the reply lock. A missing record fails closed before any marker.
+func threadSettleClosedOpener(root string, anchors []*thread.Obligation) (string, error) {
+	now := time.Now().UTC()
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	if err != nil {
+		return "", err
+	}
+	open := make(map[string]bool, len(reduced.Obligations))
+	for _, current := range reduced.Obligations {
+		open[current.Key] = current.Open()
+	}
+	for _, anchor := range anchors {
+		isOpen, found := open[anchor.Key]
+		if !found {
+			return "", UsageError("request %s has no obligation; refusing settlement", anchor.Opener.ID)
+		}
+		if !isOpen {
+			return anchor.Opener.ID, nil
+		}
+	}
+	return "", nil
 }
 
 // pluralRequest is `request`/`requests` for the printed case lines.

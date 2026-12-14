@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"strconv"
@@ -18,6 +19,27 @@ func TestAnswerHoldReachesPage(t *testing.T) {
 	}
 	if !strings.Contains(pageJS, "holdThenSend") || !strings.Contains(pageCSS, ".answer-hold") {
 		t.Fatal("keyboard assets are not wired into the page")
+	}
+}
+
+func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow)
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Deny deploy"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	var page strings.Builder
+	if err := writeLiveHTML(&page, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`data-door="one-way"`,
+		`tabindex="0"`,
+		`data-option="Deny deploy" data-deny class="recommended-choice"`,
+	} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("live Inbox markup lacks %s", want)
+		}
 	}
 }
 

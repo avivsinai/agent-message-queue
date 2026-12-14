@@ -35,6 +35,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Kind is the manifest kind of this adapter.
@@ -44,7 +45,7 @@ const Kind = "mailbox"
 // answers: buzz for a request that the Buzz carrier brought from the
 // owner's message, amq-remote for every other origin.
 const (
-	buzzCarrier  = "buzz"
+	buzzCarrier  = thread.BuzzCarrierHandle
 	localCarrier = mailprompt.LocalCarrier
 )
 

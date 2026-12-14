@@ -70,6 +70,7 @@ type pageAnswered struct {
 	ReadStatus              string
 	ReadAt, ReadAge         string
 	Read                    *Action
+	SettledInChat           bool
 }
 
 // pageDecided is one row of "Decided without you": what an agent chose, what
@@ -141,8 +142,10 @@ type pageInboxItem struct {
 type pageOption struct {
 	Label, Summary string
 	Recommended    bool
-	Why            string
-	Pros, Cons     []string
+	// Deny makes keyboard Enter require an explicit digit for a denial.
+	Deny       bool
+	Why        string
+	Pros, Cons []string
 }
 
 type pageButton struct{ Label, Command string }
@@ -222,7 +225,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.More = omittedLine(n, "item")
 	}
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read}
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat}
 		pa.ReadStatus = "delivered, not read yet"
 		if it.ReadBy != "" {
 			pa.ReadStatus = "read by " + clean(it.ReadBy)
@@ -383,7 +386,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		}
 	}
 	for _, o := range ordered {
-		po := pageOption{Label: clean(o.Label), Summary: clean(o.Summary), Recommended: o.Label == it.Recommended}
+		label := clean(o.Label)
+		words := strings.Fields(label)
+		po := pageOption{Label: label, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: len(words) > 0 && strings.EqualFold(words[0], "deny")}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}

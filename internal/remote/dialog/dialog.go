@@ -106,6 +106,7 @@ type Request struct {
 	Text     string    `json:"text"`                // the dialog body as Buzz shows it
 	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
+	Kind     string    `json:"kind,omitempty"`      // question or permission; empty in older requests
 	OpenedAt time.Time `json:"opened_at"`
 	// ExpiresAt bounds external dialogs whose opening hook has already exited.
 	// Zero retains the receiver's existing seam-liveness behavior.
@@ -903,6 +904,34 @@ func AnswerHint(r Request) string {
 	return strings.Join(how, ", ")
 }
 
+// HasOptionNumberForm reports whether reply has the phone's numeric form:
+// ASCII digits with one optional trailing dot. It does not require the value
+// to fit in an int, so callers can recognize every numeric-looking label.
+func HasOptionNumberForm(reply string) bool {
+	text := strings.TrimSpace(reply)
+	text = strings.TrimSuffix(text, ".")
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// OptionNumber parses the phone's numeric pick. Values outside int range
+// have numeric form but are not valid picks.
+func OptionNumber(reply string) (int, bool) {
+	if !HasOptionNumberForm(reply) {
+		return 0, false
+	}
+	text := strings.TrimSuffix(strings.TrimSpace(reply), ".")
+	number, err := strconv.Atoi(text)
+	return number, err == nil
+}
+
 // ParseAnswer maps a Buzz reply to an answer: "N" picks option N;
 // "yes"/"y"/"approve"/"✅" picks the narrowest approval scope; "no"/"n"/"reject"/"❌" picks the
 // Deny option; any other non-empty text is a free-text answer when
@@ -913,7 +942,7 @@ func ParseAnswer(r Request, reply string) (Answer, bool) {
 	pick := func(n int) (Answer, bool) {
 		return Answer{ID: r.ID, Option: n, By: ByBuzz, At: time.Now().UTC()}, true
 	}
-	if n, err := strconv.Atoi(word); err == nil {
+	if n, ok := OptionNumber(text); ok {
 		for _, o := range r.Options {
 			if o.N == n {
 				return pick(n)

@@ -6,7 +6,7 @@ import (
 )
 
 func TestDefaultBackendsMatchesLauncherRegistry(t *testing.T) {
-	want := knownLaunchers()
+	want := KnownLaunchers()
 	backends := DefaultBackends()
 	if len(backends) != len(want) {
 		t.Fatalf("DefaultBackends size = %d, want %d keys %v", len(backends), len(want), want)

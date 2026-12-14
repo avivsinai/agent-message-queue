@@ -6,12 +6,14 @@
 # keys (Ed25519, P-256) and a WebAuthn authenticator_data
 # (SHA-256("sign.example.test") || flags 0x05 || sign counter 0). Every
 # private key behind them is derived in tests from a public seed string.
-# Only those exact shapes are allowed; other values are still flagged.
+# Commit 56db770c briefly stored sanitized project-root digests as expected
+# corpus keys. That one commit is allowlisted; no digest-shaped line is exempt.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "amq.remote.link/1 fixtures: public keys and WebAuthn authenticator_data are not secrets"
+description = "Public fixtures and the one sanitized digest-corpus commit are not secrets"
+commits = ["56db770c2da5d020a94ed9fca96e59953922f6b9"]
 regexTarget = "line"
 regexes = [
   '''"device_key":\s*"MCowBQYDK2VwAyEA[A-Za-z0-9_-]{43}"''',

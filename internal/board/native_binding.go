@@ -81,7 +81,7 @@ func resolveClaudeHomeContainer(state Snapshot, ref string) (string, error) {
 		}
 		for namespace := range result.Result.NativeScopes {
 			var key [2]string
-			if json.Unmarshal([]byte(namespace), &key) != nil || claudeBindingRef(claudeHomeRefSource, key[0]) != ref {
+			if json.Unmarshal([]byte(namespace), &key) != nil || publicClaudeBindingRef(state.labelKey, claudeHomeRefSource, key[0]) != ref {
 				continue
 			}
 			if resolved != "" && resolved != key[0] {
@@ -91,6 +91,18 @@ func resolveClaudeHomeContainer(state Snapshot, ref string) (string, error) {
 		}
 	}
 	if resolved == "" {
+		for _, result := range state.Input.Results {
+			if result.Name != claudeTasksSource {
+				continue
+			}
+			for namespace := range result.Result.NativeScopes {
+				var key [2]string
+				if json.Unmarshal([]byte(namespace), &key) == nil && claudeBindingRef(claudeHomeRefSource, key[0]) == ref {
+					current := publicClaudeBindingRef(state.labelKey, claudeHomeRefSource, key[0])
+					return "", errors.New("this ID is from an older board version; use current Claude home reference " + current)
+				}
+			}
+		}
 		return "", errors.New("unknown Claude home reference")
 	}
 	return resolved, nil

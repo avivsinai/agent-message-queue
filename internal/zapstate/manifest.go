@@ -27,11 +27,21 @@ const Schema = "amq/zap-root/v1"
 const MaxMetadata = 16 << 20
 
 type Manifest struct {
-	Schema      string  `json:"schema"`
-	Env         string  `json:"env"`
-	Incarnation string  `json:"incarnation"`
-	Roots       []Root  `json:"roots"`
-	Entries     []Entry `json:"entries"`
+	Schema      string    `json:"schema"`
+	Env         string    `json:"env"`
+	Incarnation string    `json:"incarnation"`
+	Roots       []Root    `json:"roots"`
+	Entries     []Entry   `json:"entries"`
+	Handoffs    []Handoff `json:"handoffs,omitempty"`
+}
+
+// Handoff binds a seat to one message in a particular family root.
+// An explicit waiver identifies the same mailbox but has no message ID.
+type Handoff struct {
+	Seat   string `json:"seat"`
+	Root   string `json:"root"`
+	ID     string `json:"id,omitempty"`
+	Waived bool   `json:"waived,omitempty"`
 }
 
 type Root struct {
@@ -174,6 +184,20 @@ func (m *Manifest) index() (map[string][]Entry, map[string]Root, error) {
 			}
 		}
 		roots[r.Key] = r
+	}
+	for i, h := range m.Handoffs {
+		if i > 0 {
+			prev := m.Handoffs[i-1]
+			if h.Root < prev.Root || h.Root == prev.Root && h.Seat <= prev.Seat {
+				return nil, nil, bad
+			}
+		}
+		if _, ok := slices.BinarySearch(roots[h.Root].Mailboxes, h.Seat); !ok {
+			return nil, nil, bad
+		}
+		if h.Waived != (h.ID == "") || !h.Waived && fsq.ValidateMessageFilename(h.ID+".md") != nil {
+			return nil, nil, bad
+		}
 	}
 	blobs := map[string][]Entry{}
 	claims := map[string]bool{}
