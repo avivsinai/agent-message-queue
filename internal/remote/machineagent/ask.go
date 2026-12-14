@@ -616,20 +616,16 @@ func (a askReply) closedForDelivery(now time.Time) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("read request state: %w", err)
 	}
-	found := false
 	for _, ob := range reduced.Obligations {
 		if ob.Opener.ID != a.id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) ||
 			ob.Requester != (thread.Participant{Handle: a.post.From}) {
 			continue
 		}
-		found = true
 		if ob.Open() {
 			return false, nil
 		}
 	}
-	if !found {
-		return true, nil
-	}
+	// A missing question counts as closed, as in main's openAskOpener.
 	return true, nil
 }
 

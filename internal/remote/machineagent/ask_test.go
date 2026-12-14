@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -770,6 +771,38 @@ func TestAskDeliveryUnreadableStateRefuses(t *testing.T) {
 	}
 	if ids := askInboxIDs(t, root, "alpha"); len(ids) != 0 {
 		t.Fatalf("unreadable state delivered mail: %v", ids)
+	}
+}
+
+// #2448 review: an unrelated unreadable mailbox is outside the answer's scan scope.
+func TestPlainAnswerIgnoresUnrelatedUnreadableMailbox(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions are not effective here")
+	}
+	f, root, h := sessionQuestion(t)
+	if err := fsq.EnsureAgentDirs(root, "zeta"); err != nil {
+		t.Fatal(err)
+	}
+	cur := fsq.AgentInboxCur(root, "zeta")
+	if err := os.Chmod(cur, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cur, 0o700) })
+	a := askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created}, id: h.ID, text: "answer"}
+	ack, err := f.s.deliverAsk(a)
+	if err != nil || ack != "Answered." {
+		t.Fatalf("answer with unrelated unreadable mailbox = %q, %v", ack, err)
+	}
+	ids := inboxPrompts(t, root)
+	if len(ids) != 1 {
+		t.Fatalf("answers = %v, want one", ids)
+	}
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, h.From), ids[0]+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Header.Kind != format.KindAnswer || !slices.Equal(message.Header.Refs, []string{h.ID}) {
+		t.Fatalf("answer lost its kind or ref: %+v", message.Header)
 	}
 }
 
