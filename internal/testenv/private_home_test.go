@@ -33,7 +33,7 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	if realInfo, err := os.Stat(testOriginalHome); err == nil && os.SameFile(homeInfo, realInfo) {
 		t.Fatal("package tests still use the original home")
 	}
-	if original, err := filepath.EvalSymlinks(testOriginalHome); err == nil && testPathWithin(original, root) {
+	if original, err := filepath.EvalSymlinks(testOriginalHome); err == nil && privatePathWithin(original, root) {
 		t.Fatal("private root is inside the original home")
 	}
 	base, err := filepath.Abs(testOriginalTempDir)
@@ -42,11 +42,11 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	}
 	if err == nil && runtime.GOOS != "windows" {
 		originalHome, homeErr := filepath.EvalSymlinks(testOriginalHome)
-		if homeErr == nil && testPathWithin(originalHome, base) {
+		if homeErr == nil && privatePathWithin(originalHome, base) {
 			base, err = filepath.EvalSymlinks("/tmp")
 		}
 	}
-	if err != nil || !testPathWithin(base, root) {
+	if err != nil || !privatePathWithin(base, root) {
 		t.Fatal("private root is outside the expected temp directory")
 	}
 	if ceiling := os.Getenv(testWalkCeilingEnv); ceiling != root {
@@ -66,7 +66,7 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 		{"AM_ROOT", os.Getenv("AM_ROOT")},
 		{"AMQ_GLOBAL_ROOT", os.Getenv("AMQ_GLOBAL_ROOT")},
 	} {
-		if !testPathWithin(root, path.value) {
+		if !privatePathWithin(root, path.value) {
 			t.Fatalf("%s escapes the private root", path.name)
 		}
 	}
@@ -131,9 +131,4 @@ func TestPrivateHomeTempInsideOriginalHome(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run with TMPDIR inside HOME: %v\n%s", err, out)
 	}
-}
-
-func testPathWithin(base, path string) bool {
-	rel, err := filepath.Rel(base, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }

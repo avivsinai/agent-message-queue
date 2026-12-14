@@ -126,6 +126,9 @@ func TestProductionAMQChildIgnoresTestWalkCeiling(t *testing.T) {
 	buildAMQTestBinary()
 	outer := filepath.Join(t.TempDir(), "outer")
 	project := filepath.Join(outer, "repo", "nested")
+	if out, err := exec.Command("git", "init", "-q", outer).CombinedOutput(); err != nil {
+		t.Fatalf("git init outer: %v: %s", err, out)
+	}
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)
 	}
