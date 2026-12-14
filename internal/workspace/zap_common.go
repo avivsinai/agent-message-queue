@@ -204,7 +204,7 @@ func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdi
 		if detail := strings.TrimSpace(stderr.String()); detail != "" {
 			// Refusals are one typed line: collapse embedded newlines.
 			detail = strings.Join(strings.Fields(detail), " ")
-			return nil, fmt.Errorf("%v: %s", err, detail)
+			return nil, fmt.Errorf("%w: %s", err, detail)
 		}
 		return nil, err
 	}

@@ -16,7 +16,8 @@ amq-zap worktree import --repo DIR [--worktree ID ...] [--at ID=PATH ...] FILE
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. An empty selection selects every registered worktree. Export
+artifact path. zap moves linked worktrees; the main checkout stays and is the
+anchor. An empty selection selects every registered worktree. Export
 prints each worktree's id next to its path; on import, `--worktree` selects
 ids or recorded paths, and `--at ID=PATH` places a worktree at a different
 repository-relative path than the one it was recorded under. The import
@@ -236,7 +237,7 @@ a repository with a linked worktree at `trees/app` can declare this scope.
   "env": "demo",
   "root": ".agent-mail",
   "sessions": [],
-  "repositories": [{"id": "app", "worktrees": ["trees/app"]}],
+  "repositories": [{"id": "app", "anchor": ".", "worktrees": ["trees/app"]}],
   "seats": ["builder"],
   "tracker": {"kind": "none", "remote": ""}
 }
@@ -266,3 +267,22 @@ The source records the grant before it sends it. If the connection fails,
 use `amq-zap status --root R --tx TX` with the reported transaction ID.
 After a grant, keep the source closed even if the destination has yet to
 confirm activation. A completed push leaves the source surrendered.
+
+## Return an environment
+
+On the host that surrendered the environment, run
+`amq-zap pull ENV --from HOST [--json]`. Use the peer that received the
+last transfer. Prepare a new handoff for each mailbox on that peer first.
+Pull accepts no handoff waivers. If the connection drops during the initial
+handshake, repeat the same command to continue the original transaction.
+Only one pull can use a slot at a time. After the destination accepts the
+handshake, run `amq-zap recover --root ROOT TX` on the calling host with
+the transaction ID from the error. Before a grant, recovery cancels the
+transfer on both hosts. After a grant, it replays the recorded grant and
+finishes activation. Use `amq-zap abort --root ROOT TX` on the calling
+host to allow only cancellation. A recorded grant prevents cancellation.
+
+The calling host connects to the peer once. The peer sends the queue and
+selected worktrees back over that connection. The original host checks the
+returned data against the archive it kept at surrender. On success its gate
+is open and the peer has surrendered the environment.

@@ -72,11 +72,13 @@ type ProbeOK struct {
 // destination revalidates gate, epoch, tracker and bindings before HelloOK.
 // No path, waiver or grant is delegated to the frame.
 type Pull struct {
-	Proto    int               `json:"proto"`
-	Env      string            `json:"env"`
-	DstSlot  string            `json:"dst_slot"`
-	Epoch    uint64            `json:"epoch"`
-	Versions map[string]string `json:"versions"`
+	ResumeTx  string            `json:"resume_tx,omitempty"`
+	AbortOnly bool              `json:"abort_only,omitempty"`
+	Proto     int               `json:"proto"`
+	Env       string            `json:"env"`
+	DstSlot   string            `json:"dst_slot"`
+	Epoch     uint64            `json:"epoch"`
+	Versions  map[string]string `json:"versions"`
 }
 
 type Hello struct {

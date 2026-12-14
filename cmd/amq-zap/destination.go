@@ -51,6 +51,7 @@ type destinationPreparer interface {
 // against durable state at each step. Construction and probes take no locks and
 // write nothing.
 type destination struct {
+	pull bool
 	ctx  context.Context
 	slot zapslot.Slot
 
@@ -122,7 +123,11 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 	if err != nil {
 		return err
 	}
-	if err := zaptx.Start(d.slot.Root, peer, request, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+	start := zaptx.Start
+	if d.pull {
+		start = zaptx.StartPull
+	}
+	if err := start(d.slot.Root, peer, request, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		now, err := zapslot.Load(request.Env)
 		if err != nil || now != d.slot {
 			return zaptx.Slot{}, zaptx.History{}, zaptx.ErrUnauthorized

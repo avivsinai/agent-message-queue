@@ -74,7 +74,7 @@ func reconnectSource(ctx context.Context, root string, e zaptx.SourceEvidence, d
 	if slot.Root != root || slot.PeerHostID != e.Begin.Peer || slot.Incarnation != e.Begin.SrcSlot {
 		return zaptx.ErrUnauthorized
 	}
-	h := zaptx.Hello{Proto: 1, Env: e.Begin.Env, Role: zaptx.Source, Tx: e.View.Tx, SrcSlot: e.Begin.SrcSlot, DstSlot: e.Begin.DstSlot, Epoch: e.Begin.Epoch, Predecessor: e.Begin.Predecessor, Nonce: e.Begin.Nonce, Versions: zapwire.LocalVersions(version)}
+	h := sourceHello(e)
 	return dial(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
 		ok, err := conn.Hello(ctx, h)
 		if err != nil {

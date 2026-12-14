@@ -442,11 +442,29 @@ type Authority func(*fsq.DeliveryRoot) (Slot, History, error)
 // Start records the first step only after authorization. A replay can
 // retrieve the earlier result but can never create a fresh grant.
 func Start(root, authenticatedPeer string, h Hello, authority Authority) error {
+	return start(root, authenticatedPeer, h, authority, "")
+}
+
+// StartPull records the hello before sending it. A retry must match even
+// the fields outside Begin, including component versions and tracker name.
+func StartPull(root, peer string, h Hello, authority Authority) error {
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(raw)
+	return start(root, peer, h, authority, hex.EncodeToString(digest[:]))
+}
+
+func start(root, authenticatedPeer string, h Hello, authority Authority, pullHello string) error {
 	if authority == nil {
 		return ErrUnauthorized
 	}
 	b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
-	return appendStep(root, h.Tx, Record{Phase: "begin", Begin: &b}, func(c *fsq.DeliveryRoot, s state, _ zapgate.Gate, _ index) error {
+	return appendStep(root, h.Tx, Record{Phase: "begin", Begin: &b, PullHello: pullHello}, func(c *fsq.DeliveryRoot, s state, g zapgate.Gate, idx index) error {
+		if pullHello != "" && b.Role == Source && (g.State != zapgate.StateOpen || g.Reason != "" || idx.lastPeer != authenticatedPeer || idx.lastRemote != h.DstSlot || idx.activeEpoch != idx.epoch || idx.grant != g.GrantHash || s.phase != "" && (s.phase != "begin" || s.generation != g.Generation || idx.pending != h.Tx)) {
+			return ErrConflict
+		}
 		slot, history, err := authority(c)
 		if err != nil {
 			return err
@@ -587,10 +605,11 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 // Observation describes durable local evidence without taking control.lock.
 // It cannot substitute for an authorization check at transaction start.
 type Observation struct {
-	Surrendered bool
-	Fenced      bool
-	Activated   bool
-	Epoch       uint64
+	LastPeer, LastRemote, GrantHash string
+	Surrendered                     bool
+	Fenced                          bool
+	Activated                       bool
+	Epoch                           uint64
 }
 
 // TenureStart returns the activation time of the latest local destination
@@ -636,8 +655,10 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{}, ErrBusy
 	}
-	return Observation{Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
+	return Observation{GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
+
+var ErrUnknown = errors.New("TX_UNKNOWN: no local transaction record")
 
 // withTransaction runs fn under control.lock with the scanned state for tx,
 // after validating tx and rejecting an unknown transaction. Read and
@@ -652,7 +673,7 @@ func withTransaction(root, tx string, fn func(s state, g zapgate.Gate) error) er
 			return err
 		}
 		if s.phase == "" {
-			return errors.New("TX_UNKNOWN: no local transaction record")
+			return ErrUnknown
 		}
 		if s.phase == "superseded" {
 			return ErrSuperseded

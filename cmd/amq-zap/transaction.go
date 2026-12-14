@@ -56,6 +56,16 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		return runLocalAbort(*root, tx, jsonOut)
 	}
 	view, err := zaptx.Read(*root, tx)
+	if op != "status" && (errors.Is(err, zaptx.ErrUnknown) || err == nil && view.Pull && view.Role == zaptx.Destination) {
+		if err := recoverPull(context.Background(), *root, tx, op == "abort"); err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		view, err = zaptx.Read(*root, tx)
+		if err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		return zapPrintTransaction(view, jsonOut)
+	}
 	if err != nil {
 		return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 	}
