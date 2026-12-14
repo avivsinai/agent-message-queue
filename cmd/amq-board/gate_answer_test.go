@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -225,6 +226,25 @@ func TestGateHTTPRequiresWriteAuthorityAndRejectsAgentText(t *testing.T) {
 			t.Fatalf("seat-pinned decision: %d %s; record=%+v", response.Code, response.Body.String(), pinned.view(t))
 		}
 	})
+}
+
+func TestGateHTTPDenyAllowsLegacyAccountAliasNotice(t *testing.T) {
+	clearAgentSessionForTest(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeLegacyAccountAliasConfig(t, "openai", filepath.Join(home, ".codex"))
+	f := newGateHTTPFixture(t)
+	defer f.close()
+	w := f.serve(f.request(f.body(board.ActionGateDeny, f.id)))
+	var got board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.ID != f.id {
+		t.Fatalf("gate approval with retired alias notice: %d, %+v, %v, %s", w.Code, got, err, w.Body.String())
+	}
+	if record := f.view(t); record.Status != actiongate.Denied {
+		t.Fatalf("retired alias notice blocked gate decision: %+v", record)
+	}
 }
 
 func TestGateHTTPDenyUsesExactStoreBinding(t *testing.T) {

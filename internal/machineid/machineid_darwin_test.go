@@ -1,6 +1,6 @@
 //go:build darwin
 
-package cli
+package machineid
 
 import (
 	"syscall"
@@ -16,7 +16,7 @@ func stubDarwinGethostuuid(t *testing.T, fn func(uuid *[16]byte, timeout *unix.T
 	t.Cleanup(func() { darwinGethostuuid = old })
 }
 
-func TestReadWakeMachineIDPlatformFormatsUUIDAndPassesFiniteTimeout(t *testing.T) {
+func TestReadPlatformFormatsUUIDAndPassesFiniteTimeout(t *testing.T) {
 	var captured unix.Timespec
 	stubDarwinGethostuuid(t, func(uuid *[16]byte, timeout *unix.Timespec) syscall.Errno {
 		captured = *timeout
@@ -26,7 +26,7 @@ func TestReadWakeMachineIDPlatformFormatsUUIDAndPassesFiniteTimeout(t *testing.T
 		}
 		return 0
 	})
-	if got := readWakeMachineIDPlatform(); got != "10284DF2-40DE-50F6-BC1C-4E79BAE699E9" {
+	if got := readPlatform(); got != "10284DF2-40DE-50F6-BC1C-4E79BAE699E9" {
 		t.Fatalf("machine id = %q, want formatted platform UUID", got)
 	}
 	if captured.Sec <= 0 && captured.Nsec <= 0 {

@@ -255,7 +255,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
-	state := Snapshot{BaseRoot: baseRoot}
+	state := Snapshot{labelKey: testLabelKey, BaseRoot: baseRoot}
 	model := Model{
 		Dir:         repo,
 		GeneratedAt: now,
@@ -470,7 +470,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 	sameName := filepath.Join(otherParent, filepath.Base(wtMergedClean))
 	runGit(repo, "worktree", "add", "--detach", sameName, "origin/main")
-	sameModel := Model{Dir: repo, GeneratedAt: now}
+	sameModel := Model{labelKey: testLabelKey, Dir: repo, GeneratedAt: now}
 	_, err = SelectView(ctx, "floor", state, &sameModel, false)
 	if err != nil {
 		t.Fatal(err)
@@ -658,7 +658,7 @@ func TestRemovableWorktreeLabelsDisambiguateSameParentNames(t *testing.T) {
 		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}},
 		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt "}},
 	} {
-		labelRemovableWorktrees(worktrees)
+		labelRemovableWorktrees(worktrees, testLabelKey)
 		if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, " · ") || !strings.Contains(worktrees[1].Label, " · ") {
 			t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
 		}

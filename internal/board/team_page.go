@@ -30,9 +30,11 @@ type teamNavigationLink struct{ ID, Name string }
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.
 type TeamViewPage struct {
+	Org                   *TeamOrgPage      `json:"org,omitempty"`
 	Sessions              []TeamSessionPage `json:"sessions"`
 	RecordReadError       bool              `json:"record_read_error,omitempty"`
 	ModelRequestReadError bool              `json:"model_request_read_error,omitempty"`
+	recordsPresent        bool
 }
 
 type TeamSessionPage struct {
@@ -89,6 +91,8 @@ func teamRoleLabel(role string) string {
 	switch role {
 	case "lead":
 		return "Team lead"
+	case "consultant":
+		return "Consultant"
 	case "":
 		return "Unknown"
 	default:
@@ -225,6 +229,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 		b.WriteString("This is not a team name. Pick a team in the sidebar.\n")
 		return
 	}
+	writeTeamOrg(b, view.Org)
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
 		if session.RecordReadError {

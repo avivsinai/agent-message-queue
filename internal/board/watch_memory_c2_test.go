@@ -494,8 +494,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 		t.Fatalf("incremental reduction differs from full reload: got=%v want=%v", gotOpen, wantOpen)
 	}
 
-	// A failed append commits only fully loaded records. The retry resumes at
-	// the retained cursor instead of loading the prefix or failing record again.
+	// A failed append leaves the previously verified prefix available for retry.
 	timeoutAt := now.Add(3 * time.Second).UTC()
 	timeoutID := fmt.Sprintf("%s_pid1_eeeefffe", timeoutAt.Format("2006-01-02T15-04-05.000Z"))
 	timeoutKey := base + "#" + timeoutID
@@ -525,7 +524,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 		t.Fatalf("retry after canceled append loaded %d envelopes; want 1", loads)
 	}
 
-	for _, mode := range []string{"changed", "removed", "partial"} {
+	for _, mode := range []string{"changed", "removed", "partial", "reactivated"} {
 		t.Run(mode, func(t *testing.T) {
 			rows := map[string]Message{}
 			for k, m := range large {
@@ -545,6 +544,23 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 				return []any{x, y, z, w, u, v}
 			}
 			prior := project(a, old, orig)
+			if mode == "reactivated" {
+				// A new request on a quiet thread reuses the compact prefix.
+				request := large[timeoutKey]
+				request.Kind = format.KindTodo
+				rows[timeoutKey] = request
+				reader := newMockWatchHistory(rows, nil)
+				got := project(a, next, reader)
+				want := project(NewObligationState(), next, newMockWatchHistory(rows, nil))
+				open, ok := got[0].(map[string]bool)
+				if !ok || !open[timeoutKey] || reader.loads.Load() != 1 {
+					t.Fatalf("reactivated thread: open=%v loads=%d", open, reader.loads.Load())
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatal("reactivated thread differs from full reduction")
+				}
+				return
+			}
 			key := orig.sortedKeys[3]
 			m := rows[key]
 			m.Kind = format.KindReviewRequest
@@ -642,6 +658,51 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 	if !reflect.DeepEqual(gotCoupled, wantCoupled) {
 		t.Fatalf("coupled incremental reduction differs from full reload: got=%v want=%v", gotCoupled, wantCoupled)
 	}
+
+	t.Run("reactivate evicted thread", func(t *testing.T) {
+		// Each thread fits separately. The second displaces the first,
+		// whose open request must still appear before and after a new reply.
+		const rows = 64
+		history := makeWatchTestCorpus(base, now, 2, rows)
+		first := map[string]Message{}
+		var opener Message
+		for k, m := range history {
+			if !strings.HasPrefix(m.Thread, "work/thread-") {
+				delete(history, k)
+				continue
+			}
+			if m.Kind == format.KindStatus {
+				m.Subject = strings.Repeat("x", reductionPrefixBudget/rows*2/3)
+				m.EvidenceHash = syntheticHash(k + m.Subject)
+				history[k] = m
+			}
+			if m.Thread == "work/thread-000" {
+				first[k] = m
+				if m.Kind == format.KindTodo {
+					opener = m
+				}
+			}
+		}
+		state := NewObligationState()
+		check := func(gen uint64, messages map[string]Message) int64 {
+			t.Helper()
+			snap := makeSnap(gen, publicationIdentity{generation: gen, directory: base}, nil)
+			snap.Messages = messages
+			reader := newMockWatchHistory(messages, nil)
+			compareWithFull(t, "eviction", snap, state, reader, cutoff)
+			return reader.loads.Load()
+		}
+		check(41, first)
+		check(42, history)
+		reply := requestMessage("2026-12-11T12-00-01.000Z_pid1_ddddffff", format.KindStatus, opener.Thread,
+			"bob", []string{"alice"}, "s1", now.Add(time.Second), opener.ID)
+		reply = requestMessageAtRoot(reply, root)
+		reply.Labels = []string{"blocked"}
+		history[reply.Key] = reply
+		if n := check(43, history); n != rows+1 {
+			t.Fatalf("reactivated thread loaded %d envelopes, want all %d", n, rows+1)
+		}
+	})
 
 	// 5. Dismissal evaluated dynamically on the same generation with 0 loads.
 	hr2.loads.Store(0)
@@ -963,6 +1024,7 @@ func TestObligationStatePreservesStoppedSeatProgress(t *testing.T) {
 		},
 	}
 
+	fullSnap = withLabelKeySnapshot(fullSnap, testLabelKey)
 	wantModel := fullSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
 	obs := NewObligationState()
 	gotModel := fullSnap.ProjectCheckWith(DefaultConfig(), now, Freshness{}, obs)

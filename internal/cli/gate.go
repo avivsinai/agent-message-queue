@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/gatelog"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -136,7 +137,7 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		}
 		gatelog.Log(home, call.ToolName, result)
 	}
-	policy, err := loadGatePolicy(*rootFlag, flagWasVisited(fs, "root"))
+	policy, queueScope, err := loadGatePolicyAndScope(*rootFlag, flagWasVisited(fs, "root"))
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Reason: err.Error()}
 		logDecision(result)
@@ -145,30 +146,41 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 	if !policy.Enabled {
 		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Allow})
 	}
-	repository, err := gatefacts.Discover(ctx, call.Cwd)
+	facts := gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: *ownerChannel, ToolName: call.ToolName, ToolInput: call.ToolInput}
+	facts, err = gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Reason: err.Error()}
 		logDecision(result)
 		return writeGateDecision(output, *jsonOutput, result)
 	}
-	channel := *ownerChannel
-	decision, _ := gate.Decide(policy, gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: channel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository})
+	decision, _ := gate.Decide(policy, facts)
 	logDecision(decision)
 	return writeGateDecision(output, *jsonOutput, decision)
 }
 
 func loadGatePolicy(path string, explicit bool) (gate.Policy, error) {
+	policy, _, err := loadGatePolicyAndScope(path, explicit)
+	return policy, err
+}
+
+func loadGatePolicyAndScope(path string, explicit bool) (gate.Policy, gatefacts.QueueScope, error) {
 	if path == "" {
 		if err := sessionguard.VerifyEnvPin(""); err != nil {
-			return gate.Policy{}, err
+			return gate.Policy{}, gatefacts.QueueScope{}, err
 		}
-		return gateconfig.Native()
+		policy, err := gateconfig.Native()
+		return policy, gatefacts.QueueScope{}, err
 	}
 	root := resolveRoot(path)
 	if err := guardPinnedSourceContext("gate check", root, false, false, explicit); err != nil {
-		return gate.Policy{}, err
+		return gate.Policy{}, gatefacts.QueueScope{}, err
 	}
-	return gateconfig.RootAtPath(root, nil)
+	policy, err := gateconfig.RootAtPath(root, nil)
+	if err != nil {
+		return gate.Policy{}, gatefacts.QueueScope{}, err
+	}
+	scope := gatefacts.QueueScope{Queue: true, Root: root, BaseRoot: (route.Walker{}).ClassifyRoot(root), Actor: defaultMe()}
+	return policy, scope, nil
 }
 
 func writeGateDecision(output io.Writer, jsonOutput bool, result gate.Result) error {

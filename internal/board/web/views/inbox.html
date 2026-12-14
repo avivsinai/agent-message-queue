@@ -23,8 +23,8 @@
     <article class="strip answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
       <div class="item-main">
         <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}</div>
-        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time>: {{.Answer}}</p>
-        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} <time datetime="{{.ReadAt}}">{{.ReadAge}}</time>{{end}}.</p>
+        <p class="decided-line">{{if .SettledInChat}}settled in chat <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time>{{else}}You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time>: {{.Answer}}{{end}}</p>
+        {{if not .SettledInChat}}<p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} <time datetime="{{.ReadAt}}">{{.ReadAge}}</time>{{end}}.</p>{{end}}
       </div>
       {{with .Read}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
     </article>{{end}}

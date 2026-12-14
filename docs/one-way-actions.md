@@ -389,7 +389,14 @@ silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 Direct URL or path push targets ask because this discovery verifies configured
-remotes. Unknown pull-request and worktree subcommands ask. Shell expansions
+remotes. A parsed branch push also makes one local `git worktree list` call.
+When its destination branch is checked out in another worktree, the gate asks
+and names the branch and claiming paths. The current worktree is excluded.
+An unreadable registry asks with `branch_ownership_unverified` instead of
+allowing. Branches not checked out anywhere have no claim. Non-push calls do
+not list worktrees, so unrelated worktree changes do not stale their pending
+approvals. A changed claim or registry completeness does stale a push approval.
+Unknown pull-request and worktree subcommands ask. Shell expansions
 in those verb positions and in clean or PR-review option positions ask. Quoted
 simple scalar values of known data options, in attached or separate form, and
 other known data operands stay ordinary. Unquoted, array, and operator
@@ -426,6 +433,24 @@ the splitter cannot classify still asks. The gate is rule-based protection,
 not a general command sandbox. PR creation and read-only calls are not default
 ask rules.
 
+With an authenticated AMQ roster that declares at least one non-human seat
+other than the actor, mutations in the primary checkout ask: `checkout` and
+`switch`, including pathspec form, `restore`, `stash` except `list` and `show`,
+`rebase`, `pull`, `merge`, `cherry-pick`, `revert`, `reset` with a destructive
+flag or named commit, every non-dry-run `clean`, `bisect` except `log`, `view`
+and `visualize`, and `symbolic-ref` deletion or its two-operand write form.
+Declared seats include exited seats. Valid observed identity-only seats also
+count; no liveness is inferred. A missing roster or missing `agents` key
+declares nothing. A roster that fails to parse makes seat evidence unknown.
+A verified linked worktree keeps ordinary handling except for `stash drop`
+and `stash clear`, which change the shared stash. Help, read-only forms, and
+known clean dry runs stay unchanged. Unknown checkout or roster evidence asks
+for covered commands outside a verified linked worktree. Interpreter payloads
+always use unknown checkout identity. Routine file edits, commits,
+and other commands stay unchanged. Checkout and roster reads are lazy: an
+uncovered command causes no additional registry or roster read. With no owner
+channel, the ask is denied as usual.
+
 ## Check a call
 
 Send one object with `cwd`, `tool_name`, and `tool_input` to the dry-run
@@ -438,7 +463,9 @@ amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
 JSON
 ```
 
-The result is `allow`, `ask`, or `deny`, with an action and bounded reason.
+The result is `allow`, `ask`, or `deny`, with an action and sanitized reason.
+Optional `detail` carries typed branch-claim text for owner dialog display;
+`target` omits the claiming worktree paths, so board titles do not expose them.
 For a matched call, `display_input` contains the complete sanitized JSON input
 for owner display. This command does not grant permission, execute the call, create an approval,
 or spend an existing approval. With no root, use

@@ -200,6 +200,27 @@ func TestCodexGoalsReadCheckpointedWALDatabase(t *testing.T) {
 	}
 }
 
+// amq-board floor notice "codex goals database is unreadable" (2026-12-14):
+// Codex left an empty -wal and no -shm beside a WAL-mode database. An empty
+// WAL holds no frames, so the main file is the whole database.
+func TestCodexGoalsReadableEmptyWALWithoutSHM(t *testing.T) {
+	db, err := os.ReadFile("testdata/codex-goals_1.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db[18], db[19] = 2, 2
+	path := filepath.Join(t.TempDir(), "goals_1.sqlite")
+	if err := os.WriteFile(path, db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+"-wal", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stamp, err := codexGoalsReadable(path); err != nil || stamp == nil {
+		t.Fatalf("empty WAL without shm: stamp=%v err=%v", stamp, err)
+	}
+}
+
 // One unreadable rollout is skipped and named; the readable sessions still
 // resolve (audit 2026-11-10).
 func TestCodexGoalSessionsSkipUnreadableRollout(t *testing.T) {

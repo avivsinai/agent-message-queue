@@ -2,6 +2,7 @@ package zapprocess
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -11,6 +12,18 @@ func TestCheckWriters(t *testing.T) {
 	before := created.Add(-time.Second)
 	sameSecond := created.Truncate(time.Second)
 	after := created.Add(time.Second)
+	// v0.270.0 field report: a plan immediately after slot add refused its own PID.
+	t.Run("only the scanning plan passes in the registration second", func(t *testing.T) {
+		self := process{pid: os.Getpid(), executable: "amq-zap", args: []string{"plan"}, started: sameSecond, startKnown: true}
+		other := self
+		other.pid++
+		err := checkWriters([]process{self, other}, created, self.pid, remoteScan{})
+		var refusal *WritersUnresolvedError
+		if !errors.As(err, &refusal) || refusal.PID != other.pid {
+			t.Fatalf("error = %v, want refusal for the other plan (pid %d)", err, other.pid)
+		}
+	})
+
 	tests := []struct {
 		name    string
 		process process
@@ -39,7 +52,7 @@ func TestCheckWriters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := checkWriters([]process{tt.process}, created)
+			err := checkWriters([]process{tt.process}, created, 0, remoteScan{})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}

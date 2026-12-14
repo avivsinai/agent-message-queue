@@ -46,7 +46,7 @@ func TestClaudeNativeTasksUseHomeListAndTaskIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := captureRunner{"claude --version": []byte(version + " (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[{"name":"s1","conversations":[{"provider":"claude","state":"ready","id":"` + session + `","handle":"host-agent"}]}]}`)}
-	env := board.Env{Dir: project, Now: time.Now, Run: runner}
+	env := board.Env{LabelKey: testLabelKey, Dir: project, Now: time.Now, Run: runner}
 	result := (ClaudeTasks{Home: home}).Read(context.Background(), env)
 	if len(result.Items) != 1 || result.Items[0].Namespace != board.ClaudeListKey(home, session) || result.Items[0].Ref.ID != "1" || result.Items[0].NativeOwner != "native-worker" || result.Items[0].Owner.Kind != board.OwnerUnmapped || result.Items[0].HostAttribution == nil || result.Items[0].HostAttribution.Handle != "host-agent" {
 		t.Fatalf("default native binding: %+v", result.Items)
@@ -141,15 +141,15 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
 	}
 	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
-	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{LabelKey: testLabelKey, Dir: home, Now: time.Now, Run: runner})
 	public := result.Detail + "; " + result.Coverage.Detail
 	for _, want := range []string{
-		"native task schema unsupported " + board.ClaudeListGapRef(home, broken),
-		board.BoundClaudeListMissingGap + board.ClaudeListGapRef(home, missing),
-		"native list unreadable " + board.ClaudeListGapRef(home, unreadableList),
-		"native task unreadable " + board.ClaudeListGapRef(home, unreadableTask),
-		"native task unreadable " + board.ClaudeListGapRef(home, oversized),
-		"native task incomplete " + board.ClaudeListGapRef(home, budgetExhausted),
+		"native task schema unsupported " + board.ClaudeListGapRef(testLabelKey, home, broken),
+		board.BoundClaudeListMissingGap + board.ClaudeListGapRef(testLabelKey, home, missing),
+		"native list unreadable " + board.ClaudeListGapRef(testLabelKey, home, unreadableList),
+		"native task unreadable " + board.ClaudeListGapRef(testLabelKey, home, unreadableTask),
+		"native task unreadable " + board.ClaudeListGapRef(testLabelKey, home, oversized),
+		"native task incomplete " + board.ClaudeListGapRef(testLabelKey, home, budgetExhausted),
 	} {
 		if !strings.Contains(public, want) {
 			t.Errorf("coverage lacks %q: %q", want, public)
@@ -194,7 +194,7 @@ func TestClaudeReadErrorsOmitMachinePaths(t *testing.T) {
 					return nil, errors.New("unexpected command")
 				}
 			})
-			result := (ClaudeTasks{Home: home}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+			result := (ClaudeTasks{Home: home}).Read(context.Background(), board.Env{LabelKey: testLabelKey, Dir: home, Now: time.Now, Run: runner})
 			public := result.Detail + "; " + result.Coverage.Detail
 			if !strings.Contains(public, tc.want) || strings.Contains(public, home) {
 				t.Fatalf("read error exposes a machine path: %q", public)
@@ -230,12 +230,12 @@ func TestClaudeHomeCoverageKeepsOnlyOpaqueReferences(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
 	}
 	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
-	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{LabelKey: testLabelKey, Dir: home, Now: time.Now, Run: runner})
 	public := result.Detail + "; " + result.Coverage.Detail
 	for _, want := range []string{
-		"Claude home " + board.ClaudeHomeGapRef(absentHome) + " is absent",
-		"Claude task lists unreadable in " + board.ClaudeHomeGapRef(lockedHome),
-		"Claude home " + board.ClaudeHomeGapRef(unavailableHome) + " unavailable",
+		"Claude home " + board.ClaudeHomeGapRef(testLabelKey, absentHome) + " is absent",
+		"Claude task lists unreadable in " + board.ClaudeHomeGapRef(testLabelKey, lockedHome),
+		"Claude home " + board.ClaudeHomeGapRef(testLabelKey, unavailableHome) + " unavailable",
 	} {
 		if !strings.Contains(public, want) {
 			t.Errorf("coverage lacks %q: %q", want, public)
@@ -262,7 +262,7 @@ func TestClaudeUnboundListKeepsOnlyPrivateNativeIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
-	result := (ClaudeTasks{Home: home}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+	result := (ClaudeTasks{Home: home}).Read(context.Background(), board.Env{LabelKey: testLabelKey, Dir: home, Now: time.Now, Run: runner})
 	if strings.Contains(result.Coverage.Detail, list) || !strings.Contains(result.Coverage.Detail, "container:") {
 		t.Fatalf("unbound gap exposes the native list or lacks its ref: %q", result.Coverage.Detail)
 	}
@@ -297,7 +297,7 @@ func TestClaudeSecondaryHomeKeepsUnboundBindingEvidence(t *testing.T) {
 	binding := board.ClaudeListBinding{Home: secondary, List: bound, Revision: "owner-grant"}
 	bindings := map[string]board.ClaudeListBinding{board.ClaudeListKey(secondary, bound): binding}
 	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + primary + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
-	result := (ClaudeTasks{Home: primary, Bindings: bindings}).Read(context.Background(), board.Env{Dir: primary, Now: time.Now, Run: runner})
+	result := (ClaudeTasks{Home: primary, Bindings: bindings}).Read(context.Background(), board.Env{LabelKey: testLabelKey, Dir: primary, Now: time.Now, Run: runner})
 	if len(result.UnboundClaudeLists) != 1 || result.UnboundClaudeLists[0] != (board.ClaudeUnboundList{Home: secondary, List: unbound}) {
 		t.Fatalf("secondary home lost its Bind evidence: %+v", result.UnboundClaudeLists)
 	}
@@ -315,7 +315,7 @@ func TestClaudeNativeTasksSkipAnEmptyUnboundList(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
-	env := board.Env{Dir: home, Now: time.Now, Run: runner}
+	env := board.Env{LabelKey: testLabelKey, Dir: home, Now: time.Now, Run: runner}
 	result := (ClaudeTasks{Home: home}).Read(context.Background(), env)
 	if strings.Contains(result.Coverage.Detail, "unbound native task list") {
 		t.Fatalf("coverage = %q; an empty list is not a gap", result.Coverage.Detail)
@@ -337,7 +337,7 @@ func TestProjectWorktreesSkipRemovedWorktree(t *testing.T) {
 	}
 	gone := filepath.Join(project, "removed")
 	listing := "worktree " + project + "\x00\x00worktree " + gone + "\x00prunable gitdir file points to non-existent location\x00\x00"
-	env := board.Env{Dir: project, Run: captureRunner{"git worktree list --porcelain -z": []byte(listing)}}
+	env := board.Env{LabelKey: testLabelKey, Dir: project, Run: captureRunner{"git worktree list --porcelain -z": []byte(listing)}}
 	got, err := projectWorktrees(context.Background(), env)
 	if err != nil || len(got) != 1 || !got[project] {
 		t.Fatalf("worktrees = %v, %v; want only %s", got, err, project)
@@ -352,7 +352,7 @@ func TestProjectWorktreesOutsideGitAtFilesystemBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastLine := "git: Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)."
-	env := board.Env{Dir: project, Run: claudePermRunner(func([]string) ([]byte, error) {
+	env := board.Env{LabelKey: testLabelKey, Dir: project, Run: claudePermRunner(func([]string) ([]byte, error) {
 		return nil, errors.New(lastLine)
 	})}
 	got, err := projectWorktrees(context.Background(), env)
@@ -419,13 +419,13 @@ func TestClaudeUnreadableTaskDirectoryHasPublicReason(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(home, "tasks"), 0o700) })
 	project := t.TempDir()
-	env := board.Env{Dir: project, Now: time.Now, Run: captureRunner{"git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00")}}
+	env := board.Env{LabelKey: testLabelKey, Dir: project, Now: time.Now, Run: captureRunner{"git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00")}}
 	result := (ClaudeTasks{Home: home}).Read(context.Background(), env)
 	real, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Claude task lists unreadable in " + board.ClaudeHomeGapRef(real)
+	want := "Claude task lists unreadable in " + board.ClaudeHomeGapRef(testLabelKey, real)
 	if result.Detail != want || !result.ReadFailed || strings.Contains(result.Detail, home) {
 		t.Fatalf("unreadable task directory exposed its path or lost its fixed reason: %+v", result)
 	}
@@ -439,7 +439,7 @@ func TestClaudeAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := board.Env{Dir: project, Now: time.Now, Run: captureRunner{"git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}}
+	env := board.Env{LabelKey: testLabelKey, Dir: project, Now: time.Now, Run: captureRunner{"git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}}
 	result := (ClaudeTasks{Home: filepath.Join(project, "no-such-claude-home")}).Read(context.Background(), env)
 	if result.Status != board.StatusUnavailable || result.ReadFailed || !result.HomeAbsent {
 		t.Fatalf("absent home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
@@ -457,3 +457,5 @@ func TestClaudeAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 }
+
+var testLabelKey = []byte("0123456789abcdef0123456789abcdef")

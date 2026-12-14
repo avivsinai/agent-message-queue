@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -136,8 +135,6 @@ func boardServeLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
-const watchMemoryLimit = 56 << 20 // Go runtime soft memory limit, in bytes.
-
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
@@ -178,10 +175,6 @@ func runSync(args []string) int {
 	if *watch {
 		if err := boardRunFromStore(version); err != nil {
 			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
-		}
-		if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
-			previous := debug.SetMemoryLimit(watchMemoryLimit)
-			defer debug.SetMemoryLimit(previous)
 		}
 	}
 	dir, err := os.Getwd()
@@ -404,7 +397,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return memoProvider{External: e, memo: memo}
 	}
 	projectID := state.ProjectID
-	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	acquisition := acquireBoard(ctx, store.LabelEnv(newEnv(dir, runner)), cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
@@ -488,7 +481,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
+	message := flags.String("message", "", "key the board prints (<ref>#id); an exact private root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
 	home := flags.String("home", "", "canonical native home or opaque container reference")
 	list := flags.String("list", "", "exact native task list ID or opaque container reference")
@@ -509,7 +502,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); a legacy root#id also works\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); an exact private root#id also works\n", kind)
 			return exitUsage
 		}
 	}

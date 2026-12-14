@@ -33,27 +33,49 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	facts := gate.Facts{Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput}
+	var match gate.Result
 	// Even when policy reading fails, find the exact reservation so the
 	// receiver can deny it instead of falling through to an ordinary allow.
+	// Only a covered shared-checkout command opens queue scope this early.
+	var scope *gateScope
+	decision := ""
 	if policyErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		repository, err := gatefacts.Discover(ctx, in.Cwd)
+		needed := gate.NeedsSharedCheckoutFacts(policy, facts)
+		var err error
+		if needed {
+			scope, err = openGateScope(home, in.SessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		queueScope := gatefacts.QueueScope{}
+		if scope != nil {
+			queueScope = scope.factScope()
+		}
+		facts, err = gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
 		if err != nil {
+			if scope != nil {
+				scope.Close()
+			}
 			return nil, err
 		}
-		facts.Repository = repository
-		match, _ := gate.Decide(policy, facts)
-		if match.Decision == gate.Allow {
+		match, _ = gate.Decide(policy, facts)
+		if !needed && match.Decision == gate.Allow {
 			return nil, nil
 		}
+		decision = match.Decision
 	}
-	scope, err := openGateScope(home, in.SessionID)
-	if err != nil {
-		if policyErr != nil {
-			return nil, nil
+	if scope == nil {
+		var err error
+		scope, err = openGateScope(home, in.SessionID)
+		if err != nil {
+			if policyErr != nil {
+				return nil, nil
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	g := &gateApproval{
 		scope: scope, binding: name, dialogID: req.ID, facts: facts,
@@ -79,10 +101,16 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		if scope.readErr != nil {
 			return nil, scope.readErr
 		}
+		if decision == gate.Allow {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("one-way call has no pending approval reservation")
 	}
 	g.identity.ToolCallID = request.ToolCallID
 	g.request = request
+	if decision == gate.Allow {
+		return g, fmt.Errorf("one-way facts changed after approval; retry the tool")
+	}
 	if request.Status == actiongate.Expired {
 		return g, fmt.Errorf("one-way approval expired")
 	}
@@ -96,6 +124,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, fmt.Errorf("gate root has no authenticated queue scope")
 	}
 	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+	req.Text = withGateDetail(req.Text, match.Detail)
 	if name != "" && request.Status != actiongate.Expired {
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
 			return g, err
@@ -113,6 +142,13 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return g, err
 	}
 	return g, nil
+}
+
+func withGateDetail(text, detail string) string {
+	if detail == "" {
+		return text
+	}
+	return text + "\n\n" + detail
 }
 
 func (g *gateApproval) Close() { g.scope.Close() }
@@ -153,11 +189,11 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	repository, err := gatefacts.Discover(ctx, g.facts.Cwd)
+	var err error
+	g.facts, err = gatefacts.DiscoverForCall(ctx, g.scope.policy, g.facts, g.scope.factScope())
 	if err != nil {
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}
-	g.facts.Repository = repository
 	_, fingerprint, err := actiongate.Fingerprint(g.scope.policy, g.identity.Actor, g.scope.membership, g.facts)
 	if err != nil || fingerprint != g.request.Fingerprint {
 		return g.deny("one-way policy or repository changed; retry the tool", now)

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,6 +25,8 @@ import (
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
+
+var testLabelKey = bytes.Repeat([]byte{0x5a}, 32)
 
 // historyFixtureEnv carries the base_root for the empty-history enumerator the
 // watch fixture runs via the shared test binary (see TestMain).
@@ -178,6 +182,15 @@ func TestMain(m *testing.M) {
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		panic(err)
+	}
+	realKey := filepath.Join(realHome, ".amq", "board-label-key")
+	before, beforeErr := os.Stat(realKey)
+	if beforeErr != nil && !os.IsNotExist(beforeErr) {
+		panic(beforeErr)
+	}
 	// Parallel tests cannot call t.Setenv, so the package isolates the homes
 	// once here: in-process sources read HOME, CLAUDE_CONFIG_DIR, and CODEX_HOME
 	// from the environment, and an un-isolated run would touch the caller's real
@@ -201,7 +214,22 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	if err := os.Mkdir(filepath.Join(scratchHome, ".amq"), 0o700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchHome, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		panic(err)
+	}
 	code := m.Run()
+	after, afterErr := os.Stat(realKey)
+	switch {
+	case afterErr != nil && !os.IsNotExist(afterErr):
+		panic(afterErr)
+	case beforeErr == nil && afterErr != nil,
+		beforeErr != nil && afterErr == nil,
+		beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
+		panic("test touched the real board label key")
+	}
 	if amqTestDir != "" {
 		_ = os.RemoveAll(amqTestDir)
 	}
@@ -298,6 +326,94 @@ func TestBoardReadsUsageSettings(t *testing.T) {
 	}
 	if !partial {
 		t.Errorf("a 1 byte budget read the whole listed home: %+v", u.Accounts)
+	}
+}
+
+func legacyAccountAliasForTest(provider, home string) string {
+	sum := sha256.Sum256([]byte("container\x00account-home\x00" + provider + "\x00" + boardusage.CanonicalHome(home)))
+	return provider + "@container:" + hex.EncodeToString(sum[:6])
+}
+
+func writeLegacyAccountAliasConfig(t *testing.T, provider, accountHome string) string {
+	t.Helper()
+	home := os.Getenv("HOME")
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := legacyAccountAliasForTest(provider, accountHome)
+	body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"internal","label":"Lab"}}}}`, legacy)
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return legacy
+}
+
+func TestLegacyAccountHomeAliasWarnsAndIsIgnored(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := boardusage.CanonicalHome(filepath.Join(home, ".codex"))
+	legacy := legacyAccountAliasForTest("openai", codexHome)
+	current := board.AccountHomeAlias(testLabelKey, "openai", codexHome)
+	unrelated := "openai@container:deadbeefcafe"
+	body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"internal","label":"Lab"},%q:{"kind":"metered"},%q:{"kind":"internal"}}}}`, legacy, current, unrelated)
+	configPath := filepath.Join(home, ".amq", "board.json")
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := loadConfigFiles(t.TempDir(), home)
+	if len(warnings) != 0 {
+		t.Fatalf("legacy alias became a fatal warning: %q", warnings)
+	}
+	if len(cfg.Deprecations) != 1 || !strings.Contains(cfg.Deprecations[0], "from an older board version") || !strings.Contains(cfg.Deprecations[0], current) || !strings.Contains(cfg.Deprecations[0], "ignored") {
+		t.Fatalf("legacy alias deprecations = %q, want keyed replacement %q", cfg.Deprecations, current)
+	}
+	if _, ok := cfg.Usage.Config.Accounts[legacy]; ok {
+		t.Fatal("retired account declaration was not ignored")
+	}
+	if got := cfg.Usage.Config.Accounts[current].Kind; got != boardusage.KindMetered {
+		t.Fatalf("current keyed declaration was dropped: %q", got)
+	}
+	if got := cfg.Usage.Config.Accounts[unrelated].Kind; got != boardusage.KindInternal {
+		t.Fatalf("unrelated opaque declaration was dropped: %q", got)
+	}
+	stderr := captureStderr(t, func() { printDeprecations(cfg) })
+	if strings.Count(stderr, "from an older board version") != 1 || !strings.Contains(stderr, current) {
+		t.Fatalf("deprecation output = %q, want one keyed replacement", stderr)
+	}
+}
+
+func TestLegacyAccountHomeAliasUsesDeclaredProvider(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piHome := "/opt/containers/agent-1/.pi"
+	legacy := legacyAccountAliasForTest("anthropic", piHome)
+	body := fmt.Sprintf(`{"usage":{"homes":{"pi":[%q]},"accounts":{%q:{"kind":"internal"}}}}`, piHome, legacy)
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := loadConfigFiles(t.TempDir(), home)
+	current := board.AccountHomeAlias(testLabelKey, "anthropic", piHome)
+	if len(warnings) != 0 || len(cfg.Deprecations) != 1 || !strings.Contains(cfg.Deprecations[0], current) {
+		t.Fatalf("Pi provider retirement: warnings=%q deprecations=%q, want %q", warnings, cfg.Deprecations, current)
+	}
+	if _, ok := cfg.Usage.Config.Accounts[legacy]; ok {
+		t.Fatal("Pi home legacy declaration was not ignored")
 	}
 }
 

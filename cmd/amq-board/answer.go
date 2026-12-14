@@ -42,9 +42,7 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
-		if reason, refused := boardOwnerWriteRefusal(store); refused {
-			result := board.AnswerResult{Reason: reason}
-			result.MarkOwnerIdentityRefusal()
+		if result, done := ownerAnswerPreflight(store, env, q); done {
 			return result
 		}
 		ctx, cancel := context.WithTimeout(ctx, answerTimeout)
@@ -80,19 +78,85 @@ func boardOwnerWriteRefusal(store board.Store) (string, bool) {
 	return "", false
 }
 
-func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+func boardOwnerWriteRefusalWithEnv(store board.Store, env board.Env) (string, bool) {
 	if reason, refused := boardOwnerWriteRefusal(store); refused {
-		result := board.AnswerResult{Reason: reason}
-		result.MarkOwnerIdentityRefusal()
-		return result
+		return reason, true
 	}
 	// The browser runner can carry markers from an explicit child environment.
-	// Refuse every owner action before its specialized dispatch or action journal.
 	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
 	// owner proof must resist a hostile same-user process, not just confusion.
 	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
-		result := board.AnswerResult{Reason: boardOwnerIdentityRefusal}
+		return boardOwnerIdentityRefusal, true
+	}
+	return "", false
+}
+
+func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
+	switch action {
+	case board.ActionSendHandle:
+		return ownerSendSpec(), true
+	case board.ActionChangeModel:
+		return ownerModelChangeSpec(), true
+	case board.ActionRemoveCoder:
+		return ownerCoderRemovalSpec(), true
+	}
+	if board.IsDispatchAction(action) {
+		return ownerDispatchSpec(), true
+	}
+	return ownerActionSpec{}, false
+}
+
+func savedResultPrecedesOwnerProof(action string) bool {
+	if action == board.ActionCloseSession || action == board.ActionResumeSession {
+		return true
+	}
+	_, ok := ownerActionReplaySpec(action)
+	return ok
+}
+
+func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (board.AnswerResult, bool) {
+	saved, found, lookupErr := store.LookupOwnerAction(q)
+	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
+		result := board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}
+		if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
+			result.Recipient = q.Session
+		}
+		return result, true
+	}
+	if lookupErr != nil || !found {
+		return board.AnswerResult{}, false
+	}
+	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
+		return board.OwnerLaunchReplay(q, saved)
+	}
+	spec, ok := ownerActionReplaySpec(q.Action)
+	if !ok {
+		return board.AnswerResult{}, false
+	}
+	return spec.replay(q, saved)
+}
+
+func ownerAnswerPreflight(store board.Store, env board.Env, q board.AnswerRequest) (board.AnswerResult, bool) {
+	// Terminal replays and ID conflicts are read-only. Pending recovery and
+	// every new mutation still require owner proof before their action journal.
+	if savedResultPrecedesOwnerProof(q.Action) {
+		if notice := ownerAnswerNotice(env); notice != "" {
+			return board.AnswerResult{Reason: notice}, true
+		}
+		if result, resolved := savedOwnerResultBeforeProof(store, q); resolved {
+			return result, true
+		}
+	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := board.AnswerResult{Reason: reason}
 		result.MarkOwnerIdentityRefusal()
+		return result, true
+	}
+	return board.AnswerResult{}, false
+}
+
+func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
 	}
 	if q.Action == board.ActionStartAway || q.Action == board.ActionReturnAway {
@@ -195,7 +259,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 		runner := pinned.Run.(execRunner)
 		if err := runner.amqValidate(ctx); err != nil {
-			return refuse("owner mailbox identity changed")
+			return refuse(ownerValidationRefusal(ctx, err))
 		}
 		runners[i] = runner
 	}
@@ -408,7 +472,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	switch q.Action {
 	case "answer", "overrule", "withdraw-order", "change-order":
 		if _, ok := state.ResolvePublicMessageKey(q.Item); !ok {
-			return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+			return ownerMessage{}, state.PublicMessageKeyError(q.Item)
 		}
 	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" || q.Action == "change-order" {
@@ -416,7 +480,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	}
 	message, ok := state.MessageForPublicKey(q.Item)
 	if !ok {
-		return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+		return ownerMessage{}, state.PublicMessageKeyError(q.Item)
 	}
 	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)

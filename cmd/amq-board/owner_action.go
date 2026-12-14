@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,11 +95,28 @@ func allowlistedOwnerArgv(argv []string) bool {
 	return false
 }
 
-func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches func(context.Context) bool) string {
+func ownerValidationRefusal(ctx context.Context, err error) string {
+	log.Printf("amq-board: owner validation failed: %q", err)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return "AMQ validation timed out"
+	}
 	if ctx.Err() != nil {
 		return "request ended before dispatch"
 	}
-	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) {
+	if errors.Is(err, errAMQContextChanged) {
+		return "owner mailbox identity changed"
+	}
+	return "AMQ validation command failed"
+}
+
+func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches func(context.Context) bool) string {
+	if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "request ended before dispatch"
+	}
+	if err := runner.amqValidate(ctx); err != nil {
+		return ownerValidationRefusal(ctx, err)
+	}
+	if !versionMatches(ctx) {
 		if ctx.Err() != nil {
 			return "request ended before dispatch"
 		}
@@ -165,6 +183,11 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		if !recovering {
 			return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
 		}
+	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
+		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")

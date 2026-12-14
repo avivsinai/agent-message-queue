@@ -49,6 +49,14 @@ func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
 		"harness":           func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Harness = "pi" },
 		"working directory": func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Cwd = "/workspace/seat/other" },
 		"worktree":          func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Repository.Worktree = "/workspace/other" },
+		"checkout kind":     func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Checkout = gate.CheckoutPrimary },
+		"seat presence":     func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Seats = gate.SeatsPresent },
+		"branch claims": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.Repository.BranchWorktrees = map[string][]string{"claimed": {"/workspace/other"}}
+		},
+		"branch claim completeness": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.Repository.BranchWorktreesComplete = true
+		},
 		"remote": func(_ *gate.Policy, _ *string, f *gate.Facts) {
 			f.Repository.Remotes = maps.Clone(f.Repository.Remotes)
 			f.Repository.Remotes["origin"] = "git@example.test:other/project.git"

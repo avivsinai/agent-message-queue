@@ -23,3 +23,31 @@ func Discover(ctx context.Context, cwd string) (gate.Repository, error) {
 		CurrentBranch:  facts.CurrentBranch, Tags: facts.Tags, TagsComplete: facts.TagsComplete,
 	}, err
 }
+
+// DiscoverForCall adds only the evidence needed by the parsed call. Branch
+// claims and shared-checkout identity derive from one worktree-registry read.
+// Roster and identity evidence is separate from Git repository facts.
+func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts, scope QueueScope) (gate.Facts, error) {
+	repository, err := Discover(ctx, facts.Cwd)
+	facts.Repository = repository
+	if err != nil {
+		return facts, err
+	}
+	branchNeeded, branchErr := gate.NeedsBranchWorktrees(policy, facts)
+	branchNeeded = branchErr == nil && branchNeeded
+	sharedNeeded := gate.NeedsSharedCheckoutFacts(policy, facts)
+	var registry workspace.RegisteredWorktreeFacts
+	var registryErr error
+	if branchNeeded || sharedNeeded && scope.Queue {
+		registry, registryErr = workspace.DiscoverRegisteredWorktreeFacts(ctx, repository.Worktree)
+	}
+	if branchNeeded {
+		facts.Repository.BranchWorktrees = registry.BranchWorktrees
+		facts.Repository.BranchWorktreesComplete = registryErr == nil
+	}
+	if sharedNeeded {
+		facts.Checkout, facts.Seats = resolveSharedCheckout(repository, scope, registry, registryErr)
+	}
+	// Decide owns the user-facing invalid-input result and its audit action.
+	return facts, nil
+}

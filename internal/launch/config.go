@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
@@ -27,11 +28,13 @@ const (
 	LauncherCommands    = "commands"
 )
 
-func knownLaunchers() []string {
+// KnownLaunchers lists the backends accepted in launcher preferences.
+func KnownLaunchers() []string {
 	return []string{LauncherCMux, LauncherGhostty, LauncherRex, LauncherTMux, LauncherCommands}
 }
 
 type ProjectConfig struct {
+	External           []string                  `json:"external,omitempty"`
 	RecoverExitedSeats bool                      `json:"recover_exited_seats,omitempty"`
 	Schema             int                       `json:"schema"`
 	DefaultSession     string                    `json:"default_session"`
@@ -55,7 +58,10 @@ type ProjectAgentConfig struct {
 	// those fields from the role, RoleFile with the path it was found at, and
 	// RoleFileResolved with the file read through a symbolic link when that
 	// file is elsewhere. The seat entry itself sets none of them.
-	Role              string               `json:"role,omitempty"`
+	Role string `json:"role,omitempty"`
+	// LaunchRole is a derived seat identity, not a role file name. It is
+	// launch evidence only and never changes the declaration digest.
+	LaunchRole        string               `json:"-"`
 	RoleFile          string               `json:"-"`
 	RoleFileResolved  string               `json:"-"`
 	Adapter           string               `json:"adapter,omitempty"`
@@ -214,6 +220,9 @@ func (cfg ProjectConfig) Validate() error {
 	if err != nil {
 		return fmt.Errorf("consultant: %w", err)
 	}
+	reservedConsultant := func(handle string) bool {
+		return len(cfg.Consultants) > 0 && strings.HasPrefix(handle, cfg.DefaultSession+"-consultant-")
+	}
 	derivedConsultants := make(map[string]struct{}, len(cfg.Consultants))
 	for _, consultant := range cfg.Consultants {
 		derivedConsultants[fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)] = struct{}{}
@@ -225,7 +234,7 @@ func (cfg ProjectConfig) Validate() error {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
 		}
-		if _, derived := derivedConsultants[agent.Handle]; len(cfg.Consultants) > 0 && strings.HasPrefix(agent.Handle, cfg.DefaultSession+"-consultant-") && !derived {
+		if _, derived := derivedConsultants[agent.Handle]; reservedConsultant(agent.Handle) && !derived {
 			return fmt.Errorf("agent %d handle %q uses the reserved consultant namespace", i, agent.Handle)
 		}
 		if _, ok := seen[agent.Handle]; ok {
@@ -257,6 +266,18 @@ func (cfg ProjectConfig) Validate() error {
 			}
 			return err
 		}
+	}
+	for _, handle := range cfg.External {
+		if !canonicalSessionPattern.MatchString(handle) || handle == thread.HumanHandle {
+			return fmt.Errorf("invalid external handle %q", handle)
+		}
+		if reservedConsultant(handle) {
+			return fmt.Errorf("external handle %q uses the reserved consultant namespace", handle)
+		}
+		if _, exists := seen[handle]; exists {
+			return fmt.Errorf("duplicate participant handle %q", handle)
+		}
+		seen[handle] = struct{}{}
 	}
 	return ValidateLayoutIntent(cfg.Layout.Type)
 }
@@ -323,6 +344,12 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	return nil
 }
 
+// A mailbox has no executable seat to authorize or recover.
+func (cfg ProjectConfig) executionDeclaration() ProjectConfig {
+	cfg.External = nil
+	return cfg
+}
+
 // HasConsultants reports declaration authority, never a seat's handle.
 func (cfg ProjectConfig) HasConsultants() bool {
 	return len(cfg.Consultants) != 0
@@ -349,7 +376,7 @@ func (cfg ProjectConfig) consultantAgents() ([]ProjectAgentConfig, error) {
 		}
 		command = append(command, effortArgs...)
 		agents = append(agents, ProjectAgentConfig{
-			Handle: handle, Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
+			Handle: handle, LaunchRole: "consultant", Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
 		})
 	}
 	return agents, nil
@@ -415,7 +442,7 @@ func (cfg LocalConfig) Validate() error {
 	}
 	seen := make(map[string]struct{}, len(cfg.LauncherPreference))
 	for _, launcher := range cfg.LauncherPreference {
-		if !slices.Contains(knownLaunchers(), launcher) {
+		if !slices.Contains(KnownLaunchers(), launcher) {
 			return fmt.Errorf("unsupported launcher preference %q", launcher)
 		}
 		if _, ok := seen[launcher]; ok {

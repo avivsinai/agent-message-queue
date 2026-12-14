@@ -88,7 +88,8 @@ physical queue tree. There is no force path.
 
 `amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
 retro assignment, Claude list binding changes, browser answers, owner actions,
-owner session launches, gate denials, and away-period changes. It checks the board store's base root before session routing. The
+owner session launches, gate denials, and away-period changes. It checks the
+board store's base root before session routing. The
 session router owns the child root after that check. Read-only `catalogue` and
 snapshot reads remain available to agent sessions.
 
@@ -104,6 +105,11 @@ or CLI route and use the same fresh-login and owner-proof checks. Away pauses
 only non-ruling owner question and overrule clocks. Rulings keep their default
 time. Phone mentions, message deadlines, agent work, notifications, and
 delivery stay unchanged.
+
+A retry of a committed owner action returns its saved terminal result without
+the identity check. An ID conflict also resolves before that check. Pending
+recovery and every new mutation still require owner proof. Seat-pinned browser
+checks still apply to saved retries.
 
 ## Verify an answer delivered to your seat
 

@@ -193,13 +193,7 @@ func exportRoot(b, c *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Man
 	var hash string
 	err = dir.CreateExclusiveStream(tmp, 0600, func(w io.Writer) error {
 		var err error
-		hash, err = zapstate.Write(w, manifest, func(e zapstate.Entry) ([]byte, error) {
-			name := e.Path
-			if e.Root != "base" {
-				name = strings.TrimPrefix(e.Root, "session/") + "/" + name
-			}
-			return readRecord(b, name)
-		})
+		hash, err = writeCheckpoint(w, b, manifest)
 		return err
 	})
 	if err != nil {

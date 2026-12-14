@@ -88,10 +88,27 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f.env = f.store.LabelEnv(f.env)
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	home := os.Getenv("HOME")
+	packageHome := os.Getenv("HOME")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostID, err := os.ReadFile(filepath.Join(packageHome, ".amq", "board-host-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-host-id"), hostID, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	privateHome := filepath.Join(f.projectDir, "private-owner-home")
 	if err := os.MkdirAll(privateHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -239,7 +256,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	boundResult.Coverage.Unresolved++
-	boundResult.Coverage.Detail = strings.TrimPrefix(board.UnboundClaudeListGap(claudeHome, unboundList)+"; "+boundResult.Coverage.Detail, "; ")
+	boundResult.Coverage.Detail = strings.TrimPrefix(board.UnboundClaudeListGap(testLabelKey, claudeHome, unboundList)+"; "+boundResult.Coverage.Detail, "; ")
 	boundResult.NativeScopes[board.ClaudeListKey(claudeHome, unboundList)] = board.NativeScope{Complete: false}
 	boundResult.UnboundClaudeLists = []board.ClaudeUnboundList{{Home: claudeHome, List: unboundList}}
 	acquisition := board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input, Messages: messages, Evidence: evidence, AnswerReceipts: receipts}

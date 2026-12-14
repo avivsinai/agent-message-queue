@@ -39,6 +39,22 @@ type PushTarget struct {
 	Branch string `json:"branch,omitempty"`
 }
 
+type CheckoutKind string
+
+const (
+	CheckoutUnknown CheckoutKind = "unknown"
+	CheckoutPrimary CheckoutKind = "primary"
+	CheckoutLinked  CheckoutKind = "linked"
+)
+
+type SeatPresence string
+
+const (
+	SeatsUnknown SeatPresence = "unknown"
+	SeatsPresent SeatPresence = "present"
+	SeatsAbsent  SeatPresence = "absent"
+)
+
 // Repository contains only verified Git facts discovered by the adapter.
 type Repository struct {
 	Worktree            string              `json:"worktree,omitempty"`
@@ -53,6 +69,10 @@ type Repository struct {
 	CurrentBranch       string              `json:"current_branch,omitempty"`
 	Tags                map[string]bool     `json:"tags,omitempty"`
 	TagsComplete        bool                `json:"tags_complete,omitempty"`
+	// BranchWorktrees is empty for non-push calls, keeping unrelated worktree
+	// changes out of those calls' approval fingerprints.
+	BranchWorktrees         map[string][]string `json:"branch_worktrees,omitempty"`
+	BranchWorktreesComplete bool                `json:"branch_worktrees_complete,omitempty"`
 }
 
 // Facts is one call from a harness, independent of callbacks or persistence.
@@ -64,6 +84,8 @@ type Facts struct {
 	ToolName     string
 	ToolInput    json.RawMessage
 	Repository   Repository
+	Checkout     CheckoutKind
+	Seats        SeatPresence
 }
 
 // Result explains why a call is allowed, asked, or denied.
@@ -73,6 +95,7 @@ type Result struct {
 	Target       string `json:"target,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	DisplayInput string `json:"display_input,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 // Normalize validates configuration without reading or changing its source.
@@ -128,7 +151,10 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		return Result{Decision: Allow}, nil
 	}
 	detail := actionDetail(match.action, facts.ToolInput)
-	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
+	if match.detail != "" {
+		detail += "; " + match.detail
+	}
+	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput), Detail: Redact(match.detail)}
 	switch facts.OwnerChannel {
 	case "terminal", "buzz":
 		return result, nil
@@ -139,7 +165,7 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 }
 
-type match struct{ action, target string }
+type match struct{ action, target, detail string }
 
 func actionDetail(action string, input json.RawMessage) string {
 	var fields struct {

@@ -14,6 +14,9 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 	}
 	for i := range inbox.Answered {
 		row := &inbox.Answered[i]
+		if row.settledInChat {
+			continue
+		}
 		row.Answer = answerText(s.verifiedMessage(row.ID))
 	}
 	rows := inbox.Decided
@@ -31,7 +34,7 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 // FillCard checks every adopted quote against its recorded byte span. A JSON
 // card additionally exposes complete attached messages.
 func (s Snapshot) FillCard(card *Card, bodies bool) error {
-	defer publicMessageCard(card)
+	defer publicMessageCard(card, s.labelKey)
 	if s.evidence == nil {
 		return nil
 	}

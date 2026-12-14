@@ -101,8 +101,8 @@ type DecidedRecord struct {
 	Read         *Action       `json:"read,omitempty"`
 }
 
-// AnsweredItem is one question the owner answered recently. It asks for
-// nothing and is separate from the owner's waiting items.
+// AnsweredItem is one question the owner answered or settled in chat
+// recently. It asks for nothing and is separate from the owner's waiting items.
 type AnsweredItem struct {
 	ID         string    `json:"id"`
 	Title      string    `json:"title"`
@@ -112,6 +112,8 @@ type AnsweredItem struct {
 	ReadBy     string    `json:"read_by,omitempty"`
 	ReadAt     time.Time `json:"read_at,omitzero"`
 	Read       *Action   `json:"read,omitempty"`
+
+	settledInChat bool
 }
 
 // OwnerMail is the owner's unread mail in one session. It is never an item.
@@ -323,6 +325,10 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
 	inbox.Answered = answeredItems(messages, answerReceipts, now)
+	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now)...)
+	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
+		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
+	})
 	decided := s.decidedRecords(now, decidedWindow, peers, sessionPaths)
 	period, away := activeAwayPeriod(s.AwayPeriods, now)
 	if away {
