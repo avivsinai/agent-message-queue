@@ -296,6 +296,7 @@
     "Snapshot.Input.Results[0].Result.Instructions[0].ProgressAt": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].PromotionID": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].Reason": true,
+    "Snapshot.Input.Results[0].Result.Instructions[0].Root": false,
     "Snapshot.Input.Results[0].Result.Instructions[0].State": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].Type": true,
     "Snapshot.Input.Results[0].Result.Instructions[0].Words": true,

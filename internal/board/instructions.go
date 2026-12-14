@@ -54,6 +54,7 @@ func HasInstructionLifecycleMessages(messages []Message) bool {
 
 // OwnerInstruction is the public, read-only lifecycle of one promoted owner record.
 type OwnerInstruction struct {
+	Root        string `json:"-"`
 	ID          string `json:"id"`
 	Type        string `json:"type"`
 	State       string `json:"state"`
@@ -79,8 +80,11 @@ func ownerInstructionAge(instruction OwnerInstruction, now time.Time) (time.Dura
 
 func instructionProgressAt(index requestIndex, instruction OwnerInstruction) time.Time {
 	var latest time.Time
+	if instruction.Root == "" {
+		return latest
+	}
 	for key, message := range index.s.Messages {
-		if !isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
+		if message.Namespace != instruction.Root || !isRequestKind(message.Kind) || !slices.Contains(message.Refs, instruction.ID) && !slices.Contains(message.Refs, instruction.PromotionID) {
 			continue
 		}
 		opener := index.s.messageEnvelope(key)
@@ -229,8 +233,8 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 			Kind:    ProblemInstructionOverdue,
 			Request: instruction.ID,
 			Handle:  instruction.Assignee,
-			Text: fmt.Sprintf("Owner instruction %s has had no progress for %s: %s",
-				clean(instruction.ID), now.Sub(clock).Round(time.Second), cleanInstructionWords(firstLine(instruction.Words))),
+			Text: fmt.Sprintf("Owner instruction %s has had no progress for %s. Open the owner instructions view for details.",
+				clean(instruction.ID), now.Sub(clock).Round(time.Second)),
 		}
 		problems = append(problems, problem)
 	}

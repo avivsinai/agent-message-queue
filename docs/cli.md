@@ -1522,7 +1522,7 @@ Usage:
 
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
-The open filter caches header flags at extensions/instructions/instruction-headers.json.
+The open filter reads current headers; file size and mtime never substitute for lifecycle evidence.
 
 Options:
   -ignore-session-pin

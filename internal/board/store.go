@@ -543,6 +543,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 			held.evidence = newMessageSource(ctx, s)
 			held.evidence.publicKeys = publicKeys
 		}
+		s.attachOwnerInstructions(&held)
 		return held, nil
 	}
 	doc, err := raw.document(content, false)
@@ -795,6 +796,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 		return state, err
 	}
 	state.publication = publicationIdentity{content: doc.content, generation: state.Generation, directory: s.Dir}
+	s.attachOwnerInstructions(&state)
 	return state, readContextError(ctx, "validating the published snapshot")
 }
 
@@ -1102,6 +1104,7 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 }
 
 func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh *passFreshness) error {
+	s.publishOwnerInstructions(state)
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}

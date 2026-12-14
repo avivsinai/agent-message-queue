@@ -418,12 +418,11 @@ func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) 
 	return history, nil
 }
 
-// scanInstructionHistoryForOpen caches flags by folder path, size and mtime.
-// Later runs list the owner folders but read only lifecycle evidence and new or changed paths.
+// scanInstructionHistoryForOpen reads every current header before using
+// lifecycle evidence. File size and mtime cannot prove that a replacement is
+// unchanged, so no cached negative flag can hide a new promotion.
 func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
 	history := newInstructionHistory()
-	cache := loadInstructionHeaderCache(root)
-	seen := map[string]bool{}
 	found := false
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
@@ -439,52 +438,27 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
 				continue
 			}
-			cacheKey := filepath.Join(string(leaf), name)
-			seen[cacheKey] = true
 			path := filepath.Join(dir, name)
-			info, err := entry.Info()
+			header, err := format.ReadHeaderFileRoot(root, path)
 			if err != nil {
-				return instructionHistory{}, false, fmt.Errorf("stat owner instruction history %s: %w", name, err)
+				return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
 			}
-			flags, cached := cache.Entries[cacheKey]
-			if cached && (flags.Size != info.Size() || flags.MTimeNS != info.ModTime().UnixNano()) {
-				cached = false
-			}
-			if !cached {
-				header, err := format.ReadHeaderFileRoot(root, path)
-				if err != nil {
-					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
-				}
-				history.headers[path] = header
-				_, lifecycle := header.Context[LifecycleContext]
-				_, capture := header.Context[CaptureContext]
-				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"), Capture: capture,
-					Size: info.Size(), MTimeNS: info.ModTime().UnixNano()}
-				cache.put(cacheKey, flags)
-			}
-			if !flags.Lifecycle {
+			history.headers[path] = header
+			_, lifecycle := header.Context[LifecycleContext]
+			if !lifecycle && !slices.Contains(header.Labels, "standing-order-withdrawn") {
 				continue
-			}
-			if _, cached := history.headers[path]; !cached {
-				message, err := format.ReadMessageFileRoot(root, path)
-				if err != nil {
-					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
-				}
-				history.headers[path] = message.Header
-				history.fullMessages[path] = message
 			}
 			history.files[path] = true
 			if err := history.readUserFile(root, leaf, name); err != nil {
 				return instructionHistory{}, false, err
 			}
-			if _, lifecycle := history.headers[path].Context[LifecycleContext]; lifecycle {
+			if lifecycle {
 				found = true
 			}
 		}
 	}
 	rebuildInstructionMessages(&history)
 	rebuildInstructionErrors(&history)
-	cache.save(root.Base(), seen)
 	return history, found, nil
 }
 

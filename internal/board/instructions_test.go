@@ -209,8 +209,12 @@ func TestCheckFlagsOnlyPromotedInstructionsOverdue(t *testing.T) {
 		t.Fatalf("overdue problems = %#v", overdue)
 	}
 	problem := overdue[0]
-	if problem.Request != "open-old" || problem.Handle != "worker-a" || !strings.Contains(problem.Text, "Review the release evidence.") {
+	if problem.Request != "open-old" || problem.Handle != "worker-a" || strings.Contains(problem.Text, "Review the release evidence.") {
 		t.Fatalf("problem = %#v", problem)
+	}
+	encoded, err := json.Marshal(problem)
+	if err != nil || strings.Contains(string(encoded), "Review the release evidence.") {
+		t.Fatalf("problem JSON exposes owner words: %s, %v", encoded, err)
 	}
 }
 

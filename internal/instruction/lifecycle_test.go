@@ -2,7 +2,6 @@ package instruction
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -169,143 +168,7 @@ func TestProjectOpenKeepsEarliestValidPromotionDuringRace(t *testing.T) {
 	}
 }
 
-func TestProjectOpenReusesCachedLegacyHeaders(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix file permissions prove which files were read")
-	}
-	root, _, promotion, _ := promotedFixture(t, "lead", "coder")
-	paths := make([]string, 0, 21)
-	var firstLegacy []byte
-	for i := 0; i < 20; i++ {
-		id := fmt.Sprintf("legacy-%02d", i)
-		message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
-			From: thread.HumanHandle, To: []string{"coder"}, Kind: format.KindTodo, Thread: "legacy",
-			Created: "2026-01-02T00:00:00Z"}, Body: "legacy\n"}
-		data, err := message.Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			firstLegacy = data
-		}
-		relative := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", id+".md")
-		if _, err := root.WriteFileAtomic(filepath.Dir(relative), filepath.Base(relative), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, filepath.Join(root.Base(), relative))
-	}
-	if err := root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxInboxCur); err != nil {
-		t.Fatal(err)
-	}
-	duplicate := filepath.Join("agents", thread.HumanHandle, "inbox", "cur", "legacy-00.md")
-	if _, err := root.WriteFileAtomic(filepath.Dir(duplicate), filepath.Base(duplicate), firstLegacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	paths = append(paths, filepath.Join(root.Base(), duplicate))
-	setMode := func(mode os.FileMode) {
-		t.Helper()
-		for _, path := range paths {
-			if err := os.Chmod(path, mode); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Fatal(err)
-			}
-		}
-	}
-	defer setMode(0o600)
-	projections, err := ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("first projection = %#v, %v", projections, err)
-	}
-	if _, err := os.Stat(filepath.Join(root.Base(), "extensions", "board")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("open projection created the board store: %v", err)
-	}
-	setMode(0o000)
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("cached projection read a legacy header: %#v, %v", projections, err)
-	}
-	data, err := os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cache instructionHeaderCache
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"outbox/sent/legacy-00.md", "inbox/cur/legacy-00.md"} {
-		if _, found := cache.Entries[key]; !found {
-			t.Fatalf("folder-relative cache entry %q missing: %#v", key, cache.Entries)
-		}
-	}
-	setMode(0o600)
-	if err := os.WriteFile(instructionHeaderCachePath(root.Base()), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("corrupt-cache projection = %#v, %v", projections, err)
-	}
-	setMode(0o000)
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("rewritten-cache projection = %#v, %v", projections, err)
-	}
-	setMode(0o600)
-	data, err = os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	cache.Version++
-	for key, flags := range cache.Entries {
-		if strings.HasSuffix(key, "/"+promotion.MessageID+".md") {
-			flags.Lifecycle = false
-			flags.Capture = false
-			cache.Entries[key] = flags
-		}
-	}
-	data, err = json.Marshal(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(instructionHeaderCachePath(root.Base()), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("wrong-version cache did not rebuild: %#v, %v", projections, err)
-	}
-	setMode(0o000)
-	projections, err = ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("wrong-version cache was not rewritten: %#v, %v", projections, err)
-	}
-	setMode(0o600)
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := ProjectOpen(root); err != nil {
-		t.Fatal(err)
-	}
-	data, err = os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache = instructionHeaderCache{}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	for key := range cache.Entries {
-		if strings.Contains(filepath.Base(key), "legacy-") {
-			t.Fatalf("deleted message remains in cache: %s", key)
-		}
-	}
-}
-
-func TestProjectOpenWithoutEvidenceDoesNotWriteCache(t *testing.T) {
+func TestProjectOpenWithoutEvidenceDoesNotWriteDerivedState(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		legacy bool
@@ -336,6 +199,7 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 	}{
 		{name: "same size different mtime", sameSize: true},
 		{name: "different size same mtime", sameMTime: true},
+		{name: "same size and mtime", sameSize: true, sameMTime: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, input := newLifecycleRecord(t, "replace the cached legacy ID\n")
@@ -411,7 +275,7 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 	}
 }
 
-func TestProjectOpenCachedLookupErrorFails(t *testing.T) {
+func TestProjectOpenLookupErrorFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix file permissions prove lookup failures")
 	}
@@ -427,51 +291,6 @@ func TestProjectOpenCachedLookupErrorFails(t *testing.T) {
 	defer func() { _ = os.Chmod(path, 0o600) }()
 	if projections, err := ProjectOpen(root); err == nil {
 		t.Fatalf("unreadable promoted capture returned %#v without an error", projections)
-	}
-}
-
-func TestProjectOpenRefusesSymlinkedCacheDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix symlinks prove the cache boundary")
-	}
-	root, _, _, _ := promotedFixture(t, "lead", "coder")
-	if _, err := ProjectOpen(root); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(instructionHeaderCachePath(root.Base()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cache instructionHeaderCache
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatal(err)
-	}
-	for key, flags := range cache.Entries {
-		flags.Lifecycle = false
-		flags.Capture = false
-		cache.Entries[key] = flags
-	}
-	data, err = json.Marshal(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	external := t.TempDir()
-	if err := os.WriteFile(filepath.Join(external, "instruction-headers.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cacheDir := filepath.Dir(instructionHeaderCachePath(root.Base()))
-	if err := os.RemoveAll(cacheDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(external, cacheDir); err != nil {
-		t.Fatal(err)
-	}
-	projections, err := ProjectOpen(root)
-	if err != nil || len(projections) != 1 {
-		t.Fatalf("symlinked cache projections = %#v, %v", projections, err)
-	}
-	if after, err := os.ReadFile(filepath.Join(external, "instruction-headers.json")); err != nil || !bytes.Equal(after, data) {
-		t.Fatalf("cache written through the symlinked folder: %v", err)
 	}
 }
 

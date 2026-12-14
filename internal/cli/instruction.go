@@ -45,7 +45,10 @@ func ownerInstructionFlags(common *commonFlags) error {
 		return UsageError("this instruction operation must run as the reserved %q mailbox", thread.HumanHandle)
 	}
 	common.Me = me
-	return guardReservedOwnerHandle(me)
+	if err := guardReservedOwnerHandle(me); err != nil {
+		return err
+	}
+	return guardOwnerProofWrite(resolveRoot(common.Root), me)
 }
 
 func runInstruction(args []string) error {
@@ -127,7 +130,7 @@ func runInstructionList(args []string) error {
 	usage := usageWithFlags(fs, "amq instruction list [--state open] --json [options]",
 		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
-		"The open filter caches header flags at extensions/instructions/instruction-headers.json.")
+		"The open filter reads current headers; file size and mtime never substitute for lifecycle evidence.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
