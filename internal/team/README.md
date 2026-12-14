@@ -24,7 +24,7 @@ message text or a separate confirmation count.
 Declare a session whose agents already exist without starting or restarting them:
 
 ```sh
-amq team declare --lead captain=opus --coder builder=gpt-astra collab
+amq team declare --lead captain=opus --coder writer=gpt-astra collab
 ```
 
 Every handle must be in the session or base roster. `agentidentity` supplies the
@@ -51,7 +51,7 @@ model string is stored; declaration does not normalize it.
   "name": "collab",
   "session": "collab",
   "lead": {"handle": "captain", "model": "opus"},
-  "coders": [{"handle": "builder", "model": "gpt-astra"}]
+  "coders": [{"handle": "writer", "model": "gpt-astra"}]
 }
 ```
 
