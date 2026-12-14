@@ -296,8 +296,7 @@ bytes. A URL uses HTTPS, or HTTP to loopback with the exact host
 also reject user names and passwords. Unknown fields, case variants,
 incorrect JSON types and nulls are refused.
 `send` and `reply` report these failures as usage errors naming the field.
-The board computes a blocked-card count from tracker relations; an agent
-never declares that count in `triage`. Readers released before this block
+Readers released before this block
 ignore it and keep showing the question and its options.
 
 ### Door, record, and the task the message is about
