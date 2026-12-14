@@ -57,7 +57,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	view, err := zaptx.Read(*root, tx)
 	if op != "status" && (errors.Is(err, zaptx.ErrUnknown) || err == nil && view.Pull && view.Role == zaptx.Destination) {
-		if err := recoverPull(context.Background(), *root, tx, op == "abort"); err != nil {
+		if err := recoverPull(zapCommandContext(), *root, tx, op == "abort"); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)
@@ -72,16 +72,19 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	if op == "status" {
 		return zapPrintTransaction(view, jsonOut)
 	}
+	if op == "recover" && view.PullCaller != "" {
+		return reportRootError(pullCallerRemedy(view), exitcode.ExitActionRequired, jsonOut)
+	}
 	if view.Next == "inspect" && op != "recover" {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
 	}
 	if op == "recover" {
 		if isSourceRecoveryPhase(view) {
-			view, err = recoverSource(context.Background(), *root, tx)
+			view, err = recoverSource(zapCommandContext(), *root, tx)
 		} else if view.Role == zaptx.Source {
 			err = errSourcePreGrantRecovery(*root, tx)
 		} else {
-			err = zaptx.Activate(context.Background(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
+			err = zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
 		}
 		if err != nil {
 			code := exitcode.ExitActionRequired
@@ -102,9 +105,9 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "abort" {
 		if !view.CanAbort() {
-			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap recover to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --tx to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
 		}
-		if err := abortSource(context.Background(), *root, tx); err != nil {
+		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)
@@ -131,6 +134,9 @@ func zapPrintTransaction(view zaptx.View, jsonOut bool) int {
 	fmt.Printf("tx %s role %s phase %s epoch %d gate %s", view.Tx, view.Role, view.Phase, view.Epoch, view.Gate)
 	if view.Digest != "" {
 		fmt.Printf(" digest %s", view.Digest)
+	}
+	if view.PullCaller != "" {
+		fmt.Printf(" caller %s", view.PullCaller)
 	}
 	fmt.Printf(" can_abort %t next %s\n", view.CanAbort(), view.Next)
 	return 0

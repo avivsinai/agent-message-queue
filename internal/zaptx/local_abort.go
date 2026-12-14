@@ -20,7 +20,7 @@ func localAbort(c *fsq.DeliveryRoot, g zapgate.Gate, s state, idx index) (LocalA
 	// aborting excludes a concurrent grant under the same control lock.
 	open := g.State == zapgate.StateOpen && g.Reason == ""
 	fenced := g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonTransferFence && g.Generation == s.generation
-	if s.phase != "aborting" || s.begin.Role != Source || idx.pending != s.tx || (!open && !fenced) || s.view(g).Next != "abort" || s.begin.Epoch != idx.epoch+1 {
+	if s.phase != "aborting" || s.begin.Role != Source || idx.pending != s.tx || (!open && !fenced) || s.localView(g).Next != "abort" || s.begin.Epoch != idx.epoch+1 {
 		return LocalAbort{}, ErrConflict
 	}
 	if idx.epoch == 0 && s.begin.Predecessor != strings.Repeat("0", 64) {

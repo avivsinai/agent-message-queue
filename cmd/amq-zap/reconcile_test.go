@@ -181,7 +181,7 @@ func TestPushAfterReclaim(t *testing.T) {
 	if h.Epoch != retired.Grant.Epoch || h.GrantHash != retired.Grant.GrantHash {
 		t.Fatalf("history after discharge: %+v, want prior grant %+v", h, retired.Grant)
 	}
-	v, err := pushTransfer(t.Context(), a.Env, a.PeerHostID, map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true})
+	v, err := pushTransfer(zapCommandContext(), a.Env, a.PeerHostID, map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true})
 	mustOK(t, err)
 	got, err := zaptx.Read(b.Root, v.Tx)
 	mustOK(t, err)

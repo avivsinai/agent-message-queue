@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,11 +62,15 @@ func roundTripSlot(t *testing.T, name, peer string, local, remote bridge.HostKey
 // The transfer boundary is the authenticated stdio pipe. Use the test binary
 // as the companion so the child runs the same production command dispatcher.
 func TestZapRoundTrip(t *testing.T) {
-	if len(os.Args) >= 6 && os.Args[len(os.Args)-4] == "serve" {
-		if root := os.Getenv("ZAP_TEST_CHILD_ROOT"); root == "" || root != os.Args[len(os.Args)-1] || root != filepath.Join(os.Getenv("HOME"), "root") {
+	boundary := slices.Index(os.Args, "--")
+	if root, child := os.LookupEnv("ZAP_TEST_CHILD_ROOT"); child || boundary >= 0 {
+		argv := os.Args[boundary+1:]
+		validArgs := len(argv) == 5 || len(argv) == 7 && argv[5] == "--peer"
+		if boundary < 0 || !validArgs || !slices.Equal(argv[1:5], []string{"serve", "--stdio", "--root", root}) ||
+			root == "" || root != filepath.Join(os.Getenv("HOME"), "root") {
 			t.Fatal("missing private child slot")
 		}
-		os.Exit(run(os.Args[len(os.Args)-4:]))
+		os.Exit(run(argv[1:]))
 	}
 	a, b, message := pushBeforeReturn(t)
 	rel := "agents/builder/inbox/new/return.md"
@@ -172,19 +177,12 @@ func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
 	return a, b, message
 }
 
-// Review found that losing the grant left both slots fenced because only
-// the destination had a dial route back to the source.
-func TestPullRecoverReplaysLostGrant(t *testing.T) {
-	a, b, _ := pushBeforeReturn(t)
-	d := newDestination(t.Context(), a)
-	d.pull = true
-	cfg := destinationConfig(d)
-	drop := errors.New("disconnect before receiving grant")
-	cfg.Grant = func(zaptx.Grant) error { return drop }
+func interruptPull(t *testing.T, ctx context.Context, a zapslot.Slot, d *destination, cfg zapwire.ServerConfig) (string, error) {
+	t.Helper()
 	peer, err := xferv3.ParseHost(a.PeerHostID)
 	mustOK(t, err)
 	var tx string
-	err = zapwire.DialConfigured(t.Context(), a.Root, a.PeerHostID, func(ctx context.Context, p zaptx.Peer) error {
+	err = zapwire.DialConfigured(ctx, a.Root, a.PeerHostID, func(ctx context.Context, p zaptx.Peer) error {
 		conn := p.(*zapwire.Conn)
 		h, err := conn.Pull(ctx, zaptx.Pull{Proto: zapwire.Protocol, Env: a.Env, DstSlot: a.Incarnation, Epoch: 1, Versions: cfg.Versions})
 		if err != nil {
@@ -194,6 +192,82 @@ func TestPullRecoverReplaysLostGrant(t *testing.T) {
 		return conn.ReceivePull(ctx, peer, cfg, h)
 	})
 	mustOK(t, d.Close())
+	return tx, err
+}
+
+// Review found that a lost pull offer made the source attempt a push handshake.
+func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
+	a, b, _ := pushBeforeReturn(t)
+	ctx, cancel := context.WithCancel(zapCommandContext())
+	defer cancel()
+	d := newDestination(ctx, a)
+	d.pull = true
+	cfg := destinationConfig(d)
+	cfg.PreflightOffer = func(zaptx.Offer) error { cancel(); return context.Canceled }
+	tx, err := interruptPull(t, ctx, a, d, cfg)
+	if err == nil || tx == "" {
+		t.Fatalf("expected interrupted pull, got %q, %v", tx, err)
+	}
+	t.Setenv("HOME", b.Workspace)
+	v, err := zaptx.Read(b.Root, tx)
+	mustOK(t, err)
+	if v.Phase != "sealed" {
+		t.Fatalf("expected sealed source, got %+v", v)
+	}
+	_, err = recoverSourceDial(t.Context(), b.Root, tx, func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error {
+		t.Fatal("pull source dialed the caller")
+		return nil
+	})
+	want := "UNSETTLED_STATE: run amq-zap recover " + tx + " on a"
+	if err == nil || err.Error() != want || v.Next != "recover-on-peer" {
+		t.Fatalf("source recovery = %v, status %+v, want %s", err, v, want)
+	}
+	// Review found a permanently lost caller left the pull source fenced
+	// with neither a grant to reclaim nor an abort to settle.
+	t.Run("source can settle when the caller is lost", func(t *testing.T) {
+		_, err := zapslot.InspectRecovery(b.Root, b.Env, "")
+		var pending *zaptx.PendingRecovery
+		if !errors.As(err, &pending) || pending.Tx != tx {
+			t.Fatalf("reclaim before abort: %v", err)
+		}
+		lost := errors.New("caller unreachable")
+		err = abortSourceDial(t.Context(), b.Root, tx, func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error {
+			return lost
+		})
+		if !errors.Is(err, lost) || !strings.Contains(err.Error(), "--settle-local") || !v.CanAbort() {
+			t.Fatalf("abort on source: %v, status %+v", err, v)
+		}
+		pendingView, err := zaptx.Read(b.Root, tx)
+		mustOK(t, err)
+		if pendingView.Phase != "aborting" || pendingView.Next != "abort" {
+			t.Fatalf("pending abort: %+v", pendingView)
+		}
+		e, err := zaptx.InspectLocalAbort(b.Root, tx)
+		mustOK(t, err)
+		mustOK(t, zaptx.SettleLocalAbort(b.Root, e))
+		v, err := zaptx.Read(b.Root, tx)
+		mustOK(t, err)
+		if v.Phase != "aborted" || v.Next != "none" || v.Gate != zapgate.StateOpen {
+			t.Fatalf("after local settlement: %+v", v)
+		}
+		_, err = zapslot.InspectRecovery(b.Root, b.Env, "")
+		if err == nil || err.Error() != "this host already owns "+b.Env {
+			t.Fatalf("reclaim after settlement: %v", err)
+		}
+	})
+}
+
+// Review found that losing the grant left both slots fenced because only
+// the destination had a dial route back to the source.
+func TestPullRecoverReplaysLostGrant(t *testing.T) {
+	a, b, _ := pushBeforeReturn(t)
+	ctx := zapCommandContext()
+	d := newDestination(ctx, a)
+	d.pull = true
+	cfg := destinationConfig(d)
+	drop := errors.New("disconnect before receiving grant")
+	cfg.Grant = func(zaptx.Grant) error { return drop }
+	tx, err := interruptPull(t, ctx, a, d, cfg)
 	if !errors.Is(err, drop) {
 		t.Fatalf("did not reach grant: %v", err)
 	}
@@ -218,5 +292,11 @@ func TestPullRecoverReplaysLostGrant(t *testing.T) {
 		t.Fatalf("recover exit %d", code)
 	}
 	check(a, "active", true)
+	check(b, "acked", true)
+	// Review found the caller remedy also blocked local terminal cleanup.
+	t.Setenv("HOME", b.Workspace)
+	if code := run([]string{"recover", "--root", b.Root, tx}); code != 0 {
+		t.Fatalf("local recovery on the pull source exited %d", code)
+	}
 	check(b, "acked", true)
 }

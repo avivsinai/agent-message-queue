@@ -36,27 +36,14 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 			t.Fatalf("initialize scope: %v %s", err, out)
 		}
 	}
-	local, err := bridge.GenerateHostKey("local")
-	mustOK(t, err)
-	mustOK(t, bridge.WriteIdentity(root, local))
-	put(t, bridge.HostIDPath(root), []byte("source\n"))
-	other, err := bridge.GenerateHostKey("remote")
-	mustOK(t, err)
-	mustOK(t, bridge.WriteTrusted(root, "destination", other.Private.Public().(ed25519.PublicKey), other.Generation))
-	host, err := xferv3.ParseHost("destination")
-	mustOK(t, err)
-	key, err := xferv3.StaticFromSeed(other.Private.Seed())
-	mustOK(t, err)
-	peer, err := xferv3.NewPeer(host, nil, key.Public())
-	mustOK(t, err)
-	mustOK(t, xferv3.StorePeer(root, peer))
+	host := planPeer(t, root)
 	mustOK(t, zapgate.SlotAdd(root, filepath.Join(dir, "control"), "demo", "local"))
 	before := tree(t, dir)
 	gate, marker, err := zapgate.Status(root)
 	mustOK(t, err)
 	scope, err := loadPlanScope(t.Context(), dir, "demo", root)
 	mustOK(t, err)
-	report := planReport{Scope: scope, Source: gate, Peer: host.String()}
+	report := planReport{Scope: scope, Source: gate, Peer: host}
 	mustOK(t, report.inspectQueue(marker))
 	mustOK(t, report.inspectGit(t.Context(), dir, marker.Control))
 	report.Scope.Repositories = []planRepository{{ID: "app", Worktrees: []string{"."}}}
@@ -113,4 +100,23 @@ func TestPlanScopeRefusesMainWorktreeSelection(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "zap moves linked worktrees only") {
 		t.Fatalf("main selection error = %v", err)
 	}
+}
+
+func planPeer(t *testing.T, root string) string {
+	t.Helper()
+	local, err := bridge.GenerateHostKey("local")
+	mustOK(t, err)
+	mustOK(t, bridge.WriteIdentity(root, local))
+	put(t, bridge.HostIDPath(root), []byte("source\n"))
+	other, err := bridge.GenerateHostKey("remote")
+	mustOK(t, err)
+	mustOK(t, bridge.WriteTrusted(root, "destination", other.Private.Public().(ed25519.PublicKey), other.Generation))
+	host, err := xferv3.ParseHost("destination")
+	mustOK(t, err)
+	key, err := xferv3.StaticFromSeed(other.Private.Seed())
+	mustOK(t, err)
+	peer, err := xferv3.NewPeer(host, nil, key.Public())
+	mustOK(t, err)
+	mustOK(t, xferv3.StorePeer(root, peer))
+	return host.String()
 }

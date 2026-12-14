@@ -1,8 +1,11 @@
 package zaptx
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -103,10 +106,12 @@ func FinishSource(root, tx string) error {
 // Prepared and Grant are already bound to Begin; callers never reconstruct
 // them from a peer response after a crash.
 type SourceEvidence struct {
-	View     View
-	Begin    Begin
-	Prepared Prepared
-	Grant    Grant
+	Intent     *SourceIntent
+	Generation uint64
+	View       View
+	Begin      Begin
+	Prepared   Prepared
+	Grant      Grant
 }
 
 // ReadSourceEvidence returns one source transaction under control.lock. It is
@@ -139,6 +144,60 @@ func CompleteSourceAck(root, tx string) error {
 		}
 	}
 	return FinishSource(root, tx)
+}
+
+// ResumeSealLocked authenticates the manifest while the caller holds the
+// transfer family lock. Only the pending source may reuse its sealed bytes.
+func ResumeSealLocked(c *fsq.DeliveryRoot, g zapgate.Gate, e SourceEvidence) (SourceSeal, error) {
+	s, idx, err := scan(c, g, e.View.Tx)
+	if err != nil {
+		return SourceSeal{}, err
+	}
+	if idx.pending != s.tx || s.begin.Role != Source || s.begin != e.Begin || s.view(g) != e.View || (s.phase != "sealed" && s.phase != "prepared") || s.generation != g.Generation || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		return SourceSeal{}, ErrConflict
+	}
+	seal := SourceSeal{Tx: s.tx, Digest: s.digest}
+	err = seal.readManifest(c)
+	return seal, err
+}
+
+// StartSealLocked discards only uncommitted source bytes. The caller holds
+// the transfer family lock continuously through CommitSealLocked.
+func StartSealLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (*fsq.DeliveryRoot, error) {
+	if !ValidTx(tx) || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		return nil, ErrConflict
+	}
+	s, idx, err := scan(c, g, tx)
+	if err != nil {
+		return nil, err
+	}
+	if idx.pending != tx || s.phase != "fenced" || s.begin.Role != Source || s.generation+1 != g.Generation {
+		return nil, ErrConflict
+	}
+	name := "seal-" + tx
+	if info, err := c.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		return c.CreateDirectChildExclusive(name, 0700)
+	} else if err != nil {
+		return nil, err
+	} else if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, ErrConflict
+	}
+	if err := c.RemoveAllDirectChild(name); err != nil {
+		return nil, err
+	}
+	if err := c.SyncDir("."); err != nil {
+		return nil, err
+	}
+	return c.CreateDirectChildExclusive(name, 0700)
+}
+
+// CommitSealLocked binds the durable manifest before another recovery can
+// mistake a completed archive for an interrupted build.
+func CommitSealLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, digest string) error {
+	if !ValidTx(tx) || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
+		return ErrConflict
+	}
+	return appendTransferLocked(c, g, tx, Record{Phase: "sealed", Digest: digest, At: time.Now().UTC()})
 }
 
 // PullHistory permits only a return to the previous source. An interrupted
@@ -201,9 +260,16 @@ func PullSourceEvidence(root, peer string, req Pull) (SourceEvidence, error) {
 	})
 	return e, err
 }
+
 func (s state) sourceEvidence(g zapgate.Gate) SourceEvidence {
 	var evidence SourceEvidence
 	evidence.View = s.view(g)
+	evidence.Generation = s.generation
+	for _, r := range s.records {
+		if r.Phase == "fenced" {
+			evidence.Intent = r.Intent
+		}
+	}
 	evidence.Begin = s.begin
 	evidence.Prepared = s.prepared
 	evidence.Grant = Grant{Tx: s.tx, Epoch: s.begin.Epoch, GrantHash: GrantDigest(s.tx, s.begin, s.prepared)}

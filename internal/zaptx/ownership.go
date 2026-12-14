@@ -76,6 +76,9 @@ func InspectOwnershipLocked(c *fsq.DeliveryRoot, g zapgate.Gate, root string) (R
 		}
 		return s.evidence(), nil
 	}
+	if s.phase == "active" && g.State == zapgate.StateOpen && g.Reason == "" {
+		return ReclaimEvidence{}, fmt.Errorf("this host already owns %s", g.Env)
+	}
 	if !s.lostOwner(g) {
 		if s.begin.Role == Source && !s.terminal() {
 			return ReclaimEvidence{}, &PendingRecovery{Root: root, Tx: s.tx}

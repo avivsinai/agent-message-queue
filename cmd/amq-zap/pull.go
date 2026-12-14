@@ -25,7 +25,7 @@ func zapRunPull(args []string, jsonOut bool) int {
 	if err != nil {
 		return reportRootError(err, exitcode.ExitUsage, jsonOut)
 	}
-	view, err := pullTransfer(context.Background(), args[0], peer)
+	view, err := pullTransfer(zapCommandContext(), args[0], peer)
 	if err != nil {
 		code := exitcode.ExitActionRequired
 		if errors.Is(err, context.DeadlineExceeded) || commanddial.IsIdleTimeout(err) {

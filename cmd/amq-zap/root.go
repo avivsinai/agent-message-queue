@@ -163,6 +163,7 @@ func offline(op, root, file, digest string) (result rootResult, err error) {
 	return result, err
 }
 
+// A temporary output stays private until all bytes and the second scan agree.
 func exportRoot(b, c *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Manifest, file string) (string, error) {
 	parent := filepath.Dir(file)
 	id, err := fsq.SnapshotDeliveryRoot(parent)
