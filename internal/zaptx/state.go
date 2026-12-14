@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
 const (
@@ -37,7 +38,14 @@ type Begin struct {
 	Nonce       string `json:"nonce"`
 }
 
+// SourceIntent binds the choices that cannot be reconstructed from a closed gate.
+type SourceIntent struct {
+	Scope   string             `json:"scope_sha256"`
+	Waivers []zapstate.Handoff `json:"waivers,omitempty"`
+}
+
 type Record struct {
+	Intent             *SourceIntent `json:"intent,omitempty"`
 	At                 time.Time     `json:"at,omitzero"`
 	Prior              *zapgate.Gate `json:"prior,omitempty"`
 	Plan               string        `json:"plan,omitempty"`
@@ -134,6 +142,19 @@ func (s *state) advance(r Record) error {
 	case "fenced":
 		if !src || s.phase != "begin" {
 			return ErrConflict
+		}
+		if r.Intent != nil {
+			// Leave room for the remaining records in the bounded journal.
+			raw, err := json.Marshal(r.Intent)
+			if err != nil || len(raw) > maxJournalBytes/4 || !hexID(r.Intent.Scope, 64) {
+				return ErrConflict
+			}
+			for _, w := range r.Intent.Waivers {
+				if !label(w.Seat) || !label(w.Root) || w.ID != "" || !w.Waived {
+					return ErrConflict
+				}
+			}
+			expected.Intent = r.Intent
 		}
 	case "sealed":
 		if !src || s.phase != "fenced" || !hexID(r.Digest, 64) {

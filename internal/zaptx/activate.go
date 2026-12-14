@@ -61,7 +61,7 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 			if s.generation != g.Generation || idx.epoch != s.begin.Epoch || idx.grant != grantHash || idx.acked {
 				return ErrConflict
 			}
-			return zapgate.ActivateLocked(c, g, grantHash)
+			return activateDestinationLocked(c, g, tx, grantHash)
 		}
 		if s.generation != g.Generation || g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
 			return ErrConflict
@@ -87,7 +87,7 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 			}
 		}
 		record := Record{Phase: "active", Epoch: s.begin.Epoch, At: time.Now().UTC()}
-		if err := appendActiveLocked(c, g, tx, record); err != nil {
+		if err := appendTransferLocked(c, g, tx, record); err != nil {
 			return err
 		}
 		if options.AfterOp != nil {
@@ -95,7 +95,7 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 				return err
 			}
 		}
-		return zapgate.ActivateLocked(c, g, grantHash)
+		return activateDestinationLocked(c, g, tx, grantHash)
 	})
 }
 
@@ -111,7 +111,7 @@ func readPreparedPlan(c *fsq.DeliveryRoot, tx string, s state) (Plan, error) {
 	return plan, nil
 }
 
-func appendActiveLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string, r Record) error {
+func appendTransferLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string, r Record) error {
 	s, idx, err := scan(c, g, tx)
 	if err != nil {
 		return err
