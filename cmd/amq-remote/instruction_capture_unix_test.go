@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,18 @@ func (l *captureTestLog) String() string {
 	return l.b.String()
 }
 
-func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
+type verifiedPromptFixture struct {
+	rootPath string
+	root     *fsq.DeliveryRoot
+	config   instruction.CaptureConfig
+	home     string
+	requests chan ipc.PromptRequest
+	logs     captureTestLog
+}
+
+func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
+	t.Helper()
+	fixture := &verifiedPromptFixture{requests: make(chan ipc.PromptRequest, 4)}
 	rootPath := canonicalTempDir(t)
 	if err := fsq.EnsureRootDirs(rootPath); err != nil {
 		t.Fatal(err)
@@ -102,13 +114,70 @@ func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs captureTestLog
-	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, rootPath, "lead", &logs))
+	handler := promptHandlerWithOwnerCapture(ep, rootPath, "lead", &fixture.logs)
+	server.SetPromptHandler(func(r ipc.PromptRequest) ipc.PromptReply {
+		fixture.requests <- r
+		return handler(r)
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = server.Serve(ctx) }()
+	fixture.rootPath = rootPath
+	fixture.root = root
+	fixture.config = captureConfig
+	fixture.home = home
+	return fixture
+}
 
-	words := "source_native_text=typed\r\n\ufeff	keep exact owner bytes "
+func (f *verifiedPromptFixture) saveConfig(t *testing.T) {
+	t.Helper()
+	if err := instruction.WriteCaptureConfig(f.root, f.config); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *verifiedPromptFixture) waitForEvidence(t *testing.T, want bool) string {
+	t.Helper()
+	outbox := fsq.AgentOutboxSent(f.rootPath, thread.HumanHandle)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		entries, err := os.ReadDir(outbox)
+		if err == nil {
+			var eventID string
+			for _, entry := range entries {
+				if filepath.Ext(entry.Name()) == ".md" {
+					if eventID != "" {
+						t.Fatalf("native prompt hook wrote multiple evidence records in %s", outbox)
+					}
+					eventID = strings.TrimSuffix(entry.Name(), ".md")
+				}
+			}
+			if eventID != "" {
+				if !want {
+					t.Fatalf("unapproved endpoint wrote evidence %s", eventID)
+				}
+				for time.Now().Before(deadline) {
+					if strings.Contains(f.logs.String(), "owner-input capture "+eventID+": saved evidence") {
+						return eventID
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Fatalf("prompt hook capture did not finish before cleanup: %q", f.logs.String())
+			}
+		}
+		if !want {
+			return ""
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("native prompt hook wrote no evidence: %q", f.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
+	fixture := newVerifiedPromptFixture(t)
+	words := "source_native_text=typed\r\n\ufeff\tkeep exact owner bytes "
 	input, err := json.Marshal(map[string]string{"session_id": "sess-abc", "permission_mode": "default",
 		"prompt": words, "hook_event_name": "UserPromptSubmit"})
 	if err != nil {
@@ -122,38 +191,83 @@ func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
 	if code := claudeSubcommand([]string{"prompt-hook"}, bytes.NewReader(input), &output); code != 0 || output.Len() != 0 {
 		t.Fatalf("prompt hook code = %d, output = %q", code, output.String())
 	}
-	outbox := fsq.AgentOutboxSent(rootPath, thread.HumanHandle)
-	deadline := time.Now().Add(3 * time.Second)
-	var eventID string
-	for time.Now().Before(deadline) {
-		entries, err := os.ReadDir(outbox)
-		if err == nil && len(entries) == 1 && filepath.Ext(entries[0].Name()) == ".md" {
-			eventID = strings.TrimSuffix(entries[0].Name(), ".md")
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if eventID == "" {
-		t.Fatalf("native prompt hook wrote no evidence: %q", logs.String())
-	}
-	for time.Now().Before(deadline) {
-		if strings.Contains(logs.String(), "owner-input capture "+eventID+": saved evidence") {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !strings.Contains(logs.String(), "owner-input capture "+eventID+": saved evidence") {
-		t.Fatalf("prompt hook capture did not finish before cleanup: %q", logs.String())
-	}
-	record, err := instruction.Lookup(root, "", eventID)
+	eventID := fixture.waitForEvidence(t, true)
+	record, err := instruction.Lookup(fixture.root, "", eventID)
 	if err != nil || record.Words != words || !record.Verify().OwnerVerified {
 		t.Fatalf("record = %#v, verification = %#v, %v", record, record.Verify(), err)
 	}
-	raw, err := os.ReadFile(filepath.Join(outbox, eventID+".md"))
+	raw, err := os.ReadFile(filepath.Join(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle), eventID+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasSuffix(raw, []byte(words)) || bytes.HasSuffix(raw, []byte(words+"\n")) || strings.Contains(logs.String(), words) {
+	if !bytes.HasSuffix(raw, []byte(words)) || bytes.HasSuffix(raw, []byte(words+"\n")) || strings.Contains(fixture.logs.String(), words) {
 		t.Fatal("hook changed the prompt bytes or copied them into its log")
+	}
+}
+
+func TestPromptHookChecksCaptureBindingBeforeTransmission(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		alter func(*testing.T, *verifiedPromptFixture)
+		bound bool
+	}{
+		{name: "disabled", alter: func(t *testing.T, f *verifiedPromptFixture) {
+			f.config.Enabled = false
+			f.saveConfig(t)
+		}},
+		{name: "wrong target", alter: func(t *testing.T, f *verifiedPromptFixture) {
+			f.config.TargetID = "other-target"
+			f.saveConfig(t)
+		}},
+		{name: "wrong instance", alter: func(t *testing.T, f *verifiedPromptFixture) {
+			f.config.Instance = "other-instance"
+			f.saveConfig(t)
+		}},
+		{name: "wrong native session", alter: func(t *testing.T, f *verifiedPromptFixture) {
+			f.config.NativeSession = "other-session"
+			f.saveConfig(t)
+		}},
+		{name: "no live endpoint proof", alter: func(t *testing.T, f *verifiedPromptFixture) {
+			path := filepath.Join(f.home, ".claude", "sessions", fmt.Sprintf("%d.json", os.Getpid()))
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "enabled and bound", alter: func(*testing.T, *verifiedPromptFixture) {}, bound: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newVerifiedPromptFixture(t)
+			test.alter(t, fixture)
+			words := "private owner words for " + test.name
+			input := claude.PromptHookInput{SessionID: "sess-abc", Mode: "default", Words: words,
+				EventID: "event-" + strings.ReplaceAll(test.name, " ", "-"), ObservedAt: "2026-01-02T03:04:05Z",
+				SourceBodySHA256: instruction.Digest(words)}
+			var output, warnings bytes.Buffer
+			reportPrompt(fixture.home, input, &output, &warnings, time.Now().Add(promptHookBudget))
+			wantCalls := 1
+			if test.bound {
+				wantCalls = 2
+			}
+			if len(fixture.requests) != wantCalls {
+				t.Fatalf("capture sent %d requests, want %d; warnings = %q", len(fixture.requests), wantCalls, warnings.String())
+			}
+			probe := <-fixture.requests
+			if !probe.CaptureProbe || probe.Words != "" || probe.EventID != "" || probe.ObservedAt != "" || probe.SourceBodySHA256 != "" {
+				t.Fatalf("probe carried owner input: %#v", probe)
+			}
+			if test.bound {
+				full := <-fixture.requests
+				if full.CaptureProbe || full.Words != words || full.EventID != input.EventID || full.ObservedAt != input.ObservedAt || full.SourceBodySHA256 != input.SourceBodySHA256 {
+					t.Fatalf("approved full request = %#v", full)
+				}
+			}
+			eventID := fixture.waitForEvidence(t, test.bound)
+			if test.bound {
+				record, err := instruction.Lookup(fixture.root, "", eventID)
+				if err != nil || record.Words != words || !record.Verify().OwnerVerified {
+					t.Fatalf("bound record = %#v, verification = %#v, %v", record, record.Verify(), err)
+				}
+			}
+		})
 	}
 }

@@ -25,7 +25,7 @@ type pruneLockFunc = func(func() error) error
 // pruneEvidenceBatch scans once and reuses that plan only while no other
 // serialized writer ran. Every record is deleted under a fresh lock. A changed
 // generation or configuration forces a new plan before deletion.
-func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool, budget time.Duration, lock pruneLockFunc) ([]string, error) {
+func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]CapturePruneApproval, budget time.Duration, lock pruneLockFunc) ([]string, error) {
 	if dryRun {
 		cfg, err := ReadCaptureConfig(root, seat)
 		if err != nil {
@@ -100,8 +100,15 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 				}
 			}
 			pending = remaining
-			paths, pruneErr := pruneEvidenceCopies(root, group, false)
-			removed = append(removed, paths...)
+			var pruneErr error
+			for _, f := range group {
+				pruneErr = errors.Join(pruneErr, f.approvalErr)
+			}
+			var paths []string
+			if pruneErr == nil {
+				paths, pruneErr = pruneEvidenceCopies(root, group, false)
+				removed = append(removed, paths...)
+			}
 			if pruneErr != nil {
 				failed[id] = true
 				retentionLogger.Printf("retention prune of %s failed: %v", id, pruneErr)
@@ -178,7 +185,7 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 	return nil
 }
 
-func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
+func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]CapturePruneApproval, deadline time.Time) ([]pruneEvidenceFile, error) {
 	var selected []pruneEvidenceFile
 	err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, _ os.FileInfo) error {
 		if !deadline.IsZero() && time.Now().After(deadline) {
@@ -189,7 +196,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			return err
 		}
 		path := filepath.Join(dir, name)
-		msg, err := format.ReadMessageFileRoot(root, path)
+		raw, msg, err := format.ReadMessageBytesRoot(root, path)
 		if err != nil || original != msg.Header.ID+".md" {
 			return nil
 		}
@@ -205,7 +212,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		if !removeIDs[record.MessageID] && !expired {
 			return nil
 		}
-		expected := pruneEvidenceFile{header: msg.Header, words: msg.Body}
+		expected := pruneEvidenceFile{header: msg.Header, words: msg.Body, raw: raw}
 		if verified, ok := verifiedByID[record.MessageID]; ok {
 			expected = verified
 		}

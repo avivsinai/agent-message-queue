@@ -57,8 +57,10 @@ Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent
 A Claude terminal must match its live target, instance, native session, and
 `UserPromptSubmit` report. The hook first sends a metadata-only probe. It
 transmits prompt words, an event ID, or a digest only after the endpoint
-confirms the enabled exact binding. Other traffic keeps metadata-only prompt
-and grant handling, including when capture is disabled or fails.
+confirms the enabled exact binding at probe time. The second request
+checks that binding again before writing and does not run the grant handler
+again. Other traffic keeps metadata-only prompt and grant handling, including
+when capture is disabled or fails.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native
@@ -94,9 +96,12 @@ retention pass before any deletion, and the error names its path. During
 `amq cleanup --history-*`, that failure also stops the command's temporary-file
 cleanup. Every lifecycle action is also
 protected by its message ID and filename. Real history deletion is restricted
-to the paths selected by its preview. Execution revalidates the complete
-current copy group against that approved plan. An added, changed, unapproved,
-or unverifiable copy keeps the whole group. Pruning validates and stages the complete
+to the paths selected by its preview. The preview binds each approved path
+to its verified bytes and physical file identity. Execution revalidates the
+complete current copy group against that approved plan. An added, changed,
+replaced, unapproved, or unverifiable copy keeps that whole group and reports
+a per-group error; an independent approved group can still be removed.
+Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then
 removes it. Capture writes and verifies owner input before a separate,
 best-effort batch. It prunes one record ID per lock hold and repeats fresh

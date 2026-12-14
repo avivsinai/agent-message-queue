@@ -407,7 +407,7 @@ func TestPruneSelectedCapturesRejectsCopyAddedAfterPreview(t *testing.T) {
 	}
 	writeExpiredPruneRecord(t, root, cfg, "copy-added-after-preview", input.ObservedAt.Add(-time.Hour))
 	sent := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "copy-added-after-preview.md")
-	preview, err := PruneCaptures(root, input.ObservedAt, true)
+	preview, err := PlanCapturePruning(root, input.ObservedAt)
 	if err != nil || len(preview) != 1 {
 		t.Fatalf("preview = %v, %v", preview, err)
 	}
@@ -423,6 +423,105 @@ func TestPruneSelectedCapturesRejectsCopyAddedAfterPreview(t *testing.T) {
 	for _, path := range []string{inbox, sent} {
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("changed approved group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesRefusedGroupLeavesIndependentGroup(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, cfg, "refused-copy-group", old)
+	writeExpiredPruneRecord(t, root, cfg, "independent-copy-group", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("preview = %v, %v", plan, err)
+	}
+	sent := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "refused-copy-group.md")
+	inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "refused-copy-group.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), readPruneBytes(t, root, sent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || !strings.Contains(err.Error(), "refused-copy-group") {
+		t.Fatalf("independent group error = %v, removed = %v", err, removed)
+	}
+	independent := filepath.Join(root.Base(), fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "independent-copy-group.md")
+	if len(removed) != 1 || removed[0] != independent {
+		t.Fatalf("independent group removal = %v, want %s", removed, independent)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("refused group lost %s: %v", path, err)
+		}
+	}
+	if _, err := root.Stat(filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "independent-copy-group.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("independent approved group remains: %v", err)
+	}
+}
+
+func TestPruneSelectedCapturesRejectsChangedApprovedBytes(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PlanCapturePruning(root, input.ObservedAt.Add(2*time.Second))
+	if err != nil || len(preview) != 2 {
+		t.Fatalf("preview = %v, %v", preview, err)
+	}
+	message, err := format.ReadMessageFileRoot(root, sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proof Capture
+	if err := decodeCapture(message.Header.Context, &proof); err != nil {
+		t.Fatal(err)
+	}
+	message.Body = strings.Repeat("y", len(message.Body))
+	proof.BodySHA256 = Digest(message.Body)
+	message.Header.Context = map[string]any{CaptureContext: proof}
+	changed, err := message.MarshalPreserveBody()
+	if err != nil || len(changed) != len(original) {
+		t.Fatalf("changed record size = %d, original %d, %v", len(changed), len(original), err)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.WriteFileAtomic(filepath.Dir(path), filepath.Base(path), changed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt.Add(2*time.Second), preview)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("changed approved group = %v, %v", removed, err)
+	}
+	for _, path := range []string{inbox, sent} {
+		if got := readPruneBytes(t, root, path); !bytes.Equal(got, changed) {
+			t.Fatalf("changed approved copy was removed or altered: %s", path)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesRejectsReplacedApprovedFile(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PlanCapturePruning(root, input.ObservedAt.Add(2*time.Second))
+	if err != nil || len(preview) != 2 {
+		t.Fatalf("preview = %v, %v", preview, err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt.Add(2*time.Second), preview)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("replaced approved group = %v, %v", removed, err)
+	}
+	for _, path := range []string{inbox, sent} {
+		if got := readPruneBytes(t, root, path); !bytes.Equal(got, original) {
+			t.Fatalf("replaced approved copy was removed or altered: %s", path)
 		}
 	}
 }
@@ -447,7 +546,11 @@ func TestPruneSelectedCapturesDeletesOnlyApprovedConflicts(t *testing.T) {
 			t.Fatalf("empty approval removed %s: %v", path, err)
 		}
 	}
-	removed, err = PruneSelectedCaptures(root, input.ObservedAt, []string{filepath.Join(root.Base(), own)})
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("conflict approval plan = %v, %v", plan, err)
+	}
+	removed, err = PruneSelectedCaptures(root, input.ObservedAt, plan)
 	if err != nil || len(removed) != 1 || removed[0] != filepath.Join(root.Base(), own) {
 		t.Fatalf("approved conflict removal = %v, %v", removed, err)
 	}
@@ -467,9 +570,22 @@ func TestPruneSelectedVisibleRecordDoesNotApproveItsConflict(t *testing.T) {
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	writeExpiredPruneRecord(t, root, cfg, "approved-visible-only", old)
-	conflict := writeExpiredPruneConflict(t, root, cfg, "approved-visible-only", input.ObservedAt)
 	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "approved-visible-only.md")
-	removed, err := PruneSelectedCaptures(root, input.ObservedAt, []string{filepath.Join(root.Base(), visible)})
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var visibleApproval []CapturePruneApproval
+	for _, approval := range plan {
+		if approval.Path == filepath.Join(root.Base(), visible) {
+			visibleApproval = append(visibleApproval, approval)
+		}
+	}
+	if len(visibleApproval) != 1 {
+		t.Fatalf("visible approval = %v", visibleApproval)
+	}
+	conflict := writeExpiredPruneConflict(t, root, cfg, "approved-visible-only", input.ObservedAt)
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, visibleApproval)
 	if err == nil || len(removed) != 0 {
 		t.Fatalf("visible-only approval = %v, %v", removed, err)
 	}

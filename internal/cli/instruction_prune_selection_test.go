@@ -31,7 +31,20 @@ func TestPruneSelectedCapturesLeavesOtherEligibleEvidence(t *testing.T) {
 	defer func() { _ = root.Close() }()
 
 	selectedPath := filepath.Join(root.Base(), "agents", thread.HumanHandle, "outbox", "sent", selected.EventID+".md")
-	removed, err := instruction.PruneSelectedCaptures(root, time.Now().UTC(), []string{selectedPath})
+	plan, err := instruction.PlanCapturePruning(root, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approved []instruction.CapturePruneApproval
+	for _, approval := range plan {
+		if approval.Path == selectedPath {
+			approved = append(approved, approval)
+		}
+	}
+	if len(approved) != 1 {
+		t.Fatalf("selected approval = %v", approved)
+	}
+	removed, err := instruction.PruneSelectedCaptures(root, time.Now().UTC(), approved)
 	if err != nil {
 		t.Fatal(err)
 	}

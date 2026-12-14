@@ -9,9 +9,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// CapturePruneApproval binds one previewed path to its exact verified bytes
+// and physical file identity. Confirmation must not turn it back into a
+// path-only approval.
+type CapturePruneApproval struct {
+	Path         string
+	SHA256       string
+	FileIdentity string
+}
 
 // PruneCaptures returns the evidence paths selected by each enabled binding's
 // retention policy. With dryRun it only reads a snapshot; otherwise one shared
@@ -20,16 +30,61 @@ func PruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool) ([]string
 	return pruneCaptures(root, now, dryRun, nil)
 }
 
+// PlanCapturePruning returns the path, exact bytes, and physical identity that
+// a later confirmed cleanup must match for every member of an approved group.
+func PlanCapturePruning(root *fsq.DeliveryRoot, now time.Time) ([]CapturePruneApproval, error) {
+	paths, err := PruneCaptures(root, now, true)
+	if err != nil {
+		return nil, err
+	}
+	plan := make([]CapturePruneApproval, 0, len(paths))
+	for _, path := range paths {
+		approval := CapturePruneApproval{Path: path}
+		relative := capturePruneRelativePath(root, path)
+		err := visitPruneEvidenceFile(root, relative, func(directory *fsq.DeliveryRoot) error {
+			name := filepath.Base(relative)
+			before, err := directory.Stat(name)
+			if err != nil {
+				return err
+			}
+			raw, _, err := format.ReadMessageBytesRoot(root, relative)
+			if err != nil {
+				return err
+			}
+			after, err := directory.Stat(name)
+			if err != nil {
+				return err
+			}
+			if !os.SameFile(before, after) {
+				return fmt.Errorf("retention evidence file changed during preview")
+			}
+			approval.SHA256 = Digest(string(raw))
+			approval.FileIdentity, err = fsq.StableFileIdentityInfo(after)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		plan = append(plan, approval)
+	}
+	return plan, nil
+}
+
+func capturePruneRelativePath(root *fsq.DeliveryRoot, path string) string {
+	return filepath.Clean(strings.TrimPrefix(filepath.Clean(path), root.Base()+string(filepath.Separator)))
+}
+
 // PruneSelectedCaptures revalidates and removes only a caller's approved
-// absolute paths. Settings and references are read again under the evidence
-// lock; a changed plan, protected record, or replacement file is not removed.
-func PruneSelectedCaptures(root *fsq.DeliveryRoot, now time.Time, approved []string) ([]string, error) {
-	paths := make(map[string]bool, len(approved))
-	for _, path := range approved {
+// absolute paths. Settings, references, bytes, and file identities are read
+// again under the evidence lock; a changed plan, protected record, changed
+// content, or replacement file preserves its whole record group.
+func PruneSelectedCaptures(root *fsq.DeliveryRoot, now time.Time, approved []CapturePruneApproval) ([]string, error) {
+	paths := make(map[string]CapturePruneApproval, len(approved))
+	for _, approval := range approved {
 		// pruneEvidence selects root-relative paths; cleanup previews absolute
 		// paths rooted at this already pinned delivery capability.
-		relative := strings.TrimPrefix(filepath.Clean(path), root.Base()+string(filepath.Separator))
-		paths[filepath.Clean(relative)] = true
+		approval.Path = capturePruneRelativePath(root, approval.Path)
+		paths[approval.Path] = approval
 	}
 	return pruneCaptures(root, now, false, paths)
 }
@@ -39,11 +94,11 @@ const (
 	cleanupPruneYield = 20 * time.Millisecond
 )
 
-func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) ([]string, error) {
+func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]CapturePruneApproval) ([]string, error) {
 	return pruneCapturesWithYield(root, now, dryRun, approved, func() { time.Sleep(cleanupPruneYield) })
 }
 
-func pruneCapturesWithYield(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool, yield func()) (selected []string, err error) {
+func pruneCapturesWithYield(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]CapturePruneApproval, yield func()) (selected []string, err error) {
 	if dryRun {
 		return pruneCapturesUnderCleanupLock(root, now, true, approved, yield)
 	}
@@ -58,7 +113,7 @@ func pruneCapturesWithYield(root *fsq.DeliveryRoot, now time.Time, dryRun bool, 
 	return selected, err
 }
 
-func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool, yield func()) ([]string, error) {
+func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]CapturePruneApproval, yield func()) ([]string, error) {
 	entries, err := root.ReadDir("agents")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

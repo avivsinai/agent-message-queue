@@ -293,11 +293,15 @@ func runCleanup(args []string) error {
 		}
 	}
 	var captureCandidates []string
+	var capturePlan []instruction.CapturePruneApproval
 	if historySelected {
 		var err error
-		captureCandidates, err = pruneInstructionHistory(absPath(root), now, true, nil)
+		capturePlan, err = planInstructionHistory(absPath(root), now)
 		if err != nil {
 			return err
+		}
+		for _, approval := range capturePlan {
+			captureCandidates = append(captureCandidates, approval.Path)
 		}
 	}
 	candidates := append([]string{}, tmpCandidates...)
@@ -401,7 +405,7 @@ func runCleanup(args []string) error {
 		removed++
 	}
 	if historySelected && len(captureCandidates) > 0 {
-		pruned, err := pruneInstructionHistory(absPath(root), now, false, captureCandidates)
+		pruned, err := pruneInstructionHistory(absPath(root), now, capturePlan)
 		if err != nil {
 			return err
 		}
@@ -420,9 +424,10 @@ func runCleanup(args []string) error {
 	return nil
 }
 
-// pruneInstructionHistory uses the same pinned-root reader as instruction
-// lookup. Planning is read-only; the approved pass revalidates all evidence.
-func pruneInstructionHistory(root string, now time.Time, dryRun bool, approved []string) ([]string, error) {
+// planInstructionHistory uses the same pinned-root reader as instruction
+// lookup. The returned approval binds every path to its previewed bytes and
+// physical file identity.
+func planInstructionHistory(root string, now time.Time) ([]instruction.CapturePruneApproval, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		return nil, err
@@ -432,9 +437,20 @@ func pruneInstructionHistory(root string, now time.Time, dryRun bool, approved [
 		return nil, err
 	}
 	defer func() { _ = delivery.Close() }()
-	if dryRun {
-		return instruction.PruneCaptures(delivery, now, true)
+	return instruction.PlanCapturePruning(delivery, now)
+}
+
+// pruneInstructionHistory rechecks the approved snapshots before removal.
+func pruneInstructionHistory(root string, now time.Time, approved []instruction.CapturePruneApproval) ([]string, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
 	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = delivery.Close() }()
 	return instruction.PruneSelectedCaptures(delivery, now, approved)
 }
 

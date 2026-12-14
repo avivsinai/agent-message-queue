@@ -30,11 +30,13 @@ var pruneEvidenceRemoveHook func(directory *fsq.DeliveryRoot, stagedName string,
 var retentionLogger = log.New(os.Stderr, "amq instruction: ", log.LstdFlags)
 
 type pruneEvidenceFile struct {
-	id, path string
-	header   format.Header
-	words    string
-	raw      []byte
-	original os.FileInfo
+	id, path         string
+	header           format.Header
+	words            string
+	raw              []byte
+	original         os.FileInfo
+	approvedIdentity string
+	approvalErr      error
 }
 
 func pruneStageName(original string) string {
@@ -200,6 +202,15 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 				return err
 			}
 			f.original = info
+			if f.approvedIdentity != "" {
+				identity, err := fsq.StableFileIdentityInfo(info)
+				if err != nil {
+					return err
+				}
+				if identity != f.approvedIdentity {
+					return fmt.Errorf("approved retention file was replaced at %s", f.path)
+				}
+			}
 			return unchangedEvidenceFile(directory, name, f.header, f.words, f.raw, info)
 		})
 		if err != nil {

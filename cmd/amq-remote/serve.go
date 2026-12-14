@@ -612,18 +612,20 @@ func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr 
 	}
 }
 
-// withOwnerCapture keeps observation out of the grant decision. Older reports
-// and granted stubs retain the original path. Interactive evidence still
-// validates the native binding in the capture task before writing anything.
+// withOwnerCapture keeps observation out of the grant decision. Metadata
+// probes and granted stubs retain the original path. A full capture request
+// never runs the grant handler a second time: a probe-to-send ForgetPrompt
+// must not revive a dropped report. Capture revalidates its binding before
+// writing.
 func withOwnerCapture(handler ipc.PromptHandler, capture func(ipc.PromptRequest)) ipc.PromptHandler {
 	return func(r ipc.PromptRequest) ipc.PromptReply {
 		if r.Words == "" || r.StubID != "" {
 			return handler(r)
 		}
-		// SHORTCUT: interactive prompts bound task creation. Use a bounded
+		// SHORTCUT: one goroutine per full capture request. Use a bounded
 		// worker queue if an automated source can burst beyond that rate.
 		go capture(r)
-		return handler(r)
+		return ipc.PromptReply{}
 	}
 }
 

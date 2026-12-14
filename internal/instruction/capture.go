@@ -455,7 +455,7 @@ func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHea
 
 // pruneEvidence removes only proven terminal evidence with no reference from
 // another owner message. Unknown records are retained, never assumed disposable.
-func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]bool) ([]string, error) {
+func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]CapturePruneApproval) ([]string, error) {
 	selected, err := pruneEvidencePlan(root, cfg, now, newID, true, dryRun, approved, time.Time{})
 	if err != nil {
 		return nil, err
@@ -463,6 +463,11 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 	if !dryRun && len(selected) > 0 {
 		id := selected[0].id
 		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return f.id != id })
+		for _, f := range selected {
+			if f.approvalErr != nil {
+				return nil, f.approvalErr
+			}
+		}
 	}
 	return pruneEvidenceCopies(root, selected, dryRun)
 }
@@ -548,7 +553,7 @@ func ownerHistoryReadError(dir string, err error) error {
 	return fmt.Errorf("read owner history files in %s: %w", dir, err)
 }
 
-func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
+func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]CapturePruneApproval, deadline time.Time) ([]pruneEvidenceFile, error) {
 	if err := recoverStagedPruneEvidence(root, dryRun); err != nil {
 		return nil, err
 	}
@@ -687,17 +692,37 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	selected = append(selected, conflicts...)
 	if approved != nil {
 		approvedGroups := map[string]bool{}
+		groupErrors := map[string]error{}
 		for _, f := range selected {
-			if approved[f.path] {
-				approvedGroups[f.id] = true
+			approval, ok := approved[f.path]
+			if !ok {
+				continue
+			}
+			approvedGroups[f.id] = true
+			switch {
+			case approval.SHA256 == "" || approval.FileIdentity == "":
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention path %s has no byte or file identity proof", f.path))
+			case approval.SHA256 != Digest(string(f.raw)):
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention bytes changed at %s", f.path))
 			}
 		}
-		for _, f := range selected {
-			if approvedGroups[f.id] && !approved[f.path] {
-				return nil, fmt.Errorf("retention copy group for %s differs from approved plan", f.id)
+		for i := range selected {
+			f := &selected[i]
+			if !approvedGroups[f.id] {
+				continue
+			}
+			approval, ok := approved[f.path]
+			if !ok {
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("retention copy group for %s differs from approved plan at %s", f.id, f.path))
+			} else {
+				f.approvedIdentity = approval.FileIdentity
 			}
 		}
 		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return !approvedGroups[f.id] })
+		// Apply the complete error only after every group member was checked.
+		for i := range selected {
+			selected[i].approvalErr = groupErrors[selected[i].id]
+		}
 	}
 	// File.ReadDir uses filesystem order. Stable oldest-first pruning keeps
 	// the deletion point independent of the host filesystem and directory history.

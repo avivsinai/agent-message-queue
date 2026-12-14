@@ -309,8 +309,12 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
+	grantCalled := make(chan struct{}, 1)
 	t.Cleanup(func() { close(release) })
-	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply { return ipc.PromptReply{Text: "unchanged"} }, func(ipc.PromptRequest) {
+	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
+		grantCalled <- struct{}{}
+		return ipc.PromptReply{Text: "must not be revived"}
+	}, func(ipc.PromptRequest) {
 		close(started)
 		<-release
 	})
@@ -318,8 +322,8 @@ func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 	go func() { reply <- handler(ipc.PromptRequest{Words: "typed owner input"}) }()
 	select {
 	case got := <-reply:
-		if got.Text != "unchanged" {
-			t.Fatalf("prompt reply changed: %#v", got)
+		if got != (ipc.PromptReply{}) {
+			t.Fatalf("full capture request ran the grant handler: %#v", got)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("prompt reply waited for owner capture")
@@ -328,5 +332,10 @@ func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("capture did not start")
+	}
+	select {
+	case <-grantCalled:
+		t.Fatal("full capture request invoked the grant handler")
+	default:
 	}
 }
