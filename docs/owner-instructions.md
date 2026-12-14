@@ -98,6 +98,12 @@ page can copy its write token and post as the serving owner. Start the board
 only in the intended owner terminal and keep its URL private. Browser identity
 refusals return HTTP 403 with a fixed public reason. Detailed root paths stay
 in CLI errors, never in the page response.
+
+A retry of a committed owner action returns its saved terminal result without
+the identity check. An ID conflict also resolves before that check. Pending
+recovery and every new mutation still require owner proof. Seat-pinned browser
+checks still apply to saved retries.
+
 ## Verify an answer delivered to your seat
 
 Run `amq instruction answer <message-id> --json` from the recipient seat.

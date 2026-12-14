@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -201,6 +203,19 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 			})
 		}
 	}
+	t.Run("identity refusal is logged without paths", func(t *testing.T) {
+		clearBoardOwnerIdentity(t)
+		t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+		fixture.log.Reset()
+		id := ownerSendTestID("A-0000000000ae")
+		response := fixture.serve(fixture.request(ownerSendBody(id, "must not send")))
+		logged := fixture.log.String()
+		want := "owner-proof action=" + id + " op=send.handle cause=agent-identity"
+		if response.Code != 403 || !strings.Contains(logged, want) || strings.Contains(logged, fixture.store.BaseRoot) {
+			t.Fatalf("HTTP=%d log=%q", response.Code, logged)
+		}
+	})
 }
 
 func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
@@ -253,6 +268,31 @@ func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
 			})
 		}
 	}
+	t.Run("seat check precedes saved replay", func(t *testing.T) {
+		clearBoardOwnerIdentity(t)
+		t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+		pinned := fixture.env
+		runner := pinned.Run.(execRunner)
+		runner.initialActor = "coder"
+		pinned.Run = runner
+		live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(t.Context(), fixture.store, pinned), Gate: ownerGate(t.Context(), fixture.store, pinned, nil), Now: time.Now,
+			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
+			Build: func(context.Context, board.FileConfig, bool) board.Model { return fixture.model },
+			Logf:  func(format string, args ...any) { fmt.Fprintf(&fixture.log, format, args...) }}
+		live.Refresh(t.Context(), false)
+		handler := live.Handler("read", actionHost)
+		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, fixture.request(ownerSendBody(sendID, "owner saved request")))
+		after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+		var result board.AnswerResult
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != 409 || result.Replayed || !strings.Contains(result.Reason, "board pinned to seat coder") || before != after {
+			t.Fatalf("seat replay HTTP=%d changed=%v result=%+v", response.Code, before != after, result)
+		}
+	})
 	t.Run("ID conflict precedes identity refusal", func(t *testing.T) {
 		clearBoardOwnerIdentity(t)
 		t.Setenv("AM_ROOT", fixture.store.BaseRoot)
@@ -275,7 +315,7 @@ func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
 		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
 		response := fixture.serve(fixture.request(ownerSendBody(pending.ActionID, pending.Text)))
 		after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
-		if response.Code != 403 || !strings.Contains(response.Body.String(), boardOwnerIdentityRefusal) || before != after {
+		if response.Code != 403 || !strings.Contains(response.Body.String(), "owner terminal identity check refused the write") || before != after {
 			t.Fatalf("pending recovery HTTP=%d changed=%v body=%s", response.Code, before != after, response.Body.String())
 		}
 	})

@@ -310,6 +310,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
+	if result.forbidden && l.Logf != nil {
+		l.Logf("owner-proof action=%s op=%s cause=agent-identity", request.ActionID, request.Action)
+	}
 	status := http.StatusOK
 	if result.forbidden || result.Outcome == "owner_proof_refused" {
 		status = http.StatusForbidden
