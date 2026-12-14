@@ -28,7 +28,7 @@ func (s Store) readWatchView(ctx context.Context, held Snapshot) (Snapshot, erro
 	}
 	if state.bodyless || state.watch != nil {
 		state.evidence = newMessageSource(ctx, s)
-		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages)
+		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages, s.labelKey)
 	}
 	return state, nil
 }

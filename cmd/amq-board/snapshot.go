@@ -397,7 +397,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return memoProvider{External: e, memo: memo}
 	}
 	projectID := state.ProjectID
-	sourceEnv := newEnv(dir, runner)
+	sourceEnv := store.LabelEnv(newEnv(dir, runner))
 	sourceEnv.HasInstructionLifecycle = state.HasInstructionLifecycle()
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
@@ -483,7 +483,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
+	message := flags.String("message", "", "key the board prints (<ref>#id); an exact private root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
 	home := flags.String("home", "", "canonical native home or opaque container reference")
 	list := flags.String("list", "", "exact native task list ID or opaque container reference")
@@ -504,7 +504,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); a legacy root#id also works\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); an exact private root#id also works\n", kind)
 			return exitUsage
 		}
 	}

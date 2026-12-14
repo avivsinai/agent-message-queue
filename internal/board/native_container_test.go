@@ -48,9 +48,16 @@ func addNativeTaskContainers(t *testing.T, snapshot *Snapshot) map[string]string
 	return byID
 }
 
-func expectedContainerID(source, raw string) string {
+func legacyContainerID(source, raw string) string {
 	sum := sha256.Sum256([]byte("container\x00" + source + "\x00" + raw))
 	return hex.EncodeToString(sum[:6])
+}
+
+func expectedContainerID(source, raw string) string {
+	if (source == "codex-goals" || source == claudeTasksSource) && !ValidHarnessID(raw) {
+		return publicContainerRef(testLabelKey, source, raw).ID
+	}
+	return legacyContainerID(source, raw)
 }
 
 func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
@@ -166,7 +173,7 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 		{Kind: RelationRelated, To: Ref{Kind: RefBead, ID: "public-work"}},
 		{Kind: RelationRelated, To: Ref{Kind: "container", ID: raw}},
 	}}
-	got := publicContainerItem(item)
+	got := publicContainerItem(item, testLabelKey)
 	want := expectedContainerID(item.Source, raw)
 	if got.Container != want || got.Relations[1].To.ID != want {
 		t.Fatalf("native item references differ: %+v", got)
@@ -177,7 +184,7 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 	if got.Relations[0].To.ID != "public-work" {
 		t.Fatalf("unrelated link changed: %+v", got.Relations[0])
 	}
-	if twice := publicContainerItem(got); !reflect.DeepEqual(twice, got) {
+	if twice := publicContainerItem(got, testLabelKey); !reflect.DeepEqual(twice, got) {
 		t.Fatalf("second item projection changed a relation: first %+v second %+v", got, twice)
 	}
 }
@@ -185,13 +192,13 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 func TestPublicContainerCardPreservesOpaqueRelated(t *testing.T) {
 	const raw = "fixture-private-thread-relation"
 	opaque := opaqueContainerRef("", raw).ID
-	model := Model{Columns: []ColumnView{{Cards: []Card{{
+	model := withTestLabelKeyModel(Model{Columns: []ColumnView{{Cards: []Card{{
 		Items: []Item{{Source: "codex-goals", Container: raw}},
 		Related: []Token{
 			{Ref: Ref{Kind: "container", ID: opaque}},
 			{Ref: Ref{Kind: RefBead, ID: "public-work"}},
 		},
-	}}}}}
+	}}}}})
 	publicContainerReferences(&model)
 	related := model.Columns[0].Cards[0].Related
 	if related[0].Ref.ID != opaque {
@@ -352,8 +359,8 @@ func TestOpaqueContainerRefIncludesSourceKind(t *testing.T) {
 	if codex == claude {
 		t.Fatalf("same raw ID collided across source kinds: %q", codex)
 	}
-	if codex != expectedContainerID("codex-goals", fixtureClaudeList) ||
-		claude != expectedContainerID(claudeTasksSource, fixtureClaudeList) {
+	if codex != legacyContainerID("codex-goals", fixtureClaudeList) ||
+		claude != legacyContainerID(claudeTasksSource, fixtureClaudeList) {
 		t.Fatal("opaque reference does not use the source-qualified hash")
 	}
 }

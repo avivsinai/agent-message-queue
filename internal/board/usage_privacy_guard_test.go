@@ -44,7 +44,7 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 			}
 			publicProblems := slices.Clone(problems)
 			for i := range publicProblems {
-				publicProblems[i].Request = publicMessageKey(publicProblems[i].Request)
+				publicProblems[i].Request = publicMessageKey(publicProblems[i].Request, testLabelKey)
 			}
 			return json.Marshal(publicProblems)
 		},

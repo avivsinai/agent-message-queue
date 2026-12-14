@@ -480,6 +480,8 @@ type Env struct {
 	Run                     Runner
 	LookPath                func(string) (string, error)
 	IsDir                   func(string) bool
+	// LabelKey is the store-bound identity for public path references.
+	LabelKey []byte
 }
 
 // Source is one read-only provider of items.
