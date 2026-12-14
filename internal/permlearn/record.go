@@ -1,11 +1,13 @@
 package permlearn
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,13 +20,17 @@ import (
 
 const (
 	maxRecordedPatterns = 1000
-	maxRecordedState    = 1 << 20
+	maxRecordedState    = 4 << 20
 	recordLockWait      = 200 * time.Millisecond
 	repeatWriteInterval = 24 * time.Hour
 	recordStateDir      = "extensions/permlearn"
+	maxOpenQuestions    = 3
 )
 
-var errRecordLockBusy = errors.New("permission learning state lock is busy")
+var (
+	ErrRecordLockBusy = errors.New("permission learning state lock is busy")
+	errStoreFull      = errors.New("no evictable permission learning records")
+)
 
 // Source is prompt/denied metadata. It never changes a pattern key.
 type Source string
@@ -35,25 +41,51 @@ const (
 )
 
 type recordedPattern struct {
-	Key       PatternKey `json:"key"`
-	Event     Event      `json:"event"`
-	Sources   []Source   `json:"sources"`
-	FirstSeen time.Time  `json:"first_seen"`
-	LastSeen  time.Time  `json:"last_seen"`
+	Key           PatternKey `json:"key"`
+	Event         Event      `json:"event"`
+	Sources       []Source   `json:"sources"`
+	FirstSeen     time.Time  `json:"first_seen"`
+	LastSeen      time.Time  `json:"last_seen"`
+	Status        Status     `json:"status,omitempty"`
+	Published     bool       `json:"published,omitempty"`
+	Question      *Question  `json:"question,omitempty"`
+	SuppressUntil time.Time  `json:"suppress_until,omitempty"`
+	PhoneClosed   bool       `json:"phone_closed,omitempty"`
+	ClosePending  bool       `json:"close_pending,omitempty"`
+	Decision      *Decision  `json:"decision,omitempty"`
 }
+
+// Question is the stable decision-question identity committed before publication.
+type Question struct {
+	ID          string    `json:"id"`
+	Thread      string    `json:"thread"`
+	From        string    `json:"from"`
+	Digest      string    `json:"digest"`
+	Created     time.Time `json:"created"`
+	PublishedAt time.Time `json:"published_at,omitempty"`
+}
+
+func questionOpen(record recordedPattern) bool {
+	return record.Status == Pending && record.Question != nil && record.SuppressUntil.IsZero()
+}
+
+// PatternState is one recorded pattern and its first owner decision, if any.
+type PatternState = recordedPattern
+
+// Status is the durable learning-question state.
+type Status string
+
+const (
+	Pending Status = "pending"
+	Decided Status = "decided"
+)
 
 type recordedState struct {
 	Version int                        `json:"version"`
 	Records map[string]recordedPattern `json:"records"`
 }
 
-// RecordEvent records one sanitized pattern beneath the gate's authenticated
-// root. A busy or broken store returns an error; the caller's gate decision is
-// not part of this operation and must remain unchanged.
-func RecordEvent(root *fsq.DeliveryRoot, event Event) error {
-	if strings.TrimSpace(event.ProjectID) == "" {
-		return fmt.Errorf("permission event has no project identity")
-	}
+func withRecordedLock(root *fsq.DeliveryRoot, apply func() error) error {
 	if root == nil {
 		return fmt.Errorf("permission learning store is unavailable")
 	}
@@ -77,45 +109,88 @@ func RecordEvent(root *fsq.DeliveryRoot, event Event) error {
 			break
 		}
 		if !time.Now().Before(deadline) {
-			return errRecordLockBusy
+			return ErrRecordLockBusy
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	defer func() { _ = lock.Unlock(file) }()
-	state, err := readRecordedState(root)
-	if err != nil {
-		return err
+	return apply()
+}
+
+func updateRecordedState(root *fsq.DeliveryRoot, protect PatternKey, apply func(*recordedState) (bool, error)) ([]PatternKey, error) {
+	var evicted []PatternKey
+	err := withRecordedLock(root, func() error {
+		state, err := readRecordedState(root)
+		if err != nil {
+			return err
+		}
+		write, err := apply(&state)
+		if err != nil || !write {
+			return err
+		}
+		for {
+			if err := validateRecordedState(state); err != nil {
+				return err
+			}
+			data, err := json.Marshal(state)
+			if err != nil {
+				return err
+			}
+			if len(data) <= maxRecordedState {
+				_, err = root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600)
+				return err
+			}
+			dropped := dropOldestRecord(state.Records, protect)
+			if dropped == "" {
+				return errStoreFull
+			}
+			evicted = append(evicted, dropped)
+		}
+	})
+	return evicted, err
+}
+
+// RecordEvent records one sanitized pattern beneath the gate's authenticated
+// root. A busy or broken store returns an error; the caller's gate decision is
+// not part of this operation and must remain unchanged.
+func RecordEvent(root *fsq.DeliveryRoot, event Event) ([]PatternKey, error) {
+	if strings.TrimSpace(event.ProjectID) == "" {
+		return nil, fmt.Errorf("permission event has no project identity")
 	}
 	key := string(Key(event))
-	event.Shape, event.Reason = "", ""
-	source := SourcePrompt
-	if event.Denied {
-		source = SourceDenied
-	}
-	record, exists := state.Records[key]
-	if exists && len(state.Records) < maxRecordedPatterns && record.Event.Shape == "" && record.Event.Reason == "" &&
-		containsSource(record.Sources, source) && event.At.UTC().Sub(record.LastSeen) < repeatWriteInterval {
-		return nil
-	}
-	if !exists {
-		if len(state.Records) >= maxRecordedPatterns {
-			dropOldestRecord(state.Records)
+	var evicted []PatternKey
+	sizeEvicted, err := updateRecordedState(root, PatternKey(key), func(state *recordedState) (bool, error) {
+		event.Shape, event.Reason = "", ""
+		source := SourcePrompt
+		if event.Denied {
+			source = SourceDenied
 		}
-		record = recordedPattern{Key: PatternKey(key), Event: event, FirstSeen: event.At.UTC()}
-	}
-	if !containsSource(record.Sources, source) {
-		record.Sources = append(record.Sources, source)
-		sort.Slice(record.Sources, func(i, j int) bool { return record.Sources[i] < record.Sources[j] })
-	}
-	record.Event = event
-	record.LastSeen = event.At.UTC()
-	state.Records[key] = record
-	data, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	_, err = root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600)
-	return err
+		record, exists := state.Records[key]
+		if exists && len(state.Records) < maxRecordedPatterns && record.Event.Shape == "" && record.Event.Reason == "" &&
+			containsSource(record.Sources, source) && event.At.UTC().Sub(record.LastSeen) < repeatWriteInterval {
+			return false, nil
+		}
+		if !exists {
+			if len(state.Records) >= maxRecordedPatterns {
+				dropped := dropOldestRecord(state.Records, PatternKey(key))
+				if dropped == "" {
+					return false, errStoreFull
+				}
+				evicted = append(evicted, dropped)
+			}
+			record = recordedPattern{Key: PatternKey(key), Event: event, FirstSeen: event.At.UTC(), Status: Pending}
+		}
+		if !containsSource(record.Sources, source) {
+			record.Sources = append(record.Sources, source)
+			sort.Slice(record.Sources, func(i, j int) bool { return record.Sources[i] < record.Sources[j] })
+		}
+		record.Event = event
+		record.LastSeen = event.At.UTC()
+		state.Records[key] = record
+		return true, nil
+	})
+	evicted = append(evicted, sizeEvicted...)
+	return evicted, err
 }
 
 func readRecordedState(root *fsq.DeliveryRoot) (recordedState, error) {
@@ -138,26 +213,101 @@ func readRecordedState(root *fsq.DeliveryRoot) (recordedState, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return recordedState{}, err
 	}
-	if state.Version != 1 || state.Records == nil || len(state.Records) > maxRecordedPatterns {
-		return recordedState{}, fmt.Errorf("invalid permission learning state")
-	}
-	for key, record := range state.Records {
-		if record.Key != PatternKey(key) || len(record.Sources) == 0 {
-			return recordedState{}, fmt.Errorf("invalid permission learning record")
-		}
+	if err := validateRecordedState(state); err != nil {
+		return recordedState{}, err
 	}
 	return state, nil
 }
 
-func dropOldestRecord(records map[string]recordedPattern) {
-	var oldest string
-	for key, record := range records {
-		if oldest == "" || record.LastSeen.Before(records[oldest].LastSeen) ||
-			record.LastSeen.Equal(records[oldest].LastSeen) && key < oldest {
-			oldest = key
+func validateRecordedState(state recordedState) error {
+	if state.Version != 1 || state.Records == nil || len(state.Records) > maxRecordedPatterns {
+		return fmt.Errorf("invalid permission learning state")
+	}
+	openQuestions := 0
+	for key, record := range state.Records {
+		if record.Status == "" {
+			record.Status = Pending
+			state.Records[key] = record
+		}
+		if record.Key != PatternKey(key) || len(record.Sources) == 0 || record.Status != Pending && record.Status != Decided {
+			return fmt.Errorf("invalid permission learning record")
+		}
+		if record.Status == Pending && record.Decision != nil {
+			return fmt.Errorf("pending permission pattern has a decision")
+		}
+		if questionOpen(record) {
+			openQuestions++
+			if openQuestions > maxOpenQuestions {
+				return fmt.Errorf("too many open permission learning questions")
+			}
+		}
+		if record.Question != nil {
+			if !validMessageID(record.Question.ID) || record.Question.Thread == "" || fsq.ValidateHandle(record.Question.From) != nil ||
+				!validDigest(record.Question.Digest) || record.Question.Created.IsZero() ||
+				record.Published && record.Question.PublishedAt.IsZero() || !record.Published && !record.Question.PublishedAt.IsZero() {
+				return fmt.Errorf("invalid permission learning question")
+			}
+		} else if record.Published {
+			return fmt.Errorf("published permission pattern has no question")
+		}
+		if record.Published && !record.SuppressUntil.IsZero() {
+			return fmt.Errorf("published permission pattern is suppressed")
+		}
+		if record.Status == Decided {
+			if record.Decision == nil || record.Decision.Key != record.Key {
+				return fmt.Errorf("decided permission pattern has no decision")
+			}
+			if err := validateDecision(*record.Decision); err != nil {
+				return err
+			}
+			if !kindOffered(record.Event, record.Decision.Kind) {
+				return fmt.Errorf("decision was not offered for this risk class")
+			}
+			proof := record.Decision.Proof
+			if proof.Channel == "buzz" && (record.Question == nil || !record.Published || proof.QuestionID != record.Question.ID) {
+				return fmt.Errorf("phone decision does not match its question")
+			}
 		}
 	}
-	delete(records, oldest)
+	return nil
+}
+
+func dropOldestRecord(records map[string]recordedPattern, protect PatternKey) PatternKey {
+	oldestPending, oldestDecided := "", ""
+	for key, record := range records {
+		if PatternKey(key) == protect {
+			continue
+		}
+		if record.Status == Decided {
+			if oldestDecided == "" || record.LastSeen.Before(records[oldestDecided].LastSeen) ||
+				record.LastSeen.Equal(records[oldestDecided].LastSeen) && key < oldestDecided {
+				oldestDecided = key
+			}
+			continue
+		}
+		if questionOpen(record) || record.ClosePending {
+			continue
+		}
+		if oldestPending == "" || record.LastSeen.Before(records[oldestPending].LastSeen) ||
+			record.LastSeen.Equal(records[oldestPending].LastSeen) && key < oldestPending {
+			oldestPending = key
+		}
+	}
+	oldest := oldestPending
+	if oldest == "" {
+		oldest = oldestDecided
+	}
+	if oldest != "" {
+		delete(records, oldest)
+	}
+	return PatternKey(oldest)
+}
+
+// LogEvictions emits one digest-only diagnostic for every evicted key.
+func LogEvictions(evicted []PatternKey) {
+	for _, key := range evicted {
+		fmt.Fprintf(os.Stderr, "permission learning: evicted %x\n", sha256.Sum256([]byte(key)))
+	}
 }
 
 func containsSource(sources []Source, want Source) bool {

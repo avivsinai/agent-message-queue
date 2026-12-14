@@ -49,6 +49,7 @@ const (
 	gateHookType        = "PreToolUse"
 	gatePostHookType    = "PostToolUse"
 	gateFailureHookType = "PostToolUseFailure"
+	gateDeniedHookType  = "PermissionDenied"
 )
 
 // harnessClaude names the harness in the request.
