@@ -91,7 +91,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.readErr != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
 	}
-	facts, err = gateHookFacts(in)
+	facts, err = gateHookFacts(in, scope.policy)
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
 		return writeDecision(result)
@@ -131,7 +131,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 			return writeDecision(gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})
 		}
 		call.OwnerPubKey, call.AgentPubKey = owner, agent
-		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in))
+		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in, result.Detail))
 		auth, authErr = scope.Store().PrepareExternal(call, now, verifier)
 	} else {
 		auth, authErr = actiongate.NewEngine(scope.Store(), scope.actor).Authorize(call, now)
@@ -147,7 +147,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return 0
 	}
 	if auth.Decision == gate.Ask && external {
-		return writeDecision(requestExternalGate(scope, in, auth, time.Now()))
+		return writeDecision(requestExternalGate(scope, in, auth, result.Detail, time.Now()))
 	}
 	if auth.Decision == gate.Ask && !gate.PermissionModeAsks(in.PermissionMode) {
 		return writeDecision(denyNoPromptGate(scope, in, auth, time.Now()))
@@ -196,19 +196,20 @@ func recordExternalRefusal(in permissionInput, auth actiongate.Authorization, no
 	}
 }
 
-func gateHookFacts(in permissionInput) (gate.Facts, error) {
+func gateHookFacts(in permissionInput, policy gate.Policy) (gate.Facts, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	repository, err := gatefacts.Discover(ctx, in.Cwd)
-	if err != nil {
-		return gate.Facts{}, err
-	}
-	return gate.Facts{
+	facts := gate.Facts{
 		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
-		Repository: repository,
-	}, nil
+	}
+	repository, err := gatefacts.DiscoverForCall(ctx, policy, facts)
+	if err != nil {
+		return gate.Facts{}, err
+	}
+	facts.Repository = repository
+	return facts, nil
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {

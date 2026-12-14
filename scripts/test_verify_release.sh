@@ -14,6 +14,10 @@ cat > "$scratch/bin/amq" <<'SH'
 #!/usr/bin/env bash
 echo "1.2.3"
 SH
+cat > "$scratch/bin/amq-zap" <<'SH'
+#!/usr/bin/env bash
+echo "amq-zap 1.2.3"
+SH
 cat > "$scratch/bin/amq-board" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$0" >> "$FIXTURE_BOARD_EXEC_LOG"
@@ -28,7 +32,7 @@ cat > "$scratch/watcher-v0/amq-board" <<'SH'
 touch "$FIXTURE_UNTRUSTED_EXECUTED"
 echo "1.2.3"
 SH
-chmod +x "$scratch/bin/amq" "$scratch/bin/amq-board" \
+chmod +x "$scratch/bin/amq" "$scratch/bin/amq-board" "$scratch/bin/amq-zap" \
   "$scratch/watcher-v1/amq-board" "$scratch/watcher-v0/amq-board"
 
 # Real device + inode of fixture binaries for lsof -FfinD responses.
@@ -50,7 +54,7 @@ case "$*" in
     cat "$FIXTURE_ANNOTATED_TAG"
     ;;
   'api repos/example/amq/releases/tags/v1.2.3')
-    echo '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"2026-12-12T20:00:00Z","assets":[{"name":"checksums.txt"},{"name":"amq_1.2.3_darwin_arm64.tar.gz"},{"name":"amq-board_1.2.3_darwin_arm64.tar.gz"}]}'
+    echo '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"2026-12-12T20:00:00Z","assets":[{"name":"checksums.txt"},{"name":"amq_1.2.3_darwin_arm64.tar.gz"},{"name":"amq-board_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-zap_1.2.3_linux_arm64.tar.gz"},{"name": "amq-zap_1.2.3_linux_amd64.tar.gz"},{"name": "amq-zap_1.2.3_darwin_arm64.tar.gz"},{"name": "amq-zap_1.2.3_darwin_amd64.tar.gz"}]}'
     ;;
   *)
     echo "Unexpected gh invocation: $*" >&2
@@ -108,10 +112,11 @@ out="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
   "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3)"
 grep -Fq "tag: OK ref=refs/tags/v1.2.3 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
-grep -Fq "release: OK published_at=2026-12-12T20:00:00Z assets=3" <<<"$out"
+grep -Fq "release: OK published_at=2026-12-12T20:00:00Z assets=7" <<<"$out"
 grep -Fq "homebrew: OK formula=avivsinai/tap/amq stable=1.2.3 installed=1.2.3" <<<"$out"
 grep -Fq "amq: OK path=${scratch}/bin/amq version=1.2.3" <<<"$out"
 grep -Fq "amq-board: OK path=${scratch}/bin/amq-board version=1.2.3" <<<"$out"
+grep -Fq "amq-zap: OK path=${scratch}/bin/amq-zap version=1.2.3" <<<"$out"
 grep -Fq "watcher: OK pid=99999999 path=${scratch}/watcher-v1/amq-board " <<<"$out"
 grep -Fq "verify-release: PASS version=1.2.3 repo=example/amq tag=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
 if [[ "$(wc -l < "$scratch/board-exec.log" | tr -d ' ')" != "1" ]]; then

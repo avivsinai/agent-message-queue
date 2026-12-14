@@ -29,6 +29,14 @@ type OwnerAuditSettings struct {
 	MaxFindings int
 }
 
+// NotificationSettings controls local owner alerts. Popup is "off" or
+// "blocking"; empty selects "off".
+type NotificationSettings struct {
+	Popup string
+}
+
+const NotificationPopupBlocking = "blocking"
+
 // Config holds the board's display settings and trusted team choices.
 type Config struct {
 	// TeamRoots comes only from the user board file. Its paths and provider
@@ -57,8 +65,9 @@ type Config struct {
 	DecidedWindow time.Duration
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
-	DialogWait time.Duration
-	OwnerAudit OwnerAuditSettings
+	DialogWait    time.Duration
+	OwnerAudit    OwnerAuditSettings
+	Notifications NotificationSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
