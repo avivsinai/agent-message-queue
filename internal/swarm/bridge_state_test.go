@@ -424,25 +424,38 @@ func TestBridgeOversizedBaselinePreservesPreviousCheckpoint(t *testing.T) {
 
 // PR #2463 review: an unwritable checkpoint does not disable the in-memory cap.
 func TestBridgePendingCapSurvivesUnwritableStorage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("read-only directory semantics are Unix-specific")
+	}
 	root := t.TempDir()
 	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
 	store, err := newBridgeStateStore(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	stateDir := filepath.Dir(store.path)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+	store, _, _, resume, err := openBridgeState(cfg)
+	if err != nil || resume {
+		t.Fatalf("open unpreserved state: resume = %v, err = %v", resume, err)
+	}
+	if store.writable {
+		t.Fatal("read-only preserve failure left state writes enabled")
+	}
+	store.pending = nil
 	for index := range maxPendingEvents + 5 {
 		store.pending = append(store.pending, BridgeEvent{Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", index)})
 	}
-	if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(store.path, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	store.save(map[string]string{}, map[string]bool{})
-	if !store.dirty {
-		t.Fatal("directory checkpoint path unexpectedly saved")
-	}
 	if len(store.pending) != maxPendingEvents || store.dropped != 5 || store.pending[0].TaskID != "task-0005" {
 		t.Fatalf("unwritable save: pending = %d, dropped = %d, first = %q; want 1000, 5, task-0005", len(store.pending), store.dropped, store.pending[0].TaskID)
 	}

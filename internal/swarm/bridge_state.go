@@ -175,17 +175,23 @@ func (s *bridgeStateStore) fitPending(lastStates map[string]string, lastDepsSati
 }
 
 func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied map[string]bool) {
-	if s == nil || !s.writable {
+	if s == nil {
 		return
 	}
-	failedBefore := s.dirty
-	s.dirty = true
 	droppedBefore := s.dropped
 	if excess := len(s.pending) - maxPendingEvents; excess > 0 {
 		s.pending = append([]BridgeEvent(nil), s.pending[excess:]...)
 		s.dropped += excess
 	}
 	err := s.fitPending(lastStates, lastDepsSatisfied)
+	if s.dropped > droppedBefore {
+		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
+	}
+	if !s.writable {
+		return
+	}
+	failedBefore := s.dirty
+	s.dirty = true
 	var data []byte
 	if err == nil {
 		data, err = json.Marshal(bridgeStateFile{
@@ -194,11 +200,12 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 			PendingEvents: s.pending, DroppedEvents: s.dropped,
 		})
 	}
-	if s.dropped > droppedBefore {
-		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
-	}
 	if err == nil && len(data)+1 > maxBridgeStateBytes {
-		err = fmt.Errorf("checkpoint is %d bytes, over the %d-byte limit; old checkpoint preserved", len(data)+1, maxBridgeStateBytes)
+		outcome := "old checkpoint preserved"
+		if _, statErr := os.Stat(s.path); errors.Is(statErr, os.ErrNotExist) {
+			outcome = "no checkpoint written"
+		}
+		err = fmt.Errorf("checkpoint is %d bytes, over the %d-byte limit; %s", len(data)+1, maxBridgeStateBytes, outcome)
 	}
 	if err == nil {
 		_, err = fsq.WriteStateFile(filepath.Dir(s.path), filepath.Base(s.path), append(data, '\n'), 0o600)
