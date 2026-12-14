@@ -18,6 +18,10 @@ func ShortSocketDir(t testing.TB, pattern string) string {
 
 func shortSocketDir(t testing.TB, pattern, base string) string {
 	t.Helper()
+	// Keep the path budget independent of caller prefixes.
+	if len(pattern) > 6 {
+		pattern = pattern[:6]
+	}
 	if base == "" && runtime.GOOS != "windows" {
 		base = "/tmp"
 	}
