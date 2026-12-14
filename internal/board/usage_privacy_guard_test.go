@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -205,6 +206,33 @@ func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]by
 			err := WriteHTML(&out, model, "fixture")
 			return []byte(out.String()), err
 		}),
+	}
+}
+
+// The generic markers cannot reach an owner question: they rewrite the user
+// recipient and the context keys. Plant markers in one valid triage block and
+// project it through the real Inbox path.
+func nativeInboxTriageMarkerFaces(t *testing.T, marked map[string]bool) map[string]func() ([]byte, error) {
+	mark := func(path string) string {
+		marked[path] = true
+		return path + nativeMarkerSuffix
+	}
+	ask := requestMessage("triage", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	ask.Context = map[string]any{format.TriageKey: map[string]any{
+		"look_for": mark("InboxTriage.LookFor"),
+		"links":    []any{map[string]any{"label": mark("InboxTriage.Label"), "url": "https://example.com/" + mark("InboxTriage.URL")}},
+	}}
+	model := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "fixture")
+	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].LookFor == "" {
+		t.Fatalf("triage marker fixture did not project: %+v", model.Inbox.Items)
+	}
+	return map[string]func() ([]byte, error){
+		"inbox-triage/json": func() ([]byte, error) { return json.Marshal(model.Inbox) },
+		"inbox-triage/html": func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, model, "fixture")
+			return []byte(out.String()), err
+		},
 	}
 }
 
@@ -599,6 +627,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
 	markNativeRetroDeliveryFace(t, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
+	for name, render := range nativeInboxTriageMarkerFaces(t, marked) {
 		faces[name] = render
 	}
 	for name, render := range nativeCoderRemovalMarkerFaces(marked) {
