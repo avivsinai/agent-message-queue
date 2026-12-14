@@ -43,7 +43,9 @@ func TestParseTriageLinkHostASCII(t *testing.T) {
 	}{
 		{name: "normal ASCII", url: "https://example.com/details"},
 		{name: "punycode", url: "https://xn--80ak6aa92e.com/details"},
-		{name: "Unicode lookalike", url: "https://pаypal.com/details", want: "host must contain only ASCII characters"},
+		{name: "Unicode lookalike", url: "https://pаypal.com/details", want: "link host must be ASCII"},
+		{name: "percent-encoded Unicode", url: "https://%D0%B5xample.com/", want: "link host must be ASCII"},
+		{name: "fullwidth dot", url: "https://example．com/", want: "link host must be ASCII"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var context map[string]any

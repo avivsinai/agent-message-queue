@@ -291,7 +291,8 @@ Unicode code points. `effort` is `glance` (about 1 min), `minutes` (about 5
 min) or `deep` (15 min or more). `links` has at most 3 entries; each needs a
 non-empty `label` of at most 40 code points and a `url` of at most 2048
 bytes. A URL uses HTTPS, or HTTP to loopback with the exact host
-`localhost`, `127.0.0.1` or `[::1]`.
+`localhost`, `127.0.0.1` or `[::1]`. Link hosts must be ASCII. Use the
+punycode `xn--` form for an internationalized name; it is shown as-is.
 `look_for`, link labels and URLs reject control and bidi characters. URLs
 also reject user names and passwords. Unknown fields, case variants,
 incorrect JSON types and nulls are refused.

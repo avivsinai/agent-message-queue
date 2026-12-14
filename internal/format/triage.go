@@ -156,7 +156,7 @@ func validateTriageLink(raw string) error {
 	}
 	for _, r := range host {
 		if r > 127 {
-			return fmt.Errorf("host must contain only ASCII characters")
+			return fmt.Errorf("link host must be ASCII; use the xn-- form")
 		}
 	}
 	switch {
