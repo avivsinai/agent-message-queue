@@ -20,6 +20,9 @@ import (
 
 const boardLabelKeySize = 32
 
+// boardLabelKeyCrashPoint is a named test crash seam. Production leaves it nil.
+var boardLabelKeyCrashPoint func() error
+
 // loadBoardLabelKey returns the install-scoped public-label identity. There
 // is deliberately no flag or environment override for its path or value.
 func loadBoardLabelKey() ([]byte, error) {
@@ -66,11 +69,20 @@ func loadBoardLabelKeyAtIdentity(path string) ([]byte, os.FileInfo, error) {
 			if _, err := rand.Read(key); err != nil {
 				return fmt.Errorf("create board label key: %w", err)
 			}
-			file, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			file, createErr := os.CreateTemp(filepath.Dir(path), ".board-label-key.tmp-*")
 			if createErr != nil {
 				return fmt.Errorf("create board label key: %w", createErr)
 			}
+			tempPath := file.Name()
+			defer func() {
+				if tempPath != "" {
+					_ = os.Remove(tempPath)
+				}
+			}()
 			_, writeErr := file.Write(key)
+			if writeErr == nil && boardLabelKeyCrashPoint != nil {
+				writeErr = boardLabelKeyCrashPoint()
+			}
 			syncErr := file.Sync()
 			closeErr := file.Close()
 			if writeErr != nil {
@@ -82,6 +94,10 @@ func loadBoardLabelKeyAtIdentity(path string) ([]byte, os.FileInfo, error) {
 			if closeErr != nil {
 				return fmt.Errorf("close board label key: %w", closeErr)
 			}
+			if err := os.Rename(tempPath, path); err != nil {
+				return fmt.Errorf("publish board label key: %w", err)
+			}
+			tempPath = ""
 			if err := fsq.SyncDir(filepath.Dir(path)); err != nil {
 				return fmt.Errorf("sync board label key directory: %w", err)
 			}

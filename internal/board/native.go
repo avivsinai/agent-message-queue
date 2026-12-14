@@ -77,9 +77,8 @@ func isOpaqueContainerID(raw string) bool {
 	return err == nil
 }
 
-// opaqueNativeNamespace removes the complete machine-local namespace. Its
-// source prefix keeps the public namespace self-describing, while the opaque
-// suffix preserves joins without exposing a config home or list ID.
+// publicNativeNamespace removes the complete machine-local namespace with an
+// install-keyed label while preserving joins across public projections.
 func publicNativeNamespace(labelKey []byte, source, namespace string) (string, bool) {
 	if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
 		return namespace, true
@@ -100,6 +99,9 @@ func publicNativeNamespace(labelKey []byte, source, namespace string) (string, b
 	return source + ":" + publicContainerRef(labelKey, source, namespace).ID, true
 }
 
+// opaqueNativeNamespace removes the complete machine-local namespace. Its
+// source prefix keeps the public namespace self-describing, while the opaque
+// suffix preserves joins without exposing a config home or list ID.
 func opaqueNativeNamespace(source, namespace string) (string, bool) {
 	if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
 		return namespace, true
@@ -121,9 +123,8 @@ func opaqueNativeNamespace(source, namespace string) (string, bool) {
 	}
 }
 
-// opaqueContainerAlias rewrites the exact source:<namespace>:<task-id> form
-// produced by nativeAlias. The public namespace includes its source prefix,
-// so the resulting alias is source:<opaque>:<task-id>, not a duplicate source.
+// publicContainerAlias rewrites a native alias with the install-keyed public
+// namespace while retaining the exact task ID.
 func publicContainerAlias(alias string, labelKey []byte) string {
 	source, rest, ok := strings.Cut(alias, ":")
 	if !ok || source != claudeTasksSource && source != "codex-goals" {
@@ -156,6 +157,9 @@ func legacyContainerAlias(alias string) (string, bool) {
 	return opaqueContainerAlias(alias), true
 }
 
+// opaqueContainerAlias rewrites the exact source:<namespace>:<task-id> form
+// produced by nativeAlias. The public namespace includes its source prefix,
+// so the resulting alias is source:<opaque>:<task-id>, not a duplicate source.
 func opaqueContainerAlias(alias string) string {
 	source, rest, ok := strings.Cut(alias, ":")
 	if !ok || source != claudeTasksSource && source != "codex-goals" {

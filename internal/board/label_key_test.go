@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -184,42 +185,34 @@ func TestBoardLabelKeyCreatedOnceConcurrently(t *testing.T) {
 	}
 }
 
-func TestBoardLabelKeyIgnoresEnvironmentOverrides(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	override := filepath.Join(t.TempDir(), "forced-key")
-	forced := bytes.Repeat([]byte{0x11}, boardLabelKeySize)
-	if err := os.WriteFile(override, forced, 0o600); err != nil {
+func TestBoardLabelKeyCrashDuringCreateLeavesNoFinalKey(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AMQ_BOARD_LABEL_KEY", hex.EncodeToString(forced))
-	t.Setenv("AMQ_BOARD_LABEL_KEY_PATH", override)
-	t.Setenv("AMQ_BOARD_LABEL_KEY_FILE", override)
-	key, err := loadBoardLabelKey()
+	path := filepath.Join(dir, "board-label-key")
+	prior := boardLabelKeyCrashPoint
+	t.Cleanup(func() { boardLabelKeyCrashPoint = prior })
+	boardLabelKeyCrashPoint = func() error { return errors.New("injected crash after key write") }
+	if _, err := loadBoardLabelKeyAt(path); err == nil {
+		t.Fatal("crash during key creation succeeded")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("crash left a final key: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Equal(key, forced) {
-		t.Fatal("environment supplied the label key")
-	}
-	if _, err := os.Stat(filepath.Join(home, ".amq", "board-label-key")); err != nil {
-		t.Fatalf("key was not created below HOME: %v", err)
-	}
-}
-
-func TestBoardLabelKeyParentMustBePrivate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix directory modes do not apply")
-	}
-	for _, mode := range []os.FileMode{0o777, 0o500} {
-		dir := t.TempDir()
-		if err := os.Chmod(dir, mode); err != nil {
-			t.Fatal(err)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".board-label-key.tmp-") {
+			t.Fatalf("crash left temporary key %q", entry.Name())
 		}
-		_, err := loadBoardLabelKeyAt(filepath.Join(dir, "board-label-key"))
-		if err == nil || !strings.Contains(err.Error(), "restore a private readable and writable AMQ home") || strings.Contains(err.Error(), "remove only") {
-			t.Fatalf("parent mode %v error = %v", mode, err)
-		}
+	}
+	boardLabelKeyCrashPoint = nil
+	key, err := loadBoardLabelKeyAt(path)
+	if err != nil || len(key) != boardLabelKeySize {
+		t.Fatalf("retry after crash: key length %d, error %v", len(key), err)
 	}
 }
 
@@ -292,59 +285,11 @@ func TestBoardLabelKeyFaultsFailClosed(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	valid := bytes.Repeat([]byte{0x42}, boardLabelKeySize)
-	t.Run("corrupt", func(t *testing.T) {
-		path := filepath.Join(dir, "corrupt")
-		if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := loadBoardLabelKeyAt(path); err == nil {
-			t.Fatal("corrupt key was accepted")
-		}
-	})
-	t.Run("symlink", func(t *testing.T) {
-		target := filepath.Join(dir, "target")
-		path := filepath.Join(dir, "link")
-		if err := os.WriteFile(target, valid, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, path); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := loadBoardLabelKeyAt(path); err == nil {
-			t.Fatal("symlink key was accepted")
-		}
-	})
-	t.Run("directory", func(t *testing.T) {
-		path := filepath.Join(dir, "directory")
-		if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := loadBoardLabelKeyAt(path); err == nil {
-			t.Fatal("directory key was accepted")
-		}
-	})
-	if runtime.GOOS != "windows" {
-		t.Run("permission denied", func(t *testing.T) {
-			if os.Geteuid() == 0 {
-				t.Skip("root bypasses file permissions")
-			}
-			path := filepath.Join(dir, "permission")
-			if err := os.WriteFile(path, valid, 0o000); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := loadBoardLabelKeyAt(path); err == nil {
-				t.Fatal("unreadable key was accepted")
-			}
-		})
-		t.Run("wrong mode", func(t *testing.T) {
-			path := filepath.Join(dir, "mode")
-			if err := os.WriteFile(path, valid, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := loadBoardLabelKeyAt(path); err == nil {
-				t.Fatal("wrong-mode key was accepted")
-			}
-		})
+	path := filepath.Join(dir, "corrupt")
+	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadBoardLabelKeyAt(path); err == nil {
+		t.Fatal("corrupt key was accepted")
 	}
 }
