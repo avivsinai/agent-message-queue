@@ -63,3 +63,48 @@ func TestPromptReportOverSocket(t *testing.T) {
 		t.Fatalf("invalid capture frames reached the handler %d times", calls-1)
 	}
 }
+
+func TestCaptureContentRechecksConsentAfterRead(t *testing.T) {
+	stateDir, err := os.MkdirTemp("", "amqp-post-read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	server, err := Listen(stateDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = server.Serve(ctx) }()
+	checks := 0
+	server.SetCaptureBinding(func(PromptRequest) bool {
+		checks++
+		return checks < 3
+	})
+	handlerCalls := 0
+	server.SetPromptHandler(func(req PromptRequest) PromptReply {
+		handlerCalls++
+		return PromptReply{Capture: req.CaptureProbe}
+	})
+	probe := PromptRequest{TargetID: "cc-1", Instance: "inst-1", NativeSession: "sess-1", CaptureProbe: true}
+	session, _, err := OpenPromptCapture(stateDir, probe, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := probe
+	full.CaptureProbe = false
+	full.Words = "content after consent ends"
+	full.EventID = "event-post-read"
+	full.ObservedAt = "2026-01-02T03:04:05Z"
+	full.SourceBodySHA256 = "digest"
+	if _, err := session.Send(full, time.Second); err == nil {
+		t.Fatal("content send succeeded after consent ended during the read")
+	}
+	if checks != 3 {
+		t.Fatalf("binding checks = %d, want pre-read and post-read checks", checks)
+	}
+	if handlerCalls != 1 {
+		t.Fatalf("content reached the prompt handler: %d calls", handlerCalls)
+	}
+}

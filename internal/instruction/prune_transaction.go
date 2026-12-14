@@ -196,6 +196,9 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 	var paths []string
 	for i := range files {
 		f := &files[i]
+		if f.verificationErr != nil {
+			return paths, f.verificationErr
+		}
 		name := filepath.Base(f.path)
 		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
 			info, err := directory.Stat(name)

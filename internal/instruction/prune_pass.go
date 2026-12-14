@@ -177,9 +177,6 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 				if err != nil {
 					return err
 				}
-				if !info.Mode().IsRegular() {
-					continue
-				}
 				if err := visit(directory, entry.Name(), original, info); err != nil {
 					return err
 				}
@@ -198,7 +195,7 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 
 func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]CapturePruneApproval, deadline time.Time) ([]pruneEvidenceFile, error) {
 	var selected []pruneEvidenceFile
-	err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, _ os.FileInfo) error {
+	err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, info os.FileInfo) error {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return errPruneBudgetExceeded
 		}
@@ -214,6 +211,10 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 					verificationErr: fmt.Errorf("retention sibling %s cannot be verified: %w", path, cause)})
 			}
 		}
+		if !info.Mode().IsRegular() {
+			keepUnverified(namedID, fmt.Errorf("parked sibling is not a regular file"))
+			return nil
+		}
 		raw, msg, err := format.ReadMessageBytesRoot(root, path)
 		if err != nil {
 			keepUnverified(namedID, err)
@@ -228,7 +229,11 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			keepUnverified(msg.Header.ID, err)
 			return nil
 		}
-		if record.Capture.Source.Seat != cfg.Seat || record.MessageID == newID || protected[record.MessageID] {
+		if record.Capture.Source.Seat != cfg.Seat {
+			keepUnverified(record.MessageID, fmt.Errorf("parked sibling names capture seat %q", record.Capture.Source.Seat))
+			return nil
+		}
+		if record.MessageID == newID || protected[record.MessageID] {
 			return nil
 		}
 		created, err := time.Parse(time.RFC3339Nano, record.Created)

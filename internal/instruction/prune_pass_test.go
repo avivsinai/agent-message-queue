@@ -454,6 +454,76 @@ func TestPruneSelectedCapturesRejectsUnverifiableSiblingAfterPreview(t *testing.
 	}
 }
 
+func TestPruneSelectedCapturesRejectsOtherSeatConflictAfterPreview(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "other-seat-conflict", input.ObservedAt.Add(-time.Hour))
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "other-seat-conflict.md")
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("preview = %v, %v", plan, err)
+	}
+	foreign := cfg
+	foreign.Seat = "other-seat"
+	conflict := writeExpiredPruneConflict(t, root, foreign, "other-seat-conflict", input.ObservedAt)
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("other-seat conflict cleanup = %v, %v", removed, err)
+	}
+	for _, path := range []string{visible, conflict} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("other-seat conflict group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesRejectsSymlinkSiblingAfterPreview(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "symlink-sibling", input.ObservedAt.Add(-time.Hour))
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "symlink-sibling.md")
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("preview = %v, %v", plan, err)
+	}
+	conflict := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), pruneStagePrefix+"symlink-sibling.md.conflict-0123456789abcdef")
+	if err := os.Symlink(filepath.Join(root.Base(), visible), filepath.Join(root.Base(), conflict)); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("symlink sibling cleanup = %v, %v", removed, err)
+	}
+	for _, path := range []string{visible, conflict} {
+		if _, err := root.Lstat(path); err != nil {
+			t.Fatalf("symlink sibling group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPrunePreviewReportsUnverifiableSiblingPath(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "preview-unverifiable", input.ObservedAt.Add(-time.Hour))
+	conflict := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), pruneStagePrefix+"preview-unverifiable.md.conflict-0123456789abcdef")
+	if _, err := root.WriteFileAtomic(filepath.Dir(conflict), filepath.Base(conflict), []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, true)
+	if err == nil || !strings.Contains(err.Error(), conflict) || len(paths) != 0 {
+		t.Fatalf("unverifiable preview = %v, %v; want path %s", paths, err, conflict)
+	}
+}
+
 func TestPruneSelectedCapturesRejectsReadableSiblingThatDiffers(t *testing.T) {
 	for _, change := range []string{"owner", "text"} {
 		t.Run(change, func(t *testing.T) {

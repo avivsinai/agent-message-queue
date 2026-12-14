@@ -389,15 +389,13 @@ func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool
 	return true
 }
 
-// lockCaptureContent revalidates consent before any content bytes are read.
-// On success captureMu stays held through the content frame and its reply.
-func (s *Server) lockCaptureContent(conn net.Conn, req PromptRequest) bool {
-	s.captureMu.Lock()
+// captureConsentedLocked checks the connection generation against current
+// live consent. The caller holds captureMu.
+func (s *Server) captureConsentedLocked(conn net.Conn, req PromptRequest) bool {
 	s.captureConnMu.Lock()
 	state, ok := s.captureConns[conn]
 	s.captureConnMu.Unlock()
 	if !ok {
-		s.captureMu.Unlock()
 		return false
 	}
 	valid := s.captureBinding == nil || s.captureBinding(req)
@@ -405,6 +403,16 @@ func (s *Server) lockCaptureContent(conn net.Conn, req PromptRequest) bool {
 	s.updateCaptureBindingLocked(key, valid)
 	if !valid || state.key != key || state.generation != s.captureGeneration || !s.captureKeySet || s.captureKey != key {
 		_ = conn.Close()
+		return false
+	}
+	return true
+}
+
+// lockCaptureContent revalidates consent before any content bytes are read.
+// On success captureMu stays held through the content frame and its reply.
+func (s *Server) lockCaptureContent(conn net.Conn, req PromptRequest) bool {
+	s.captureMu.Lock()
+	if !s.captureConsentedLocked(conn, req) {
 		s.captureMu.Unlock()
 		return false
 	}
@@ -429,15 +437,7 @@ func (s *Server) dropCaptureConnections() {
 // RevokeCaptureBindings closes consent under the old generation. Endpoint
 // rebind calls it before applying the replacement.
 func (s *Server) RevokeCaptureBindings() {
-	s.captureMu.Lock()
-	s.captureGeneration++
-	s.dropCaptureConnections()
-	s.captureKeySet = false
-	s.captureMu.Unlock()
-}
-
-func (s *Server) closeCaptureConnections() {
-	// Shutdown must not wait for a content-frame read deadline.
+	// Rebind and shutdown close channels before waiting for a content read.
 	s.dropCaptureConnections()
 	s.captureMu.Lock()
 	s.captureGeneration++
@@ -453,7 +453,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
 		_ = s.listener.Close()
-		s.closeCaptureConnections()
+		s.RevokeCaptureBindings()
 	}()
 	for {
 		conn, err := s.listener.Accept()
@@ -622,6 +622,9 @@ func (s *Server) handleCaptureContent(conn net.Conn, probe PromptRequest) {
 		err = fmt.Errorf("invalid capture content frame")
 	}
 	if err != nil {
+		return
+	}
+	if !s.captureConsentedLocked(conn, probe) {
 		return
 	}
 	writeRecord(conn, Response{Reply: mustJSON(s.prompt(*req.Prompt))})

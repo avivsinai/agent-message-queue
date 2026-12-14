@@ -44,21 +44,21 @@ func (l *captureTestLog) String() string {
 }
 
 type verifiedPromptFixture struct {
-	rootPath   string
-	root       *fsq.DeliveryRoot
-	config     instruction.CaptureConfig
-	home       string
-	stateDir   string
-	ep         *core.Endpoint
-	attachment core.Attachment
-	stopServe  context.CancelFunc
-	requests   chan ipc.PromptRequest
-	logs       captureTestLog
+	rootPath      string
+	root          *fsq.DeliveryRoot
+	config        instruction.CaptureConfig
+	home          string
+	stateDir      string
+	ep            *core.Endpoint
+	stopServe     context.CancelFunc
+	bindingChecks chan struct{}
+	requests      chan ipc.PromptRequest
+	logs          captureTestLog
 }
 
 func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 	t.Helper()
-	fixture := &verifiedPromptFixture{requests: make(chan ipc.PromptRequest, 4)}
+	fixture := &verifiedPromptFixture{requests: make(chan ipc.PromptRequest, 4), bindingChecks: make(chan struct{}, 16)}
 	rootPath := canonicalTempDir(t)
 	if err := fsq.EnsureRootDirs(rootPath); err != nil {
 		t.Fatal(err)
@@ -120,7 +120,12 @@ func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 		t.Fatal(err)
 	}
 	handler := promptHandlerWithOwnerCapture(ep, rootPath, "lead", &fixture.logs)
-	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, "lead"))
+	binding := ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, "lead")
+	server.SetCaptureBinding(func(req ipc.PromptRequest) bool {
+		ok := binding(req)
+		fixture.bindingChecks <- struct{}{}
+		return ok
+	})
 	ep.SetBindingChangedHandler(server.RevokeCaptureBindings)
 	server.SetPromptHandler(func(r ipc.PromptRequest) ipc.PromptReply {
 		fixture.requests <- r
@@ -135,7 +140,6 @@ func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 	fixture.home = home
 	fixture.stateDir = stateDir
 	fixture.ep = ep
-	fixture.attachment = attachment
 	fixture.stopServe = cancel
 	return fixture
 }
@@ -232,6 +236,10 @@ func (f *verifiedPromptFixture) openCaptureConsent(t *testing.T, eventID, words 
 func TestPromptCaptureNativeRebindClosesConsent(t *testing.T) {
 	fixture := newVerifiedPromptFixture(t)
 	session, full := fixture.openCaptureConsent(t, "native-rebind-content", "content after native rebind")
+	// Wait for the endpoint's pre-read check. The native session then changes
+	// without Register, matching the live session-switch path.
+	<-fixture.bindingChecks
+	<-fixture.bindingChecks
 	path := filepath.Join(fixture.home, ".claude", "sessions", fmt.Sprintf("%d.json", os.Getpid()))
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -249,12 +257,27 @@ func TestPromptCaptureNativeRebindClosesConsent(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fixture.ep.Register(fixture.attachment)
 	if _, err := session.Send(full, time.Second); err == nil {
 		t.Fatal("content send succeeded after the native session changed")
 	}
 	if len(fixture.requests) != 1 {
 		t.Fatalf("native rebind received %d frames, want only the probe", len(fixture.requests))
+	}
+	fixture.waitForEvidence(t, false)
+}
+
+func TestPromptCaptureDisableAfterConfirmClosesConsent(t *testing.T) {
+	fixture := newVerifiedPromptFixture(t)
+	session, full := fixture.openCaptureConsent(t, "capture-off-content", "content after capture is disabled")
+	<-fixture.bindingChecks
+	<-fixture.bindingChecks
+	fixture.config.Enabled = false
+	fixture.saveConfig(t)
+	if _, err := session.Send(full, time.Second); err == nil {
+		t.Fatal("content send succeeded after capture was disabled")
+	}
+	if len(fixture.requests) != 1 {
+		t.Fatalf("capture-off received %d frames, want only the probe", len(fixture.requests))
 	}
 	fixture.waitForEvidence(t, false)
 }

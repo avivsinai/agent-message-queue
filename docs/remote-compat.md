@@ -109,12 +109,15 @@ An owner terminal can also use that prompt hook for explicit,
 channel-bound raw evidence capture. `amq-remote serve` requires the live
 target, instance and native session, plus the enabled exact binding. The hook
 sends a metadata-only probe and optional content on one connection. Consent
-is bound to the target, instance, native session, and a generation. Rebind or
-unbind closes older channels before applying the change, and endpoint
-shutdown closes them too. The endpoint rechecks consent before reading
-content and before writing; content never moves to a replacement channel.
-Other traffic remains metadata-only. The content frame does not run the
-grant handler again. The in-process prompt handler stores the unchanged
+is bound to the target, instance, native session, and a generation.
+Attachment replacement and endpoint shutdown close older channels. Rebind
+closes those channels before waiting for the content lock. The endpoint
+checks live consent before and after reading content and again before
+writing; content never moves to a replacement channel. A native session
+switch or capture-off between the read checks stops before the handler.
+`amq-remote off` edits mirror binding files; it does not call `Register` or
+disable capture. Other traffic remains metadata-only. The content frame does
+not run the grant handler again. The in-process prompt handler stores the unchanged
 prompt as a low-priority `event` in the owner's outbox. The generic CLI
 receiver never accepts Claude evidence. The prompt handler does not promote
 the text or change the grant reply. See

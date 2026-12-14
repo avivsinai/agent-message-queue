@@ -58,13 +58,17 @@ A Claude terminal must match its live target, instance, native session, and
 `UserPromptSubmit` report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
 digest only after consent on that channel. The endpoint binds consent to the
-target, instance, native session, and a generation. Rebinding or unbinding
-closes older channels before applying the change, and endpoint shutdown
-closes them too. The endpoint rechecks the generation before reading content,
-with a two-second bound, and checks the binding again before writing. The
-content frame does not run the grant handler again. Other traffic keeps
-metadata-only prompt and grant handling, including when capture is disabled
-or fails.
+target, instance, native session, and a generation. Attachment replacement
+and endpoint shutdown close older channels. Rebind closes those channels
+before waiting for the content lock. The endpoint checks live consent before
+and after reading content, with a two-second bound, so a native session
+switch or capture-off between those checks stops before the prompt handler.
+It checks the binding again before writing. The content frame does not run
+the grant handler again. Other traffic keeps metadata-only prompt and grant
+handling, including when capture is disabled or fails. `amq-remote off`
+edits mirror binding files; it does not call `Register` or disable capture.
+Capture-off is an explicit capture configuration write, caught by the same
+live checks.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native
