@@ -6,6 +6,7 @@ package zapprocess
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -30,7 +31,7 @@ func (e *WritersUnresolvedError) Error() string {
 	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; let it finish or stop it, then rerun plan", e.PID, e.Executable, subcommand)
 }
 
-// CheckWriters refuses when an AMQ-family process could predate created.
+// CheckWriters refuses when another AMQ-family process could predate created.
 // A start in the same second counts as unresolved because ps has one-second
 // precision; a missing start fails closed for the same reason.
 func CheckWriters(ctx context.Context, created time.Time) error {
@@ -38,7 +39,7 @@ func CheckWriters(ctx context.Context, created time.Time) error {
 	if err != nil {
 		return fmt.Errorf("list AMQ writers: %w", err)
 	}
-	return checkWriters(processes, created)
+	return checkWriters(processes, created, os.Getpid())
 }
 
 type process struct {
@@ -53,15 +54,19 @@ type process struct {
 
 var safeCommandName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-func checkWriters(processes []process, created time.Time) error {
+func checkWriters(processes []process, created time.Time, scannerPID int) error {
 	for _, p := range processes {
+		// The scanner is still checking the slot before its own writes.
+		// Another invocation with identical arguments may already be writing.
+		if p.pid == scannerPID {
+			continue
+		}
 		executable := executableName(p.executable)
 		if !amqFamily(executable) {
 			continue
 		}
-		// Truncate both values: a process observed in the registration
-		// second can have started either side of the file write. Establish
-		// this before argv parsing so a new plan never refuses itself.
+		// A process in the registration second can have started on
+		// either side of the file write.
 		if p.startKnown && p.started.Truncate(time.Second).After(created.Truncate(time.Second)) {
 			continue
 		}

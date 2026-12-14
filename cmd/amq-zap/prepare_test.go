@@ -27,7 +27,7 @@ func buildRootArchive(t *testing.T, env, incarnation string, entries map[string]
 	return buildRootArchiveNamespace(t, env, incarnation, "source", entries)
 }
 
-func buildRootArchiveNamespace(t *testing.T, env, incarnation, namespace string, entries map[string][]byte) []byte {
+func buildRootArchiveNamespace(t *testing.T, env, incarnation, namespace string, entries map[string][]byte, children ...zapstate.Root) []byte {
 	t.Helper()
 	mailboxes := map[string]bool{}
 	for path := range entries {
@@ -46,7 +46,7 @@ func buildRootArchiveNamespace(t *testing.T, env, incarnation, namespace string,
 	sort.Strings(seats)
 	root := zapstate.Root{Key: "base", Namespace: namespace, Mailboxes: seats}
 	m := &zapstate.Manifest{Schema: zapstate.Schema, Env: env, Incarnation: incarnation,
-		Roots: []zapstate.Root{root}}
+		Roots: append([]zapstate.Root{root}, children...)}
 	for path, data := range entries {
 		e, err := zapstate.Classify(root, path, data)
 		if err != nil {
@@ -80,9 +80,9 @@ func TestRealPreparerFreshPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := buildRootArchive(t, slot.Env, "aabbccddeeff00112233445566778899", map[string][]byte{
+	archive := buildRootArchiveNamespace(t, slot.Env, "aabbccddeeff00112233445566778899", "source", map[string][]byte{
 		"agents/alice/outbox/sent/one.md": msg,
-	})
+	}, zapstate.Root{Key: "session/child", Namespace: "source/child", Mailboxes: []string{"bob"}})
 
 	d := newDestination(context.Background(), slot)
 	d.withPreparer(newRealPreparer(slot))
@@ -161,6 +161,17 @@ func TestRealPreparerFreshPlace(t *testing.T) {
 	}
 	if got != e.Final {
 		t.Fatalf("staged digest %q != plan final %q", got, e.Final)
+	}
+
+	// The v0.270.0 two-host walkthrough left inbox/cur missing on first
+	// activation, even though the destination had acknowledged the grant.
+	mustOK(t, d.Grant(zaptx.Grant{Tx: tx, Epoch: hello.Epoch, GrantHash: zaptx.GrantDigest(tx, d.begin, d.prepared)}))
+	_, err = d.Activated(zaptx.Activated{Tx: tx, Epoch: hello.Epoch})
+	mustOK(t, err)
+	for _, path := range []string{"agents/alice/inbox/cur", "child/agents/bob/inbox/cur"} {
+		if info, err := b.Lstat(path); err != nil || !info.IsDir() {
+			t.Fatalf("missing mailbox directory %s after activation: %v", path, err)
+		}
 	}
 }
 
