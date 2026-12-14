@@ -590,8 +590,13 @@ func validPullRequestHost(host string) bool {
 	if len(host) > 253 {
 		return false
 	}
-	// gh rewrites upper case, www. and github.com subdomains to another host.
-	if host != strings.ToLower(host) || strings.HasPrefix(host, "www.") || host != "github.com" && strings.HasSuffix(host, ".github.com") {
+	// gh rewrites upper case, www., github.com and github.localhost
+	// subdomains, and extra labels before a ghe.com tenant to another host.
+	tenant, ghe := strings.CutSuffix(host, ".ghe.com")
+	if host != strings.ToLower(host) || strings.HasPrefix(host, "www.") ||
+		host != "github.com" && strings.HasSuffix(host, ".github.com") ||
+		host != "github.localhost" && strings.HasSuffix(host, ".github.localhost") ||
+		ghe && strings.Contains(tenant, ".") {
 		return false
 	}
 	labels := strings.Split(host, ".")
