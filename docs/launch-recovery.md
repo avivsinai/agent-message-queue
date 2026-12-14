@@ -104,6 +104,7 @@ Declaration also writes a base-root name reservation under the shared session
 creation lock before publishing the record. The reservation survives child
 removal. Both Apply creation paths validate it under that lock and return
 `action_required/session_declared` without publishing a replacement child.
+The existing-child Apply path validates the same reservation before launch.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

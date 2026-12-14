@@ -122,6 +122,11 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	if state.baseRoot == nil {
 		return applyMissingBaseRoot(ctx, request, dependencies, state)
 	}
+	if state.sessionRoot != nil {
+		if refusal, refused := applyDeclaredReservationRefusal(state.baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
+			return refusal, nil
+		}
+	}
 	if state.sessionRoot == nil {
 		err = WithSessionCreationLock(state.baseRoot, state.target.Session, func() error {
 			if refusal, refused := applyDeclaredReservationRefusal(state.baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {

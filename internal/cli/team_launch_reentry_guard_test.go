@@ -39,8 +39,16 @@ func prepareDeclaredReentry(t *testing.T, boot string) *declaredReentryFixture {
 	if err := os.Rename(factPath, savedFact); err != nil {
 		t.Fatal(err)
 	}
+	reservationPath := filepath.Join(project, defaultCoopRoot, launch.DeclaredReservationPath("collab"))
+	savedReservation := filepath.Join(t.TempDir(), "reservation.json")
+	if err := os.Rename(reservationPath, savedReservation); err != nil {
+		t.Fatal(err)
+	}
 	generation, _ := prepareRebootSession(t, project, "collab", boot)
 	if err := os.Rename(savedFact, factPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(savedReservation, reservationPath); err != nil {
 		t.Fatal(err)
 	}
 	fixture := &declaredReentryFixture{project: project, state: state, generation: generation, backend: backend}

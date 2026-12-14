@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -191,6 +192,16 @@ func TestClosedDeclarationWithoutChildStopsPublicApply(t *testing.T) {
 	}
 	if _, err := os.Stat(sessionRoot); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Apply published a replacement child: %v", err)
+	}
+	if err := fsq.EnsureRootDirs(sessionRoot); err != nil {
+		t.Fatal(err)
+	}
+	result, err = launchapi.Apply(context.Background(), launchapi.ApplyRequestV1{
+		RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []launchapi.DecisionV1{},
+	})
+	if err != nil || result.Outcome != "action_required" || result.ReasonCode != "session_declared" {
+		t.Fatalf("Apply with a recreated child = %+v, %v", result, err)
 	}
 }
 
