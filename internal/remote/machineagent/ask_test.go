@@ -18,7 +18,9 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -843,9 +845,17 @@ func TestPlainAnswerIgnoresUnrelatedUnreadableMailbox(t *testing.T) {
 	}
 }
 
-// An owner reply in the post's thread closes the original question in AMQ and in Buzz.
+// Regression: mirror command text in a live ask thread answers the ask in AMQ and Buzz.
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
+	b, err := binding.ReadNamed("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Harness = harness.Claude
+	if err := binding.WriteNamed(b); err != nil {
+		t.Fatal(err)
+	}
 	f.s.askTick(time.Now())
 	posts := f.agentMessages(machineChanA)
 	if len(posts) != 1 {
@@ -991,11 +1001,11 @@ func TestAskDecisionRefusesUncertainMatch(t *testing.T) {
 			}
 			evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
 			d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-			if !ok || d.kind != decidedAsk {
+			if !ok || d.kind != decidedOrphan {
 				t.Fatalf("uncertain ask decision = %+v, %t; must not fall through to session input", d, ok)
 			}
 			ack, err := f.s.act(machineChanA, d)
-			if err != nil || !strings.Contains(ack, "question state is uncertain") {
+			if err != nil || !strings.Contains(ack, "The question or dialog is no longer available") {
 				t.Fatalf("uncertain ask refusal = %q, %v", ack, err)
 			}
 			if ids := inboxPrompts(t, root); len(ids) != 0 {

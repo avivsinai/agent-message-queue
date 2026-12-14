@@ -71,8 +71,9 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 	store := actiongate.NewStore(root, scope)
 	now := time.Now().UTC().Truncate(time.Second)
 	facts := gate.Facts{Session: "session-1", Harness: "claude", ToolName: "Bash", OwnerChannel: "terminal",
-		ToolInput: json.RawMessage(`{"command":"gh pr merge 42","description":"raw input must not be serialized"}`),
-		Cwd:       base, Repository: gate.Repository{Worktree: base, CurrentBranch: "feature/example", Remotes: map[string]string{"origin": "https://example.invalid/owner/repo.git"}, DefaultBranches: map[string]string{"origin": "main"}, TagsComplete: true}}
+		ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"raw input must not be serialized"}`),
+		Cwd:       base, Repository: gate.Repository{Worktree: base, CurrentBranch: "feature/example", Remotes: map[string]string{"origin": "https://example.invalid/owner/repo.git"}, DefaultBranches: map[string]string{"origin": "main"}, TagsComplete: true},
+		PullRequestTarget: "42", PullRequestRepo: "github.com/example/project", PullRequestHead: "0123456789abcdef0123456789abcdef01234567"}
 	policy := gate.Policy{Enabled: true}
 	match, _ := gate.Decide(policy, facts)
 	call := actiongate.Call{Actor: "worker", Policy: policy, Facts: facts, Match: match, ToolCallID: "exact-tool-call", PermissionMode: "default"}

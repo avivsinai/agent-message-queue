@@ -8,12 +8,111 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
+
+// A successful command may leave a background helper holding stdout. The
+// board returns the captured prefix and reports that the output is incomplete.
+// Maintainer review 19:08Z: forced close must not return a successful prefix.
+func TestRunLimitedBoundsDescendantOutputAfterSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	gate := filepath.Join(t.TempDir(), "release")
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+printf 'held output'
+printf 'drain-warning' >&2
+exit 0`, "sh", gate}, 1<<20)
+		done <- result{out, err}
+	}()
+	var out []byte
+	var err error
+	select {
+	case got := <-done:
+		out, err = got.out, got.err
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunLimited did not close output held by a descendant")
+	}
+	if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "held output" {
+		t.Fatalf("RunLimited = %q, %v; want held output with an incomplete-output error", out, err)
+	}
+	if !strings.Contains(logs.String(), "sh command output held open by a descendant after exit; closed after 5s") {
+		t.Fatalf("missing bounded-output log: %q", logs.String())
+	}
+}
+
+// Maintainer review 19:08Z: post-exit cancellation preserves the context error.
+func TestRunLimitedPostExitCancellationReturnsContextError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	gate, pidFile := filepath.Join(dir, "release"), filepath.Join(dir, "pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	type result struct {
+		out []byte
+		err error
+	}
+	results := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{}).RunLimited(ctx, dir, []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+printf 'prefix'
+printf '%s\n' "$$" > "$2"
+exit 0`, "sh", gate, pidFile}, 1<<20)
+		results <- result{out: out, err: err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	pid := 0
+	for pid == 0 {
+		raw, _ := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		if pid == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("the command did not write its pid")
+			}
+			runtime.Gosched()
+		}
+	}
+	for pidAlive(pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command parent did not exit")
+		}
+		runtime.Gosched()
+	}
+	cancel()
+	var got result
+	select {
+	case got = <-results:
+	case <-time.After(5 * time.Second):
+		t.Fatal("post-exit cancellation did not end the output wait")
+	}
+	if err := os.WriteFile(gate, []byte("release\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("RunLimited = %q, %v; want context.Canceled", got.out, got.err)
+	}
+}
 
 func TestCommandErrorKeepsPrivateLogAndTypedExitForEveryTool(t *testing.T) {
 	if runtime.GOOS == "windows" {
