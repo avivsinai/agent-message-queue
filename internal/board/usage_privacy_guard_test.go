@@ -576,10 +576,8 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	attachToolApprovals(&model, &markedApprovals)
 	attachToolApprovals(&teamModel, &markedApprovals)
 	const ownerNoticeID = "PageOwnerNotice.ID"
-	const ownerNoticeTitle = "PageOwnerNotice.Title"
 	marked[ownerNoticeID] = true
-	marked[ownerNoticeTitle] = true
-	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: ownerNoticeTitle + nativeMarkerSuffix, Kind: "question", Blocking: true})
+	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}

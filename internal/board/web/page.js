@@ -30,26 +30,32 @@
     return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");
   }
   var ownerNoticeStorageKey = storageKey + ":blocking-notices";
+  var ownerNoticeConsentKey = storageKey + ":blocking-notices-consent";
   var ownerNotified = {};
+  var ownerNoticeConsent = false;
   try { ownerNotified = JSON.parse(window.sessionStorage.getItem(ownerNoticeStorageKey) || "{}"); } catch (e) { /* storage is optional */ }
+  try { ownerNoticeConsent = window.localStorage.getItem(ownerNoticeConsentKey) === "1"; } catch (e) { /* consent is required again if storage is unavailable */ }
+  function ownerNoticeEligible() {
+    return live && !!document.getElementById("enable-owner-notices");
+  }
   function safeOwnerNoticeLink(link) {
     if (typeof link !== "string" || link.length < 2 || link[0] !== "#" || link.indexOf("//") >= 0 || link.indexOf(":") >= 0 || /[\s\u0000-\u001f]/.test(link)) { return ""; }
     return link;
   }
   function syncOwnerNoticeButton() {
     var button = document.getElementById("enable-owner-notices");
-    if (button) { button.hidden = typeof Notification === "undefined" || Notification.permission !== "default"; }
+    if (button) { button.hidden = !live || typeof Notification === "undefined" || Notification.permission === "denied" || ownerNoticeConsent; }
   }
   function notifyOwnerItems() {
-    if (typeof Notification === "undefined" || Notification.permission !== "granted") { return; }
+    if (!ownerNoticeConsent || !ownerNoticeEligible() || typeof Notification === "undefined" || Notification.permission !== "granted") { return; }
     var items = snapshot.inbox && snapshot.inbox.notices || [];
     items.forEach(function (item) {
       var link = item && safeOwnerNoticeLink(item.link);
       if (!link || ownerNotified[item.id]) { return; }
+      var notice;
+      try { notice = new Notification("AMQ: blocking item needs you", {tag:item.id}); } catch (e) { return; }
       ownerNotified[item.id] = true;
       try { window.sessionStorage.setItem(ownerNoticeStorageKey, JSON.stringify(ownerNotified)); } catch (e) {}
-      var notice;
-      try { notice = new Notification(item.title, {tag:item.id}); } catch (e) { return; }
       notice.addEventListener("click", function () {
         var target = safeOwnerNoticeLink(link);
         if (!target || !document.getElementById(target.slice(1))) { return; }
@@ -63,8 +69,16 @@
   syncOwnerNoticeButton();
   notifyOwnerItems();
   document.addEventListener("click", function (event) {
-    if (!event.target.closest || !event.target.closest("#enable-owner-notices") || typeof Notification === "undefined") { return; }
-    Notification.requestPermission().then(function () { syncOwnerNoticeButton(); notifyOwnerItems(); });
+    if (!event.target.closest || !event.target.closest("#enable-owner-notices") || !ownerNoticeEligible() || typeof Notification === "undefined") { return; }
+    var enable = function () {
+      if (Notification.permission !== "granted" || !ownerNoticeEligible()) { syncOwnerNoticeButton(); return; }
+      try { window.localStorage.setItem(ownerNoticeConsentKey, "1"); } catch (e) {}
+      ownerNoticeConsent = true;
+      syncOwnerNoticeButton();
+      notifyOwnerItems();
+    };
+    if (Notification.permission === "granted") { enable(); return; }
+    Notification.requestPermission().then(enable);
   });
 
   function save() {

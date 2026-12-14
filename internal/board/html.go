@@ -201,9 +201,8 @@ type pageOwnerInbox struct {
 }
 
 type pageOwnerNotice struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Link  string `json:"link"`
+	ID   string `json:"id"`
+	Link string `json:"link"`
 }
 
 type pageTask struct {
@@ -255,11 +254,7 @@ func buildPageOwnerInbox(inbox Inbox, now time.Time) pageOwnerInbox {
 		if !item.Blocking {
 			continue
 		}
-		title := cleanTitle(item.Title)
-		if title == "" {
-			title = clean(item.ID)
-		}
-		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Title: title, Link: "#" + rendered.link(item.ID)})
+		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Link: "#" + rendered.link(item.ID)})
 	}
 	return out
 }
