@@ -109,10 +109,6 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if len(part) >= 3 && part[1] == "passkey" && (part[2] == "register" || part[2] == "remove") {
 				out = append(out, match{action: "agent_config_change", target: strings.Join(part[:3], " ")})
 			}
-		case "security":
-			if passkeyKeychainWrite(part) {
-				out = append(out, match{action: "agent_config_change", target: "security passkey metadata"})
-			}
 		case "gh", "glab":
 			out = append(out, forge(part)...)
 		case "git":
@@ -224,24 +220,6 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 	}
 	direct(words)
 	return out
-}
-
-func passkeyKeychainWrite(part []string) bool {
-	if len(part) < 2 || (part[1] != "add-generic-password" && part[1] != "delete-generic-password") {
-		return false
-	}
-	const service = "io.github.avivsinai.amq-board.passkey"
-	for index := 2; index < len(part); index++ {
-		word := part[index]
-		if word == "-s" || len(word) >= 3 && strings.HasPrefix("--service", word) {
-			return index+1 < len(part) && part[index+1] == service
-		}
-		if strings.HasPrefix(word, "--service=") || len(word) >= 4 && strings.HasPrefix("--service=", word) {
-			_, value, found := strings.Cut(word, "=")
-			return found && value == service
-		}
-	}
-	return false
 }
 
 const maxInlineNesting = 4

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -152,56 +153,6 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 	}
 }
 
-type passkeyPin struct {
-	store       passkey.Store
-	mu          sync.Mutex
-	pinned      string
-	logged      string
-	initialized bool
-	refused     bool
-	cached      *passkey.Status
-}
-
-func passkeyPinChangedStatus() passkey.Status {
-	return passkey.Status{State: "unavailable", Detail: "Passkey metadata changed. Any restart clears this lock. Restart from an owner terminal."}
-}
-
-func (p *passkeyPin) status(ctx context.Context) passkey.Status {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.refused {
-		return passkeyPinChangedStatus()
-	}
-	if p.cached != nil {
-		return *p.cached
-	}
-	status := passkey.ReadStatus(ctx, p.store)
-	fingerprint := status.Fingerprint
-	if status.State == "ready" || status.State == "unregistered" {
-		if !p.initialized {
-			p.initialized = true
-			p.pinned = fingerprint
-		} else if fingerprint != p.pinned {
-			p.refused = true
-			return passkeyPinChangedStatus()
-		}
-		if fingerprint != p.logged {
-			log.Printf("amq-board: passkey Keychain pin old=%s new=%s", p.logged, fingerprint)
-			p.logged = fingerprint
-		}
-	}
-	p.cached = &status
-	return status
-}
-
-// repin is the owner-terminal refresh path. Board refreshes use the cache.
-func (p *passkeyPin) repin(ctx context.Context) passkey.Status {
-	p.mu.Lock()
-	p.cached = nil
-	p.mu.Unlock()
-	return p.status(ctx)
-}
-
 type passkeyPage struct {
 	store                passkey.Store
 	key                  *passkey.Key
@@ -209,6 +160,8 @@ type passkeyPage struct {
 	challenge            []byte
 	replacementChallenge []byte
 	pendingNew           *passkey.Metadata
+	saved                *passkey.Metadata
+	userID               []byte
 	origin               string
 	token                string
 	nonce                string
@@ -237,6 +190,10 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 	if err != nil {
 		return err
 	}
+	userID := make([]byte, 32)
+	if _, err := rand.Read(userID); err != nil {
+		return err
+	}
 	listenerKey := key
 	if replaceKey != nil {
 		listenerKey = replaceKey
@@ -250,7 +207,7 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 			_ = listener.Close()
 		}
 	}()
-	p := &passkeyPage{store: store, key: key, replaceKey: replaceKey, challenge: challenge, origin: origin,
+	p := &passkeyPage{store: store, key: key, replaceKey: replaceKey, challenge: challenge, userID: userID, origin: origin,
 		token: token, nonce: nonce, deadline: time.Now().Add(2 * time.Minute), now: time.Now, done: make(chan error, 1)}
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
 	for _, listener := range listeners {
@@ -262,22 +219,55 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 	}
 	timer := time.NewTimer(time.Until(p.deadline))
 	defer timer.Stop()
+	var stopErr error
 	select {
 	case err := <-p.done:
-		if err != nil || key != nil {
+		return p.report(ctx, err, stdout)
+	case <-ctx.Done():
+		stopErr = ctx.Err()
+	case <-timer.C:
+		stopErr = errors.New("the passkey challenge expired")
+	}
+	// A POST that passed the deadline check may still hold p.mu and be saving.
+	// Close the page under the same lock and report the committed result.
+	p.mu.Lock()
+	finished := p.completed
+	p.completed = true
+	p.mu.Unlock()
+	if finished {
+		return p.report(context.WithoutCancel(ctx), <-p.done, stdout)
+	}
+	return stopErr
+}
+
+func (p *passkeyPage) report(ctx context.Context, resultErr error, stdout io.Writer) error {
+	if resultErr != nil {
+		return resultErr
+	}
+	if p.key != nil {
+		fingerprint, err := passkey.Fingerprint(*p.key)
+		if err != nil {
 			return err
 		}
-		status := passkey.ReadStatus(ctx, store)
-		if status.State != "ready" {
-			return errors.New("the registered passkey could not be read back")
-		}
-		_, err = fmt.Fprintf(stdout, "Registered: %s\nFingerprint: %s\n", status.RegisteredAt, status.Fingerprint)
+		_, err = fmt.Fprintf(stdout, "Removed the board passkey. Fingerprint: %s\n", fingerprint)
 		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return errors.New("the passkey challenge expired")
 	}
+	if p.saved == nil {
+		return errors.New("the passkey save result is missing")
+	}
+	want, err := passkey.Fingerprint(p.saved.Key)
+	if err != nil {
+		return err
+	}
+	status := passkey.ReadStatus(ctx, p.store)
+	if status.State != "ready" {
+		return errors.New("the registered passkey could not be read back")
+	}
+	if status.Fingerprint != want {
+		return errors.New("the Keychain returned a different passkey after saving; check for a duplicate Keychain item")
+	}
+	_, err = fmt.Fprintf(stdout, "Registered: %s\nFingerprint: %s\n", status.RegisteredAt, status.Fingerprint)
+	return err
 }
 
 func listenPasskeyPage(key *passkey.Key) ([]net.Listener, string, error) {
@@ -296,8 +286,15 @@ func listenPasskeyPage(key *passkey.Key) ([]net.Listener, string, error) {
 	port = strconv.Itoa(v4.Addr().(*net.TCPAddr).Port)
 	v6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
 	if err != nil {
-		_ = v4.Close()
-		return nil, "", fmt.Errorf("localhost IPv6 listener unavailable; passkey page refused: %w", err)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			_ = v4.Close()
+			return nil, "", fmt.Errorf("localhost IPv6 port is already in use; passkey page refused: %w", err)
+		}
+		log.Printf("amq-board: localhost IPv6 unavailable; using IPv4 only: %v", err)
+		if origin == "" {
+			origin = "http://localhost:" + port
+		}
+		return []net.Listener{v4}, origin, nil
 	}
 	if origin == "" {
 		origin = "http://localhost:" + port
@@ -410,7 +407,18 @@ func (p *passkeyPage) finishReplacement(result map[string]string) ([]byte, error
 	if err := passkey.VerifyAssertion(*p.replaceKey, p.replacementChallenge, originOK, result["authenticator_data"], result["client_data_json"], result["signature"]); err != nil {
 		return nil, err
 	}
-	return nil, p.store.Save(ctx, *p.pendingNew)
+	current, err := p.store.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current.Key.SPKI != p.replaceKey.SPKI {
+		return nil, errors.New("the registered passkey changed during replacement; no new key was saved")
+	}
+	if err := p.store.Save(ctx, *p.pendingNew); err != nil {
+		return nil, err
+	}
+	p.saved = p.pendingNew
+	return nil, nil
 }
 
 func (p *passkeyPage) finish(clientB64, attestationB64, authenticatorB64, signatureB64 string) error {
@@ -442,7 +450,12 @@ func (p *passkeyPage) finish(clientB64, attestationB64, authenticatorB64, signat
 	} else if !errors.Is(err, passkey.ErrNoKey) {
 		return err
 	}
-	return p.store.Save(ctx, passkey.Metadata{Key: key, RegisteredAt: p.now().UTC()})
+	m := passkey.Metadata{Key: key, RegisteredAt: p.now().UTC()}
+	if err := p.store.Save(ctx, m); err != nil {
+		return err
+	}
+	p.saved = &m
+	return nil
 }
 
 func (p *passkeyPage) html() string {
@@ -452,7 +465,7 @@ func (p *passkeyPage) html() string {
 		action = "Replace the board passkey with a new authenticator"
 	}
 	if p.key == nil {
-		user := base64.RawURLEncoding.EncodeToString([]byte("amq-board owner"))
+		user := base64.RawURLEncoding.EncodeToString(p.userID)
 		script = fmt.Sprintf(`document.getElementById('b').onclick=async()=>{try{
 const c=await navigator.credentials.create({publicKey:{challenge:d(%q),rp:{id:'localhost',name:'amq-board'},user:{id:d(%q),name:'amq-board owner',displayName:'amq-board owner'},
 pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-8}],authenticatorSelection:{userVerification:'required',residentKey:'discouraged'},attestation:'none',timeout:120000}});

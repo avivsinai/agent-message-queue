@@ -20,4 +20,10 @@ func TestPasskeyStatusPublishesOnlySanitizedMetadata(t *testing.T) {
 	if got := passkeyText(model); got != "Passkey ready · aaaaaaaaaaaaaaaa · registered 2026-12-13T22:00:00Z" {
 		t.Fatalf("header passkey status = %q", got)
 	}
+	for _, state := range []string{"unregistered", "unavailable"} {
+		model.Passkey = &passkey.Status{State: state, Detail: "not shown"}
+		if got := passkeyText(model); got != "" {
+			t.Fatalf("%s header = %q; want no header", state, got)
+		}
+	}
 }

@@ -55,8 +55,6 @@ func TestDecisionDefaults(t *testing.T) {
 		{"other branch", "git branch -D another", "branch_delete_outside_worktree"},
 		{"passkey register", "amq-board passkey register", "agent_config_change"},
 		{"passkey remove", "amq-board passkey remove --session main --lost", "agent_config_change"},
-		{"passkey Keychain add", "security add-generic-password -s io.github.avivsinai.amq-board.passkey -w value", "agent_config_change"},
-		{"passkey Keychain delete long option", "security delete-generic-password --serv io.github.avivsinai.amq-board.passkey", "agent_config_change"},
 		{"inline forge script", "bash -c 'gh pr merge 42'", "pr_merge"},
 		{"inline flags", "python3 -O -c 'gh pr merge 42'", "pr_merge"},
 		{"command substitution", "echo $(gh pr merge 42)", "pr_merge"},

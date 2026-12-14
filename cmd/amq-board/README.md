@@ -39,14 +39,15 @@ amq-board retro --owner-audit-batch --json
 
 `amq-board passkey register` prepares the public credential metadata used by
 signed board answers. It requires an unpinned owner terminal and prints a
-CLI-issued Touch ID page URL on a random localhost port. The page binds both
-`127.0.0.1` and `[::1]` on that port and refuses to start if either bind fails.
-Normal removal rebinds the registered origin's port on both loopbacks. No board
-HTTP route can start registration. The authenticator keeps private keys; macOS Keychain keeps
-only the credential ID, SPKI, origin, and registration time. The Keychain ACL
-trusts only the Developer ID `amq-board` binary. Signed upgrades preserve
-access; ad-hoc upgrades require owner reauthorization. Registration and normal
-removal refuse off macOS. Replacing a registered key first creates the new key,
+CLI-issued Touch ID page URL on a random localhost port. The page binds
+`127.0.0.1` and tries `[::1]` on that port. A host without IPv6 continues with
+IPv4 only; an address already in use refuses the page. Normal removal rebinds
+the registered origin's port. No board HTTP route can start registration. The
+authenticator keeps private keys. macOS Keychain stores only the credential ID,
+SPKI, algorithm, relying-party ID, origin, backup-eligibility flag, and
+registration time. Any program that runs as you can read, change or delete this
+Keychain item. Registration and normal removal refuse off macOS. Replacing a
+registered key first creates the new key,
 then requires the old key to sign a fresh `replace` challenge bound to the new
 key's SPKI hash. No new metadata is saved before that assertion verifies.
 This protects against accidents and confused agents, not against a program that runs as you and changes your Keychain.
@@ -57,10 +58,8 @@ current authenticator. If it is lost, `amq-board passkey remove --lost` skips
 the old-key check. It requires a real owner terminal, a loud warning, and typed
 `LOST` confirmation. Deny and terminal
 answers remain available while no key is registered. The served board reads the
-Keychain once at startup and caches that status; owner re-pin is the only
-refresh. A detected change locks sign-offs. Any restart clears that lock,
-including a launchd restart, self-upgrade re-exec, or agent kill. Restart from
-an owner terminal. CI uses a fake store and never accesses the real Keychain.
+Keychain once at startup. Restart it to show a change. CI uses a fake store and
+never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.

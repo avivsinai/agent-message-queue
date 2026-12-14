@@ -204,7 +204,7 @@ type pageTask struct {
 }
 
 func passkeyText(m Model) string {
-	if m.Passkey == nil || m.Passkey.State == "" {
+	if m.Passkey == nil || m.Passkey.State != "ready" {
 		return ""
 	}
 	status := *m.Passkey

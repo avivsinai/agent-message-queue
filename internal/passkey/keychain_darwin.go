@@ -9,9 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
@@ -21,15 +19,9 @@ const (
 	securityTool    = "/usr/bin/security"
 )
 
-type keychainStore struct{ executable string }
+type keychainStore struct{}
 
-func platformStore() Store {
-	executable, err := os.Executable()
-	if err == nil {
-		executable, _ = filepath.EvalSymlinks(executable)
-	}
-	return keychainStore{executable: executable}
-}
+func platformStore() Store { return keychainStore{} }
 
 func (k keychainStore) Load(ctx context.Context) (Metadata, error) {
 	raw, err := k.run(ctx, "find-generic-password", "-a", keychainAccount, "-s", keychainService, "-w")
@@ -40,9 +32,6 @@ func (k keychainStore) Load(ctx context.Context) (Metadata, error) {
 }
 
 func (k keychainStore) Save(ctx context.Context, m Metadata) error {
-	if k.executable == "" {
-		return errors.New("cannot bind the Keychain ACL to the amq-board executable")
-	}
 	if err := m.Validate(); err != nil {
 		return err
 	}
@@ -50,13 +39,13 @@ func (k keychainStore) Save(ctx context.Context, m Metadata) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.run(ctx, keychainSaveArgs(k.executable, hex.EncodeToString(raw))...)
+	_, err = k.run(ctx, keychainSaveArgs(hex.EncodeToString(raw))...)
 	return err
 }
 
-func keychainSaveArgs(executable, encodedMetadata string) []string {
+func keychainSaveArgs(encodedMetadata string) []string {
 	return []string{"add-generic-password", "-a", keychainAccount, "-s", keychainService,
-		"-X", encodedMetadata, "-T", "", "-T", executable, "-U"}
+		"-X", encodedMetadata, "-U"}
 }
 
 func (k keychainStore) Delete(ctx context.Context) error {
@@ -77,13 +66,17 @@ func decodeMetadata(raw []byte) (Metadata, error) {
 
 func (k keychainStore) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, securityTool, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := cmd.Output()
 	if err == nil {
 		return out, nil
 	}
-	text := strings.TrimSpace(string(out))
-	if strings.Contains(text, "could not be found") {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
 		return nil, ErrNoKey
+	}
+	var text string
+	if errors.As(err, &exitErr) {
+		text = strings.TrimSpace(string(exitErr.Stderr))
 	}
 	if text == "" {
 		text = err.Error()

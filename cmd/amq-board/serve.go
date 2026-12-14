@@ -101,14 +101,13 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
-	pins := &passkeyPin{store: passkey.KeychainStore()}
-	pins.status(ctx)
+	passkeyStatus := passkey.ReadStatus(ctx, passkey.KeychainStore())
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig, force bool) board.Model {
 			model := build(ctx, cfg, force)
-			status := pins.status(ctx)
+			status := passkeyStatus
 			model.Passkey = &status
 			return model
 		},

@@ -33,11 +33,10 @@ type fakePasskeyStore struct {
 	err      error
 	saves    int
 	deletes  int
-	loads    int
+	onSave   func()
 }
 
 func (f *fakePasskeyStore) Load(context.Context) (passkey.Metadata, error) {
-	f.loads++
 	if f.err != nil {
 		return passkey.Metadata{}, f.err
 	}
@@ -49,6 +48,9 @@ func (f *fakePasskeyStore) Load(context.Context) (passkey.Metadata, error) {
 func (f *fakePasskeyStore) Save(_ context.Context, m passkey.Metadata) error {
 	f.saves++
 	f.metadata, f.err = m, nil
+	if f.onSave != nil {
+		f.onSave()
+	}
 	return nil
 }
 func (f *fakePasskeyStore) Delete(context.Context) error {
@@ -104,7 +106,7 @@ func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
 func TestPasskeyRegistrationNeedsCLIChallenge(t *testing.T) {
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
-	p := &passkeyPage{store: store, token: "token", origin: "http://localhost:43777", challenge: bytes.Repeat([]byte{1}, 32), deadline: time.Now(), now: time.Now}
+	p := &passkeyPage{store: store, token: "token", origin: "http://localhost:43777", challenge: bytes.Repeat([]byte{1}, 32), deadline: time.Now(), now: time.Now, done: make(chan error, 1)}
 	req := httptest.NewRequest(http.MethodPost, "http://localhost:43777/token/done", strings.NewReader(`{"client_data_json":"","attestation_object":""}`))
 	req.Host = "localhost:43777"
 	req.Header.Set("Origin", "http://localhost:43777")
@@ -159,7 +161,6 @@ func passkeyTestAssertion(priv ed25519.PrivateKey, challenge []byte, origin stri
 	return clientData, authData, signature
 }
 
-// Owner N99: replacing a key needs the old key and saves only after verification.
 func TestPasskeyReplacementBindsOldAssertionToNewKey(t *testing.T) {
 	const origin = "http://localhost:43777"
 	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
@@ -203,7 +204,6 @@ func TestPasskeyReplacementBindsOldAssertionToNewKey(t *testing.T) {
 	}
 }
 
-// Owner N99: the replacement challenge binds the old assertion to the new SPKI hash.
 func TestPasskeyReplacementRejectsAssertionForDifferentNewKey(t *testing.T) {
 	const origin = "http://localhost:43777"
 	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
@@ -228,7 +228,7 @@ func TestPasskeyReplacementRejectsAssertionForDifferentNewKey(t *testing.T) {
 		return p, store, replacement["replace_challenge"]
 	}
 	_, _, challengeB := newPage("new key B", 1)
-	pageC, storeC, challengeC := newPage("new key C", 2)
+	pageC, storeC, challengeC := newPage("new key C", 1)
 	if challengeB == challengeC {
 		t.Fatal("different new keys produced the same replacement challenge")
 	}
@@ -243,11 +243,126 @@ func TestPasskeyReplacementRejectsAssertionForDifferentNewKey(t *testing.T) {
 	}
 }
 
-func TestPasskeyRegistrationPrintsFingerprintAndTime(t *testing.T) {
+func TestPasskeyReplacementRejectsAssertionFromAnotherRun(t *testing.T) {
+	const origin = "http://localhost:43777"
+	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
+	oldKey, err := passkey.VerifyRegistration([]byte("old enrollment"), "localhost", origin, oldCD, oldAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPage := func(challengeByte byte) (*passkeyPage, *fakePasskeyStore, string) {
+		store := &fakePasskeyStore{metadata: passkey.Metadata{Key: oldKey, RegisteredAt: time.Now()}}
+		challenge := bytes.Repeat([]byte{challengeByte}, 32)
+		p := &passkeyPage{store: store, replaceKey: &oldKey, token: "token", origin: origin, challenge: challenge,
+			deadline: time.Now().Add(time.Minute), now: time.Now, done: make(chan error, 1)}
+		cd, att, _ := passkeyTestRegistrationSeed(t, "same new key", challenge, origin)
+		response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777")
+		if response.Code != http.StatusOK {
+			t.Fatalf("first replacement step = HTTP %d", response.Code)
+		}
+		var replacement map[string]string
+		if err := json.NewDecoder(response.Body).Decode(&replacement); err != nil {
+			t.Fatal(err)
+		}
+		return p, store, replacement["replace_challenge"]
+	}
+	_, _, firstChallenge := newPage(1)
+	secondPage, secondStore, secondChallenge := newPage(2)
+	if firstChallenge == secondChallenge {
+		t.Fatal("different CLI runs produced the same replacement challenge")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(firstChallenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authData, signature := passkeyTestAssertion(oldPriv, decoded, origin)
+	response := passkeyPageRequest(t, secondPage, clientData, nil, authData, signature, origin, "localhost:43777")
+	if response.Code != http.StatusForbidden || secondStore.saves != 0 {
+		t.Fatalf("cross-run replay = HTTP %d saves=%d", response.Code, secondStore.saves)
+	}
+}
+
+func TestPasskeyReplacementRechecksStoredOldKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
+	oldKey, err := passkey.VerifyRegistration([]byte("old enrollment"), "localhost", origin, oldCD, oldAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCD, newAtt, _ := passkeyTestRegistrationSeed(t, "new passkey", []byte("new enrollment"), origin)
+	newKey, err := passkey.VerifyRegistration([]byte("new enrollment"), "localhost", origin, newCD, newAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCD, otherAtt, _ := passkeyTestRegistrationSeed(t, "concurrent passkey", []byte("other enrollment"), origin)
+	otherKey, err := passkey.VerifyRegistration([]byte("other enrollment"), "localhost", origin, otherCD, otherAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge := bytes.Repeat([]byte{3}, 32)
+	p := &passkeyPage{replaceKey: &oldKey, replacementChallenge: challenge,
+		pendingNew: &passkey.Metadata{Key: newKey, RegisteredAt: time.Now()}, now: time.Now}
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: otherKey, RegisteredAt: time.Now()}}
+	p.store = store
+	clientData, authData, signature := passkeyTestAssertion(oldPriv, challenge, origin)
+	_, err = p.finishReplacement(map[string]string{
+		"client_data_json":   base64.RawURLEncoding.EncodeToString(clientData),
+		"authenticator_data": base64.RawURLEncoding.EncodeToString(authData),
+		"signature":          base64.RawURLEncoding.EncodeToString(signature),
+	})
+	if err == nil || !strings.Contains(err.Error(), "changed during replacement") || store.saves != 0 {
+		t.Fatalf("concurrent replacement: err=%v saves=%d", err, store.saves)
+	}
+}
+
+func TestPasskeyReportRejectsDifferentReadBackKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	cd, att, _ := passkeyTestRegistrationSeed(t, "saved key", []byte("enrollment"), origin)
+	savedKey, err := passkey.VerifyRegistration([]byte("enrollment"), "localhost", origin, cd, att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCD, otherAtt, _ := passkeyTestRegistrationSeed(t, "other key", []byte("enrollment"), origin)
+	otherKey, err := passkey.VerifyRegistration([]byte("enrollment"), "localhost", origin, otherCD, otherAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := passkey.Metadata{Key: savedKey, RegisteredAt: time.Now()}
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: otherKey, RegisteredAt: time.Now()}}
+	p := &passkeyPage{store: store, saved: &saved}
+	if err := p.report(context.Background(), nil, ioDiscard{}); err == nil || !strings.Contains(err.Error(), "duplicate Keychain item") {
+		t.Fatalf("read-back error = %v", err)
+	}
+}
+
+func TestPasskeyRemovalReportsFingerprintOnce(t *testing.T) {
+	const origin = "http://localhost:43777"
+	cd, att, _ := passkeyTestRegistrationSeed(t, "removed key", []byte("enrollment"), origin)
+	key, err := passkey.VerifyRegistration([]byte("enrollment"), "localhost", origin, cd, att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &passkeyPage{key: &key}
+	fingerprint, err := passkey.Fingerprint(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := p.report(context.Background(), nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "Removed the board passkey. Fingerprint: " + fingerprint + "\n"
+	if out.String() != want {
+		t.Fatalf("removal output = %q; want %q", out.String(), want)
+	}
+}
+
+func TestPasskeyRegistrationPrintsFingerprintAndTimeAfterSaveCancellation(t *testing.T) {
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
 	reader, writer := io.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	store.onSave = cancel
 	result := make(chan error, 1)
 	go func() { result <- runPasskeyPage(ctx, store, nil, writer) }()
 	buffered := bufio.NewReader(reader)
@@ -503,51 +618,6 @@ func passkeyTestSPKI(t *testing.T, name string) string {
 	return base64.RawURLEncoding.EncodeToString(der)
 }
 
-func TestPasskeyServePinRefusesOutOfBandChange(t *testing.T) {
-	metadata := passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "one"), Alg: -8,
-		RPID: "localhost", Origin: "http://localhost:43777"}, RegisteredAt: time.Now()}
-	original := metadata
-	store := &fakePasskeyStore{metadata: metadata}
-	pin := &passkeyPin{store: store}
-	if status := pin.status(context.Background()); status.State != "ready" || status.Fingerprint == "" {
-		t.Fatalf("initial pin = %+v", status)
-	}
-	metadata.Key.SPKI = passkeyTestSPKI(t, "two")
-	store.metadata = metadata
-	for range 10 {
-		if status := pin.status(context.Background()); status.State != "ready" {
-			t.Fatalf("cached pin = %+v", status)
-		}
-	}
-	if store.loads != 1 {
-		t.Fatalf("board refreshes made %d Keychain reads; want 1", store.loads)
-	}
-	if status := pin.repin(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "Any restart clears this lock") {
-		t.Fatalf("changed pin = %+v", status)
-	}
-	store.err = passkey.ErrNoKey
-	if status := pin.repin(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "Restart from an owner terminal") {
-		t.Fatalf("deleted pin = %+v", status)
-	}
-	store.err, store.metadata = nil, original
-	if status := pin.repin(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "Restart from an owner terminal") {
-		t.Fatalf("reverted pin was silently re-enabled = %+v", status)
-	}
-	failedStore := &fakePasskeyStore{err: errors.New("read failed")}
-	failedPin := &passkeyPin{store: failedStore}
-	if status := failedPin.status(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "metadata is unavailable") || strings.Contains(status.Detail, "changed") {
-		t.Fatalf("read failure = %+v", status)
-	}
-	failedStore.err, failedStore.metadata = nil, original
-	if status := failedPin.status(context.Background()); status.State != "unavailable" || strings.Contains(status.Detail, "changed") {
-		t.Fatalf("cached read failure = %+v", status)
-	}
-	if status := failedPin.repin(context.Background()); status.State != "ready" {
-		t.Fatalf("successful read after failure = %+v", status)
-	}
-}
-
-// Owner N99: --lost skips the old-key check, so a non-owner terminal is refused.
 func TestPasskeyLostFromNonOwnerTerminalRefused(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
@@ -584,7 +654,9 @@ func TestPasskeyLostRecoveryRefusesNonTerminalFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = reader.Close() }()
-	defer func() { _ = writer.Close() }()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
 	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, ioDiscard{}, store, passkeyTestEnv(t)); err == nil || !strings.Contains(err.Error(), "owner terminal") || store.deletes != 0 {
 		t.Fatalf("nonterminal recovery: err=%v deletes=%d", err, store.deletes)
