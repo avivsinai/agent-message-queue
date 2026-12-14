@@ -324,6 +324,8 @@ func (e *Endpoint) resubmitTombstoneLocked(cmd *protocol.Command, src Source, ke
 	}
 	input, origin, native, granted := *cmd.Input, maps.Clone(rec.Origin), rec.NativeSession, rec.GrantDigest != ""
 	sent := e.unpersisted(rec, protocol.StateUncertain, protocol.CodeAttachmentLost)
+	e.beginAdmissionLocked(key)
+	defer e.endAdmission(key)
 	e.mu.Unlock()
 	if err := e.crashAt(PointBeforeNative); err != nil {
 		return protocol.Reply{}, err
@@ -406,6 +408,8 @@ func (e *Endpoint) dispatchReceivedLocked(cmd *protocol.Command, key requests.Ke
 	}
 	origin, native, granted := maps.Clone(rec.Origin), rec.NativeSession, rec.GrantDigest != ""
 	sent := e.unpersisted(rec, protocol.StateUncertain, protocol.CodeAttachmentLost)
+	e.beginAdmissionLocked(key)
+	defer e.endAdmission(key)
 	e.mu.Unlock()
 
 	if err := e.crashAt(PointBeforeNative); err != nil {
@@ -803,6 +807,8 @@ func (e *Endpoint) admitDeferred(rec *requests.Record) error {
 		input = *rec.Input
 	}
 	origin, native, granted := maps.Clone(rec.Origin), rec.NativeSession, rec.GrantDigest != ""
+	e.beginAdmissionLocked(key)
+	defer e.endAdmission(key)
 	e.mu.Unlock()
 
 	adm, nerr := t.att.Submit(BoundRequest{Key: key, Epoch: rec.Epoch, Input: input, NotAfter: rec.NotAfter, Origin: origin, NativeSession: native, Granted: granted})
