@@ -329,6 +329,9 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 		Profile: b.Detect().Profile.Identity(), LaunchNonce: bindingNonce,
 		Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{OpaqueID: "resource:test"}}},
 	}}
+	if req.Placement != nil {
+		result.Binding.Placement = PlacementPreview{Effective: *req.Placement}
+	}
 	if b.invalidBind {
 		result.Binding.Resources.Version = 0
 	}
@@ -741,7 +744,7 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, true, &result, new(bool))
+				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, false, true, &result, new(bool))
 			}
 			if operation == "focus" && err != nil {
 				t.Fatalf("focus returned general error instead of structured action required: %v", err)

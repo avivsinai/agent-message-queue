@@ -102,6 +102,8 @@ func TestOfflineExport(t *testing.T) {
 	mustOK(t, err)
 	base, control := slot(t, func(b string) {
 		mustOK(t, xferv3.StorePeer(b, peer))
+		// Release review found that an empty peer pair lock blocked export.
+		put(t, b+"/bridge/exchange/local-peer.lock", nil)
 		mustOK(t, fsq.EnsureRootDirs(b+"/child"))
 		mustOK(t, fsq.EnsureAgentDirs(b+"/child", "empty"))
 		for name, data := range want {
@@ -109,6 +111,8 @@ func TestOfflineExport(t *testing.T) {
 		}
 		put(t, b+"/agents/local/presence.json", []byte(`{"schema":1,"handle":"local","note":"SENTINEL"}`))
 		put(t, b+"/agents/local/.presence.lock", nil)
+		// A real session creation left this empty lock and blocked checkpoint export.
+		put(t, b+"/meta/launch/create-0123456789abcdef01234567.lock", nil)
 	})
 	// macOS CI exposes the physical /private/var temp directory through /var.
 	physicalBase, err := filepath.EvalSymlinks(base)

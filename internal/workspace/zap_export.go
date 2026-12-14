@@ -77,11 +77,16 @@ func ZapWorktreeExport(ctx context.Context, repo string, selected []string, arti
 		}
 		entries = append(entries, *entry)
 	}
-	omitted, err := zapReportOmissions(ctx, repoRoot, worktrees, entries)
+	// Linked worktrees share the common Git directory. Their .git is a file.
+	admin, err := worktreeGitIdentity(ctx, repoRoot)
+	if err != nil {
+		return nil, zapRefuse("WORKTREE_UNREADABLE", "cannot resolve the common Git directory: %v", err)
+	}
+	omitted, err := zapReportOmissions(ctx, repoRoot, admin.commonDir, worktrees, entries)
 	if err != nil {
 		return nil, err
 	}
-	bundle, err := zapCreateBundle(ctx, repoRoot, tx, entries)
+	bundle, err := zapCreateBundle(ctx, repoRoot, admin.commonDir, tx, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +313,7 @@ func zapSnapshotWorktree(ctx context.Context, repoRoot, worktree, tx string) (*Z
 		return nil, zapRefuse("INDEX_UNREADABLE", "cannot snapshot the index of %s: %v", worktree, err)
 	}
 	entry := &ZapWorktreeEntry{
-		ID:        zapWorktreeID(worktree),
+		ID:        ZapWorktreeID(worktree),
 		Path:      zapRelativeWorktree(repoRoot, worktree),
 		HeadOID:   headOID,
 		Branch:    branch,
@@ -323,7 +328,8 @@ func zapSnapshotWorktree(ctx context.Context, repoRoot, worktree, tx string) (*Z
 	return entry, nil
 }
 
-func zapWorktreeID(worktree string) string {
+// ZapWorktreeID identifies the export entry for a canonical absolute worktree path.
+func ZapWorktreeID(worktree string) string {
 	sum := sha256.Sum256([]byte(worktree))
 	return hex.EncodeToString(sum[:6])
 }
@@ -636,7 +642,7 @@ func zapParseTreeEntry(field string) (mode, path string, ok bool) {
 // the resolved absolute paths ZapWorktreeExport selected, not paths
 // rebuilt from the manifest: a sibling worktree does not sit under the
 // repository root.
-func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string, entries []ZapWorktreeEntry) ([]string, error) {
+func zapReportOmissions(ctx context.Context, repoRoot, common string, worktrees []string, entries []ZapWorktreeEntry) ([]string, error) {
 	var omitted []string
 	add := func(format string, args ...any) {
 		omitted = append(omitted, fmt.Sprintf(format, args...))
@@ -658,7 +664,7 @@ func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string
 			add("%s: branch %s keeps its upstream settings on this host", entry.Path, entry.Branch)
 		}
 	}
-	hooks, err := zapNonSampleHooks(repoRoot)
+	hooks, err := zapNonSampleHooks(common)
 	if err != nil {
 		return nil, err
 	}
@@ -696,8 +702,8 @@ func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string
 	return omitted, nil
 }
 
-func zapNonSampleHooks(repoRoot string) (int, error) {
-	entries, err := os.ReadDir(filepath.Join(repoRoot, ".git", "hooks"))
+func zapNonSampleHooks(common string) (int, error) {
+	entries, err := os.ReadDir(filepath.Join(common, "hooks"))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -717,9 +723,7 @@ func zapNonSampleHooks(repoRoot string) (int, error) {
 func zapIgnoredPaths(ctx context.Context, worktree string) ([]string, error) {
 	ignored, err := runZapGit(ctx, worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
 	if err != nil {
-		// An unreadable ignore list is a report gap, not a refusal: the
-		// sidecar population above already excludes ignored paths.
-		return nil, nil
+		return nil, zapRefuse("STATUS_FAILED", "cannot inspect ignored paths for %s: %v", worktree, err)
 	}
 	var paths []string
 	for _, field := range strings.Split(ignored.String(), "\x00") {
@@ -734,7 +738,7 @@ func zapIgnoredPaths(ctx context.Context, worktree string) ([]string, error) {
 // zapCreateBundle builds the artifact's Git bundle from transaction-private
 // refs, removes those refs from the source again, and refuses a bundled
 // history that carries a bridge identity file.
-func zapCreateBundle(ctx context.Context, repoRoot, tx string, entries []ZapWorktreeEntry) ([]byte, error) {
+func zapCreateBundle(ctx context.Context, repoRoot, common, tx string, entries []ZapWorktreeEntry) ([]byte, error) {
 	creates := make([][2]string, 0, len(entries)*2)
 	refs := make([]string, 0, len(entries)*2)
 	for _, entry := range entries {
@@ -754,7 +758,7 @@ func zapCreateBundle(ctx context.Context, repoRoot, tx string, entries []ZapWork
 	if err := zapRefuseBridgeIdentity(ctx, repoRoot, refs, entries); err != nil {
 		return nil, err
 	}
-	bundlePath := filepath.Join(repoRoot, ".git", "amq-zap-"+tx+".bundle")
+	bundlePath := filepath.Join(common, "amq-zap-"+tx+".bundle")
 	defer zapCleanupRemove(bundlePath)
 	if _, err := runZapGit(ctx, repoRoot, append([]string{"bundle", "create", bundlePath}, refs...)...); err != nil {
 		return nil, zapRefuse("BUNDLE_FAILED", "cannot create the Git bundle: %v", err)

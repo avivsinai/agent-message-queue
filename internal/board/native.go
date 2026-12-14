@@ -77,6 +77,28 @@ func isOpaqueContainerID(raw string) bool {
 	return err == nil
 }
 
+// publicNativeNamespace removes the complete machine-local namespace with an
+// install-keyed label while preserving joins across public projections.
+func publicNativeNamespace(labelKey []byte, source, namespace string) (string, bool) {
+	if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
+		return namespace, true
+	}
+	switch source {
+	case claudeTasksSource:
+		var key [2]string
+		if json.Unmarshal([]byte(namespace), &key) != nil || !nativeName.MatchString(key[1]) || len(key[1]) > 256 {
+			return namespace, false
+		}
+	case "codex-goals":
+		if strings.TrimSpace(namespace) == "" || hasControl(namespace) {
+			return namespace, false
+		}
+	default:
+		return opaqueNativeNamespace(source, namespace)
+	}
+	return source + ":" + publicContainerRef(labelKey, source, namespace).ID, true
+}
+
 // opaqueNativeNamespace removes the complete machine-local namespace. Its
 // source prefix keeps the public namespace self-describing, while the opaque
 // suffix preserves joins without exposing a config home or list ID.
@@ -99,6 +121,40 @@ func opaqueNativeNamespace(source, namespace string) (string, bool) {
 	default:
 		return namespace, false
 	}
+}
+
+// publicContainerAlias rewrites a native alias with the install-keyed public
+// namespace while retaining the exact task ID.
+func publicContainerAlias(alias string, labelKey []byte) string {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != claudeTasksSource && source != "codex-goals" {
+		return opaqueContainerAlias(alias)
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 || !nativeName.MatchString(rest[separator+1:]) || len(rest[separator+1:]) > 256 {
+		return alias
+	}
+	namespace := rest[:separator]
+	if isOpaqueContainerID(namespace) {
+		return alias
+	}
+	namespace, ok = publicNativeNamespace(labelKey, source, namespace)
+	if !ok {
+		return alias
+	}
+	return namespace + rest[separator:]
+}
+
+func legacyContainerAlias(alias string) (string, bool) {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != claudeTasksSource && source != "codex-goals" {
+		return "", false
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 || isOpaqueContainerID(rest[:separator]) {
+		return "", false
+	}
+	return opaqueContainerAlias(alias), true
 }
 
 // opaqueContainerAlias rewrites the exact source:<namespace>:<task-id> form

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const (
@@ -463,6 +465,91 @@ func TestGrokPlansUseExactMintAndResumeShapes(t *testing.T) {
 	}
 }
 
+// TestPiApproveOptInEndToEnd exposed the fresh/resume trust mismatch caused by
+// hashing this runtime-generated marker literally.
+func TestPiSessionMarkerUsesDynamicTrustDigestValue(t *testing.T) {
+	project, executable := testExecutable(t, PiProvider)
+	adapter := NewPiAdapter(executable)
+	adapter.probe = fakeCommandProbe{path: executable, outputs: map[string]string{
+		"--version": "1.2.0\n", "--help": "--session-id <id>",
+	}}
+	request := planRequest(project, PiProvider)
+	first, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.LaunchNonce = "00000000-0000-4000-8000-000000000002"
+	second, err := adapter.PlanFresh(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ConversationID == second.ConversationID {
+		t.Fatal("fixture reused a conversation ID")
+	}
+	firstDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{first}}).TrustSemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{second}}).TrustSemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstDigest != secondDigest {
+		t.Fatalf("dynamic Pi environment changed trust digest: %s != %s", firstDigest, secondDigest)
+	}
+	firstPrepareDigest, err := PreparePlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{first}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondPrepareDigest, err := PreparePlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{second}})
+	if err != nil || firstPrepareDigest != secondPrepareDigest {
+		t.Fatalf("dynamic Pi environment changed prepare digest: %s != %s, %v", firstPrepareDigest, secondPrepareDigest, err)
+	}
+	literalPlaceholder := first
+	literalPlaceholder.EnvOverlay = cloneEnv(first.EnvOverlay)
+	literalPlaceholder.EnvOverlay[sessionguard.PiSessionEnv] = preSpawnConversationPlaceholder
+	literalTrustDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{literalPlaceholder}}).TrustSemanticDigest()
+	if err != nil || literalTrustDigest == firstDigest {
+		t.Fatalf("literal Pi placeholder shared dynamic trust digest %s, %v", literalTrustDigest, err)
+	}
+	literalPrepareDigest, err := PreparePlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{literalPlaceholder}})
+	if err != nil || literalPrepareDigest == firstPrepareDigest {
+		t.Fatalf("literal Pi placeholder shared dynamic prepare digest %s, %v", literalPrepareDigest, err)
+	}
+	literalOtherKey := first
+	literalOtherKey.EnvOverlay = cloneEnv(first.EnvOverlay)
+	literalOtherKey.EnvOverlay["LANG"] = first.ConversationID
+	changedOtherKey := second
+	changedOtherKey.EnvOverlay = cloneEnv(second.EnvOverlay)
+	changedOtherKey.EnvOverlay["LANG"] = second.ConversationID
+	literalOtherDigest, err := PreparePlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{literalOtherKey}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedOtherDigest, err := PreparePlanDigest(Plan{Version: PlanVersion, Agents: []AgentPlan{changedOtherKey}})
+	if err != nil || changedOtherDigest == literalOtherDigest {
+		t.Fatalf("undeclared literal environment shared dynamic digest %s, %v", changedOtherDigest, err)
+	}
+	withoutMarker := first
+	withoutMarker.ConversationEnv = nil
+	withoutMarker.EnvOverlay = cloneEnv(first.EnvOverlay)
+	delete(withoutMarker.EnvOverlay, sessionguard.PiSessionEnv)
+	withoutMarkerDigest, err := (Plan{Version: PlanVersion, Agents: []AgentPlan{withoutMarker}}).TrustSemanticDigest()
+	if err != nil || withoutMarkerDigest == firstDigest {
+		t.Fatalf("removing the Pi marker kept trust digest %s, %v", withoutMarkerDigest, err)
+	}
+	missingMarker := first
+	missingMarker.EnvOverlay = cloneEnv(first.EnvOverlay)
+	delete(missingMarker.EnvOverlay, sessionguard.PiSessionEnv)
+	if err := missingMarker.Validate(); err == nil {
+		t.Fatal("declared conversation environment accepted a missing overlay key")
+	}
+	preview := previewStaticCommand(first)
+	if preview.EnvOverlay[sessionguard.PiSessionEnv] != "${conversation_id}" {
+		t.Fatalf("preview Pi environment = %#v", preview.EnvOverlay)
+	}
+}
+
 // #1153: a pi seat mints its session ID from the launch nonce and resumes the
 // exact ID; pi below the 1.2.0 floor is refused.
 func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
@@ -486,6 +573,10 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
+	}
+	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID ||
+		!slices.Equal(fresh.ConversationEnv, []string{sessionguard.PiSessionEnv}) {
+		t.Fatalf("fresh Pi agent marker = %#v, declared = %q", fresh.EnvOverlay, fresh.ConversationEnv)
 	}
 	for _, model := range []string{"", "-x"} {
 		invalid := request
@@ -521,6 +612,10 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
+	}
+	if resume.EnvOverlay[sessionguard.PiSessionEnv] != testConversationID ||
+		!slices.Equal(resume.ConversationEnv, []string{sessionguard.PiSessionEnv}) {
+		t.Fatalf("resume Pi agent marker = %#v, declared = %q", resume.EnvOverlay, resume.ConversationEnv)
 	}
 	withResumeInput := request
 	withResumeInput.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}

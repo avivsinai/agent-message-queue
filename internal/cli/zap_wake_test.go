@@ -3,11 +3,13 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -96,5 +98,67 @@ func TestPausedWakeStartup(t *testing.T) {
 	start := wakeStart{flags: &wakeStartFlags{noSelfUpgrade: &disabled}, me: "bob", root: root, activeAgentDir: agent}
 	if err := start.prepareNotifier(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func recoveryWakeRoot(t *testing.T) string {
+	t.Helper()
+	root, control := probeZapRoot(t)
+	g, _, err := zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.State, g.Reason = zapgate.StateClosed, zapgate.ReasonRecovery
+	g.Generation++
+	if err := zapgate.WriteGate(control, g); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// A reclaimed scratch queue admitted an existing wake mailbox before discharge.
+func TestWakeRefusesUndischargedRecovery(t *testing.T) {
+	root := recoveryWakeRoot(t)
+	before := snapshotTreeDigest(t, root)
+	err := runWakeWithLoop([]string{"--root", root, "--me", "bob", "--inject-mode", "none", "--interrupt-cmd", "none", "--no-self-upgrade"}, func(wakeConfig) error { t.Fatal("wake started during recovery"); return nil })
+	if err == nil || !strings.Contains(err.Error(), "closed/recovery") || before != snapshotTreeDigest(t, root) {
+		t.Fatalf("wake changed queue or returned wrong refusal: %v", err)
+	}
+}
+
+// Review found the Stop hook requested a turn for mail that cannot drain.
+func TestStopIgnoresUndischargedMail(t *testing.T) {
+	root := recoveryWakeRoot(t)
+	data, err := (format.Message{Header: format.Header{ID: "one", From: "alice", To: []string{"bob"}, Thread: "work/x"}, Body: "unknown"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "agents/bob/inbox/new/one.md"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "bob")
+	var out bytes.Buffer
+	if err := writeCoopStop(strings.NewReader("{}"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), `"block"`) {
+		t.Fatalf("hook requested a turn: %s", out.String())
+	}
+
+	// A failed gate read must not silently suppress the only mail notification.
+	_, m, err := zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(m.Control, zapgate.GateName)); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := writeCoopStop(strings.NewReader("{}"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"block"`) {
+		t.Fatalf("missing gate silenced hook: %s", out.String())
 	}
 }

@@ -431,13 +431,13 @@ func projectBeadDatabase(results []NamedResult) (string, bool) {
 
 // BindClaudeList builds an owner command for opaque home and list references.
 // ownerSteps adds the project route. Invalid command fields yield no action.
-func BindClaudeList(home, list string) (Action, bool) {
+func BindClaudeList(labelKey []byte, home, list string) (Action, bool) {
 	for _, v := range []string{home, list} {
 		if v == "" || hasControl(v) || strings.HasPrefix(v, "-") || strings.HasPrefix(v, "container:") && !claudeContainerRef.MatchString(v) {
 			return Action{}, false
 		}
 	}
-	home = claudeBindingRef(claudeHomeRefSource, home)
+	home = publicClaudeBindingRef(labelKey, claudeHomeRefSource, home)
 	list = claudeBindingRef(claudeTasksSource, list)
 	label := "Bind Claude task list " + list + " in " + home
 	return newOwnerAction(label, "amq-board", "bind-claude-list", "--home", home, "--list", list), true

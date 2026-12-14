@@ -3,8 +3,10 @@ package workspace
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -18,15 +20,18 @@ type PushTarget struct {
 // RepositoryFacts is a read-only snapshot. Empty values mean the corresponding
 // Git fact was unavailable; they are never ownership or default-branch claims.
 type RepositoryFacts struct {
-	Worktree        string              `json:"worktree,omitempty"`
-	Remotes         map[string]string   `json:"remotes,omitempty"`
-	PushRemotes     map[string][]string `json:"push_remotes,omitempty"`
-	DefaultBranches map[string]string   `json:"default_branches,omitempty"`
-	RemotePushRefs  map[string]bool     `json:"remote_push_refs,omitempty"`
-	PushTarget      PushTarget          `json:"push_target,omitempty"`
-	CurrentBranch   string              `json:"current_branch,omitempty"`
-	Tags            map[string]bool     `json:"tags,omitempty"`
-	TagsComplete    bool                `json:"tags_complete,omitempty"`
+	Worktree            string              `json:"worktree,omitempty"`
+	CommonDir           string              `json:"common_dir,omitempty"`
+	GitIdentityResolved bool                `json:"git_identity_resolved,omitempty"`
+	NotGitRepository    bool                `json:"not_git_repository,omitempty"`
+	Remotes             map[string]string   `json:"remotes,omitempty"`
+	PushRemotes         map[string][]string `json:"push_remotes,omitempty"`
+	DefaultBranches     map[string]string   `json:"default_branches,omitempty"`
+	RemotePushRefs      map[string]bool     `json:"remote_push_refs,omitempty"`
+	PushTarget          PushTarget          `json:"push_target,omitempty"`
+	CurrentBranch       string              `json:"current_branch,omitempty"`
+	Tags                map[string]bool     `json:"tags,omitempty"`
+	TagsComplete        bool                `json:"tags_complete,omitempty"`
 }
 
 // DiscoverRepository reads local Git facts without network operations. It
@@ -51,8 +56,17 @@ func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	if worktree, err := gitText(ctx, cwd, "rev-parse", "--show-toplevel"); err == nil && filepath.IsAbs(worktree) {
-		facts.Worktree = worktree
+	identity, identityErr := gitIdentityText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	if lines := strings.Split(identity, "\n"); identityErr == nil && len(lines) == 2 && filepath.IsAbs(lines[0]) && filepath.IsAbs(lines[1]) {
+		facts.CommonDir, facts.Worktree = lines[0], lines[1]
+		facts.GitIdentityResolved = true
+	} else if gitNotRepository(cwd, identityErr) {
+		facts.NotGitRepository = true
+	} else if bare, bareErr := gitText(ctx, cwd, "rev-parse", "--is-bare-repository"); bareErr == nil && bare == "true" {
+		if common, commonErr := gitIdentityText(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"); commonErr == nil && filepath.IsAbs(common) {
+			facts.CommonDir = common
+			facts.GitIdentityResolved = true
+		}
 	}
 	// Cap the number of local Git invocations in a repository with many
 	// remotes. An omitted remote remains unverified and asks if it is used.
@@ -107,6 +121,56 @@ func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error
 		}
 	}
 	return facts, nil
+}
+
+// DiscoverBranchWorktrees returns other worktrees' checked-out branches.
+// The caller decides when this extra Git read is needed. A read failure returns
+// no claims; the false completeness bit makes the gate ask instead of allowing.
+func DiscoverBranchWorktrees(ctx context.Context, currentWorktree string) (map[string][]string, bool) {
+	records, err := worktreeRegistry(ctx, currentWorktree)
+	if err != nil {
+		return nil, false
+	}
+	current := canonicalAuditPath(currentWorktree)
+	claims := map[string][]string{}
+	for _, record := range records {
+		branch, ok := strings.CutPrefix(record.Branch, "refs/heads/")
+		path := canonicalAuditPath(record.Path)
+		if !ok || branch == "" || path == current {
+			continue
+		}
+		claims[branch] = append(claims[branch], path)
+	}
+	for _, paths := range claims {
+		sort.Strings(paths)
+	}
+	return claims, true
+}
+
+func gitNotRepository(cwd string, err error) bool {
+	var commandErr *worktreeGitCommandError
+	if !errors.As(err, &commandErr) || !strings.HasPrefix(commandErr.stderr, "fatal: not a git repository") {
+		return false
+	}
+	// A .git file or directory means Git metadata exists but is broken. That
+	// is not confirmation of a non-Git project, so learning gets no identity.
+	for dir := filepath.Clean(cwd); ; dir = filepath.Dir(dir) {
+		if _, statErr := os.Lstat(filepath.Join(dir, ".git")); statErr == nil {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
+		}
+	}
+}
+
+func gitIdentityText(ctx context.Context, cwd string, args ...string) (string, error) {
+	data, err := runGitDiagnostic(ctx, cwd, gitPushRoutingConfig, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(data), "\n"), nil
 }
 
 func gitText(ctx context.Context, cwd string, args ...string) (string, error) {

@@ -197,7 +197,7 @@ func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {
 	if s.BaseRoot == "" {
 		return []CoderModelRequest{}, nil
 	}
-	store := Store{BaseRoot: s.BaseRoot, Dir: filepath.Join(s.BaseRoot, "extensions", "board")}
+	store := Store{BaseRoot: s.BaseRoot, Dir: filepath.Join(s.BaseRoot, "extensions", "board"), labelKey: s.labelKey}
 	return store.readModelChanges()
 }
 

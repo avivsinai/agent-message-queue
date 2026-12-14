@@ -38,7 +38,7 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRetainedFleet(t, tc.dead, tc.fault)
-			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &f.result, new(bool))
+			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 			if proceed || err != nil {
 				t.Fatalf("proceed %v, error %v", proceed, err)
 			}
@@ -82,7 +82,7 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 			run := func() ReconcileResult {
 				t.Helper()
 				result := ReconcileResult{Agents: slices.Clone(f.result.Agents), SemanticDigest: f.result.SemanticDigest}
-				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &result, new(bool))
+				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &result, new(bool))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -174,7 +174,7 @@ func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		f.req.Config.RecoverExitedSeats = on
 		r := ReconcileResult{Agents: slices.Clone(f.result.Agents)}
-		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, true, &r, new(bool))
+		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &r, new(bool))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -438,5 +438,54 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 	default:
 		f.t.Fatalf("unexpected tmux command: %v", args)
 		return "", nil
+	}
+}
+
+// Review found that a keep-and-join intent mixed a legacy hostname with
+// the machine identity in the journal, preventing the new seat from joining.
+func TestTmuxJoinFreezesMigratedBinding(t *testing.T) {
+	old := currentMachineIdentity
+	t.Cleanup(func() { currentMachineIdentity = old })
+	currentMachineIdentity = func() string { return "" }
+	f := newRetainedFleet(t, nil, "")
+	currentMachineIdentity = func() string { return "machine:019c5a10-75d8-7eef-8db7-4057000000a1" }
+	session, err := tmuxSessionName(f.req.ProjectRoot, f.req.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.binding.Resources.Resources[0].OpaqueID = tmuxSessionResource("$1", session)
+	if err := WriteBinding(f.req.Root, f.lease, f.binding); err != nil {
+		t.Fatal(err)
+	}
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		out, err := f.run(ctx, args...)
+		return strings.ReplaceAll(out, "|trial|", "|"+session+"|"), err
+	}
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.req.OnLive = map[string]string{"first": OnLiveKeep, "second": OnLiveKeep, "observer": OnLiveKeep, "extra": OnLiveKeep}
+	f.req.Config.Agents = append(f.req.Config.Agents, ProjectAgentConfig{Handle: "extra", Adapter: PiProvider, Command: []string{PiProvider}, ResumePolicy: ResumeFresh})
+	stop := errors.New("stop before tmux dispatch")
+	f.req.CrashHook = func(stage string) error {
+		if stage == "journal_written" {
+			return stop
+		}
+		return nil
+	}
+	got, err := Reconcile(f.req)
+	if !errors.Is(err, stop) {
+		t.Fatalf("join did not reach journal: %v %s %s", err, got.Outcome, got.Reason)
+	}
+	journal, err := LoadJournal(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := LoadBinding(f.req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if journal.HostIdentity != currentMachineIdentity() || binding.HostIdentity != journal.HostIdentity || !reflect.DeepEqual(journal.JoinBinding, &binding) {
+		t.Fatal("join did not freeze the persisted machine binding")
 	}
 }

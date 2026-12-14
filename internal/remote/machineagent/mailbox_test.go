@@ -371,6 +371,9 @@ func TestMailboxRedeliveryAfterTheMailboxWentIsUncertain(t *testing.T) {
 	s.Owner(in)
 	promptOf(t, b)
 	stop()
+	// CI run 49100607415: restarting workers cannot revive a dropped relay
+	// connection, so restart the fixture's transport before the redelivery.
+	f.reconnectAll()
 	if err := os.RemoveAll(filepath.Join(root, "agents", "agent")); err != nil {
 		t.Fatal(err)
 	}

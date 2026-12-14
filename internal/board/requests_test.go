@@ -40,6 +40,7 @@ func requestMessageAtRoot(message Message, root string) Message {
 
 func requestSnapshot(messages ...Message) Snapshot {
 	s := Snapshot{
+		labelKey:  testLabelKey,
 		ProjectID: "project-test",
 		Input:     Input{Dir: "/work", Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, AMQ: &AMQContext{Project: "proj"}}}, {Name: "amq-history", Result: Result{Status: StatusOK}}}},
 		Tasks:     map[string]Task{},
@@ -51,6 +52,27 @@ func requestSnapshot(messages ...Message) Snapshot {
 		s.Messages[m.Key] = m
 	}
 	return s
+}
+
+func TestRequestEvidenceDigestKeyedOnlyForPathEvidence(t *testing.T) {
+	absolute := requestMessage("absolute", "todo", "work", "lead", []string{"worker"}, "s1", requestNow)
+	first := requestSnapshot(absolute).RequestView(requestNow).Recent[0].EvidenceDigest
+	otherState := requestSnapshot(absolute)
+	otherState.labelKey = []byte("abcdef0123456789abcdef0123456789")
+	second := otherState.RequestView(requestNow).Recent[0].EvidenceDigest
+	if first == second {
+		t.Fatal("path-bearing request evidence ignored the install key")
+	}
+	relative := requestMessage("relative", "todo", "work", "lead", []string{"worker"}, "s1", requestNow)
+	relative.Namespace, relative.Key, relative.Root = "base", "base#relative", "base/s1"
+	relative.Copies = []MessageCopy{{Root: "base/s1", Session: "s1", Agents: []string{"lead", "worker"}}}
+	legacyFirst := requestSnapshot(relative).RequestView(requestNow).Recent[0].EvidenceDigest
+	otherState = requestSnapshot(relative)
+	otherState.labelKey = []byte("abcdef0123456789abcdef0123456789")
+	legacySecond := otherState.RequestView(requestNow).Recent[0].EvidenceDigest
+	if legacyFirst != legacySecond {
+		t.Fatal("relative-only request evidence changed with the install key")
+	}
 }
 
 func TestRequestScopeNeedsTheRootThatNamesTheHandle(t *testing.T) {
@@ -156,7 +178,7 @@ func TestAnsweredOwnerLeavesOnlyWorkersObligation(t *testing.T) {
 	q.ReplyBy = requestNow.Format(time.RFC3339)
 	answer := requestMessage("answer", "answer", "work", reservedHuman, []string{"lead"}, "s1", requestNow, q.ID)
 	m := requestSnapshot(q, answer).Project(DefaultConfig(), requestNow, "test")
-	if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(q.Key) || m.Asks[0].Owner != (Participant{Session: "s1", Handle: "worker"}) || !m.Requests.Recent[0].Open {
+	if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(q.Key, testLabelKey) || m.Asks[0].Owner != (Participant{Session: "s1", Handle: "worker"}) || !m.Requests.Recent[0].Open {
 		t.Fatalf("asks = %+v, request open = %v", m.Asks, m.Requests.Recent[0].Open)
 	}
 	for _, panel := range renderedOwnerPanels(t, m) {

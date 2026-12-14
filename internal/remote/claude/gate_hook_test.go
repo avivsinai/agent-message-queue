@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,6 +109,50 @@ func gateDecisionsForTest(t *testing.T, home string) []map[string]string {
 	return records
 }
 
+func claimRepo(t *testing.T) (repo, other string) {
+	t.Helper()
+	return claimRepoNamed(t, "other")
+}
+
+func claimRepoNamed(t *testing.T, name string) (repo, other string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, other = filepath.Join(base, "repo"), filepath.Join(base, name)
+	for _, args := range [][]string{
+		{"init", "-b", "feature", repo},
+		{"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"},
+		{"-C", repo, "worktree", "add", "-b", "claimed", other},
+	} {
+		command := exec.Command("git", args...)
+		command.Dir = base
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	return repo, other
+}
+
+func TestGateHookShowsClaimingWorktreeOnlyInReason(t *testing.T) {
+	home := t.TempDir()
+	enableGateForTest(t, home)
+	repo, other := claimRepo(t)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(repo, "git push origin HEAD:refs/heads/claimed")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "ask" || !strings.Contains(reason, other) {
+		t.Fatalf("owner reason = %q; want claiming path", reason)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || strings.Contains(requests[0].Target, other) || !strings.Contains(requests[0].Target, "claimed") {
+		t.Fatalf("stored target = %+v; want branch without raw path", requests)
+	}
+}
+
 func TestGateHookUsesClaudePromptWithoutOwnerDecision(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
@@ -152,6 +197,19 @@ func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
 	records := gateDecisionsForTest(t, home)
 	if len(records) != 1 || records[0]["decision"] != "allow" {
 		t.Fatalf("ordinary enabled decision with no missing-policy record = %+v", records)
+	}
+}
+
+func TestGateHookEmptyBashCommandKeepsInvalidInputAudit(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Action != "invalid_tool_input" {
+		t.Fatalf("requests = %+v; want invalid_tool_input audit", requests)
 	}
 }
 

@@ -122,7 +122,7 @@ func TestTUIRequestsOpenDialogsAndReplyWithTheAnswer(t *testing.T) {
 	h.srv.sendServerRequest(t, "8", methodToolUserInput, `{"threadId":"t1","turnId":"tui-1","itemId":"u1","isBlocking":true,
 		"questions":[{"id":"branch","header":"Branch","question":"Which branch?"}]}`)
 	req = h.opened(req.ID)
-	if !req.FreeText || req.Text != "Branch: Which branch?" {
+	if !req.FreeText || req.Kind != dialog.HistoryKindQuestion || req.Text != "Branch: Which branch?" {
 		t.Fatalf("dialog = %+v, want the free-text question", req)
 	}
 	h.answer(dialog.Answer{ID: req.ID, Text: "main"})

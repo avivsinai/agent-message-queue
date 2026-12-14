@@ -720,7 +720,7 @@ func TestPermissionHookAnswersAQuestionWithTheChosenLabel(t *testing.T) {
 			})
 			wait := runHook(t, string(stdin))
 			req := openRequest(t, dir)
-			if req.Tool != "" || !req.FreeText || len(req.Options) != 2 || req.Options[0].Label != "Postgres" || req.Options[1].Label != "SQLite" {
+			if req.Tool != "" || !req.FreeText || req.Kind != dialog.HistoryKindQuestion || len(req.Options) != 2 || req.Options[0].Label != "Postgres" || req.Options[1].Label != "SQLite" {
 				t.Fatalf("question request = %+v", req)
 			}
 			if !strings.Contains(req.Text, "Which database?") || !strings.Contains(req.Text, "- Postgres: relational") {
@@ -767,7 +767,11 @@ func TestPermissionHookSendsAnUnanswerableQuestionToTheTerminal(t *testing.T) {
 			})
 			wait := runHook(t, string(stdin))
 			req := openRequest(t, dir)
-			if len(req.Options) != 0 || req.FreeText || req.Tool != "" {
+			wantKind := dialog.HistoryKindPermission
+			if tc.tool == "AskUserQuestion" {
+				wantKind = dialog.HistoryKindQuestion
+			}
+			if len(req.Options) != 0 || req.FreeText || req.Tool != "" || req.Kind != wantKind {
 				t.Fatalf("unanswerable request = %+v", req)
 			}
 			if tc.tool == "ExitPlanMode" && !strings.Contains(req.Text, "step 1") {
