@@ -61,13 +61,13 @@ func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
 
 	a.Active = false
 	view.Accounts = []AccountUsage{a}
-	if p := accountNearCap(Model{Usage: view}, now); len(p) != 0 {
+	if p := accountNearCap(withTestLabelKeyModel(Model{Usage: view}), now); len(p) != 0 {
 		t.Fatalf("inactive typed account warned: %+v", p)
 	}
 	a.Active = true
 	a.Limits[0].ResetsAt = nil
 	view.Accounts = []AccountUsage{a}
-	if p := accountNearCap(Model{Usage: view}, now); len(p) != 0 {
+	if p := accountNearCap(withTestLabelKeyModel(Model{Usage: view}), now); len(p) != 0 {
 		t.Fatalf("weekly reading without reset warned: %+v", p)
 	}
 	a = AccountUsage{Key: "claude:team", Harness: usage.Claude, Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", AsOf: now}}}

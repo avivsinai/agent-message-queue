@@ -42,7 +42,11 @@ func (f *fakePreparer) Prepare(_ context.Context, id prepareIdentity, staging st
 	}
 	f.staged = staging
 	if f.plan == nil {
-		f.plan = []byte(`{"tx":"` + id.Tx + `","nonce":"` + id.Nonce + `"}`)
+		plan, err := zaptx.MarshalPlan(zaptx.Plan{Version: zaptx.PlanVersion, Tx: id.Tx, Digest: id.Digest, Nonce: id.Nonce, Epoch: id.Epoch, Entries: []zaptx.PlanEntry{}, Worktrees: []zaptx.PlanWorktree{}})
+		if err != nil {
+			return "", err
+		}
+		f.plan = plan
 	}
 	plans := filepath.Join(f.control, "plans")
 	if err := os.MkdirAll(plans, 0700); err != nil {
@@ -92,6 +96,8 @@ func offerFor(t *testing.T, tx string, payloads map[string][]byte) (zaptx.Offer,
 		offer.Artifacts = append(offer.Artifacts, zaptx.Artifact{Name: name, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])})
 		stream = append(stream, data...)
 	}
+	offer.Artifacts[1].RepoID = "project"
+	offer.Artifacts[1].Worktrees = []zaptx.WorktreeBinding{{EntryID: "123456789abc", Path: "trees/main"}}
 	manifest, err := json.Marshal(offer.Artifacts)
 	if err != nil {
 		t.Fatal(err)
@@ -169,12 +175,11 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 		t.Fatalf("grant: %v", err)
 	}
 
-	// Activation is a separate concern: the prepare handler refuses, never fakes a success.
-	if _, err := d.Activated(zaptx.Activated{Tx: tx, Epoch: 1}); !errors.Is(err, errNotActivated) {
-		t.Fatalf("activated must refuse: %v", err)
+	if _, err := d.Activated(zaptx.Activated{Tx: tx, Epoch: 1}); err != nil {
+		t.Fatalf("activated: %v", err)
 	}
-	if err := d.Ack(tx); !errors.Is(err, errNotActivated) {
-		t.Fatalf("ack must refuse: %v", err)
+	if err := d.Ack(tx); err != nil {
+		t.Fatalf("ack: %v", err)
 	}
 
 	if err := d.Close(); err != nil {
@@ -328,6 +333,14 @@ func TestDestinationFreshHandlerAcceptsOriginalGrant(t *testing.T) {
 	}
 	if fresh.prepared.Nonce != prepared.Nonce {
 		t.Fatalf("fresh handler did not restore prepared nonce: got %q want %q", fresh.prepared.Nonce, prepared.Nonce)
+	}
+	// A lost prepare response left the source sealed and repeating the offer.
+	offer, stream := offerFor(t, hello.Tx, map[string][]byte{"root": []byte("root-archive-bytes"), "repo-0": []byte("worktree-export-bytes")})
+	mustOK(t, fresh.Offer(offer, bytes.NewReader(stream)))
+	replay, err := fresh.Prepared()
+	mustOK(t, err)
+	if replay != prepared || fresh.staging != nil {
+		t.Fatal("duplicate offer replaced prepared evidence")
 	}
 	if err := fresh.Grant(grant); err != nil {
 		t.Fatalf("fresh handler must accept the original valid grant: %v", err)

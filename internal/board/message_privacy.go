@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -8,14 +9,14 @@ import (
 
 // publicRootRef hides an absolute machine-local queue root. An already opaque
 // reference stays stable when a public entry is projected again.
-func publicRootRef(root string) string {
+func publicRootRef(root string, labelKey []byte) string {
 	if root == "" || isOpaqueContainerID(root) || !filepath.IsAbs(root) {
 		return root
 	}
-	return opaqueContainerRef("amq", root).ID
+	return publicContainerRef(labelKey, "amq", root).ID
 }
 
-func publicMessageNamespace(namespace string) string {
+func publicMessageNamespace(namespace string, labelKey []byte) string {
 	if namespace == "" || isOpaqueContainerID(namespace) {
 		return namespace
 	}
@@ -25,13 +26,13 @@ func publicMessageNamespace(namespace string) string {
 	if !filepath.IsAbs(namespace) {
 		return namespace
 	}
-	return "amq:" + publicRootRef(namespace)
+	return "amq:" + publicRootRef(namespace, labelKey)
 }
 
 // publicMessageKey preserves the message ID while replacing its machine-local
 // base namespace. Other ID schemes containing '#' are not interpreted as
 // message keys. The raw key stays in the private snapshot for exact joins.
-func publicMessageKey(key string) string {
+func publicMessageKey(key string, labelKey []byte) string {
 	separator := strings.LastIndexByte(key, '#')
 	if separator <= 0 || separator+1 >= len(key) {
 		return key
@@ -40,19 +41,21 @@ func publicMessageKey(key string) string {
 	if !filepath.IsAbs(root) && !isOpaqueContainerID(root) {
 		return key
 	}
-	return publicRootRef(root) + key[separator:]
+	return publicRootRef(root, labelKey) + key[separator:]
 }
 
-// PublicMessageKey returns the printable key for a stored message key.
-func PublicMessageKey(key string) string { return publicMessageKey(key) }
+// PublicMessageKey returns the public form under this model's install key.
+func (m Model) PublicMessageKey(key string) string {
+	return publicMessageKey(key, m.labelKey)
+}
 
 // PublicProblems clones floor problems for a public rendering. Private checks
 // retain exact request keys for incident identity and owner joins.
-func PublicProblems(problems []Problem) []Problem {
+func PublicProblems(problems []Problem, m Model) []Problem {
 	out := append([]Problem{}, problems...)
 	for i := range out {
-		out[i].Request = PublicMessageKey(out[i].Request)
-		out[i].Account = publicAccountKey(out[i].Account)
+		out[i].Request = publicMessageKey(out[i].Request, m.labelKey)
+		out[i].Account = publicAccountKey(m.labelKey, out[i].Account)
 		if out[i].unattributed && !strings.HasSuffix(out[i].Account, "#unattributed") {
 			out[i].Account += "#unattributed"
 		}
@@ -62,13 +65,48 @@ func PublicProblems(problems []Problem) []Problem {
 
 // resolvePublicMessageKey accepts the legacy raw key and the public opaque
 // key. An ambiguous opaque reference is refused instead of selecting a root.
-func resolvePublicMessageKey(messages map[string]Message, key string) (string, bool) {
-	if _, ok := messages[key]; ok {
+func opaquePublicMessageKey(key string) bool {
+	separator := strings.LastIndexByte(key, '#')
+	return separator > 0 && isOpaqueContainerID(key[:separator])
+}
+
+func legacyPublicMessageKey(key string) string {
+	separator := strings.LastIndexByte(key, '#')
+	if separator <= 0 || separator+1 >= len(key) {
+		return key
+	}
+	root := key[:separator]
+	if !filepath.IsAbs(root) && !isOpaqueContainerID(root) {
+		return key
+	}
+	if isOpaqueContainerID(root) {
+		return key
+	}
+	return opaqueContainerRef("amq", root).ID + key[separator:]
+}
+
+// PublicMessageKeyError distinguishes a retired unsalted input without
+// resolving it to a private record or accepting it for an owner action.
+func (s Snapshot) PublicMessageKeyError(key string) error {
+	for raw := range s.Messages {
+		if opaquePublicMessageKey(raw) {
+			continue
+		}
+		legacy := legacyPublicMessageKey(raw)
+		if legacy != raw && legacy == key {
+			return fmt.Errorf("this ID is from an older board version; run amq-board --json to get the current one")
+		}
+	}
+	return fmt.Errorf("message not found: %s", key)
+}
+
+func resolvePublicMessageKey(messages map[string]Message, key string, labelKey []byte) (string, bool) {
+	if _, ok := messages[key]; ok && !opaquePublicMessageKey(key) {
 		return key, true
 	}
 	match := ""
 	for raw := range messages {
-		if publicMessageKey(raw) != key {
+		if opaquePublicMessageKey(raw) || publicMessageKey(raw, labelKey) != key {
 			continue
 		}
 		if match != "" {
@@ -76,33 +114,49 @@ func resolvePublicMessageKey(messages map[string]Message, key string) (string, b
 		}
 		match = raw
 	}
-	return match, match != ""
+	if match != "" {
+		if _, ambiguous := messages[key]; ambiguous && opaquePublicMessageKey(key) {
+			return "", false
+		}
+		return match, true
+	}
+	return "", false
 }
 
 // ResolvePublicMessageKey returns the exact private key for a raw or printed
 // public key. Unknown and ambiguous references fail closed.
 func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
-	if _, ok := s.Messages[key]; ok {
+	if _, ok := s.Messages[key]; ok && !opaquePublicMessageKey(key) {
 		return key, true
 	}
 	if s.evidence != nil && s.evidence.publicKeys != nil {
-		raw, ok := s.evidence.publicKeys[key]
-		return raw, ok && raw != ""
+		if raw, ok := s.evidence.publicKeys[key]; ok {
+			return raw, raw != ""
+		}
+		return "", false
 	}
-	return resolvePublicMessageKey(s.Messages, key)
+	return resolvePublicMessageKey(s.Messages, key, s.labelKey)
 }
 
 // publicMessageKeyIndex is immutable within one evidence view. An empty value
 // records an ambiguous public reference and keeps resolution fail-closed.
-func publicMessageKeyIndex(messages map[string]Message) map[string]string {
+func publicMessageKeyIndex(messages map[string]Message, labelKey []byte) map[string]string {
 	index := make(map[string]string, len(messages))
 	for raw := range messages {
-		public := publicMessageKey(raw)
+		if opaquePublicMessageKey(raw) {
+			continue
+		}
+		public := publicMessageKey(raw, labelKey)
 		if _, exists := index[public]; exists {
 			index[public] = ""
 			continue
 		}
 		index[public] = raw
+	}
+	for raw := range messages {
+		if _, current := index[raw]; opaquePublicMessageKey(raw) && current {
+			index[raw] = ""
+		}
 	}
 	return index
 }
@@ -121,36 +175,36 @@ func (s Snapshot) MessageForPublicKey(key string) (Message, bool) {
 // publicMessage hides queue locations in identity fields. Exact-thread CLI
 // actions are built from private facts before this projection and route
 // through the project session rather than a printed queue root.
-func publicMessage(message Message) Message {
-	message.Namespace = publicMessageNamespace(message.Namespace)
-	message.Key = publicMessageKey(message.Key)
-	message.Root = publicRootRef(message.Root)
+func publicMessage(message Message, labelKey []byte) Message {
+	message.Namespace = publicMessageNamespace(message.Namespace, labelKey)
+	message.Key = publicMessageKey(message.Key, labelKey)
+	message.Root = publicRootRef(message.Root, labelKey)
 	if message.Copies != nil {
 		copies := slices.Clone(message.Copies)
 		for i := range copies {
-			copies[i].Root = publicRootRef(copies[i].Root)
+			copies[i].Root = publicRootRef(copies[i].Root, labelKey)
 		}
 		message.Copies = copies
 	}
 	return message
 }
 
-func publicMessageRef(ref Ref) Ref {
+func publicMessageRef(ref Ref, labelKey []byte) Ref {
 	if ref.Kind == RefAMQMessage || ref.Kind == RefObligation {
-		ref.ID = publicMessageKey(ref.ID)
+		ref.ID = publicMessageKey(ref.ID, labelKey)
 	}
 	return ref
 }
 
-func publicMessageItem(item Item) Item {
-	item.Ref = publicMessageRef(item.Ref)
+func publicMessageItem(item Item, labelKey []byte) Item {
+	item.Ref = publicMessageRef(item.Ref, labelKey)
 	if item.Thread != nil {
-		thread := publicMessageRef(*item.Thread)
+		thread := publicMessageRef(*item.Thread, labelKey)
 		item.Thread = &thread
 	}
 	relationsCopied := false
 	for i := range item.Relations {
-		ref := publicMessageRef(item.Relations[i].To)
+		ref := publicMessageRef(item.Relations[i].To, labelKey)
 		if ref == item.Relations[i].To {
 			continue
 		}
@@ -163,29 +217,30 @@ func publicMessageItem(item Item) Item {
 	return item
 }
 
-func publicMessageKeys(keys []string) []string {
+func publicMessageKeys(keys []string, labelKey []byte) []string {
 	if keys == nil {
 		return nil
 	}
 	out := make([]string, len(keys))
 	for i, key := range keys {
-		out[i] = publicMessageKey(key)
+		out[i] = publicMessageKey(key, labelKey)
 	}
 	return out
 }
 
-func publicMessageAttachments(bindings []ModelAttachment) []ModelAttachment {
+func publicMessageAttachments(bindings []ModelAttachment, labelKey []byte) []ModelAttachment {
 	if bindings == nil {
 		return nil
 	}
 	out := slices.Clone(bindings)
 	for i := range out {
-		out[i].Unit.MessageKey = publicMessageKey(out[i].Unit.MessageKey)
+		out[i].Unit.ID = publicEvidenceUnitID(labelKey, out[i].Unit.ID)
+		out[i].Unit.MessageKey = publicMessageKey(out[i].Unit.MessageKey, labelKey)
 	}
 	return out
 }
 
-func publicMessageActions(actions []Action) []Action {
+func publicMessageActions(actions []Action, labelKey []byte) []Action {
 	if actions == nil {
 		return nil
 	}
@@ -201,7 +256,7 @@ func publicMessageActions(actions []Action) []Action {
 				argv = slices.Clone(argv)
 				changed = true
 			}
-			argv[j+1] = publicMessageKey(argv[j+1])
+			argv[j+1] = publicMessageKey(argv[j+1], labelKey)
 		}
 		if changed {
 			out[i].Argv = argv
@@ -211,55 +266,55 @@ func publicMessageActions(actions []Action) []Action {
 	return out
 }
 
-func publicMessageCard(card *Card) {
+func publicMessageCard(card *Card, labelKey []byte) {
 	card.Items = slices.Clone(card.Items)
 	for i := range card.Items {
-		card.Items[i] = publicMessageItem(card.Items[i])
+		card.Items[i] = publicMessageItem(card.Items[i], labelKey)
 	}
 	card.SourceFacts = slices.Clone(card.SourceFacts)
 	for i := range card.SourceFacts {
-		card.SourceFacts[i].Fact = publicMessageItem(card.SourceFacts[i].Fact)
+		card.SourceFacts[i].Fact = publicMessageItem(card.SourceFacts[i].Fact, labelKey)
 	}
 	card.Related = slices.Clone(card.Related)
 	for i := range card.Related {
-		card.Related[i].Ref = publicMessageRef(card.Related[i].Ref)
+		card.Related[i].Ref = publicMessageRef(card.Related[i].Ref, labelKey)
 	}
 	if card.Attachments != nil {
 		card.Attachments = slices.Clone(card.Attachments)
 		for i := range card.Attachments {
-			card.Attachments[i].Message = publicMessage(card.Attachments[i].Message)
+			card.Attachments[i].Message = publicMessage(card.Attachments[i].Message, labelKey)
 		}
 	}
-	card.ModelAttachments = publicMessageAttachments(card.ModelAttachments)
-	card.Actions = publicMessageActions(card.Actions)
+	card.ModelAttachments = publicMessageAttachments(card.ModelAttachments, labelKey)
+	card.Actions = publicMessageActions(card.Actions, labelKey)
 }
 
 // entry.Facts must be a private copy; Catalogue obtains it from publicContainerFacts.
-func publicMessageCatalogue(entry *TaskCatalogueEntry) {
-	entry.Attachments = publicMessageKeys(entry.Attachments)
-	entry.AdmissionAnchors = publicMessageKeys(entry.AdmissionAnchors)
-	entry.ModelAttachments = publicMessageAttachments(entry.ModelAttachments)
+func publicMessageCatalogue(entry *TaskCatalogueEntry, labelKey []byte) {
+	entry.Attachments = publicMessageKeys(entry.Attachments, labelKey)
+	entry.AdmissionAnchors = publicMessageKeys(entry.AdmissionAnchors, labelKey)
+	entry.ModelAttachments = publicMessageAttachments(entry.ModelAttachments, labelKey)
 	for i := range entry.Facts {
-		entry.Facts[i].Fact = publicMessageItem(entry.Facts[i].Fact)
+		entry.Facts[i].Fact = publicMessageItem(entry.Facts[i].Fact, labelKey)
 	}
 }
 
-func publicMessageRequest(request *Request) {
-	request.Message = publicMessage(request.Message)
+func publicMessageRequest(request *Request, labelKey []byte) {
+	request.Message = publicMessage(request.Message, labelKey)
 	if request.Settlement != nil {
 		settlement := *request.Settlement
-		settlement.Root = publicRootRef(settlement.Root)
+		settlement.Root = publicRootRef(settlement.Root, labelKey)
 		request.Settlement = &settlement
 	}
 	// Commands route through the project session, not a printed queue root.
 	if request.ReplacedBy != nil {
 		replaced := *request.ReplacedBy
-		replaced.ID = publicMessageKey(replaced.ID)
+		replaced.ID = publicMessageKey(replaced.ID, labelKey)
 		request.ReplacedBy = &replaced
 	}
 	request.Recipients = slices.Clone(request.Recipients)
 	for i := range request.Recipients {
-		request.Recipients[i].DirectReplies = publicMessageKeys(request.Recipients[i].DirectReplies)
+		request.Recipients[i].DirectReplies = publicMessageKeys(request.Recipients[i].DirectReplies, labelKey)
 	}
 }
 
@@ -282,12 +337,12 @@ func publicMessageReferences(model *Model) {
 	model.Requests.Undated = slices.Clone(model.Requests.Undated)
 	for i := range model.Columns {
 		for j := range model.Columns[i].Cards {
-			publicMessageCard(&model.Columns[i].Cards[j])
+			publicMessageCard(&model.Columns[i].Cards[j], model.labelKey)
 		}
 	}
 	rewrite := func(cards []Card) {
 		for i := range cards {
-			publicMessageCard(&cards[i])
+			publicMessageCard(&cards[i], model.labelKey)
 		}
 	}
 	rewrite(model.Historical)
@@ -296,7 +351,7 @@ func publicMessageReferences(model *Model) {
 		if model.Inbox.Items[i].messageKey == "" {
 			model.Inbox.Items[i].messageKey = model.Inbox.Items[i].ID
 		}
-		model.Inbox.Items[i].ID = publicMessageKey(model.Inbox.Items[i].ID)
+		model.Inbox.Items[i].ID = publicMessageKey(model.Inbox.Items[i].ID, model.labelKey)
 	}
 	if model.Inbox.Older != nil {
 		for i := range model.Inbox.Older.Owner {
@@ -304,33 +359,33 @@ func publicMessageReferences(model *Model) {
 			if item.messageKey == "" {
 				item.messageKey = item.ID
 			}
-			item.ID = publicMessageKey(item.ID)
+			item.ID = publicMessageKey(item.ID, model.labelKey)
 		}
 	}
 	for i := range model.Inbox.Answered {
-		model.Inbox.Answered[i].ID = publicMessageKey(model.Inbox.Answered[i].ID)
+		model.Inbox.Answered[i].ID = publicMessageKey(model.Inbox.Answered[i].ID, model.labelKey)
 	}
 	for i := range model.Inbox.Decided {
 		if model.Inbox.Decided[i].messageKey == "" {
 			model.Inbox.Decided[i].messageKey = model.Inbox.Decided[i].ID
 		}
-		model.Inbox.Decided[i].ID = publicMessageKey(model.Inbox.Decided[i].ID)
+		model.Inbox.Decided[i].ID = publicMessageKey(model.Inbox.Decided[i].ID, model.labelKey)
 	}
 	for i := range model.Decisions.Records {
 		if model.Decisions.Records[i].messageKey == "" {
 			model.Decisions.Records[i].messageKey = model.Decisions.Records[i].ID
 		}
-		model.Decisions.Records[i].ID = publicMessageKey(model.Decisions.Records[i].ID)
+		model.Decisions.Records[i].ID = publicMessageKey(model.Decisions.Records[i].ID, model.labelKey)
 	}
 	for i := range model.Asks {
-		model.Asks[i].Key = publicMessageKey(model.Asks[i].Key)
+		model.Asks[i].Key = publicMessageKey(model.Asks[i].Key, model.labelKey)
 	}
 	for i := range model.Orders {
-		model.Orders[i].Key = publicMessageKey(model.Orders[i].Key)
+		model.Orders[i].Key = publicMessageKey(model.Orders[i].Key, model.labelKey)
 	}
 	for _, requests := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
 		for i := range requests {
-			publicMessageRequest(&requests[i])
+			publicMessageRequest(&requests[i], model.labelKey)
 		}
 	}
 }

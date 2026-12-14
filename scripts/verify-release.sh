@@ -178,6 +178,11 @@ if not any(name.startswith(f"amq_{version}_") for name in assets):
     errors.append(f"missing amq_{version}_* archive")
 if not any(name.startswith(f"amq-board_{version}_") for name in assets):
     errors.append(f"missing amq-board_{version}_* archive")
+for system in ("darwin", "linux"):
+    for arch in ("amd64", "arm64"):
+        name = f"amq-zap_{version}_{system}_{arch}.tar.gz"
+        if name not in asset_set:
+            errors.append(f"missing {name}")
 
 if errors:
     print("FAIL " + ", ".join(errors))
@@ -239,7 +244,7 @@ else
   add_failure "brew not found"
 fi
 
-# 4. Verify installed amq and amq-board --version.
+# 4. Verify installed amq, amq-board and amq-zap versions.
 trusted_board_bin=""
 trusted_board_ok=0
 check_installed_binary() {
@@ -254,6 +259,9 @@ check_installed_binary() {
     printf '%s: FAIL path=%s (--version failed)\n' "$name" "$bin_path"
     add_failure "${name} --version failed"
     return
+  fi
+  if [[ "$name" == "amq-zap" ]]; then
+    actual="${actual#amq-zap }"
   fi
   actual="${actual#v}"
   if [[ "$actual" == "$version" ]]; then
@@ -270,6 +278,7 @@ check_installed_binary() {
 
 check_installed_binary "amq"
 check_installed_binary "amq-board"
+check_installed_binary "amq-zap"
 
 # 5. Verify live current-user amq-board watcher's running executable identity
 #    against the trusted installed amq-board binary (read-only; never execute

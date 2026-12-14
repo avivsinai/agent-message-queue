@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -164,7 +167,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		context, _ := json.Marshal(document.Context)
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
-		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
+		if scenario == "blocking" {
+			decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
+		}
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 	}
 	if scenario == "single_launch_worker" {
 		// Cross-session sends need an explicit base from an unpinned shell.
@@ -351,19 +358,36 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
 }
 
-// A board started by a seat must refuse owner answers before delivery.
 func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 	t.Parallel()
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), time.Now(), "test")
 	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
 	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
-	state := board.Snapshot{Messages: map[string]board.Message{
+	state.Messages = map[string]board.Message{
 		a + "#" + id: {Key: a + "#" + id, ID: id},
 		b + "#" + id: {Key: b + "#" + id, ID: id},
-	}}
-	public := board.PublicMessageKey(a + "#" + id)
+	}
+	public := model.PublicMessageKey(a + "#" + id)
+	state.Messages[public] = board.Message{Key: public, ID: id}
 	for _, action := range []string{"answer", "overrule", "withdraw-order", "change-order"} {
 		t.Run(action, func(t *testing.T) {
-			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
+			_, err := planOwnerMessage("/r/base", state, model, board.AnswerRequest{Action: action, Item: public})
 			if err == nil || !strings.Contains(err.Error(), "message not found") {
 				t.Fatalf("ambiguous public key reached owner planning: %v", err)
 			}
@@ -384,7 +408,7 @@ func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
 	cfg := board.DefaultConfig()
 	cfg.ObligationMaxAge = "1ns"
 	model := state.ProjectFresh(cfg, time.Now(), "test", f.store.Freshness())
-	publicKey := board.PublicMessageKey(f.key)
+	publicKey := model.PublicMessageKey(f.key)
 	if model.Inbox.Older == nil || len(model.Inbox.Older.Owner) != 1 || model.Inbox.Older.Owner[0].ID != publicKey {
 		t.Fatalf("older owner projection = %+v", model.Inbox.Older)
 	}
@@ -431,6 +455,76 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	}
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("seat actor delivered %d owner answers", got)
+	}
+}
+
+func TestOwnerAnswerAllowsLegacyAccountAliasNotice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeLegacyAccountAliasConfig(t, "openai", filepath.Join(home, ".codex"))
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("answer with retired alias notice status = %d: %s", w.Code, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 1 {
+		t.Fatalf("retired alias notice blocked owner delivery: %d answers", got)
+	}
+}
+
+func TestOwnerAnswerReportsValidatorFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake validator")
+	}
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	for _, tc := range []struct{ name, mode, want string }{
+		{name: "subprocess failure", mode: "fail", want: "AMQ validation command failed"},
+		{name: "real identity mismatch", mode: "mismatch", want: "owner mailbox identity changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			dir := t.TempDir()
+			arm, count, mode := filepath.Join(dir, "arm"), filepath.Join(dir, "count"), filepath.Join(dir, "mode")
+			real := buildAnswerCLI(t)
+			wrapper := filepath.Join(dir, "amq")
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" != env ] || [ ! -f " + shellQuote(arm) + " ]; then exec " + shellQuote(real) + " \"$@\"; fi\n" +
+				"count=$(cat " + shellQuote(count) + " 2>/dev/null || printf 0)\n" +
+				"count=$((count + 1))\n" +
+				"printf '%s' \"$count\" > " + shellQuote(count) + "\n" +
+				"if [ \"$count\" -ne 5 ]; then exec " + shellQuote(real) + " \"$@\"; fi\n" +
+				"if [ \"$(cat " + shellQuote(mode) + ")\" = fail ]; then printf 'validator exploded\\n' >&2; exit 23; fi\n" +
+				shellQuote(real) + " \"$@\" | sed -E 's/\"root_id\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"root_id\":\"different\"/'\n"
+			if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f := newAnswerFixture(t, wrapper, "")
+			state, err := f.store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, body := range map[string]string{arm: "", count: "0", mode: tc.mode} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := submitAnswer(t.Context(), f.store, f.env, state, board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}, func(context.Context) bool { return true })
+			if !strings.Contains(result.Reason, tc.want) || tc.mode == "fail" && strings.Contains(result.Reason, "validator exploded") {
+				t.Fatalf("validator result = %+v; want %q", result, tc.want)
+			}
+			if tc.mode == "fail" && !strings.Contains(logs.String(), "validator exploded") {
+				t.Fatalf("private validation log lost the diagnostic: %q", logs.String())
+			}
+			if got := len(f.answers(t)); got != 0 {
+				t.Fatalf("validator refusal delivered %d answers", got)
+			}
+		})
 	}
 }
 

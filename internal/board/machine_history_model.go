@@ -35,7 +35,7 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 		return emptyMachineHistory(window)
 	}
 	view := projectMachineHistory(m.MachineHistoryData.Merge, m.MachineHistoryData.Pass,
-		m.MachineHistoryData.SourceTime, window, UsageMapping(m.Conversations), readTeam(m.Roster, m.Stations, nil), m.Dir)
+		m.MachineHistoryData.SourceTime, window, UsageMapping(m.Conversations), readTeam(m.Roster, m.Stations, nil), m.Dir, m.labelKey)
 	if m.Usage != nil {
 		view.PricesAsOf = m.Usage.PricesAsOf
 	}

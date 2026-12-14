@@ -15,7 +15,7 @@ import (
 var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
-		internal/format internal/fsq internal/jsonkeys internal/lock internal/ownedfile internal/presence
+		internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/presence
 		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread
 		internal/zapfence internal/zapgate internal/zapstate internal/zaptx`,
 	"runtime": `
@@ -27,7 +27,7 @@ var layerMembers = map[string]string{
 		internal/harness internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch
-		internal/loginservice internal/notificationattempt internal/relay internal/remote/activity
+		internal/loginservice internal/notificationattempt internal/passkey internal/relay internal/remote/activity
 		internal/remote/amqio internal/remote/binding internal/remote/bodykey
 		internal/remote/buzzdirect internal/remote/buzzevent internal/remote/buzzio
 		internal/remote/buzzop internal/remote/buzzwire internal/remote/claude internal/remote/codex
@@ -38,7 +38,7 @@ var layerMembers = map[string]string{
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/selfupgrade internal/semver internal/sessionguard
-		internal/ownerproof internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
+		internal/ownerproof internal/permlearn internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
 		internal/remote/adoption internal/zapprocess
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/zapslot internal/zapwire

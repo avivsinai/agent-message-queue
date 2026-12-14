@@ -334,7 +334,7 @@ func (f *floorNotifier) passWithReadiness(ctx context.Context, state board.Snaps
 
 func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.Problem, err error) int {
 	if asJSON && err == nil {
-		publicProblems := board.PublicProblems(problems)
+		publicProblems := board.PublicProblems(problems, model)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: publicProblems})

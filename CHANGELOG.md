@@ -8,6 +8,124 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.272.0](https://github.com/avivsinai/agent-message-queue/compare/v0.271.0...v0.272.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **board:** report a failed owner validation instead of 'identity changed' ([#2497](https://github.com/avivsinai/agent-message-queue/issues/2497)) ([4b97d6e](https://github.com/avivsinai/agent-message-queue/commit/4b97d6e80560f446fa22642cbc0b6516dd1c67d5))
+* **zap:** allow verified Remote login services on idle project transfers ([#2521](https://github.com/avivsinai/agent-message-queue/issues/2521)) ([cc401c6](https://github.com/avivsinai/agent-message-queue/commit/cc401c68fb844d28cf53faa6e55f09e9c51f01c4))
+
+## [0.271.0](https://github.com/avivsinai/agent-message-queue/compare/v0.270.0...v0.271.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **board:** read Codex goals when an empty WAL has no shared-memory file ([#2518](https://github.com/avivsinai/agent-message-queue/issues/2518)) ([430f5e9](https://github.com/avivsinai/agent-message-queue/commit/430f5e988a4f60ef2b816c37ce8f94cfaf3d63e9))
+* **zap:** provision mailboxes before opening a transferred project ([#2519](https://github.com/avivsinai/agent-message-queue/issues/2519)) ([f226ae7](https://github.com/avivsinai/agent-message-queue/commit/f226ae7d9306d203f4df30e8f590839a7bcf5dba))
+
+
+### Performance Improvements
+
+* **board:** bound the watcher’s retained thread prefixes ([#2517](https://github.com/avivsinai/agent-message-queue/issues/2517)) ([bf7a8d7](https://github.com/avivsinai/agent-message-queue/commit/bf7a8d7fcd8c35ac2a83ed79689b2fe70a0d8de3))
+
+## [0.270.0](https://github.com/avivsinai/agent-message-queue/compare/v0.269.0...v0.270.0) (2026-12-14)
+
+
+### Features
+
+* **zap:** ship the project transfer companion on macOS and Linux ([#2515](https://github.com/avivsinai/agent-message-queue/issues/2515)) ([2dbfd44](https://github.com/avivsinai/agent-message-queue/commit/2dbfd4402624f5d47bb394b35c9b4c1cd8313f3d))
+
+## [0.269.0](https://github.com/avivsinai/agent-message-queue/compare/v0.268.0...v0.269.0) (2026-12-14)
+
+
+### Features
+
+* **zap:** print the destination registration command on the source ([#2512](https://github.com/avivsinai/agent-message-queue/issues/2512)) ([12d3152](https://github.com/avivsinai/agent-message-queue/commit/12d315206f560a38f5bf38036c26742a950be5a4))
+* **zap:** reclaim or fork a checkpoint after permanent host loss ([#2510](https://github.com/avivsinai/agent-message-queue/issues/2510)) ([c703506](https://github.com/avivsinai/agent-message-queue/commit/c70350692bc11f70e07d8e57ea14733b1806bf4c))
+* **zap:** return an environment on the original authenticated connection ([#2509](https://github.com/avivsinai/agent-message-queue/issues/2509)) ([f1a570b](https://github.com/avivsinai/agent-message-queue/commit/f1a570b6375cae13faec2e5b33dbaf3242fecb07))
+
+## [0.268.0](https://github.com/avivsinai/agent-message-queue/compare/v0.267.0...v0.268.0) (2026-12-14)
+
+
+### Features
+
+* **board:** count owner questions asked through AMQ against questions left in chat ([#2419](https://github.com/avivsinai/agent-message-queue/issues/2419)) ([b58f6ab](https://github.com/avivsinai/agent-message-queue/commit/b58f6abd22510ab575a40fb98c3cc92d9213daf6))
+* **board:** opt-in macOS popup for blocking owner questions ([#2467](https://github.com/avivsinai/agent-message-queue/issues/2467)) ([64564c3](https://github.com/avivsinai/agent-message-queue/commit/64564c3678273623ebe9e3b3e15ed5a5b37e750a))
+* **cli:** consultants message only their lead and the owner ([#2427](https://github.com/avivsinai/agent-message-queue/issues/2427)) ([be161a6](https://github.com/avivsinai/agent-message-queue/commit/be161a6a5d8ef2def427b7039089b3b4b0b544e4))
+* **gate:** ask before pushing a branch another worktree has checked out ([#2480](https://github.com/avivsinai/agent-message-queue/issues/2480)) ([d367648](https://github.com/avivsinai/agent-message-queue/commit/d36764855e2b5eef529b9ef0bf5b6f8397b94234))
+* **launch:** name Pi seats without bridge evidence ([#2486](https://github.com/avivsinai/agent-message-queue/issues/2486)) ([adf126c](https://github.com/avivsinai/agent-message-queue/commit/adf126c0dd60a1ed372b5694d5bdf890ea8d4996))
+* **setup:** provision external mailboxes without launching seats ([#2502](https://github.com/avivsinai/agent-message-queue/issues/2502)) ([1010d08](https://github.com/avivsinai/agent-message-queue/commit/1010d08d3fd221c7ce2c2abf65c9cbb2821f5ed0)), closes [#2496](https://github.com/avivsinai/agent-message-queue/issues/2496)
+* **zap:** archive a reclaimed checkpoint before reopening mail ([#2504](https://github.com/avivsinai/agent-message-queue/issues/2504)) ([139596b](https://github.com/avivsinai/agent-message-queue/commit/139596b60e0056190d6b11fabdba3d8c6aca9664))
+* **zap:** build the destination preparation plan ([#2471](https://github.com/avivsinai/agent-message-queue/issues/2471)) ([76e73fd](https://github.com/avivsinai/agent-message-queue/commit/76e73fde831f7ac7581fd517f51e52f8659a5d75))
+* **zap:** pull role-reversal wire protocol ([#2469](https://github.com/avivsinai/agent-message-queue/issues/2469)) ([609668f](https://github.com/avivsinai/agent-message-queue/commit/609668f37e204eeb74febc0ab9edd5e861adae7d))
+* **zap:** reclaim a retired owner with terminal attestations ([#2472](https://github.com/avivsinai/agent-message-queue/issues/2472)) ([21c7529](https://github.com/avivsinai/agent-message-queue/commit/21c75298a4bcc784d4e1d7ce13b55a5cda08fdf3))
+* **zap:** replay prepared destination activation ([#2464](https://github.com/avivsinai/agent-message-queue/issues/2464)) ([7421533](https://github.com/avivsinai/agent-message-queue/commit/7421533594acfaa9e7b5e61dd04cc1c8bb4a5e31))
+* **zap:** report peer pending transfers in plan ([#2475](https://github.com/avivsinai/agent-message-queue/issues/2475)) ([f6d3f8a](https://github.com/avivsinai/agent-message-queue/commit/f6d3f8ad2b7318ce8fc55b078a0d5a939c7ab9a8))
+* **zap:** resume source transfers and keep unconfirmed aborts pending ([#2505](https://github.com/avivsinai/agent-message-queue/issues/2505)) ([27d93f6](https://github.com/avivsinai/agent-message-queue/commit/27d93f60fbd349f174f0f5da662cf2a5d234ce58))
+* **zap:** settle a pending abort when the peer is permanently gone ([#2506](https://github.com/avivsinai/agent-message-queue/issues/2506)) ([a48a65d](https://github.com/avivsinai/agent-message-queue/commit/a48a65dd7d3e1262d1e0036a02e28bc5d400ae7f))
+
+
+### Bug Fixes
+
+* **board:** avoid excessive garbage collection in long-running watches ([#2500](https://github.com/avivsinai/agent-message-queue/issues/2500)) ([f38ab16](https://github.com/avivsinai/agent-message-queue/commit/f38ab16abc41c7a2fff23cce1a1b36e0ccffd2dd))
+* **cli:** list launchers, select a session in who and explain gate hook repair ([#2499](https://github.com/avivsinai/agent-message-queue/issues/2499)) ([0b78cbe](https://github.com/avivsinai/agent-message-queue/commit/0b78cbe47c17183236d0ee76037543bf195eb6d0)), closes [#2496](https://github.com/avivsinai/agent-message-queue/issues/2496)
+* **gate:** mask JSON secret values whose key name is Unicode-escaped ([#2488](https://github.com/avivsinai/agent-message-queue/issues/2488)) ([8d4c1a9](https://github.com/avivsinai/agent-message-queue/commit/8d4c1a90a0a54df0235bca097efc04b840763340))
+* **launch:** key seat bindings to stable machine identity ([#2479](https://github.com/avivsinai/agent-message-queue/issues/2479)) ([9aef939](https://github.com/avivsinai/agent-message-queue/commit/9aef9390eb2d2405d3f2aa5ab8034a6c1abe02db))
+* **launch:** recreate moved layouts from local declarations ([#2478](https://github.com/avivsinai/agent-message-queue/issues/2478)) ([d28f648](https://github.com/avivsinai/agent-message-queue/commit/d28f648b3e6abafd7d013143a470fef119cae72e))
+* **permlearn:** give each long MCP tool its own learning key ([#2489](https://github.com/avivsinai/agent-message-queue/issues/2489)) ([cf94971](https://github.com/avivsinai/agent-message-queue/commit/cf94971627653ecdb2464785f30e33cd8988fa30))
+* **permlearn:** mask JSON, pw and post-separator secrets in learned patterns ([#2473](https://github.com/avivsinai/agent-message-queue/issues/2473)) ([8bfa7de](https://github.com/avivsinai/agent-message-queue/commit/8bfa7deccb9e0428700d5f5cf2d8bec2b2007fb0))
+* **zap:** resume a transfer from the last durable source record ([#2507](https://github.com/avivsinai/agent-message-queue/issues/2507)) ([d0148fe](https://github.com/avivsinai/agent-message-queue/commit/d0148fe12db1ca2c4beb98b6fb193153f305282e))
+
+
+### Performance Improvements
+
+* **board:** build model-history seat attribution once per history ([#2482](https://github.com/avivsinai/agent-message-queue/issues/2482)) ([8cdb7e5](https://github.com/avivsinai/agent-message-queue/commit/8cdb7e5d257f6fed9b62c67039a91b053707002c))
+* **board:** reuse indexed message fields in the watch cache ([#2503](https://github.com/avivsinai/agent-message-queue/issues/2503)) ([cf774fa](https://github.com/avivsinai/agent-message-queue/commit/cf774fabd884b58bfa521af79b89cd4eb43263e0))
+* **zap:** reuse Git configuration during worktree transfers ([#2508](https://github.com/avivsinai/agent-message-queue/issues/2508)) ([125d973](https://github.com/avivsinai/agent-message-queue/commit/125d97311a1e95eb4f189299fee6cbe04e72fe45))
+
+## [0.267.0](https://github.com/avivsinai/agent-message-queue/compare/v0.266.0...v0.267.0) (2026-12-13)
+
+
+### Features
+
+* **cli:** add look-for, effort and preview links to owner questions ([#2445](https://github.com/avivsinai/agent-message-queue/issues/2445)) ([7dd8413](https://github.com/avivsinai/agent-message-queue/commit/7dd84136d4a897a245322a25137531cf254640a8))
+* **cli:** add zap companion front door ([#2437](https://github.com/avivsinai/agent-message-queue/issues/2437)) ([d3c273e](https://github.com/avivsinai/agent-message-queue/commit/d3c273e4d802aeaa248828af6c094c2274a403d6))
+* **gate:** record ask and deny patterns for permission learning ([#2450](https://github.com/avivsinai/agent-message-queue/issues/2450)) ([73bb9e2](https://github.com/avivsinai/agent-message-queue/commit/73bb9e2554d15dff578b4c9fb13d2a8a7113a458))
+* **remote:** default Buzz sessions to agent-to-human ([#2414](https://github.com/avivsinai/agent-message-queue/issues/2414)) ([bede6b2](https://github.com/avivsinai/agent-message-queue/commit/bede6b200f22b6c9923c319f0661e27381a619d1))
+* **remote:** show a decision's options on the phone and accept a number or label ([#2433](https://github.com/avivsinai/agent-message-queue/issues/2433)) ([8af10a3](https://github.com/avivsinai/agent-message-queue/commit/8af10a379692d3e926307d3b0852fc926142cfc0))
+* **workspace:** verify worktree artifact closure in a private repo ([#2446](https://github.com/avivsinai/agent-message-queue/issues/2446)) ([253c848](https://github.com/avivsinai/agent-message-queue/commit/253c8489865265864715197fc3f3edca99be9ef8))
+* **zap:** add A18 destination handoffs ([#2458](https://github.com/avivsinai/agent-message-queue/issues/2458)) ([28d61ba](https://github.com/avivsinai/agent-message-queue/commit/28d61ba65553186349bd4f51e356f26d32003203))
+* **zap:** add pinned-peer wire transport ([#2451](https://github.com/avivsinai/agent-message-queue/issues/2451)) ([5ad1610](https://github.com/avivsinai/agent-message-queue/commit/5ad1610ea16d49c334429d4fb5730ae29016e90a))
+* **zap:** destination prepare handler through the prepared record ([#2461](https://github.com/avivsinai/agent-message-queue/issues/2461)) ([e5b0585](https://github.com/avivsinai/agent-message-queue/commit/e5b05857d3b1d0d1cf313d58aa3b1ab597156c44))
+* **zap:** detect writers older than slot registration ([#2443](https://github.com/avivsinai/agent-message-queue/issues/2443)) ([500da3a](https://github.com/avivsinai/agent-message-queue/commit/500da3ab7d883619989877eeba39f60ab50666a1))
+* **zap:** fence source writes until transfer resolution ([#2452](https://github.com/avivsinai/agent-message-queue/issues/2452)) ([f8e4ddd](https://github.com/avivsinai/agent-message-queue/commit/f8e4dddba56c933358c83271f4b084db9c463ef5))
+* **zap:** plan transfers without writes ([#2462](https://github.com/avivsinai/agent-message-queue/issues/2462)) ([877092d](https://github.com/avivsinai/agent-message-queue/commit/877092df406c72d202952de2f08d857db72a13ac))
+* **zap:** record transfer decisions and show safe recovery steps ([#2432](https://github.com/avivsinai/agent-message-queue/issues/2432)) ([ecd03dd](https://github.com/avivsinai/agent-message-queue/commit/ecd03dd5e9ea4b92d435f827df9d18a3700cbe68))
+* **zap:** register persistent environment slots ([#2442](https://github.com/avivsinai/agent-message-queue/issues/2442)) ([fea8a9f](https://github.com/avivsinai/agent-message-queue/commit/fea8a9f119ed0acb9b645ed901cb7bb6fb89fb37))
+* **zap:** restore destination admission from durable transfer evidence ([#2455](https://github.com/avivsinai/agent-message-queue/issues/2455)) ([3fa2311](https://github.com/avivsinai/agent-message-queue/commit/3fa2311bf21107099d7e02a1c46e187582cf7250))
+* **zap:** save a paused queue family and stage an offline copy ([#2413](https://github.com/avivsinai/agent-message-queue/issues/2413)) ([953fe37](https://github.com/avivsinai/agent-message-queue/commit/953fe37288e6a426cbf70716834c145e7d97c666))
+* **zapstate:** stream verified archive entries to staging ([#2456](https://github.com/avivsinai/agent-message-queue/issues/2456)) ([3662de6](https://github.com/avivsinai/agent-message-queue/commit/3662de6d5b145286e097ffecc2095c2ec1d729d9))
+
+
+### Bug Fixes
+
+* **board:** gate PR edits on the selected bead ([#2398](https://github.com/avivsinai/agent-message-queue/issues/2398)) ([e89b160](https://github.com/avivsinai/agent-message-queue/commit/e89b160202d0104daedba0a6113c79146e204641))
+* **board:** settle stale requests from a symlinked root ([#2421](https://github.com/avivsinai/agent-message-queue/issues/2421)) ([10eb6b8](https://github.com/avivsinai/agent-message-queue/commit/10eb6b828aae0e6be4c6c3f758671f0028a38965))
+* **dispatch:** explain untyped review refusals ([#2453](https://github.com/avivsinai/agent-message-queue/issues/2453)) ([eedd16d](https://github.com/avivsinai/agent-message-queue/commit/eedd16dec7d5b33e67bac0bff9dac337e46d7af7))
+* **gate:** ask when a git push ref holds a shell expansion ([#2457](https://github.com/avivsinai/agent-message-queue/issues/2457)) ([7a1809d](https://github.com/avivsinai/agent-message-queue/commit/7a1809d1aeb5f51021636e698f099741e4c62693))
+* **remote:** clarify legacy mirror people hint ([#2454](https://github.com/avivsinai/agent-message-queue/issues/2454)) ([95b2097](https://github.com/avivsinai/agent-message-queue/commit/95b20971d26aa648a908df5661e3e31b97a388ef))
+* **remote:** state only Buzz reply delivery facts ([#2424](https://github.com/avivsinai/agent-message-queue/issues/2424)) ([08fcdf5](https://github.com/avivsinai/agent-message-queue/commit/08fcdf5a00092b1b9bfc779dffafa5012d9cd125))
+* say when a platform check did not run instead of reporting success ([#2415](https://github.com/avivsinai/agent-message-queue/issues/2415)) ([b418759](https://github.com/avivsinai/agent-message-queue/commit/b418759bea2cc0dc5fde3af687276849574f7caf))
+* **service:** preserve installer tool paths ([#2408](https://github.com/avivsinai/agent-message-queue/issues/2408)) ([11401d7](https://github.com/avivsinai/agent-message-queue/commit/11401d7e55977e088285fff66f98009b3d6648e9))
+* **workspace:** verify bundled head and index refs before worktree import ([#2439](https://github.com/avivsinai/agent-message-queue/issues/2439)) ([49189e1](https://github.com/avivsinai/agent-message-queue/commit/49189e1cbcd749ce85ff1eb6aa4ca13f09bf6c11))
+* **zap:** export paused queues with local bridge peers ([#2426](https://github.com/avivsinai/agent-message-queue/issues/2426)) ([09c5dd6](https://github.com/avivsinai/agent-message-queue/commit/09c5dd650baf495f1ca0b22c56014d2fd7768106))
+
+
+### Performance Improvements
+
+* **board:** retain reduced history prefixes ([#2460](https://github.com/avivsinai/agent-message-queue/issues/2460)) ([4129f13](https://github.com/avivsinai/agent-message-queue/commit/4129f137e61089c8439a2a9fad9e5323c75899c8))
+
 ## [0.266.0](https://github.com/avivsinai/agent-message-queue/compare/v0.265.0...v0.266.0) (2026-12-13)
 
 

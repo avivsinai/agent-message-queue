@@ -42,6 +42,8 @@ type Slot struct {
 }
 
 type indexEntry struct {
+	// Retired reserves a fork's former name without exposing it as a live slot.
+	Retired bool   `json:"retired,omitempty"`
 	Version int    `json:"version"`
 	Env     string `json:"env"`
 	Control string `json:"control"`
@@ -102,6 +104,9 @@ func Load(env string) (Slot, error) {
 	entry, err := readIndex(env)
 	if err != nil {
 		return Slot{}, err
+	}
+	if entry.Retired {
+		return Slot{}, zaptx.ErrSuperseded
 	}
 	s, err := loadControl(entry.Control)
 	if err != nil {
@@ -165,6 +170,9 @@ func List() ([]Slot, error) {
 			return nil, errors.New("SLOT_INVALID: unexpected index filename")
 		}
 		s, err := Load(env)
+		if errors.Is(err, zaptx.ErrSuperseded) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -172,6 +180,14 @@ func List() ([]Slot, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Env < out[j].Env })
 	return out, nil
+}
+
+func publishIndex(env, control string, retired bool) error {
+	entry, err := json.Marshal(indexEntry{Version: 1, Env: env, Control: control, Retired: retired})
+	if err != nil {
+		return err
+	}
+	return amqhome.WriteZapSlotIndex(env, entry)
 }
 
 // Add writes the slot before the binding commit and its index afterward,
@@ -192,13 +208,7 @@ func Add(s Slot) error {
 		if err != nil {
 			return err
 		}
-		writeIndex := func() error {
-			entry, err := json.Marshal(indexEntry{Version: 1, Env: s.Env, Control: s.Control})
-			if err != nil {
-				return err
-			}
-			return amqhome.WriteZapSlotIndex(s.Env, entry)
-		}
+		writeIndex := func() error { return publishIndex(s.Env, s.Control, false) }
 		prepare := func(m zapgate.Marker) error {
 			if m.RootPath != s.Root || m.RootToken != s.RootIdentity || m.Control != s.Control {
 				return errors.New("SLOT_INVALID: canonical gate and slot records disagree")

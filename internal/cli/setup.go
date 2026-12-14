@@ -40,6 +40,7 @@ type setupPreview struct {
 	QueueRoot          string                      `json:"queue_root"`
 	DefaultSession     string                      `json:"default_session"`
 	Agents             []launch.ProjectAgentConfig `json:"agents"`
+	External           []string                    `json:"external,omitempty"`
 	Roles              []launch.RoleSource         `json:"roles,omitempty"`
 	Layout             launch.LayoutIntent         `json:"layout"`
 	Named              *bool                       `json:"named"`
@@ -134,6 +135,7 @@ func setupAgentExplanations(agents []launch.ProjectAgentConfig) []string {
 func runSetup(args []string) (returnErr error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	rootFlag := fs.String("root", defaultCoopRoot, "Queue root written to .amqrc")
+	externalFlag := fs.String("external", "", "Comma-separated mailbox handles that launch never opens")
 	agentsFlag := fs.String("agents", "", "Comma-separated agents: an adapter (claude) or handle=adapter (reviewer=claude)")
 	fleetFlag := fs.String("fleet", "", "Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration")
 	sessionFlag := fs.String("default-session", "", "Default session name")
@@ -175,6 +177,9 @@ func runSetup(args []string) (returnErr error) {
 		return UsageError("non-interactive setup requires -y")
 	}
 	fleetExplicit := flagWasVisited(fs, "fleet")
+	if fleetExplicit && flagWasVisited(fs, "external") {
+		return UsageError("--fleet and --external are mutually exclusive; set external in the fleet file")
+	}
 	if fleetExplicit && flagWasVisited(fs, "agents") {
 		return UsageError("--fleet and --agents are mutually exclusive; fleet file %s supplies the agents", *fleetFlag)
 	}
@@ -246,6 +251,7 @@ func runSetup(args []string) (returnErr error) {
 	state, err := buildSetupState(setupOptions{
 		projectRoot: projectRoot, projectRootExplicit: projectRootExplicit || cwdOwnsProjectConfig,
 		root: *rootFlag, rootExplicit: flagWasVisited(fs, "root"),
+		external: *externalFlag, externalExplicit: flagWasVisited(fs, "external"),
 		agents: *agentsFlag, agentsExplicit: flagWasVisited(fs, "agents"),
 		fleet: *fleetFlag, fleetData: fleetData, fleetExplicit: fleetExplicit,
 		defaultSession: *sessionFlag, sessionExplicit: flagWasVisited(fs, "default-session"),
@@ -307,6 +313,8 @@ func runSetup(args []string) (returnErr error) {
 }
 
 type setupOptions struct {
+	external                           string
+	externalExplicit                   bool
 	projectRoot                        string
 	root, agents, defaultSession       string
 	launchers, layout, fleet           string
@@ -349,6 +357,16 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	root, amqrcData, amqrcExists, err := setupRoot(options.root, options.rootExplicit, options.projectRoot, options.projectRootExplicit)
 	if err != nil {
 		return setupState{}, err
+	}
+	dispatchLead := ""
+	if amqrcExists {
+		var selected amqrc
+		if err := json.Unmarshal(amqrcData, &selected); err != nil {
+			return setupState{}, err
+		}
+		if selected.Dispatch != nil {
+			dispatchLead = selected.Dispatch.Lead
+		}
 	}
 	roles, err := launch.ListRoles(options.projectRoot)
 	if err != nil {
@@ -411,13 +429,18 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		Layout: launch.LayoutIntent{Type: options.layout},
 	}
 	if options.fleetExplicit {
+		projectConfig.External = fleet.External
 		projectConfig.Named = fleet.Named
 		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
 		projectConfig.Consultants = fleet.Consultants
 	} else if projectExists {
+		projectConfig.External = existingProject.External
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
 		projectConfig.Consultants = existingProject.Consultants
+	}
+	if options.externalExplicit {
+		projectConfig.External = splitHandleList(options.external)
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)
 	if err != nil {
@@ -462,8 +485,8 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		amqrcData = append(value, '\n')
 	}
 
-	handles := projectAgentHandles(projectConfig.Agents)
-	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, handles)
+	handles := projectRosterHandles(projectConfig)
+	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, projectConfig, dispatchLead)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -473,7 +496,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	unionConfig := baseConfig
 	unionConfig.Agents = sortedUnion(currentAgents, handles)
-	unionConfigData, err := marshalSetupBaseConfig(unionConfig, currentBaseData)
+	unionConfigData, err := marshalSetupCompatibleConfig(unionConfig, currentBaseData)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -514,6 +537,7 @@ func (state setupState) preview() (setupPreview, error) {
 		ProjectRoot: state.projectRoot, QueueRoot: state.queueRoot,
 		DefaultSession:     state.projectConfig.DefaultSession,
 		Agents:             append([]launch.ProjectAgentConfig(nil), state.projectConfig.Agents...),
+		External:           state.projectConfig.External,
 		Roles:              append([]launch.RoleSource(nil), state.roles...),
 		Layout:             state.projectConfig.Layout,
 		Named:              state.projectConfig.Named,
@@ -538,6 +562,7 @@ func setupPreviewDigest(preview setupPreview) (string, error) {
 		QueueRoot          string                      `json:"queue_root"`
 		DefaultSession     string                      `json:"default_session"`
 		Agents             []launch.ProjectAgentConfig `json:"agents"`
+		External           []string                    `json:"external,omitempty"`
 		Layout             launch.LayoutIntent         `json:"layout"`
 		Named              *bool                       `json:"named"`
 		RecoverExitedSeats bool                        `json:"recover_exited_seats"`
@@ -546,7 +571,7 @@ func setupPreviewDigest(preview setupPreview) (string, error) {
 		Changes            []setupChange               `json:"changes"`
 	}{
 		Version: 2, ProjectRoot: preview.ProjectRoot, QueueRoot: preview.QueueRoot,
-		DefaultSession: preview.DefaultSession, Agents: preview.Agents, Layout: preview.Layout,
+		DefaultSession: preview.DefaultSession, Agents: preview.Agents, External: preview.External, Layout: preview.Layout,
 		Named: preview.Named, RecoverExitedSeats: preview.RecoverExitedSeats,
 		LauncherPreference: preview.LauncherPreference, Explanations: preview.Explanations, Changes: preview.Changes,
 	})
@@ -578,6 +603,11 @@ func printSetupPreview(preview setupPreview) error {
 	}
 	for _, agent := range preview.Agents {
 		if err := writeStdout("  - %s: %s\n", agent.Handle, strings.Join(setupSeatFields(agent), ", ")); err != nil {
+			return err
+		}
+	}
+	if len(preview.External) > 0 {
+		if err := writeStdout("External mailboxes (no launch): %s\n", strings.Join(preview.External, ", ")); err != nil {
 			return err
 		}
 	}
@@ -828,10 +858,7 @@ type setupAgentSelection struct {
 // the handle reaches rosters and mailboxes; one handle maps to one adapter.
 func parseSetupAgents(raw string) ([]setupAgentSelection, error) {
 	byHandle := map[string]setupAgentSelection{}
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n'
-	})
-	for _, part := range parts {
+	for _, part := range splitHandleList(raw) {
 		handlePart, adapter, explicit := strings.Cut(part, "=")
 		handle, err := normalizeHandle(handlePart)
 		if err != nil {
@@ -1157,28 +1184,117 @@ func readOptionalRegular(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-func setupBaseConfig(root string, agents []string) (config.Config, []byte, []string, error) {
+func setupBaseConfig(root string, project launch.ProjectConfig, dispatchLead string) (config.Config, []byte, []string, error) {
 	path := filepath.Join(root, "meta", "config.json")
 	data, exists, err := readOptionalRegular(path)
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}
-	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: agents}
+	peers, err := setupSendPeers(project, dispatchLead)
+	if err != nil {
+		return config.Config{}, nil, nil, err
+	}
+	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: projectRosterHandles(project), SendPeers: peers}
 	var current []string
 	if exists {
-		loaded, loadErr := config.LoadConfig(path)
-		if loadErr != nil {
-			return config.Config{}, nil, nil, loadErr
+		var existing struct {
+			CreatedUTC string   `json:"created_utc"`
+			Agents     []string `json:"agents"`
 		}
-		for _, agent := range loaded.Agents {
+		if err := json.Unmarshal(data, &existing); err != nil {
+			return config.Config{}, nil, nil, fmt.Errorf("parse existing config: %w", err)
+		}
+		for _, agent := range existing.Agents {
 			if err := fsq.ValidateHandle(agent); err != nil {
 				return config.Config{}, nil, nil, fmt.Errorf("invalid agent in existing config: %w", err)
 			}
 		}
-		cfg.CreatedUTC = loaded.CreatedUTC
-		current = append([]string(nil), loaded.Agents...)
+		cfg.CreatedUTC = existing.CreatedUTC
+		current = append([]string(nil), existing.Agents...)
 	}
 	return cfg, data, current, nil
+}
+
+func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.SendPeers, error) {
+	if len(project.Consultants) == 0 {
+		return nil, nil
+	}
+	roleLead := ""
+	for _, agent := range project.Agents {
+		if agent.Role != "lead" {
+			continue
+		}
+		if roleLead != "" {
+			return nil, fmt.Errorf("consultants require no more than one agent with role %q", "lead")
+		}
+		roleLead = agent.Handle
+	}
+	if dispatchLead != "" && roleLead != "" && dispatchLead != roleLead {
+		return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from role lead %q", dispatchLead, roleLead)
+	}
+	lead := dispatchLead
+	if lead == "" {
+		lead = roleLead
+	}
+	if lead == "" {
+		return nil, fmt.Errorf("consultants require .amqrc dispatch.lead or exactly one agent with role %q", "lead")
+	}
+	peers := make(config.SendPeers, len(project.Consultants))
+	for _, consultant := range project.Consultants {
+		handle := fmt.Sprintf("%s-consultant-%d", project.DefaultSession, consultant.N)
+		peers[handle] = []string{lead}
+	}
+	declared := slices.Contains(projectRosterHandles(project), lead)
+	if !declared || peers[lead] != nil {
+		return nil, fmt.Errorf("consultant lead %q must be a declared non-consultant agent or external mailbox", lead)
+	}
+	return peers, nil
+}
+
+// marshalSetupCompatibleConfig keeps every old peer rule and adds rules for
+// new restricted handles before their mailboxes join the compatible roster.
+func marshalSetupCompatibleConfig(cfg config.Config, original []byte) ([]byte, error) {
+	finalPeers := cfg.SendPeers
+	cfg.SendPeers = nil
+	data, err := config.MarshalPreservingUnknowns(original, cfg)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	var peers map[string]json.RawMessage
+	if raw, present := fields["send_peers"]; present {
+		if err := json.Unmarshal(raw, &peers); err != nil {
+			peers = nil
+		}
+	}
+	if peers == nil {
+		peers = make(map[string]json.RawMessage)
+	}
+	for handle, allowed := range finalPeers {
+		if _, exists := peers[handle]; exists {
+			continue
+		}
+		raw, err := json.Marshal(allowed)
+		if err != nil {
+			return nil, err
+		}
+		peers[handle] = raw
+	}
+	if len(peers) > 0 || finalPeers != nil {
+		raw, err := json.Marshal(peers)
+		if err != nil {
+			return nil, err
+		}
+		fields["send_peers"] = raw
+	}
+	data, err = json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // marshalSetupBaseConfig serializes the setup config while preserving every
@@ -1186,6 +1302,18 @@ func setupBaseConfig(root string, agents []string) (config.Config, []byte, []str
 // never wipes default_agent/project/routing from a live root. original
 // carries the raw existing document (empty when the file does not exist yet).
 func marshalSetupBaseConfig(cfg config.Config, original []byte) ([]byte, error) {
+	if cfg.SendPeers == nil && len(original) > 0 {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(original, &raw); err != nil {
+			return nil, err
+		}
+		delete(raw, "send_peers")
+		var err error
+		original, err = json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	data, err := config.MarshalPreservingUnknowns(original, cfg)
 	if err != nil {
 		return nil, err
@@ -1197,6 +1325,10 @@ func sortedUnion(left, right []string) []string {
 	result := dedupeStrings(append(append([]string(nil), left...), right...))
 	sort.Strings(result)
 	return result
+}
+
+func projectRosterHandles(project launch.ProjectConfig) []string {
+	return append(projectAgentHandles(project.Agents), project.External...)
 }
 
 func projectAgentHandles(agents []launch.ProjectAgentConfig) []string {
@@ -1279,6 +1411,9 @@ func fileDiffers(path string, desired []byte) bool {
 	return err != nil || !exists || !bytes.Equal(current, desired)
 }
 
+// SHORTCUT: setup does not take dispatch locks; a concurrent land can merge
+// before a new rule refuses finish. Add per-item dispatch locking if setup and
+// landing must be atomic.
 func commitSetup(state setupState) ([]string, error) {
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {
@@ -1289,7 +1424,7 @@ func commitSetup(state setupState) ([]string, error) {
 		return nil
 	}
 	if state.needsProvision {
-		if err := provisionCoopBaseAndSession(state.queueRoot, state.projectConfig.DefaultSession, projectAgentHandles(state.projectConfig.Agents)); err != nil {
+		if err := provisionCoopBaseAndSession(state.queueRoot, state.projectConfig.DefaultSession, projectRosterHandles(state.projectConfig)); err != nil {
 			return written, err
 		}
 		if err := step("provision"); err != nil {
