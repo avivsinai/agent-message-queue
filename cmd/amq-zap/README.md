@@ -158,25 +158,31 @@ and enable noninteractive login. Use remote paths without spaces or shell
 metacharacters. The [dialer](../../internal/zapwire/transport.go) runs
 `amq-zap serve` beside B's `amq-bridge`.
 
+From an interactive terminal on A, [pair both hosts](../amq-bridge/peer_pair.go)
+with the SSH command below. The two lists authorize incoming bridge deliveries
+on A and B respectively. Use only handles you intend to authorize.
+This example permits delivery to `builder` on both hosts.
+
+```sh
+amq-bridge peer pair --root "$root" --dial hostb \
+  --allow-in builder --remote-allow-in builder \
+  --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$b_ssh"
+```
+
+Check the host IDs and compare the remote fingerprint with the one
+obtained directly on B before answering `y`. Stop on a mismatch.
+Run `amq-bridge peer list --root "$root"` on each host to inspect the pins.
+
+Pairing pins the hosts but does not save the SSH command. Only after
+pairing succeeds, [save the dial](../amq-bridge/dial.go) on A.
+
 ```sh
 amq-bridge dial set --root "$root" --peer hostb \
   --remote-root "$b_root" --remote-bin "$b_bridge" -- \
   ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$b_ssh"
 amq-bridge dial show --root "$root" --peer hostb
 ```
-
-From an interactive terminal on A, [pair both hosts](../amq-bridge/peer_pair.go)
-over the saved dial. The two lists authorize incoming bridge deliveries
-on A and B respectively. Use only handles you intend to authorize.
-This example permits delivery to `builder` on both hosts.
-
-```sh
-amq-bridge peer pair --root "$root" --dial hostb --allow-in builder --remote-allow-in builder
-```
-
-Check the host IDs and compare the remote fingerprint with the one
-obtained directly on B before answering `y`. Stop on a mismatch.
-Run `amq-bridge peer list --root "$root"` on each host to inspect the pins.
 
 ### Hand off work and stop writers
 
@@ -241,7 +247,8 @@ exporting data or pausing the queue. For an explicit exception, repeat
 for child mailboxes on both plan and push. Pull accepts no waivers.
 
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command.
-The [process scan](../../internal/zapprocess/writers.go) can flag an
+A different process started in the same second as slot registration
+can also trigger this check. The [process scan](../../internal/zapprocess/writers.go) can flag an
 older `amq-remote up` even for a different queue. Wait for the command
 to finish or arrange a safe stop with its owner before repeating the
 plan. Do not stop a shared service without coordinating with its users.
