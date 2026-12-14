@@ -141,74 +141,89 @@ func TestAwayLongDecisionReachesReturnGroup(t *testing.T) {
 	}
 }
 
-// Regression for #2533: an indexed decision must retain its paused overrule
-// window when a later Watch commit contains only an unrelated overlay row.
-func TestAwayRetentionKeepsIndexedDecisionAfterIncrementalCommit(t *testing.T) {
-	store, project := acquisitionTestStore(t)
-	ctx := t.Context()
-	now := time.Now().UTC()
-	created := now.Add(-2 * time.Hour)
-	cfg := DefaultConfig()
-	cfg.DecidedWindow = time.Hour
-	state, err := store.ReadContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry := thread.Entry{ID: "indexed-away-decision", Thread: "p2p/lead__user", From: "lead", To: []string{"user"}, Kind: "decision", Priority: "low", Notify: "passive", Subject: "Pick A", Body: "chose A", Created: created.Format(time.RFC3339Nano), Context: map[string]any{"decision": map[string]any{
-		"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-		"decided": "A", "door": "two-way",
-	}}}
-	wire, err := json.Marshal(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.saveEvidence(ctx, [][]byte{wire}, nil); err != nil {
-		t.Fatal(err)
-	}
-	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(wire))
-	state.Messages[message.Key] = message
-	if state.Observations == nil {
-		state.Observations = make(map[string]MessageObservation)
-	}
-	state.Observations[message.Key] = MessageObservation{FirstSeen: created}
-	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: now.Add(-30 * time.Minute)}}
-	state.Input.Config = cfg
-	raw, err := snapshotBytes(&state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	held, err := store.ReadWatchState(ctx, Snapshot{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(held.Messages) != 0 {
-		t.Fatal("fixture did not use indexed history")
-	}
-	if _, ok := held.HistoryMeta(message.Key); !ok {
-		t.Fatal("indexed decision missing before the incremental commit")
-	}
-	unrelated := thread.Entry{ID: "unrelated-overlay", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n", Created: now.Format(time.RFC3339Nano)}
-	unrelatedWire, err := json.Marshal(unrelated)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unrelatedMessage := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", unrelated, evidenceDigest(unrelatedWire))
-	if _, err := store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{unrelatedMessage}, Evidence: [][]byte{unrelatedWire}, Input: Input{Config: cfg, Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now); err != nil {
-		t.Fatal(err)
-	}
-	after, err := store.ReadContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after.AwayPeriods) != 1 {
-		t.Fatal("incremental commit dropped the indexed decision's away period")
-	}
-	model := after.Project(cfg, now, "test")
-	if len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].messageKey != message.Key {
-		t.Fatalf("indexed decision lost its paused overrule window: %+v", model.Inbox.Decided)
+// Regression for #2533: indexed decisions and open owner questions must keep
+// their paused clocks when a later Watch commit holds only an unrelated row.
+func TestAwayRetentionKeepsIndexedClocksAfterIncrementalCommit(t *testing.T) {
+	for _, kind := range []string{format.KindDecision, format.KindQuestion} {
+		t.Run(kind, func(t *testing.T) {
+			store, project := acquisitionTestStore(t)
+			ctx := t.Context()
+			now := time.Now().UTC()
+			created := now.Add(-2 * time.Hour)
+			cfg := DefaultConfig()
+			cfg.DecidedWindow = time.Hour
+			state, err := store.ReadContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := thread.Entry{ID: "indexed-away-" + kind, Thread: "p2p/lead__user", From: "lead", To: []string{"user"}, Kind: kind, Priority: "low", Notify: "passive", Subject: "Pick A", Body: "chose A", Created: created.Format(time.RFC3339Nano), Context: map[string]any{"decision": map[string]any{
+				"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
+				"decided": "A", "door": "two-way",
+			}}}
+			if kind == format.KindQuestion {
+				entry.Priority, entry.Notify, entry.Context = "normal", "", nil
+				entry.ReplyBy = now.Add(-time.Hour).Format(time.RFC3339Nano)
+			}
+			wire, err := json.Marshal(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.saveEvidence(ctx, [][]byte{wire}, nil); err != nil {
+				t.Fatal(err)
+			}
+			message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(wire))
+			message.Copies[0].Agents = []string{"lead", reservedHuman}
+			state.Messages[message.Key] = message
+			if state.Observations == nil {
+				state.Observations = make(map[string]MessageObservation)
+			}
+			state.Observations[message.Key] = MessageObservation{FirstSeen: created}
+			state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: now.Add(-30 * time.Minute)}}
+			state.Input.Config = cfg
+			raw, err := snapshotBytes(&state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			held, err := store.ReadWatchState(ctx, Snapshot{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(held.Messages) != 0 {
+				t.Fatal("fixture did not use indexed history")
+			}
+			if _, ok := held.HistoryMeta(message.Key); !ok {
+				t.Fatal("indexed message missing before the incremental commit")
+			}
+			unrelated := thread.Entry{ID: "unrelated-overlay", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n", Created: now.Format(time.RFC3339Nano)}
+			unrelatedWire, err := json.Marshal(unrelated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unrelatedMessage := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", unrelated, evidenceDigest(unrelatedWire))
+			if _, err := store.PublishWatchPass(ctx, Acquisition{ProjectID: project, Messages: []Message{unrelatedMessage}, Evidence: [][]byte{unrelatedWire}, Input: Input{Config: cfg, Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, time.Now); err != nil {
+				t.Fatal(err)
+			}
+			after, err := store.ReadContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after.AwayPeriods) != 1 {
+				t.Fatal("incremental commit dropped the indexed clock's away period")
+			}
+			model := after.Project(cfg, now, "test")
+			if kind == format.KindDecision {
+				if len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].messageKey != message.Key {
+					t.Fatalf("indexed decision lost its paused overrule window: %+v", model.Inbox.Decided)
+				}
+				return
+			}
+			if replyOverdue(model, now) {
+				t.Fatal("indexed owner question became overdue after an unrelated commit")
+			}
+		})
 	}
 }
 

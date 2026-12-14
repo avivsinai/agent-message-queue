@@ -148,6 +148,11 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 	if err := s.validateAwayPeriods(); err != nil {
 		return err
 	}
+	// Incremental Watch commits carry only changed messages. They add no away
+	// periods, so keep all periods until the next full-snapshot write.
+	if s.watch != nil {
+		return nil
+	}
 	type clock struct {
 		created time.Time
 		paused  time.Time
@@ -176,6 +181,16 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 		if meta.Kind != format.KindDecision || meta.From == reservedHuman {
 			return true
 		}
+		// The paused window needs only indexed metadata. Read evidence only
+		// for a decision whose window is still open.
+		created, err := time.Parse(time.RFC3339Nano, meta.Created)
+		if err != nil {
+			return true
+		}
+		paused := pausedDeadline(created, created.Add(window), s.AwayPeriods)
+		if paused.Before(now) {
+			return true
+		}
 		message, err := s.HistoryEnvelope(ctx, meta.Key)
 		if err != nil {
 			historyErr = err
@@ -184,18 +199,11 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 		if !slices.Contains(message.To, reservedHuman) {
 			return true
 		}
-		created, err := time.Parse(time.RFC3339Nano, message.Created)
-		if err != nil {
-			return true
-		}
 		decision, ok, _ := readDecision(message)
 		if !ok || decision.Decided == "" || decision.IsOneWayDoor() {
 			return true
 		}
-		paused := pausedDeadline(created, created.Add(window), s.AwayPeriods)
-		if !paused.Before(now) {
-			clocks = append(clocks, clock{created: created, paused: paused})
-		}
+		clocks = append(clocks, clock{created: created, paused: paused})
 		return true
 	})
 	if historyErr != nil {

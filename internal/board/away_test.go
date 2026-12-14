@@ -61,6 +61,20 @@ func TestAwayStartReloadAndReturn(t *testing.T) {
 	if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].Until.Equal(returned) {
 		t.Fatalf("return did not persist: %+v", state.AwayPeriods)
 	}
+	// A replacement with the same Until differs only by its start.
+	if err := store.startAway(t.Context(), returned, until, returned); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.returnAway(t.Context(), expected, returned.Add(time.Minute)); err == nil {
+		t.Fatal("stale return ended a replacement period with the same until")
+	}
+	state, err = store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 2 || !state.AwayPeriods[1].StartedAt.Equal(returned) || !state.AwayPeriods[1].Until.Equal(until) {
+		t.Fatalf("stale return changed the replacement period: %+v", state.AwayPeriods)
+	}
 }
 
 func TestAwayHistoryIsBounded(t *testing.T) {

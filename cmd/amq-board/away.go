@@ -20,7 +20,7 @@ func awayFailure(reason string, err error) board.AnswerResult {
 func submitAway(ctx context.Context, store board.Store, request board.AnswerRequest) board.AnswerResult {
 	reason := "away was not set"
 	if request.Action == board.ActionReturnAway {
-		reason = "return was not recorded"
+		reason = "return was not recorded; reload the board, then try again"
 	}
 	var input struct {
 		StartedAt string `json:"started_at"`

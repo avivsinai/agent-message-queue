@@ -383,8 +383,10 @@ period. A row leaves when its paused overrule window expires; an owner reply
 stays marked as answered. Restart and offline reads use the same snapshot.
 Retention drops an ended period only when it overlaps neither an open
 non-ruling owner question's creation-to-paused-deadline interval nor a
-decision still inside its paused window. Questions without `reply_by` do not
-retain periods.
+decision still inside its paused window. Dismissed open questions still count.
+Questions without `reply_by` do not retain periods. An incremental Watch
+commit holds only changed messages, so it drops no period; the next full
+board write applies the rule.
 
 `older_obligations` folds unresolved obligations from before
 `obligation_max_age` without adding them to the current items or headline.
