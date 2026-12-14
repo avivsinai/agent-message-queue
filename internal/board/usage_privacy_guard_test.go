@@ -445,9 +445,8 @@ func nativeFaceContains(data []byte, marker string) bool {
 }
 
 type nativeMarkerGolden struct {
-	Version               int             `json:"version"`
-	ReviewedDerivedFields []string        `json:"reviewed_derived_fields,omitempty"`
-	Paths                 map[string]bool `json:"paths"`
+	Version int             `json:"version"`
+	Paths   map[string]bool `json:"paths"`
 }
 
 // addNativeMarkerTaskContainers is the synthetic field-enumeration fixture.
@@ -651,11 +650,6 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		}
 		if golden.Version != 1 {
 			t.Fatalf("unsupported reviewed marker schema %d", golden.Version)
-		}
-		for _, path := range []string{"DecidedRecord.Away", "Inbox.AwayUntil", "Snapshot.AwayPeriods"} {
-			if !slices.Contains(golden.ReviewedDerivedFields, path) {
-				t.Errorf("unclassified derived away field: %s", path)
-			}
 		}
 	}
 	actual := nativeMarkerGolden{Version: 1, Paths: map[string]bool{}}

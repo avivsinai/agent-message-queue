@@ -132,6 +132,35 @@ func TestAwayLongDecisionReachesReturnGroup(t *testing.T) {
 	if len(model.Inbox.Decided) != 1 || !model.Inbox.Decided[0].Away {
 		t.Fatalf("long-away decision missing from return group: %+v", model.Inbox.Decided)
 	}
+	home := readHomePage(model)
+	if len(home.Decided) != 1 || home.Decided[0].Kind != "Decided while you were away" || home.DecidedMore != "" {
+		t.Fatalf("Home hid the away decision: %+v", home.Decided)
+	}
+}
+
+func TestAwayRetentionDropsPeriodsOutsideStaleQuestion(t *testing.T) {
+	for _, withDeadline := range []bool{true, false} {
+		created := requestNow.Add(-30 * 24 * time.Hour)
+		question := awayOwnerQuestion("stale-question", created, created.Add(time.Hour), true)
+		if !withDeadline {
+			question.ReplyBy = ""
+		}
+		state := requestSnapshot(question)
+		for i := range maxAwayPeriods {
+			start := requestNow.Add(time.Duration(i-maxAwayPeriods-1) * time.Hour)
+			state.AwayPeriods = append(state.AwayPeriods, AwayPeriod{StartedAt: start, Until: start.Add(time.Hour)})
+		}
+		if err := state.retainAwayPeriods(requestNow); err != nil {
+			t.Fatal(err)
+		}
+		if len(state.AwayPeriods) != 0 {
+			t.Fatalf("withDeadline=%v retained %d irrelevant periods", withDeadline, len(state.AwayPeriods))
+		}
+		state.AwayPeriods = append(state.AwayPeriods, AwayPeriod{StartedAt: requestNow.Add(-time.Minute), Until: requestNow.Add(time.Hour)})
+		if err := state.validateAwayPeriods(); err != nil {
+			t.Fatalf("next away period remains blocked: %v", err)
+		}
+	}
 }
 
 func TestAwayRetentionKeepsOpenQuestionPeriod(t *testing.T) {
@@ -211,6 +240,9 @@ func TestAwayLeavesRulingAndRequestsDeadlinesConsistent(t *testing.T) {
 	found := false
 	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
 		for _, request := range list {
+			if request.Message.ID == "ruling" && !request.ReplyBy.Equal(original) {
+				t.Fatalf("Requests moved ruling default to %s", request.ReplyBy)
+			}
 			if request.Message.ID == "request-question" {
 				found = true
 				if request.ReplyBy.Before(requestNow) {

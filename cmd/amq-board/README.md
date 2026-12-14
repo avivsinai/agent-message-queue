@@ -359,9 +359,10 @@ phone mention.
 away` then lists lead and standing-order agent decisions created inside a
 period. A row leaves when its paused overrule window expires; an owner reply
 stays marked as answered. Restart and offline reads use the same snapshot.
-Retention drops an ended period only when it precedes both the oldest open
-owner question's creation and the oldest decision still inside the paused
-window.
+Retention drops an ended period only when it overlaps neither an open
+non-ruling owner question's creation-to-paused-deadline interval nor a
+decision still inside its paused window. Questions without `reply_by` do not
+retain periods.
 
 `older_obligations` folds unresolved obligations from before
 `obligation_max_age` without adding them to the current items or headline.
