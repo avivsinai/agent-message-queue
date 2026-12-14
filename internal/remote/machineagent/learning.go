@@ -3,7 +3,9 @@ package machineagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -35,6 +37,7 @@ func (s *Agent) reconcileLearningAsks(target dialogTarget, now time.Time) bool {
 	for _, dir := range []string{s.askDir(target.name), filepath.Join(s.askDir(target.name), "done")} {
 		posts, err := readAskPosts(dir)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: learning answer claims in %s: %v\n", dir, err)
 			settled = false
 			continue
 		}
@@ -46,24 +49,49 @@ func (s *Agent) reconcileLearningAsks(target dialogTarget, now time.Time) bool {
 			if !s.reconcileLearningAskLocked(dir, id, now) {
 				settled = false
 			}
+			notice, hasNotice, noticeErr := learningNoticeLocked(dir, id)
 			s.asks.mu.Unlock()
+			if noticeErr != nil || hasNotice && !s.notifyLearningFailure(dir, id, notice) {
+				settled = false
+			}
 		}
 	}
 	return settled
 }
 
+func (s *Agent) writeLearningStateLocked(dir, id string, record askPost) bool {
+	if err := s.writeAskPostState(dir, id, record); err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: record state: %v\n", id, err)
+		return false
+	}
+	return true
+}
+
+func learningNoticeLocked(dir, id string) (askPost, bool, error) {
+	record, found, err := readAskPost(dir, id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: read notice state: %v\n", id, err)
+		return askPost{}, false, err
+	}
+	if !found || !learningAsk(record) || !record.LearningFailed || record.LearningNotice {
+		return askPost{}, false, nil
+	}
+	return record, true, nil
+}
+
 // reconcileLearningAskLocked consumes only W19's delivered claim or closed
-// state. The caller holds asks.mu.
+// state. The caller holds asks.mu. Relay sends happen after it returns.
 func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 	record, found, err := readAskPost(dir, id)
-	if err != nil || !found || !learningAsk(record) {
-		return err == nil
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: read claim: %v\n", id, err)
+		return false
 	}
-	if record.LearningRecorded || record.LearningClosed {
+	if !found || !learningAsk(record) {
 		return true
 	}
-	if record.LearningFailed {
-		return s.notifyLearningFailureLocked(dir, id, record)
+	if record.LearningRecorded || record.LearningClosed || record.LearningFailed {
+		return true
 	}
 	if now.Before(record.LearningAfter) {
 		return true
@@ -82,40 +110,70 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		}
 		_ = root.Close()
 	}
-	record.LearningAttempts++
-	if err == nil || errors.Is(err, permlearn.ErrDecisionExists) {
+	if err == nil {
 		if closing {
 			record.LearningClosed = true
 		} else {
 			record.LearningRecorded = true
 		}
 		record.LearningAfter = time.Time{}
-		return s.writeAskPostState(dir, id, record) == nil
+		return s.writeLearningStateLocked(dir, id, record)
 	}
+	record.LearningAttempts++
+	fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: attempt %d: %v\n", id, record.LearningAttempts, err)
 	if closing && errors.Is(err, fs.ErrNotExist) {
 		record.LearningClosed = true
-		return s.writeAskPostState(dir, id, record) == nil
+		return s.writeLearningStateLocked(dir, id, record)
 	}
-	if record.LearningAttempts >= learningRecordMaxAttempts || !closing && errors.Is(err, fs.ErrNotExist) {
+	conflict := errors.Is(err, permlearn.ErrDecisionExists)
+	if conflict {
+		record.LearningConflict = true
+	}
+	if conflict || record.LearningAttempts >= learningRecordMaxAttempts || !closing && errors.Is(err, fs.ErrNotExist) {
 		record.LearningFailed = true
-		if writeErr := s.writeAskPostState(dir, id, record); writeErr != nil {
-			return false
-		}
-		return s.notifyLearningFailureLocked(dir, id, record)
+		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: final failure\n", id)
+		return s.writeLearningStateLocked(dir, id, record)
 	}
 	record.LearningAfter = now.Add(learningRecordBackoff)
-	return s.writeAskPostState(dir, id, record) == nil
+	return s.writeLearningStateLocked(dir, id, record)
 }
 
-func (s *Agent) notifyLearningFailureLocked(dir, id string, record askPost) bool {
+// notifyLearningFailure runs without asks.mu. The deterministic Buzz key
+// reconciles an uncertain send without delivering a second logical notice.
+func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 	if record.LearningNotice {
 		return true
 	}
+	content := "Not recorded. Answer in the terminal."
+	if record.LearningConflict {
+		content = "Not recorded: already decided in the terminal."
+	}
 	result := s.posts.Send(context.Background(), buzzop.Message{Key: buzzop.Key("permlearn/failure/" + id),
-		Channel: record.Channel, Content: "Not recorded. Answer in the terminal.", Mention: s.id.Owner})
+		Channel: record.Channel, Content: content, Mention: s.id.Owner})
 	if result.Outcome == buzzop.NotSent {
+		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: terminal notice was not sent\n", id)
 		return false
 	}
-	record.LearningNotice = true
-	return s.writeAskPostState(dir, id, record) == nil
+	dirs := []string{dir}
+	if filepath.Base(dir) == "done" {
+		dirs = append(dirs, filepath.Dir(dir))
+	} else {
+		dirs = append(dirs, filepath.Join(dir, "done"))
+	}
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	for _, candidateDir := range dirs {
+		fresh, found, err := readAskPost(candidateDir, id)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: read delivered notice: %v\n", id, err)
+			return false
+		}
+		if !found {
+			continue
+		}
+		fresh.LearningNotice = true
+		return s.writeLearningStateLocked(candidateDir, id, fresh)
+	}
+	fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: notice state disappeared\n", id)
+	return false
 }

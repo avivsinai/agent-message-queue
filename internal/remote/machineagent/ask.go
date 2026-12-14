@@ -45,6 +45,7 @@ type askPost struct {
 	LearningAfter    time.Time        `json:"learning_after,omitempty"`
 	LearningRecorded bool             `json:"learning_recorded,omitempty"`
 	LearningFailed   bool             `json:"learning_failed,omitempty"`
+	LearningConflict bool             `json:"learning_conflict,omitempty"`
 	LearningNotice   bool             `json:"learning_notice,omitempty"`
 	LearningClosed   bool             `json:"learning_closed,omitempty"`
 	Root             string           `json:"root"`
@@ -630,7 +631,12 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 		return ack, err
 	}
 	s.asks.mu.Lock()
-	defer s.asks.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.asks.mu.Unlock()
+		}
+	}()
 	fresh, found, err := readAskPost(a.dir, a.id)
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
@@ -701,6 +707,12 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 		return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
 	}
 	s.reconcileLearningAskLocked(a.dir, a.id, time.Now())
+	notice, hasNotice, noticeErr := learningNoticeLocked(a.dir, a.id)
+	if noticeErr == nil && hasNotice {
+		s.asks.mu.Unlock()
+		locked = false
+		s.notifyLearningFailure(a.dir, a.id, notice)
+	}
 	return ack, nil
 }
 

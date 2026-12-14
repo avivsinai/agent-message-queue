@@ -2,6 +2,7 @@ package permlearn
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"reflect"
@@ -101,6 +102,125 @@ func TestPublishDecisionBetweenCommitAndDeliveryClosesAsk(t *testing.T) {
 	}
 	if files := questionFiles(t, root); len(files) != 2 {
 		t.Fatalf("decided publication left an open ask: %d files", len(files))
+	}
+}
+
+func TestPublishCommittedQuestionReservesOpenSlot(t *testing.T) {
+	root := openRecordRoot(t)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		event := recordedEvent(t, fmt.Sprintf("open-%d", i))
+		if _, err := RecordEvent(root, event); err != nil {
+			t.Fatal(err)
+		}
+		if err := Publish(root, "native", event, now.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	third := recordedEvent(t, "third-committed")
+	fourth := recordedEvent(t, "fourth-queued")
+	for _, event := range []Event{third, fourth} {
+		if _, err := RecordEvent(root, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	question, data, ok, err := prepareQuestion(root, "native", third, now.Add(2*time.Second))
+	if err != nil || !ok {
+		t.Fatalf("third prepare = %t, %v", ok, err)
+	}
+	if _, _, ok, err := prepareQuestion(root, "native", fourth, now.Add(3*time.Second)); err != nil || ok {
+		t.Fatalf("fourth reserved a fourth slot = %t, %v", ok, err)
+	}
+	if err := publishPrepared(root, question, data, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 3 {
+		t.Fatalf("open questions = %d", len(files))
+	}
+}
+
+func TestPublishRetryAcceptsOlderRenderedText(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "render-change")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if err := deliverQuestion(root, question, data); err != nil {
+		t.Fatal(err)
+	}
+	changed := append([]byte(nil), data...)
+	changed = append(changed, '\n')
+	if err := publishPrepared(root, question, changed, now); err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil || !record.Published {
+		t.Fatalf("old-render retry = %+v, %v", record, err)
+	}
+}
+
+func TestRecordPhoneDecisionRefusalsLeaveStateUnchanged(t *testing.T) {
+	for _, state := range []string{"expired", "terminal", "before-mark"} {
+		t.Run(state, func(t *testing.T) {
+			root := openRecordRoot(t)
+			event := recordedEvent(t, "refused-"+state)
+			if _, err := RecordEvent(root, event); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+			question, data, ok, err := prepareQuestion(root, "native", event, now)
+			if err != nil || !ok {
+				t.Fatalf("prepare = %t, %v", ok, err)
+			}
+			switch state {
+			case "expired":
+				if err := publishPrepared(root, question, data, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := SuppressQuestion(root, question.ID, now); err != nil {
+					t.Fatal(err)
+				}
+			case "terminal":
+				if err := publishPrepared(root, question, data, now); err != nil {
+					t.Fatal(err)
+				}
+				record, err := (&Store{root: root}).Show(Key(event))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := (&Store{root: root}).Record(decisionFor(record)); err != nil {
+					t.Fatal(err)
+				}
+			case "before-mark":
+				if err := deliverQuestion(root, question, data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := &Store{root: root}
+			before := stateBytes(t, store)
+			err = RecordPhoneDecision(root, question.ID, "2026-12-13T12-01-00.000Z_pid2_abcd1235",
+				strings.Repeat("e", 64), LabelAllow, strings.Repeat("f", 64), now.Add(time.Second))
+			if err == nil {
+				t.Fatal("refused answer was recorded")
+			}
+			if after := stateBytes(t, store); string(before) != string(after) {
+				t.Fatal("refused answer changed state")
+			}
+			if state == "before-mark" {
+				if err := publishPrepared(root, question, data, now.Add(2*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				if err := RecordPhoneDecision(root, question.ID, "2026-12-13T12-01-00.000Z_pid2_abcd1235",
+					strings.Repeat("e", 64), LabelAllow, strings.Repeat("f", 64), now.Add(time.Second)); err != nil {
+					t.Fatalf("visible answer could not be reconciled after marking: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -221,16 +341,16 @@ func TestPublishExpiredQuestionWaitsSevenDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, _ = (&Store{root: root}).Show(Key(event))
-	if record.Published || !record.SuppressUntil.Equal(now.Add(ReaskDelay)) {
+	if record.Published || !record.SuppressUntil.Equal(now.Add(7*24*time.Hour)) {
 		t.Fatalf("suppression = %+v", record)
 	}
-	if err := Publish(root, "native", event, now.Add(ReaskDelay-time.Second)); err != nil {
+	if err := Publish(root, "native", event, now.Add(7*24*time.Hour-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 1 {
 		t.Fatalf("early re-ask = %d", len(files))
 	}
-	if err := Publish(root, "native", event, now.Add(ReaskDelay)); err != nil {
+	if err := Publish(root, "native", event, now.Add(7*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	record, _ = (&Store{root: root}).Show(Key(event))
@@ -253,6 +373,7 @@ func TestRecordPhoneDecisionBindsDeliveredProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, _ := (&Store{root: root}).Show(Key(event))
+	committedDigest := record.Question.Digest
 	digest := strings.Repeat("f", 64)
 	if err := RecordPhoneDecision(root, record.Question.ID, "2026-12-13T12-01-00.000Z_pid2_abcd1235",
 		strings.Repeat("e", 64), LabelAllow, digest, now.Add(time.Second)); err != nil {
@@ -261,5 +382,8 @@ func TestRecordPhoneDecisionBindsDeliveredProof(t *testing.T) {
 	record, _ = (&Store{root: root}).Show(Key(event))
 	if record.Decision == nil || record.Decision.Applied || record.Decision.Kind != KindAllow || record.Decision.Proof.QuestionDigest != digest {
 		t.Fatalf("phone decision = %+v", record.Decision)
+	}
+	if record.Question.Digest != committedDigest {
+		t.Fatal("phone answer rewrote the committed question digest")
 	}
 }

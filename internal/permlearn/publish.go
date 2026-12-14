@@ -1,7 +1,6 @@
 package permlearn
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,6 +19,8 @@ const ReaskDelay = 7 * 24 * time.Hour
 
 // Publish commits one stable W19 question identity before delivering it.
 // Repeating the same event reconciles that identity and never opens a second ask.
+// SHORTCUT: this adds one full-state read and lock (bounded at 1,000 records
+// and 4 MiB) after RecordEvent; merge those transactions if hook latency matters.
 func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) error {
 	question, data, ok, err := prepareQuestion(root, actor, event, now)
 	if err != nil || !ok {
@@ -41,8 +42,8 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			return false, nil
 		}
 		open := 0
-		for _, other := range state.Records {
-			if other.Status == Pending && other.Published {
+		for otherKey, other := range state.Records {
+			if otherKey != string(key) && questionOpen(other) {
 				open++
 			}
 		}
@@ -62,8 +63,10 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 		if err != nil {
 			return false, err
 		}
-		digest := sha256.Sum256(candidate)
-		record.Question.Digest = hex.EncodeToString(digest[:])
+		if record.Question.Digest == "" {
+			digest := sha256.Sum256(candidate)
+			record.Question.Digest = hex.EncodeToString(digest[:])
+		}
 		state.Records[string(key)] = record
 		question, data = *record.Question, candidate
 		return true, nil
@@ -104,7 +107,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	return message.Marshal()
 }
 
-func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now time.Time) error {
+func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, _ time.Time) error {
 	if err := deliverQuestion(root, question, data); err != nil {
 		return err
 	}
@@ -116,7 +119,7 @@ func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now
 			}
 			if record.Status == Pending {
 				record.Published = true
-				record.Question.PublishedAt = now.UTC()
+				record.Question.PublishedAt = record.Question.Created
 				state.Records[key] = record
 				return true, nil
 			}
@@ -128,6 +131,9 @@ func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, now
 	})
 	if missing {
 		return CloseQuestion(root, question, "The learning record was evicted before publication completed.")
+	}
+	if err != nil && !errors.Is(err, ErrRecordLockBusy) {
+		return errors.Join(err, CloseQuestion(root, question, "Publication could not be reconciled. Answer in the terminal."))
 	}
 	if err == nil && closeDecided {
 		return CloseQuestion(root, question, "The owner answered before publication completed.")
@@ -143,8 +149,11 @@ func deliverQuestion(root *fsq.DeliveryRoot, question Question, data []byte) err
 	}
 	for _, folder := range []string{"new", "cur"} {
 		existing, readErr := root.ReadFile("agents/" + thread.HumanHandle + "/inbox/" + folder + "/" + name)
-		if readErr == nil && bytes.Equal(existing, data) {
-			return nil
+		if readErr == nil {
+			digest := sha256.Sum256(existing)
+			if hex.EncodeToString(digest[:]) == question.Digest {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("permission learning question identity changed")
@@ -193,24 +202,9 @@ func SuppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time) 
 // signed-reply verifier; this function binds its proof to the stored question.
 func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, label, digest string, at time.Time) error {
 	digest = strings.TrimPrefix(digest, "sha256:")
-	var key PatternKey
-	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
-		for candidate, record := range state.Records {
-			if record.Question == nil || record.Question.ID != questionID {
-				continue
-			}
-			key = PatternKey(candidate)
-			if record.Question.Digest == digest {
-				return false, nil
-			}
-			record.Question.Digest = digest
-			state.Records[candidate] = record
-			return true, nil
-		}
-		return false, fs.ErrNotExist
-	})
-	if err != nil {
-		return err
+	at = at.UTC().Round(0)
+	if at.After(time.Now().Add(ownerDecisionClockSkew)) {
+		return ErrInvalidDecision
 	}
 	var kind Kind
 	for _, candidate := range []Kind{KindAllow, KindTool, KindTeach, KindBlock} {
@@ -218,9 +212,31 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 			kind = candidate
 		}
 	}
-	decision := Decision{Key: key, Kind: kind, At: at, Proof: OwnerProof{
-		Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
-		AnswerMessageID: answerID, EventID: eventID,
-	}}
-	return (&Store{root: root}).Record(decision)
+	evicted, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		key := PatternKey("")
+		for candidate, record := range state.Records {
+			if record.Question == nil || record.Question.ID != questionID {
+				continue
+			}
+			if key != "" {
+				return false, ErrInvalidDecision
+			}
+			key = PatternKey(candidate)
+		}
+		if key == "" {
+			return false, fs.ErrNotExist
+		}
+		decision := Decision{Key: key, Kind: kind, At: at, Proof: OwnerProof{
+			Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
+			AnswerMessageID: answerID, EventID: eventID,
+		}}
+		if err := validateDecision(decision); err != nil {
+			return false, err
+		}
+		return applyDecision(state, key, decision)
+	})
+	if err == nil {
+		LogEvictions(evicted)
+	}
+	return err
 }

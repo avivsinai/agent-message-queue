@@ -108,47 +108,51 @@ func (s *Store) Record(decision Decision) error {
 		return err
 	}
 	evicted, err := updateRecordedState(s.root, decision.Key, func(state *recordedState) (bool, error) {
-		record, ok := state.Records[string(decision.Key)]
-		if !ok {
-			return false, fs.ErrNotExist
-		}
-		if record.Decision != nil {
-			existing := *record.Decision
-			existing.At = existing.At.UTC().Round(0)
-			if reflect.DeepEqual(existing, decision) {
-				return false, nil
-			}
-			return false, ErrDecisionExists
-		}
-		if !kindOffered(record.Event, decision.Kind) {
-			return false, ErrInvalidDecision
-		}
-		copy := decision
-		if decision.Proof.Channel == "buzz" {
-			for _, other := range state.Records {
-				if other.Key != record.Key && other.Decision != nil &&
-					(other.Decision.Proof.EventID == decision.Proof.EventID || other.Decision.Proof.AnswerMessageID == decision.Proof.AnswerMessageID) {
-					return false, ErrInvalidDecision
-				}
-			}
-			if record.Question == nil || !record.Published || record.Question.ID != decision.Proof.QuestionID ||
-				record.Question.Digest != decision.Proof.QuestionDigest || decision.At.Before(record.Question.PublishedAt) {
-				return false, ErrInvalidDecision
-			}
-		}
-		record.Decision = &copy
-		record.Status = Decided
-		record.SuppressUntil = time.Time{}
-		if decision.At.After(record.LastSeen) {
-			record.LastSeen = decision.At
-		}
-		state.Records[string(decision.Key)] = record
-		return true, nil
+		return applyDecision(state, decision.Key, decision)
 	})
 	if err == nil {
 		LogEvictions(evicted)
 	}
 	return err
+}
+
+func applyDecision(state *recordedState, key PatternKey, decision Decision) (bool, error) {
+	record, ok := state.Records[string(key)]
+	if !ok {
+		return false, fs.ErrNotExist
+	}
+	if record.Decision != nil {
+		existing := *record.Decision
+		existing.At = existing.At.UTC().Round(0)
+		if reflect.DeepEqual(existing, decision) {
+			return false, nil
+		}
+		return false, ErrDecisionExists
+	}
+	if !kindOffered(record.Event, decision.Kind) {
+		return false, ErrInvalidDecision
+	}
+	copy := decision
+	if decision.Proof.Channel == "buzz" {
+		for _, other := range state.Records {
+			if other.Key != record.Key && other.Decision != nil &&
+				(other.Decision.Proof.EventID == decision.Proof.EventID || other.Decision.Proof.AnswerMessageID == decision.Proof.AnswerMessageID) {
+				return false, ErrInvalidDecision
+			}
+		}
+		if record.Status != Pending || record.Question == nil || !record.Published ||
+			record.Question.ID != decision.Proof.QuestionID || decision.At.Before(record.Question.PublishedAt) {
+			return false, ErrInvalidDecision
+		}
+	}
+	record.Decision = &copy
+	record.Status = Decided
+	record.SuppressUntil = time.Time{}
+	if decision.At.After(record.LastSeen) {
+		record.LastSeen = decision.At
+	}
+	state.Records[string(key)] = record
+	return true, nil
 }
 
 func validateDecision(decision Decision) error {

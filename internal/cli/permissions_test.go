@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -243,7 +244,42 @@ func TestPermissionsTerminalBlockClosesPublishedQuestion(t *testing.T) {
 	}
 }
 
-func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
+func TestPermissionsTerminalBlockClosesDeliveredUnmarkedQuestion(t *testing.T) {
+	home := permissionTestHome(t)
+	event := permissionTestEvent(t)
+	permissionRecordEvent(t, home, event)
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := permlearn.Publish(root, "native", event, permissionTestTime()); err != nil {
+		t.Fatal(err)
+	}
+	store := permissionOpenStore(t, home)
+	record, err := store.Show(permlearn.Key(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Published = false
+	record.Question.PublishedAt = time.Time{}
+	data, err := json.Marshal(map[string]any{"version": 1, "records": map[string]permlearn.PatternState{string(record.Key): record}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runPermissions([]string{"decide", string(record.Key), "block"}) }); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(amqhome.Under(home), "agents", "user", "inbox", "new", "*.md"))
+	if err != nil || len(matches) != 2 {
+		t.Fatalf("question and withdrawal = %v, %v", matches, err)
+	}
+}
+
+func TestPermissionsQueueStatusWithoutGateHookKeepsFallback(t *testing.T) {
 	permissionTestHome(t)
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
@@ -259,13 +295,71 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 		OwnsQuestions bool `json:"owns_questions"`
 		Records       int  `json:"records"`
 	}
-	if err := json.Unmarshal([]byte(output), &status); err != nil || !status.OwnsQuestions || status.Records != 0 {
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions || status.Records != 0 {
 		t.Fatalf("queue status = %s, %v", output, err)
 	}
 	for _, name := range []string{"state.json", "state.lock"} {
 		if _, err := os.Stat(filepath.Join(root, "extensions", "permlearn", name)); !os.IsNotExist(err) {
 			t.Fatalf("empty status created %s: %v", name, err)
 		}
+	}
+}
+
+func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
+	home := permissionTestHome(t)
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "agent")
+	bin := filepath.Join(home, "amq-test")
+	if err := os.WriteFile(bin, []byte("fixture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := claude.SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := claude.OptInGateHook(home, settings, bin); err != nil || !changed {
+		t.Fatalf("install gate = %t, %v", changed, err)
+	}
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+		Records       int  `json:"records"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || !status.OwnsQuestions || status.Records != 0 {
+		t.Fatalf("queue status = %s, %v", output, err)
+	}
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	delete(document["hooks"].(map[string]any), "PermissionDenied")
+	raw, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err = captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+		t.Fatalf("missing denied hook status = %s, %v", output, err)
 	}
 }
 

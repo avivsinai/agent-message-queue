@@ -32,16 +32,20 @@ and identity. It does not create a second phone ask. After delivery, the
 publisher checks that the record still exists and withdraws the ask if the
 record was evicted.
 
-At most three questions are open. A fourth pattern stays pending and
-unpublished until a decision or expiry releases a slot. Closing an unanswered
+At most three questions are open, including committed questions whose delivery
+is not yet marked. A fourth pattern stays pending and unpublished until a
+decision or expiry releases a slot. It publishes on its next gate event; a
+pattern that never repeats does not publish. Closing an unanswered
 question releases its slot and suppresses a new ask for seven days. A later
 ask uses a new question identity. Replies to a closed or superseded W19 claim
 do not decide the newer question.
 
 Only the enrolled owner can answer a W19 decision. A different signer changes
 no learning state. Reconciliation consumes only a delivered W19 claim and
-stores its canonical option, question ID and digest, answer message ID, signed
-event ID, and decision time. Signed bodies and owner keys are not stored.
+stores its canonical option, question ID and W19 digest, answer message ID,
+signed event ID, and decision time in one transaction. The committed AMQ
+question digest is never overwritten. Signed bodies and owner keys are not
+stored.
 
 Store and lock failures are retried three times with a two-second backoff.
 After the final failure AMQ sends exactly one `Not recorded. Answer in the
@@ -71,9 +75,10 @@ conflicting decisions are refused.
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
 AMQ owns the learning questions and the local workflow only records. This
-requires a healthy queue-backed store and both `AM_ROOT` and `AM_ME`. Native
-sessions, an unavailable command, corrupt state, or an error leave the local
-question flow active.
+requires a healthy queue-backed store, both `AM_ROOT` and `AM_ME`, and the
+current complete Claude gate hook group including `PermissionDenied`. Native
+sessions, missing hooks, an unavailable command, corrupt state, or an error
+leave the local question flow active.
 
 `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, and `PermissionDenied` are
 installed together in one atomic settings write. Denied-hook recording and

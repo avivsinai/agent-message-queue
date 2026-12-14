@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +47,28 @@ func learningRecord(t *testing.T, root *fsq.DeliveryRoot, event permlearn.Event)
 		t.Fatal("learning record is missing")
 	}
 	return record
+}
+
+func learningClaimState(t *testing.T, f *standaloneFixture, taskRef string) askPost {
+	t.Helper()
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	for _, candidateDir := range []string{dir, filepath.Join(dir, "done")} {
+		claims, err := readAskPosts(candidateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, claim := range claims {
+			if claim.TaskRef == taskRef {
+				return claim
+			}
+		}
+	}
+	t.Fatal("learning claim is missing")
+	return askPost{}
 }
 
 func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, permlearn.Event, nostr.Event, askPost) {
@@ -139,32 +162,18 @@ func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	startAskOwner(t, f)
 	replyToDecisionPost(t, f, post, "4", time.Now())
 	now := time.Now()
-	f.s.askTick(now.Add(learningRecordBackoff))
-	f.s.askTick(now.Add(2 * learningRecordBackoff))
-	route, _ := f.s.channelRoute(machineChanA)
+	f.s.askTick(now.Add(time.Second))
+	if state := learningClaimState(t, f, claim.TaskRef); state.LearningAttempts != 1 {
+		t.Fatalf("retry ran before two seconds: %+v", state)
+	}
+	f.s.askTick(now.Add(2 * time.Second))
+	f.s.askTick(now.Add(4 * time.Second))
 	record := learningRecord(t, root, event)
 	if record.Decision != nil {
 		t.Fatalf("failed answer was recorded: %+v", record.Decision)
 	}
-	dir := f.s.askDir(route.Name)
-	claims, err := readAskPosts(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := readAskPosts(filepath.Join(dir, "done"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for id, candidate := range done {
-		claims[id] = candidate
-	}
-	var state askPost
-	for _, candidate := range claims {
-		if candidate.TaskRef == claim.TaskRef {
-			state = candidate
-		}
-	}
-	if state.LearningAttempts != learningRecordMaxAttempts || !state.LearningFailed || !state.LearningNotice {
+	state := learningClaimState(t, f, claim.TaskRef)
+	if state.LearningAttempts != 3 || !state.LearningFailed || !state.LearningNotice {
 		t.Fatalf("retry state = %+v", state)
 	}
 	notices := 0
@@ -179,7 +188,7 @@ func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	if answers := inboxPrompts(t, root.Base()); len(answers) != 1 {
 		t.Fatalf("retry delivered another answer: %d", len(answers))
 	}
-	f.s.askTick(now.Add(3 * learningRecordBackoff))
+	f.s.askTick(now.Add(6 * time.Second))
 	noticesAfter := 0
 	for _, message := range f.agentMessages(machineChanA) {
 		if message.Content == "Not recorded. Answer in the terminal." {
@@ -188,6 +197,107 @@ func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	}
 	if noticesAfter != 1 {
 		t.Fatalf("terminal notices after retry = %d", noticesAfter)
+	}
+}
+
+func TestLearningQuestionTerminalConflictSendsOneNotice(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	held, err := root.OpenLockFile("extensions/permlearn", "state.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	locked, err := amqlock.TryLock(held)
+	if err != nil || !locked {
+		t.Fatalf("learning lock = %t, %v", locked, err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	if err := amqlock.Unlock(held); err != nil {
+		t.Fatal(err)
+	}
+	decisionRoot, err := openLearningRoot(root.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := permlearn.StoreFromRoot(decisionRoot)
+	record := learningRecord(t, root, event)
+	if err := store.Record(permlearn.Decision{Key: record.Key, Kind: permlearn.KindBlock,
+		At: time.Now().UTC(), Proof: permlearn.OwnerProof{Channel: "terminal"}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+	f.s.askTick(time.Now().Add(2 * time.Second))
+	state := learningClaimState(t, f, claim.TaskRef)
+	if !state.LearningFailed || !state.LearningConflict || !state.LearningNotice || state.LearningAttempts != 2 {
+		t.Fatalf("conflict state = %+v", state)
+	}
+	conflicts, generic := 0, 0
+	for _, message := range f.agentMessages(machineChanA) {
+		if message.Content == "Not recorded: already decided in the terminal." {
+			conflicts++
+		}
+		if message.Content == "Not recorded. Answer in the terminal." {
+			generic++
+		}
+	}
+	if conflicts != 1 || generic != 0 {
+		t.Fatalf("conflict notices = %d, generic notices = %d", conflicts, generic)
+	}
+	record = learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindBlock {
+		t.Fatalf("terminal decision = %+v", record.Decision)
+	}
+}
+
+type learningBlockingNoticePosts struct {
+	posts
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *learningBlockingNoticePosts) Send(ctx context.Context, message buzzop.Message) buzzop.Result {
+	if strings.HasPrefix(string(message.Key), "permlearn/failure/") {
+		p.once.Do(func() { close(p.started) })
+		<-p.release
+		return buzzop.Result{Outcome: buzzop.NotSent}
+	}
+	return p.posts.Send(ctx, message)
+}
+
+func TestLearningNoticeDoesNotHoldAskLock(t *testing.T) {
+	f, root, event, _, claim := learningQuestion(t)
+	record := learningRecord(t, root, event)
+	route, _ := f.s.channelRoute(machineChanA)
+	claim.LearningFailed = true
+	if err := f.s.writeAskPostState(f.s.askDir(route.Name), record.Question.ID, claim); err != nil {
+		t.Fatal(err)
+	}
+	blocked := &learningBlockingNoticePosts{posts: f.s.posts, started: make(chan struct{}), release: make(chan struct{})}
+	f.s.posts = blocked
+	done := make(chan struct{})
+	go func() {
+		f.s.askTick(time.Now())
+		close(done)
+	}()
+	select {
+	case <-blocked.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("notice send did not start")
+	}
+	locked := f.s.asks.mu.TryLock()
+	if locked {
+		f.s.asks.mu.Unlock()
+	}
+	close(blocked.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("notice send did not finish")
+	}
+	if !locked {
+		t.Fatal("notice send held asks.mu")
 	}
 }
 
@@ -206,7 +316,7 @@ func TestLearningQuestionExpirySuppressesForSevenDays(t *testing.T) {
 	now := time.Now().UTC()
 	f.s.askTick(now)
 	record = learningRecord(t, root, event)
-	if record.Published || !record.SuppressUntil.Equal(now.Add(permlearn.ReaskDelay)) {
+	if record.Published || !record.SuppressUntil.Equal(now.Add(7*24*time.Hour)) {
 		t.Fatalf("expired record = %+v", record)
 	}
 }

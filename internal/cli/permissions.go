@@ -9,6 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -99,7 +100,9 @@ func runPermissionsStatus(args []string) error {
 		// active while surfacing the local warning.
 		return permissionsStatus(false, 0, err, jsonOutput)
 	}
-	ownsQuestions := strings.TrimSpace(os.Getenv(envRoot)) != "" && strings.TrimSpace(os.Getenv(envMe)) != ""
+	home, homeErr := os.UserHomeDir()
+	ownsQuestions := strings.TrimSpace(os.Getenv(envRoot)) != "" && strings.TrimSpace(os.Getenv(envMe)) != "" &&
+		homeErr == nil && claude.InstalledGateLearningHook(home)
 	return permissionsStatus(ownsQuestions, len(records), nil, jsonOutput)
 }
 
@@ -221,7 +224,11 @@ func runPermissionsDecide(args []string) error {
 			return err
 		}
 	}
-	if record.Published && record.Question != nil {
+	record, err = store.Show(record.Key)
+	if err != nil {
+		return fmt.Errorf("block recorded, but the updated question state could not be read: %w", err)
+	}
+	if record.Question != nil {
 		if err := store.CloseQuestion(*record.Question, "The owner answered in the terminal."); err != nil {
 			return fmt.Errorf("block recorded, but the phone question was not closed: %w", err)
 		}

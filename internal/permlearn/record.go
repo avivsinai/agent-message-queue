@@ -63,6 +63,10 @@ type Question struct {
 	PublishedAt time.Time `json:"published_at,omitempty"`
 }
 
+func questionOpen(record recordedPattern) bool {
+	return record.Status == Pending && record.Question != nil && record.SuppressUntil.IsZero()
+}
+
 // PatternState is one recorded pattern and its first owner decision, if any.
 type PatternState = recordedPattern
 
@@ -229,7 +233,7 @@ func validateRecordedState(state recordedState) error {
 		if record.Status == Pending && record.Decision != nil {
 			return fmt.Errorf("pending permission pattern has a decision")
 		}
-		if record.Status == Pending && record.Published {
+		if questionOpen(record) {
 			openQuestions++
 			if openQuestions > maxOpenQuestions {
 				return fmt.Errorf("too many open permission learning questions")
@@ -258,8 +262,7 @@ func validateRecordedState(state recordedState) error {
 				return fmt.Errorf("decision was not offered for this risk class")
 			}
 			proof := record.Decision.Proof
-			if proof.Channel == "buzz" && (record.Question == nil || !record.Published ||
-				proof.QuestionID != record.Question.ID || proof.QuestionDigest != record.Question.Digest) {
+			if proof.Channel == "buzz" && (record.Question == nil || !record.Published || proof.QuestionID != record.Question.ID) {
 				return fmt.Errorf("phone decision does not match its question")
 			}
 		}
@@ -280,7 +283,7 @@ func dropOldestRecord(records map[string]recordedPattern, protect PatternKey) Pa
 			}
 			continue
 		}
-		if record.Published {
+		if questionOpen(record) {
 			continue
 		}
 		if oldestPending == "" || record.LastSeen.Before(records[oldestPending].LastSeen) ||

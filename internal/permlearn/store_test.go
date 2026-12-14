@@ -157,7 +157,6 @@ func TestStoreRejectsInvalidPhoneDecisions(t *testing.T) {
 	cases := map[string]func(*Decision){
 		"channel":       func(d *Decision) { d.Proof.Channel = "phone" },
 		"question-id":   func(d *Decision) { d.Proof.QuestionID = testQuestion(7).ID },
-		"digest":        func(d *Decision) { d.Proof.QuestionDigest = testQuestion(7).Digest },
 		"digest-case":   func(d *Decision) { d.Proof.QuestionDigest = strings.ToUpper(d.Proof.QuestionDigest) },
 		"label":         func(d *Decision) { d.Proof.OptionLabel = "Allow" },
 		"answer-id":     func(d *Decision) { d.Proof.AnswerMessageID = "" },
@@ -295,7 +294,6 @@ func TestStoreReadRejectsInvalidDecisionsWithoutOverwrite(t *testing.T) {
 		name   string
 		mutate func(*PatternState)
 	}{
-		{name: "digest", mutate: func(r *PatternState) { r.Decision.Proof.QuestionDigest = testQuestion(9).Digest }},
 		{name: "unoffered", mutate: func(r *PatternState) { r.Event.Risk = RiskCredential }},
 		{name: "unpublished", mutate: func(r *PatternState) {
 			r.Published = false
@@ -403,6 +401,30 @@ func TestStorePublishedQuestionSurvivesEviction(t *testing.T) {
 	}
 }
 
+func TestStoreRejectsFourCommittedOpenQuestions(t *testing.T) {
+	store, _ := openTestStore(t)
+	state := recordedState{Version: 1, Records: map[string]recordedPattern{}}
+	for i := 0; i < 4; i++ {
+		key := fmt.Sprintf("committed-%d", i)
+		record := recordedPattern{Key: PatternKey(key), Sources: []Source{SourcePrompt}, Status: Pending, Question: testQuestion(i)}
+		record.Published = i < 2
+		if !record.Published {
+			record.Question.PublishedAt = time.Time{}
+		}
+		state.Records[key] = record
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.List(); err == nil || !strings.Contains(err.Error(), "too many open") {
+		t.Fatalf("four committed questions were accepted: %v", err)
+	}
+}
+
 func TestStoreEncodedSizeEvictsBeforeWrite(t *testing.T) {
 	store, _ := openTestStore(t)
 	t0 := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -416,6 +438,7 @@ func TestStoreEncodedSizeEvictsBeforeWrite(t *testing.T) {
 	question.PublishedAt = time.Time{}
 	record := state.Records["key-0001"]
 	record.Question = question
+	record.SuppressUntil = t0.Add(24 * time.Hour)
 	state.Records["key-0001"] = record
 	initial, err := json.Marshal(state)
 	if err != nil {
@@ -471,6 +494,53 @@ func TestStoreEncodedSizeEvictsBeforeWrite(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(store.root.Base(), recordStateDir, "state.json")); err != nil || info.Size() > maxRecordedState {
 		t.Fatalf("stored size = %d, %v", info.Size(), err)
+	}
+}
+
+func TestStoreFailedWriteDoesNotLogEviction(t *testing.T) {
+	store, _ := openTestStore(t)
+	question := testQuestion(0)
+	target := recordedPattern{Key: "target", Event: recordedEvent(t, "target"), Sources: []Source{SourcePrompt},
+		Status: Pending, Published: true, Question: question, LastSeen: question.PublishedAt}
+	state := recordedState{Version: 1, Records: map[string]recordedPattern{
+		"target": target,
+		"other":  {Key: "other", Sources: []Source{SourcePrompt}, Status: Pending},
+	}}
+	initial, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Event.Part = strings.Repeat("x", maxRecordedState-len(initial)-64)
+	state.Records["target"] = target
+	initial, err = json.Marshal(state)
+	if err != nil || len(initial) > maxRecordedState {
+		t.Fatalf("initial size = %d, %v", len(initial), err)
+	}
+	if _, err := store.root.WriteFileAtomic(recordStateDir, "state.json", initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = writer
+	recordErr := store.Record(phoneDecisionFor("target", KindAllow, question, 1))
+	_ = writer.Close()
+	os.Stderr = oldStderr
+	diagnostic, readErr := io.ReadAll(reader)
+	_ = reader.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !errors.Is(recordErr, errStoreFull) {
+		t.Fatalf("write error = %v", recordErr)
+	}
+	if strings.Contains(string(diagnostic), "permission learning: evicted") {
+		t.Fatalf("failed write logged an eviction: %q", diagnostic)
+	}
+	if after := stateBytes(t, store); string(initial) != string(after) {
+		t.Fatal("failed write changed state")
 	}
 }
 

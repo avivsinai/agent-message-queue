@@ -109,6 +109,16 @@ func InstalledGateHookBinary(home string) (string, error) {
 	return shellUnquote(match[1]), nil
 }
 
+// InstalledGateLearningHook reports whether the complete current gate group,
+// including PermissionDenied, is installed with one recognized executable.
+func InstalledGateLearningHook(home string) bool {
+	if _, err := InstalledGateHookBinary(home); err != nil {
+		return false
+	}
+	form, err := kindForm(home, SettingsPath(home), HookGate)
+	return err == nil && form == HookFormCurrent
+}
+
 // PermissionHookState is StopHookState for the PermissionRequest entry in
 // the settings file settings.
 func PermissionHookState(settings string) (string, error) {
