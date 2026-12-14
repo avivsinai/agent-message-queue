@@ -393,6 +393,88 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 	}
 }
 
+func TestPublishLeaseCloseReasksAfterSuppression(t *testing.T) {
+	root := openRecordRoot(t)
+	first := recordedEvent(t, "reask-first")
+	second := recordedEvent(t, "reask-second")
+	for _, event := range []Event{first, second} {
+		if _, err := RecordEvent(root, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := Publish(root, "native", first, now); err != nil {
+		t.Fatal(err)
+	}
+	before, err := (&Store{root: root}).Show(Key(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := now.Add(QuestionLease + time.Second)
+	if err := Publish(root, "native", second, expired); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", first, expired.Add(ReaskDelay+time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := (&Store{root: root}).Show(Key(first))
+	if err != nil || after.Question == nil || after.Question.ID == before.Question.ID || !after.Published || after.ClosePending {
+		t.Fatalf("re-ask after suppression = %+v, %v", after, err)
+	}
+}
+
+func TestPublishUnknownPresenceKeepsReservation(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "unknown-presence")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	newDir := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(newDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(newDir, 0o700) }()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := Publish(root, "native", event, now); err == nil {
+		t.Fatal("delivery into an unreadable inbox succeeded")
+	}
+	if err := os.Chmod(newDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil || record.Question == nil {
+		t.Fatalf("reservation after unknown presence = %+v, %v", record, err)
+	}
+}
+
+func TestCloseQuestionReadMarkerIsNotRedelivered(t *testing.T) {
+	root := openRecordRoot(t)
+	question := testQuestion(7)
+	if err := CloseQuestion(root, *question, "first"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := closeQuestionID(question.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox")
+	if err := os.MkdirAll(filepath.Join(inbox, "cur"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(inbox, "new", id+".md"), filepath.Join(inbox, "cur", id+".md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CloseQuestion(root, *question, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(inbox, "new", id+".md")); err == nil {
+		t.Fatal("read close was delivered again")
+	}
+}
+
 func TestPublishFailedLeaseTransactionDoesNotClose(t *testing.T) {
 	root := openRecordRoot(t)
 	question := testQuestion(0)

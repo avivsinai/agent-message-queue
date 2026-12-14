@@ -249,6 +249,43 @@ func TestRecordEventConcurrentCallsAccountForEveryWriter(t *testing.T) {
 	}
 }
 
+func TestRecordEventCapacityKeepsClosePending(t *testing.T) {
+	root := openRecordRoot(t)
+	t0 := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question := testQuestion(0)
+	question.PublishedAt = time.Time{}
+	state := recordedState{Version: 1, Records: map[string]recordedPattern{
+		"close-pending": {Key: "close-pending", Sources: []Source{SourcePrompt}, LastSeen: t0.Add(-time.Hour),
+			Status: Pending, Question: question, SuppressUntil: t0.Add(ReaskDelay), PhoneClosed: true, ClosePending: true},
+	}}
+	for i := 1; i < maxRecordedPatterns; i++ {
+		key := fmt.Sprintf("key-%04d", i)
+		state.Records[key] = recordedPattern{Key: PatternKey(key), Sources: []Source{SourcePrompt}, LastSeen: t0.Add(time.Duration(i) * time.Nanosecond)}
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	event := recordedEvent(t, "capacity-close-pending")
+	event.At = t0.Add(time.Hour)
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	state, err = readRecordedState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Records["close-pending"]; !ok {
+		t.Fatal("record with pending close was evicted")
+	}
+	if _, ok := state.Records["key-0001"]; ok {
+		t.Fatal("oldest ordinary record was retained")
+	}
+}
+
 func TestRecordEventDropsOldestAtCap(t *testing.T) {
 	root := openRecordRoot(t)
 	hot := recordedEvent(t, "project")
