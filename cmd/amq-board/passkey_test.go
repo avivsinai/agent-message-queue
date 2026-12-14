@@ -358,7 +358,7 @@ func TestPasskeyPageRefusesIPv6Takeover(t *testing.T) {
 	if err != nil {
 		t.Skipf("IPv6 unavailable: %v", err)
 	}
-	defer attacker.Close()
+	defer func() { _ = attacker.Close() }()
 	key := &passkey.Key{Origin: fmt.Sprintf("http://localhost:%d", port)}
 	if listeners, _, err := listenPasskeyPage(key); err == nil {
 		for _, listener := range listeners {
@@ -568,7 +568,7 @@ func TestPasskeyLostRecoveryReadsOneLineFromOpenInput(t *testing.T) {
 	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "lost"), Alg: -8,
 		RPID: "localhost", Origin: "http://localhost:43777"}, RegisteredAt: time.Now()}}
 	reader, writer := io.Pipe()
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 	go func() {
 		_, _ = io.WriteString(writer, "LOST\n")
 	}()
@@ -583,8 +583,8 @@ func TestPasskeyLostRecoveryRefusesNonTerminalFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close()
-	defer writer.Close()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
 	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, ioDiscard{}, store, passkeyTestEnv(t)); err == nil || !strings.Contains(err.Error(), "owner terminal") || store.deletes != 0 {
 		t.Fatalf("nonterminal recovery: err=%v deletes=%d", err, store.deletes)
