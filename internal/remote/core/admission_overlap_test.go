@@ -44,7 +44,7 @@ func waitAdmissionAnswer(t *testing.T, answered <-chan admissionAnswer) protocol
 	}
 }
 
-// Review F1: EvidenceNone read before admission ends must not become a later refusal.
+// Regression: EvidenceNone read before admission ends must not become a later refusal.
 func TestReconcileKeepsAdmissionWinningDuringLookup(t *testing.T) {
 	store, now := openStore(t)
 	rt := &gatedLookupAttachment{Runtime: fake.New("fake", "e_1"), read: make(chan struct{}), release: make(chan struct{})}
@@ -105,7 +105,7 @@ func (a *busyOnceAttachment) Submit(req core.BoundRequest) (core.Admission, erro
 	return a.Runtime.Submit(req)
 }
 
-// Review F2: one admission ending must not clear a newer admission's ownership.
+// Regression: one admission ending must not clear a newer admission's ownership.
 func TestOverlappingAdmissionsKeepOwnership(t *testing.T) {
 	store, now := openStore(t)
 	rt := &busyOnceAttachment{Runtime: fake.New("fake", "e_1")}
