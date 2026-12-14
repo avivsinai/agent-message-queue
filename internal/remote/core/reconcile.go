@@ -459,6 +459,7 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 	e.mu.Lock()
 	t, ok := e.targets[rec.TargetID]
 	admittingAtLookup := e.admitting[key] > 0
+	revisionAtLookup := rec.Revision
 	e.mu.Unlock()
 
 	var ev Evidence
@@ -553,9 +554,9 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 		}
 		e.transitionLocked(rec, causeAttachmentLost, nativeEvidence{})
 	case !ev.Known || ev.Class == EvidenceNone:
-		if admittingAtLookup || (rec.State == protocol.StateDispatching && e.admitting[key] > 0) {
-			// Native Submit was running when this pass read its evidence, or is
-			// still running now. A recovered record has no owner and rejects as before.
+		if admittingAtLookup || rec.Revision != revisionAtLookup || (rec.State == protocol.StateDispatching && e.admitting[key] > 0) {
+			// Native Submit was running when this pass read its evidence, is still
+			// running, or changed the record revision. An unchanged recovered record rejects.
 			e.mu.Unlock()
 			return nil
 		}
