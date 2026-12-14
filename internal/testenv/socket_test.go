@@ -39,7 +39,7 @@ func TestShortSocketDirStopsAtFixtureBoundary(t *testing.T) {
 		t.Fatalf("socket fixture found ancestor queue at %s", root)
 	}
 	boundary, found := (route.Walker{}).GitBoundary(probe)
-	if !found || !route.SameCleanPath(boundary, filepath.Dir(dir)) {
-		t.Fatalf("socket Git boundary = %q, %v; want %q", boundary, found, filepath.Dir(dir))
+	if !found || !route.SameCleanPath(boundary, dir) {
+		t.Fatalf("socket Git boundary = %q, %v; want %q", boundary, found, dir)
 	}
 }
