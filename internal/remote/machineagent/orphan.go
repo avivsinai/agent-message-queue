@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	orphanReplyReason  = "the question this answers expired or its record is unreadable"
+	orphanReplyReason  = "The question or dialog is no longer available or its record is unreadable."
 	orphanTombstoneDir = "_tombstones" // binding.ValidName refuses the leading underscore
 	// Refusal evidence expires after 30 days; older tombstones do not alter routing.
 	orphanTombstoneKeep = 30 * 24 * time.Hour
@@ -182,5 +182,5 @@ func orphanReplyAckReason(text, reason string) string {
 	if runes := []rune(excerpt); len(runes) > 80 {
 		excerpt = string(runes[:80]) + "…"
 	}
-	return fmt.Sprintf("Not delivered: %q. %s. Send it again as a new message.", excerpt, reason)
+	return fmt.Sprintf("Not delivered: %q. %s Send it again as a new message.", excerpt, reason)
 }

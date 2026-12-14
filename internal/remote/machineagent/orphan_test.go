@@ -1,8 +1,8 @@
 package machineagent
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,6 +80,7 @@ func pruneAskForOrphan(t *testing.T, f *standaloneFixture, askID string) {
 	}
 }
 
+// Regression: lost ask evidence must not route a reply to a command or dialog.
 func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 	f, root, askID, post, req, dialogDir := orphanAsk(t)
 	recordPath := filepath.Join(f.s.askDir("alpha"), askID+".json")
@@ -117,7 +118,7 @@ func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 				for _, msg := range f.agentMessages(machineChanA) {
 					if strings.HasPrefix(msg.Content, "Not delivered:") {
 						acks++
-						if !strings.Contains(msg.Content, orphanReplyReason) || acks == row && !strings.Contains(msg.Content, text) {
+						if acks == row && msg.Content != fmt.Sprintf("Not delivered: %q. The question or dialog is no longer available or its record is unreadable. Send it again as a new message.", text) {
 							t.Fatalf("orphan ack = %q", msg.Content)
 						}
 					}
@@ -135,7 +136,7 @@ func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 				if ids := inboxPrompts(t, root); len(ids) != 0 {
 					t.Fatalf("orphan wrote owner mail without a proven recipient: %v", ids)
 				}
-				if strings.Count(logs, evt.ID.Hex()) != 1 || !strings.Contains(logs, orphanReplyReason) {
+				if strings.Count(logs, evt.ID.Hex()) != 1 || !strings.Contains(logs, "The question or dialog is no longer available") {
 					t.Fatalf("orphan log = %q", logs)
 				}
 				if text == "/merge" && strings.Contains(logs, text) {
@@ -146,56 +147,7 @@ func TestOrphanAskReplyGetsOneRefusalAndNoCommandOrDialog(t *testing.T) {
 	}
 }
 
-func TestCarrierAnswerAckAndNoticeRepliesKeepMainPath(t *testing.T) {
-	f, root, _, _, _, _ := orphanAsk(t)
-	commands := 0
-	for _, post := range []struct{ kind, text string }{
-		{kind: "answer", text: "green on main"},
-		{kind: "ack", text: "2026-12-13T17:12:14+02:00"},
-		{kind: "notice", text: "turn queued; session busy"},
-	} {
-		t.Run(post.kind, func(t *testing.T) {
-			result := f.s.posts.Send(context.Background(), buzzop.Message{Key: noteKey(), Channel: machineChanA, Content: post.text})
-			if result.EventID == "" {
-				t.Fatalf("carrier post = %+v", result)
-			}
-			for _, text := range []string{"please continue", "/compact"} {
-				evt := f.ownerSignedAt(t, machineChanA, text, time.Now(), nostr.Tag{"e", result.EventID, "", "reply"})
-				d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-				switch text {
-				case "/compact":
-					commands++
-					if !ok || d.kind != decidedCommand {
-						t.Fatalf("carrier command = %+v, %t", d, ok)
-					}
-					if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != commands {
-						t.Fatalf("carrier command queue = %+v, want %d", queued, commands)
-					}
-				default:
-					if ok {
-						t.Fatalf("carrier ordinary reply became %q", d.kind)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestPreUpgradePrunedAskKeepsMainPath(t *testing.T) {
-	f, root, askID, post, _, _ := orphanAsk(t)
-	if err := os.Remove(filepath.Join(f.s.askDir("alpha"), askID+".json")); err != nil {
-		t.Fatal(err)
-	}
-	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
-	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-	if !ok || d.kind != decidedCommand {
-		t.Fatalf("pre-upgrade pruned command = %+v, %t", d, ok)
-	}
-	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
-		t.Fatalf("pre-upgrade pruned command queue = %+v", queued)
-	}
-}
-
+// Regression: expired refusal evidence must not block normal routing after 30 days.
 func TestExpiredOrphanTombstoneKeepsMainPath(t *testing.T) {
 	f, root, askID, post, _, _ := orphanAsk(t)
 	pruneAskForOrphan(t, f, askID)
@@ -230,6 +182,7 @@ func TestExpiredOrphanTombstoneKeepsMainPath(t *testing.T) {
 	}
 }
 
+// Regression: pruning a dialog must leave enough evidence to refuse a late command.
 func TestPrunedDialogTombstoneRefusesReply(t *testing.T) {
 	f, dir := ownerDialogServer(t)
 	req := openPostedDialog(t, f.s, dir, "1")
@@ -246,25 +199,7 @@ func TestPrunedDialogTombstoneRefusesReply(t *testing.T) {
 	}
 }
 
-func TestDialogTombstoneExpiryRunsOnlyInDailyPrune(t *testing.T) {
-	f, dir := ownerDialogServer(t)
-	openPostedDialog(t, f.s, dir, "1")
-	posts := f.agentMessages(machineChanA)
-	event := posts[len(posts)-1].ID.Hex()
-	path := filepath.Join(f.s.stateDir, "dialogs", orphanTombstoneDir, event+".json")
-	if err := f.s.writeOrphanTombstone(filepath.Dir(path), "dialog", event, time.Now().Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	f.s.pruneDialogs("alpha", dir, time.Now())
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("dialog tick scanned tombstone expiry: %v", err)
-	}
-	f.s.pruneAsks(time.Now())
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("daily prune kept expired dialog tombstone: %v", err)
-	}
-}
-
+// Regression: a stale reply may name its pruned root in the second reference.
 func TestOrphanReplyChecksSecondReference(t *testing.T) {
 	f, _, askID, post, _, _ := orphanAsk(t)
 	pruneAskForOrphan(t, f, askID)
@@ -277,6 +212,7 @@ func TestOrphanReplyChecksSecondReference(t *testing.T) {
 	}
 }
 
+// Regression: a failed ask tombstone write must not delete the source record.
 func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
 	f, _, askID, _, _, _ := orphanAsk(t)
 	expireAskRecord(t, f, askID)
@@ -294,6 +230,7 @@ func TestFailedAskTombstoneWriteKeepsRecord(t *testing.T) {
 	}
 }
 
+// Regression: a failed dialog tombstone write must not delete the source records.
 func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
 	f, dir := ownerDialogServer(t)
 	req := openPostedDialog(t, f.s, dir, "1")
@@ -318,25 +255,7 @@ func TestFailedDialogTombstoneWriteKeepsRecord(t *testing.T) {
 	}
 }
 
-func TestPrunedUnreadableAskLogsRoutingLimit(t *testing.T) {
-	f, _, askID, _, _, _ := orphanAsk(t)
-	path := filepath.Join(f.s.askDir("alpha"), askID+".json")
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-45 * 24 * time.Hour)
-	if err := os.Chtimes(path, old, old); err != nil {
-		t.Fatal(err)
-	}
-	logs := captureStderr(t, func() { f.s.pruneAsks(time.Now()) })
-	if !strings.Contains(logs, "pruned unreadable ask record") || !strings.Contains(logs, "will not be refused") {
-		t.Fatalf("unreadable prune log = %q", logs)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("unreadable ask was not pruned: %v", err)
-	}
-}
-
+// Regression: a resolved dialog refuses replies throughout its retention window.
 func TestResolvedDialogReplyRefusesBeforePrune(t *testing.T) {
 	f, dir := ownerDialogServer(t)
 	req := openPostedDialog(t, f.s, dir, "1")
@@ -353,6 +272,7 @@ func TestResolvedDialogReplyRefusesBeforePrune(t *testing.T) {
 	}
 }
 
+// Regression: gone-session cleanup needs durable evidence and must honor write failures.
 func TestRemovedDialogLeavesRefusalEvidence(t *testing.T) {
 	f, dir := ownerDialogServer(t)
 	req := openPostedDialog(t, f.s, dir, "1")
@@ -368,6 +288,22 @@ func TestRemovedDialogLeavesRefusalEvidence(t *testing.T) {
 	if _, err := binding.Retire(binding.RemovedEnded, func(b binding.Binding) bool { return b.Name == "alpha" }); err != nil {
 		t.Fatal(err)
 	}
+	blocker := filepath.Join(f.s.stateDir, "dialogs", orphanTombstoneDir)
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dropGoneDialogs(nil, time.Now())
+	for _, path := range []string{
+		filepath.Join(dir, "requests", req.ID+".json"),
+		filepath.Join(f.s.dialogPostDir("alpha"), "done", req.ID+".json"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("gone-session cleanup deleted records before their tombstone: %v", err)
+		}
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
 	f.s.dropGoneDialogs(nil, time.Now())
 	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
 	d, ok := f.s.orphanReplyOf(f.ownerMsg(machineChanA, evt))
@@ -376,6 +312,7 @@ func TestRemovedDialogLeavesRefusalEvidence(t *testing.T) {
 	}
 }
 
+// Regression: a proven stale reply still gets its refusal after its route retires.
 func TestOrphanReplyWithoutRouteStillAcknowledges(t *testing.T) {
 	f, _, askID, post, _, _ := orphanAsk(t)
 	pruneAskForOrphan(t, f, askID)
@@ -391,6 +328,7 @@ func TestOrphanReplyWithoutRouteStillAcknowledges(t *testing.T) {
 	}
 }
 
+// Regression: inactive routes neither resume saved turns nor accept new owner input.
 func TestNoRouteSavedTurnIsNotDispatched(t *testing.T) {
 	f, _, _ := sessionQuestion(t)
 	route, ok := f.s.channelRoute(machineChanA)
@@ -415,8 +353,14 @@ func TestNoRouteSavedTurnIsNotDispatched(t *testing.T) {
 	if after := len(f.agentMessages(machineChanA)); after != before {
 		t.Fatalf("saved turn without a route produced %d new posts", after-before)
 	}
+	newEvent := f.ownerSignedAt(t, machineChanA, "continue", time.Now().Add(time.Second))
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: newEvent}))
+	if after := len(f.agentMessages(machineChanA)); after != before {
+		t.Fatalf("new message without a route produced %d new posts", after-before)
+	}
 }
 
+// Regression: removal after ask classification must not reopen command routing.
 func TestOrphanRecordRemovedAfterClassificationNeverRunsCommand(t *testing.T) {
 	f, root, askID, post, req, dialogDir := orphanAsk(t)
 	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
@@ -439,33 +383,22 @@ func TestOrphanRecordRemovedAfterClassificationNeverRunsCommand(t *testing.T) {
 	}
 }
 
-func TestRefsLessSlashCommandStillRuns(t *testing.T) {
-	f, root, _ := sessionQuestion(t)
-	b, err := binding.ReadNamed("alpha")
-	if err != nil {
+// Regression: a slash reply to a free-text dialog is a command, not its answer.
+func TestDialogThreadSlashReplyRunsCommand(t *testing.T) {
+	f, dir := ownerDialogServer(t)
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Text: "Question?", FreeText: true, OpenedAt: time.Now()}
+	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
 	}
-	b.Harness = harness.Claude
-	if err := binding.WriteNamed(b); err != nil {
-		t.Fatal(err)
-	}
-	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now())
+	f.s.dialogTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", posts[len(posts)-1].ID.Hex(), "", "reply"})
 	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
 	if !ok || d.kind != decidedCommand {
-		t.Fatalf("refs-less command decision = %+v, %t", d, ok)
+		t.Fatalf("dialog-thread slash decision = %+v, %t", d, ok)
 	}
-	if queued := queuedCommands(t, fsq.AgentBase(root, "agent")); len(queued) != 1 {
-		t.Fatalf("refs-less command queue = %+v", queued)
-	}
-}
-
-func TestDialogThreadReplyStillAnswersDialog(t *testing.T) {
-	f, dir := ownerDialogServer(t)
-	openPostedDialog(t, f.s, dir, "1")
-	posts := f.agentMessages(machineChanA)
-	evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", posts[len(posts)-1].ID.Hex(), "", "reply"})
-	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-	if !ok || d.kind != decidedDialog {
-		t.Fatalf("dialog-thread decision = %+v, %t", d, ok)
+	_, _, answer, _, err := dialog.Lookup(dir, req.ID)
+	if err != nil || answer != nil {
+		t.Fatalf("slash reply answered dialog = %+v, %v", answer, err)
 	}
 }

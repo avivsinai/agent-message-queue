@@ -146,7 +146,7 @@ The first answer wins, in Buzz or in the terminal; a later typed answer gets
 
 In Buzz, the owner's message that is one line starting with `/` is typed
 into a Claude Code session in mailbox mode like Remote Control. A referenced
-reply resolves its dialog or ask before any mirror switch. Thus `mirror off`
+reply resolves its ask before any mirror switch. Thus `mirror off`
 in a live ask thread answers that ask. A reply to an unexpired prune tombstone,
 or to an unreadable or stale-signed ask record, is an orphan and is never typed.
 Other thread replies, including `/compact` to a carrier answer, keep the normal

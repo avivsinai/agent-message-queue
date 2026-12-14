@@ -481,7 +481,7 @@ func TestAskIsPostedOnce(t *testing.T) {
 	}
 }
 
-// An owner reply in the post's thread closes the original question in AMQ and in Buzz.
+// Regression: mirror command text in a live ask thread answers the ask in AMQ and Buzz.
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	b, err := binding.ReadNamed("alpha")
@@ -634,7 +634,7 @@ func TestAskDecisionRefusesUncertainMatch(t *testing.T) {
 				t.Fatalf("uncertain ask decision = %+v, %t; must not fall through to session input", d, ok)
 			}
 			ack, err := f.s.act(machineChanA, d)
-			if err != nil || !strings.Contains(ack, orphanReplyReason) {
+			if err != nil || !strings.Contains(ack, "The question or dialog is no longer available") {
 				t.Fatalf("uncertain ask refusal = %q, %v", ack, err)
 			}
 			if ids := inboxPrompts(t, root); len(ids) != 0 {

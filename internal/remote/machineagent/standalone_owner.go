@@ -106,6 +106,10 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 		}
 		return done
 	}
+	if !routed {
+		close(done)
+		return done
+	}
 	// A claim that cannot be written here is written, or refused, by
 	// turnBinding when the turn runs.
 	if b, err := routeBinding(r); err == nil {

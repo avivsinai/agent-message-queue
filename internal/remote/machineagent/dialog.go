@@ -552,8 +552,10 @@ func (s *Agent) tombstoneDialogPosts(name string, now time.Time) error {
 			if !ok || !entry.Type().IsRegular() {
 				continue
 			}
-			post, found := readDialogPost(filepath.Join(folder, entry.Name()))
+			postPath := filepath.Join(folder, entry.Name())
+			post, found := readDialogPost(postPath)
 			if !found {
+				fmt.Fprintf(os.Stderr, "machine agent: removed unreadable dialog post %q; replies in its thread will not be refused\n", postPath)
 				continue
 			}
 			if err := s.writeDialogOrphanTombstone(name, id, post.Event, now); err != nil {
@@ -966,19 +968,17 @@ type decision struct {
 	orphanErr error
 }
 
-// decideOwner reads a referenced reply as a dialog answer, readable ask,
-// orphan refusal or mirror switch, in that order. Refs-less slash commands
-// keep priority over dialogs.
-// ok is false when m is ordinary session input.
+// decideOwner reads a referenced reply as a readable ask, orphan refusal,
+// mirror switch or slash command before trying a dialog answer. Thus a slash
+// command is never taken as a dialog answer. ok is false for ordinary input.
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
-	_, tagged := replyRefs(m.event)
-	if tagged {
-		if dir, answer, ok := s.dialogReplyOf(m); ok {
-			return decision{kind: decidedDialog, dir: dir, answer: answer}, true
-		}
-	}
 	// A reply in the thread of a readable ask post answers that ask.
 	if d, ok := s.askReplyOf(m); ok {
+		if d.kind == decidedOrphan {
+			if dir, answer, ok := s.dialogReplyOf(m); ok {
+				return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+			}
+		}
 		return d, true
 	}
 	if d, ok := s.orphanReplyOf(m); ok {
@@ -994,10 +994,8 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if cmd, ok := s.ownerCommandOf(m); ok {
 		return decision{kind: decidedCommand, cmd: cmd}, true
 	}
-	if !tagged {
-		if dir, answer, ok := s.dialogReplyOf(m); ok {
-			return decision{kind: decidedDialog, dir: dir, answer: answer}, true
-		}
+	if dir, answer, ok := s.dialogReplyOf(m); ok {
+		return decision{kind: decidedDialog, dir: dir, answer: answer}, true
 	}
 	return decision{}, false
 }
