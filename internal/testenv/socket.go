@@ -18,14 +18,8 @@ func ShortSocketDir(t testing.TB, pattern string) string {
 
 func shortSocketDir(t testing.TB, pattern, base string) string {
 	t.Helper()
-	if base == "" {
-		if runtime.GOOS == "windows" {
-			// The default TEMP is long and nested in USERPROFILE. Use the
-			// volume root so socket paths stay short and outside the profile.
-			base = filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
-		} else {
-			base = "/tmp"
-		}
+	if base == "" && runtime.GOOS != "windows" {
+		base = "/tmp"
 	}
 	dir, err := os.MkdirTemp(base, pattern)
 	if err != nil {
