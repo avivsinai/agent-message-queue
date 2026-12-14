@@ -199,7 +199,7 @@ func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun
 			return strings.Compare(a.Path, b.Path)
 		})
 		for _, approval := range missing {
-			pruneErrors = append(pruneErrors, fmt.Errorf("approved capture seat %s for %s no longer exists", approval.Seat, approval.Path))
+			pruneErrors = append(pruneErrors, fmt.Errorf("approved capture seat %q for %s no longer exists", approval.Seat, approval.Path))
 		}
 	}
 	return selected, errors.Join(pruneErrors...)

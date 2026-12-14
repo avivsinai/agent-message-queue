@@ -92,9 +92,10 @@ and accepts 1–256. `--max-age` defaults to 168h and accepts whole seconds from
 re-checked, verified, unpromoted, unreferenced raw evidence. References linked
 by lifecycle messages protect evidence. Unknown, unverified, conflicting, or
 referenced records remain. An unreadable owner-history record stops the
-retention pass before any deletion, and the error names its path. During
-`amq cleanup --history-*`, that failure also stops the command's temporary-file
-cleanup. Every lifecycle action is also
+retention run, and nothing after that point is deleted; the error names its
+path. When the failure is present during preview, it prevents all retention
+deletion. During `amq cleanup --history-*`, a preview failure also stops the
+command's temporary-file cleanup. Every lifecycle action is also
 protected by its message ID and filename. Real history deletion is restricted
 to the paths selected by its preview. The preview binds each approved path
 to its verified bytes and physical file identity. Execution revalidates the
@@ -102,8 +103,7 @@ complete current copy group against that approved plan. An added, changed,
 replaced, unapproved, or unverifiable copy keeps that whole group and reports
 a per-group error; an independent approved group can still be removed,
 including a group from another capture seat. An unreadable copy stops the
-whole retention run before deletion, as described
-above. Pruning validates and stages the complete
+run at that point, as described above. Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then
 removes it. Capture writes and verifies owner input before a separate,
 best-effort batch. It prunes one record ID per lock hold and repeats fresh

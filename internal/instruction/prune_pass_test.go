@@ -495,6 +495,51 @@ func TestPruneSelectedCapturesDeletesIndependentCaptureSeats(t *testing.T) {
 	}
 }
 
+func TestPruneSelectedCapturesReportsRemovedCaptureSeat(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	coder := cfg
+	coder.Seat = "coder"
+	coder.TargetID = "cc-coder"
+	coder.Instance = "inst-coder"
+	if err := WriteCaptureConfig(root, coder); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, coder, "coder-removed-seat-rec", old)
+	writeExpiredPruneRecord(t, root, cfg, "lead-after-removed-seat", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("two-seat preview = %v, %v", plan, err)
+	}
+	if err := os.RemoveAll(filepath.Join(root.Base(), "agents", "coder")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || !strings.Contains(err.Error(), "approved capture seat") {
+		t.Fatalf("removed seat error = %v, removed = %v", err, removed)
+	}
+	for _, approval := range plan {
+		if approval.Seat != "coder" {
+			continue
+		}
+		path := capturePruneRelativePath(root, approval.Path)
+		if count := strings.Count(err.Error(), path); count != 1 {
+			t.Fatalf("removed seat reports %s %d times, want once: %v", path, count, err)
+		}
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("removed seat lost approved evidence %s: %v", path, err)
+		}
+	}
+	lead := filepath.Join(root.Base(), fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "lead-after-removed-seat.md")
+	if len(removed) != 1 || removed[0] != lead {
+		t.Fatalf("independent seat removal = %v, want %s", removed, lead)
+	}
+}
+
 func TestPruneSelectedCapturesRefusedSeatLeavesIndependentSeat(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1
