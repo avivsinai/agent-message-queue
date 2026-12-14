@@ -10,8 +10,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 )
 
-// #2525 Linux CI: reconcile could reject an in-flight admission before the
-// fake bound run_1. A live submit owns its dispatching record until admission ends.
+// Seen in CI of unrelated PR #2525: reconcile could reject an in-flight
+// admission before the fake bound run_1. A live submit owns its record until admission ends.
 func TestReconcileDefersLiveAdmission(t *testing.T) {
 	store, now := openStore(t)
 	rt := fake.New("fake", "e_1")

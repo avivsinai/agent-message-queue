@@ -179,7 +179,7 @@ type Endpoint struct {
 	publishing map[requests.Key]bool
 	// admitting records native Submit calls owned by this live process. A
 	// dispatching record with no owner after a crash still reconciles normally.
-	admitting map[requests.Key]bool
+	admitting map[requests.Key]int
 	// pubPending records accepted-but-skipped publication requests per key:
 	// a publishLocked caller that hit publishing[key] coalesces its revision
 	// here (highest requested revision wins). The finishing publisher of that
@@ -345,14 +345,16 @@ func (e *Endpoint) SetPublish(p Publisher) {
 
 func (e *Endpoint) beginAdmissionLocked(key requests.Key) {
 	if e.admitting == nil {
-		e.admitting = make(map[requests.Key]bool)
+		e.admitting = make(map[requests.Key]int)
 	}
-	e.admitting[key] = true
+	e.admitting[key]++
 }
 
 func (e *Endpoint) endAdmission(key requests.Key) {
 	e.mu.Lock()
-	delete(e.admitting, key)
+	if e.admitting[key]--; e.admitting[key] <= 0 {
+		delete(e.admitting, key)
+	}
 	e.mu.Unlock()
 }
 
