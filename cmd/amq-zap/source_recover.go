@@ -21,6 +21,9 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 	if err != nil {
 		return zaptx.View{}, err
 	}
+	if e.View.Next == "recover-on-peer" {
+		return zaptx.View{}, pullCallerRemedy(e.View)
+	}
 	switch e.View.Phase {
 	case "fenced", "sealed", "prepared", "granted":
 	case "acked", "aborted":
@@ -81,7 +84,7 @@ func reconnectSource(ctx context.Context, root string, e zaptx.SourceEvidence, d
 	if slot.Root != root || slot.PeerHostID != e.Begin.Peer || slot.Incarnation != e.Begin.SrcSlot {
 		return zaptx.ErrUnauthorized
 	}
-	h := zaptx.Hello{Proto: 1, Env: e.Begin.Env, Role: zaptx.Source, Tx: e.View.Tx, SrcSlot: e.Begin.SrcSlot, DstSlot: e.Begin.DstSlot, Epoch: e.Begin.Epoch, Predecessor: e.Begin.Predecessor, Nonce: e.Begin.Nonce, Versions: zapwire.LocalVersions(version)}
+	h := sourceHello(e)
 	return dial(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
 		ok, err := conn.Hello(ctx, h)
 		if err != nil {
@@ -98,6 +101,9 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 	e, err := zaptx.ReadSourceEvidence(root, tx)
 	if err != nil {
 		return err
+	}
+	if e.View.Next == "recover-on-peer" {
+		return pullCallerRemedy(e.View)
 	}
 	pending := e.View.Phase == "aborting" && e.View.Next == "abort"
 	if !e.View.CanAbort() && !pending {
@@ -125,4 +131,8 @@ func isSourceRecoveryPhase(view zaptx.View) bool {
 
 func errSourcePreGrantRecovery(root, tx string) error {
 	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %q %s", tx, root, tx)
+}
+
+func pullCallerRemedy(v zaptx.View) error {
+	return fmt.Errorf("UNSETTLED_STATE: run amq-zap recover %s on %s", v.Tx, v.PullCaller)
 }

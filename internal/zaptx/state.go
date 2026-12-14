@@ -46,6 +46,7 @@ type SourceIntent struct {
 
 type Record struct {
 	Intent             *SourceIntent `json:"intent,omitempty"`
+	PullHello          string        `json:"pull_hello,omitempty"`
 	At                 time.Time     `json:"at,omitzero"`
 	Prior              *zapgate.Gate `json:"prior,omitempty"`
 	Plan               string        `json:"plan,omitempty"`
@@ -131,6 +132,12 @@ func (s *state) advance(r Record) error {
 	case "begin":
 		if s.phase != "" || r.Begin == nil || !r.Begin.valid() {
 			return ErrConflict
+		}
+		if r.PullHello != "" {
+			if !hexID(r.PullHello, 64) || r.Begin.Role == Destination && (r.Prior == nil || r.Prior.Reason != zapgate.ReasonSurrendered) {
+				return ErrConflict
+			}
+			expected.PullHello = r.PullHello
 		}
 		expected.Begin = r.Begin
 		if r.Begin.Role == Destination {
@@ -234,22 +241,34 @@ func (s *state) advance(r Record) error {
 }
 
 type View struct {
-	Plan   string `json:"plan,omitempty"`
-	Tx     string `json:"tx"`
-	Phase  string `json:"phase"`
-	Next   string `json:"next"`
-	Role   string `json:"role"`
-	Digest string `json:"digest,omitempty"`
-	Gate   string `json:"gate"`
-	Epoch  uint64 `json:"epoch"`
+	PullCaller string `json:"pull_caller,omitempty"`
+	Pull       bool   `json:"pull,omitempty"`
+	Plan       string `json:"plan,omitempty"`
+	Tx         string `json:"tx"`
+	Phase      string `json:"phase"`
+	Next       string `json:"next"`
+	Role       string `json:"role"`
+	Digest     string `json:"digest,omitempty"`
+	Gate       string `json:"gate"`
+	Epoch      uint64 `json:"epoch"`
 }
 
 func (v View) CanAbort() bool {
-	return v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
+	return !v.Pull && v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
 }
 
 func (s state) view(g zapgate.Gate) View {
-	v := View{Plan: s.plan, Tx: s.tx, Phase: s.phase, Role: s.begin.Role, Epoch: s.begin.Epoch, Digest: s.digest, Gate: g.State, Next: "inspect"}
+	v := s.localView(g)
+	// The pull caller owns the reconnect. Terminal gate cleanup stays local.
+	if v.Pull && v.Role == Source && !s.terminal() && v.Next != "inspect" {
+		v.PullCaller = s.begin.Peer
+		v.Next = "recover-on-peer"
+	}
+	return v
+}
+
+func (s state) localView(g zapgate.Gate) View {
+	v := View{Pull: len(s.records) > 0 && s.records[0].PullHello != "", Plan: s.plan, Tx: s.tx, Phase: s.phase, Role: s.begin.Role, Epoch: s.begin.Epoch, Digest: s.digest, Gate: g.State, Next: "inspect"}
 	if s.prior != nil {
 		if s.phase == "aborted" && g == *s.prior {
 			v.Next = "none"

@@ -63,21 +63,11 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	if err != nil {
 		return p, err
 	}
-	g, m, err := zapgate.Status(slot.Root)
+	m, err := p.inspectSource(ctx, slot)
 	if err != nil {
 		return p, err
 	}
-	if slot.PeerHostID != peer || m.Control != slot.Control || m.Env != env || m.Incarnation != slot.Incarnation || m.RootPath != slot.Root {
-		return p, fmt.Errorf("NOT_AUTHORIZED: destination or source binding differs from the registered slot")
-	}
-	p.Source = g
-	if g.State != zapgate.StateOpen || g.Reason != "" {
-		return p, fmt.Errorf("UNSETTLED_STATE: source gate is not open")
-	}
-	if stage, err := zapgate.ReadStage(m, g); err != nil || stage != nil {
-		return p, unsettled("offline stage")
-	}
-	history, err := zaptx.Observe(m, g)
+	history, err := zaptx.Observe(m, p.Source)
 	if err != nil {
 		return p, err
 	}
@@ -85,10 +75,6 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		if err := zapprocess.CheckWriters(ctx, slot.Created); err != nil {
 			return p, err
 		}
-	}
-	p.Scope, err = loadPlanScope(ctx, slot.Workspace, env, slot.Root)
-	if err != nil {
-		return p, err
 	}
 	if push == nil {
 		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
@@ -145,4 +131,27 @@ func (p *planReport) inspectLocal(ctx context.Context, slot zapslot.Slot, m zapg
 	var err error
 	p.Handoffs, err = planHandoffs(slot.Root, p.roots, waivers)
 	return err
+}
+
+func (p *planReport) inspectSource(ctx context.Context, slot zapslot.Slot) (zapgate.Marker, error) {
+	env, peer := slot.Env, p.Peer
+	g, m, err := zapgate.Status(slot.Root)
+	if err != nil {
+		return zapgate.Marker{}, err
+	}
+	if slot.PeerHostID != peer || m.Control != slot.Control || m.Env != env || m.Incarnation != slot.Incarnation || m.RootPath != slot.Root {
+		return zapgate.Marker{}, fmt.Errorf("NOT_AUTHORIZED: destination or source binding differs from the registered slot")
+	}
+	p.Source = g
+	if g.State != zapgate.StateOpen || g.Reason != "" {
+		return zapgate.Marker{}, fmt.Errorf("UNSETTLED_STATE: source gate is not open")
+	}
+	if stage, err := zapgate.ReadStage(m, g); err != nil || stage != nil {
+		return zapgate.Marker{}, unsettled("offline stage")
+	}
+	p.Scope, err = loadPlanScope(ctx, slot.Workspace, env, slot.Root)
+	if err != nil {
+		return zapgate.Marker{}, err
+	}
+	return m, nil
 }

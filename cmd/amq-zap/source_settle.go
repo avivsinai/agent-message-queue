@@ -16,6 +16,10 @@ func (p *planReport) settlePush(slot zapslot.Slot) error {
 	if p.Destination.Versions["zap_push"] != "1" {
 		return &zapwire.Refusal{Code: "NOT_SUPPORTED", Line: fmt.Sprintf("peer %q does not advertise zap_push version 1", slot.PeerHostID)}
 	}
+	return p.settleReceipts(slot)
+}
+
+func (p *planReport) settleReceipts(slot zapslot.Slot) error {
 	scope := p.Scope
 	h, err := zapgate.Admit(slot.Root)
 	if err != nil {

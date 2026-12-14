@@ -79,6 +79,7 @@ func pushTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 
 // A source records the exact transaction before the peer can reserve a slot.
 type preparedSource struct {
+	pull    bool
 	slot    zapslot.Slot
 	marker  zapgate.Marker
 	plan    planReport
@@ -87,25 +88,34 @@ type preparedSource struct {
 }
 
 func prepareSource(slot zapslot.Slot, p planReport) (preparedSource, error) {
+	hist, err := zaptx.NextHistory(slot.Root)
+	if err != nil {
+		return preparedSource{}, err
+	}
+	return prepareSourceHistory(slot, p, hist)
+}
+
+func prepareSourceHistory(slot zapslot.Slot, p planReport, hist zaptx.History) (preparedSource, error) {
 	var src preparedSource
 	g, m, err := zapgate.Status(slot.Root)
 	if err != nil || g != p.Source || m.Incarnation != slot.Incarnation || slot.PeerHostID != p.Peer || slot.Control != m.Control {
 		return src, zaptx.ErrConflict
 	}
-	hist, err := zaptx.NextHistory(slot.Root)
-	if err != nil {
-		return src, err
-	}
 	if hist.Epoch != p.Destination.Epoch || hist.Epoch == ^uint64(0) {
 		return src, zaptx.ErrConflict
 	}
-	tx, err := zapRandomID()
-	if err != nil {
-		return src, err
-	}
-	nonce, err := zapRandomID()
-	if err != nil {
-		return src, err
+	tx, nonce := hist.PendingTx, ""
+	if hist.Pending != nil {
+		nonce = hist.Pending.Nonce
+	} else {
+		tx, err = zapRandomID()
+		if err != nil {
+			return src, err
+		}
+		nonce, err = zapRandomID()
+		if err != nil {
+			return src, err
+		}
 	}
 	h := zaptx.Hello{Proto: 1, Env: slot.Env, Role: zaptx.Source, Tx: tx, SrcSlot: slot.Incarnation, DstSlot: p.Destination.DstSlotIncarnation, Epoch: hist.Epoch + 1, Predecessor: hist.GrantHash, Nonce: nonce, Versions: zapwire.LocalVersions(version), TrackerRemote: p.Scope.Tracker.Remote}
 	return preparedSource{slot: slot, marker: m, plan: p, history: hist, hello: h}, nil
@@ -117,12 +127,16 @@ func (src preparedSource) begin() error {
 	// Start takes the authenticated counterparty's role, not our outgoing role.
 	remote := h
 	remote.Role = zaptx.Destination
-	return zaptx.Start(slot.Root, peer, remote, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+	start := zaptx.Start
+	if src.pull {
+		start = zaptx.StartPull
+	}
+	return start(slot.Root, peer, remote, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		current, err := zapslot.Load(env)
 		if err != nil || current != slot {
 			return zaptx.Slot{}, zaptx.History{}, zaptx.ErrUnauthorized
 		}
-		history := zaptx.History{Epoch: src.history.Epoch, GrantHash: src.history.GrantHash}
+		history := src.history
 		return zaptx.Slot{Env: env, Peer: peer, Local: slot.Incarnation, Remote: h.DstSlot, Role: zaptx.Source}, history, nil
 	})
 }

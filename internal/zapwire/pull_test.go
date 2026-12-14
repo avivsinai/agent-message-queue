@@ -229,3 +229,38 @@ func TestReviewPullAgreement(t *testing.T) {
 		})
 	}
 }
+
+// A refused Prepared used to close the reversed pipe before the source
+// could release the destination reservation.
+func TestPullPreparedFailureAllowsAbort(t *testing.T) {
+	h := pullHello()
+	cfg := pullConfig(h, nil)
+	cfg.SourceServe = func(ctx context.Context, c *Conn, h zaptx.Hello) error {
+		if _, err := c.Prepared(ctx); err == nil {
+			return errors.New("expected preparation refusal")
+		}
+		if err := c.Abort(ctx, h.Tx); err != nil {
+			return err
+		}
+		return c.Reply(frameAck, struct {
+			Tx string `json:"tx"`
+		}{h.Tx})
+	}
+	conn, left, done := pullPair(t, cfg)
+	got, err := conn.Pull(t.Context(), zaptx.Pull{Proto: 1, Env: h.Env, DstSlot: h.DstSlot, Epoch: 1, Versions: h.Versions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("prepare failed")
+	var aborted string
+	err = conn.ReceivePull(t.Context(), mustTestHost(t, "server"), ServerConfig{
+		Peer: "server", Versions: h.Versions,
+		AuthorizeHello: func(string, zaptx.Hello) error { return nil },
+		Prepared:       func() (zaptx.Prepared, error) { return zaptx.Prepared{}, failure },
+		Abort:          func(tx string) error { aborted = tx; return nil },
+	}, got)
+	_ = left.Close()
+	if sourceErr := <-done; sourceErr != nil || (!errors.Is(err, failure) || errors.Is(err, zaptx.ErrConflict)) || aborted != h.Tx {
+		t.Fatalf("source=%v destination=%v aborted=%q", sourceErr, err, aborted)
+	}
+}
