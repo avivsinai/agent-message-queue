@@ -57,9 +57,9 @@ func readGateLearningState(t *testing.T, home string) (string, struct {
 func TestGateLearningAskStoresNoSecretOrRawInput(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
-	command := "gh pr merge 42 --body '{\"password\":\"VSECRETC\"}'"
+	command := testMergeCommand + " --body password=VSECRETC"
 	var output bytes.Buffer
-	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, command)), &output); code != 0 {
+	if code := RunGateHook(home, strings.NewReader(gatePayloadRaw(cwd, command)), &output); code != 0 {
 		t.Fatalf("exit = %d", code)
 	}
 	if _, decision, _ := gateResponse(t, output.String()); decision != "ask" {

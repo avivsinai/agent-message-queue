@@ -16,7 +16,7 @@ func TestClaudeGateExternalApprovalStartsWithoutWaiting(t *testing.T) {
 	home, cwd := fixture.home, fixture.cwd
 	raw, err := json.Marshal(map[string]any{
 		"hook_event_name": "PreToolUse", "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": cwd,
-		"tool_use_id": "toolu_external_1", "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+		"tool_use_id": "toolu_external_1", "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +63,9 @@ func TestClaudeGateExternalApprovalStartsWithoutWaiting(t *testing.T) {
 	wantCommand := "allow " + request.ID + " " + opened.ID + " once"
 	if !strings.Contains(opened.Text, wantCommand) {
 		t.Fatalf("dialog text = %q, want %q", opened.Text, wantCommand)
+	}
+	if !strings.Contains(opened.Text, "PR #42 (github.com/example/project) head: 0123456789abcdef0123456789abcdef01234567") {
+		t.Fatalf("external dialog does not name the PR head: %q", opened.Text)
 	}
 	if request.DialogID != opened.ID || request.DialogBinding != "gate-external-e2e" {
 		t.Fatalf("request dialog binding = %+v", request)

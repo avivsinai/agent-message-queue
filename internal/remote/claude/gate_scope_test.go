@@ -19,8 +19,9 @@ func queueScopeHookCall(t *testing.T) actiongate.Call {
 	policy := gate.Policy{Enabled: true}
 	facts := gate.Facts{
 		Session: "harness-1", Harness: harnessClaude, Cwd: work, OwnerChannel: "terminal",
-		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42","actor":"wrong-seat","base_root":"/wrong-root","queue_session":"wrong-session","harness_session":"wrong-harness"}`),
-		Repository: gate.Repository{Worktree: work, CurrentBranch: "feature/test", TagsComplete: true},
+		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","actor":"wrong-seat","base_root":"/wrong-root","queue_session":"wrong-session","harness_session":"wrong-harness"}`),
+		Repository:        gate.Repository{Worktree: work, CurrentBranch: "feature/test", TagsComplete: true},
+		PullRequestTarget: "42", PullRequestRepo: "github.com/example/project", PullRequestHead: testPullRequestHead,
 	}
 	match, err := gate.Decide(policy, facts)
 	if err != nil || match.Decision != gate.Ask {

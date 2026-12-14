@@ -34,7 +34,7 @@ type doctorGateCall struct {
 
 var doctorGateCalls = []doctorGateCall{
 	{name: "ordinary command", tool: "Bash", toolInput: json.RawMessage(`{"command":"make test"}`)},
-	{name: "pull request merge", tool: "Bash", toolInput: json.RawMessage(`{"command":"gh pr merge 42"}`)},
+	{name: "pull request merge", tool: "Bash", toolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}`)},
 	{name: "force push", tool: "Bash", toolInput: json.RawMessage(`{"command":"git push --force origin feature"}`)},
 	{name: "git configuration edit", tool: "Edit", toolInput: json.RawMessage(`{"file_path":".git/config","old_string":"old","new_string":"new"}`)},
 	{name: "ordinary file read", tool: "Read", toolInput: json.RawMessage(`{"file_path":"README.md"}`)},

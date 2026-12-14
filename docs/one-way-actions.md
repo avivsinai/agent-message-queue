@@ -67,6 +67,33 @@ install-approval-hook` can mirror a terminal dialog to Buzz. A match without
 an available owner channel is denied. Agent text claiming that the owner
 approved does not count as a decision or a channel.
 
+A GitHub pull-request merge must select one literal PR number with a literal
+host-qualified `HOST/OWNER/REPO` through `--repo`, or one strict HTTPS PR URL.
+Host-relative repository names are denied. Hosts are canonical lowercase names;
+uppercase, `www.` hosts, GitHub subdomains, and extra labels before a `ghe.com`
+tenant are denied, while enterprise and `TENANT.ghe.com` hosts are preserved.
+Dynamic targets and repositories are
+denied, including repository flags before `merge`. A merge must also include
+`--match-head-commit` with exactly one 40-character lowercase commit SHA.
+Unquoted shell expansions, shell comments, non-shell whitespace, brace
+expansion, and glob patterns (including parenthesized groups) after `merge`
+are denied because they can remove or replace the target or head flag. Shell
+redirections are also denied. Only known merge flags are accepted, including
+grouped short flags with values. A
+merge in a compound command is denied when another part is unverified. A
+missing, malformed, unknown, or duplicated flag is denied before AMQ creates an
+approval request. `--disable-auto` needs no head because it does not merge. The
+approval names the resolved PR number, host-qualified repository, and head SHA. All three are
+typed approval fingerprint fields. A different PR, repository, or SHA needs a
+new approval. Boolean flags accept only bare form or exact `true` and `false`
+values. GitHub checks the SHA when a direct merge or auto-merge enable is
+requested. A later push can change what a deferred auto-merge or merge queue
+merges; the approval does not pin that later operation.
+
+Limit: an unknown wrapper such as `xargs`, `find -exec`, `watch`, `setsid`,
+`doas`, or `parallel` is not parsed as a merge. It keeps the previous approval
+behavior and does not bind a PR head.
+
 Limit: in `default` or `acceptEdits`, a mod can still skip the hook's `ask`
 unless managed settings or a Team/Enterprise login applies. In that
 configuration, started-failure evidence can reflect a mod decision rather
@@ -459,7 +486,7 @@ separately; do not write approval text into the call.
 
 ```sh
 amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
-{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42"}}
+{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
 JSON
 ```
 
