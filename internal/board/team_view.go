@@ -3,10 +3,25 @@ package board
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
+
+// teamRecordSessions computes Team session candidates before launch state
+// filters closed records. It includes declared teams and every record,
+// including record-only teams, independent of station and usage evidence.
+func teamRecordSessions(roster []RosterSession, records map[string]teamRecordFacts) map[string]bool {
+	sessions := make(map[string]bool, len(records))
+	for _, group := range readTeam(roster, nil, nil).Sessions {
+		sessions[group.Session] = true
+	}
+	for session := range records {
+		sessions[session] = true
+	}
+	return sessions
+}
 
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
@@ -14,6 +29,46 @@ func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
+	candidates := teamRecordSessions(m.Roster, records)
+	rosterSeats := make(map[usage.RosterKey]bool)
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			rosterSeats[usage.RosterKey{Session: agent.Session, Handle: agent.Handle}] = true
+		}
+	}
+	sessionIndex := make(map[string]int, len(seats.Sessions))
+	for i, session := range seats.Sessions {
+		sessionIndex[session.Session] = i
+	}
+	// Team-only recovery: a record keeps its exact role-less roster seats on
+	// Team. The launch check below decides closed-record eligibility. Coders
+	// keeps its separate projection unchanged.
+	notOnTeam := make([]TeamSeat, 0, len(seats.NotOnTeam))
+	for _, seat := range seats.NotOnTeam {
+		key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
+		if candidates[seat.Session] && seat.Role == "" && rosterSeats[key] {
+			i, exists := sessionIndex[seat.Session]
+			if !exists {
+				i = len(seats.Sessions)
+				sessionIndex[seat.Session] = i
+				seats.Sessions = append(seats.Sessions, TeamSession{Session: seat.Session, Agents: []TeamSeat{}})
+			}
+			seats.Sessions[i].Agents = append(seats.Sessions[i].Agents, seat)
+			continue
+		}
+		notOnTeam = append(notOnTeam, seat)
+	}
+	seats.NotOnTeam = notOnTeam
+	var recordOnly []string
+	for session := range candidates {
+		if _, exists := sessionIndex[session]; !exists {
+			recordOnly = append(recordOnly, session)
+		}
+	}
+	slices.Sort(recordOnly)
+	for _, session := range recordOnly {
+		seats.Sessions = append(seats.Sessions, TeamSession{Session: session, Agents: []TeamSeat{}})
+	}
 	var members []teamMemberRef
 	for _, session := range seats.Sessions {
 		for _, seat := range session.Agents {
@@ -29,7 +84,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 	}
-	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions))}
+	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0}
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out
@@ -53,9 +108,6 @@ func (s Snapshot) fillTeam(m *Model) {
 				teamSeats = append(teamSeats, seat)
 			}
 		}
-		if len(teamSeats) == 0 {
-			continue
-		}
 		record, hasRecord := records[group.Session]
 		launchView := sessionLaunchView{LeadHandle: publishedLeads[group.Session]}
 		if launch, ok := launches[group.Session]; ok {
@@ -68,7 +120,7 @@ func (s Snapshot) fillTeam(m *Model) {
 		agents := teamAgentFaces(teamSeats)
 		for i := range agents {
 			for _, question := range conversation.Questions {
-				if question.By == agents[i].Handle && question.Waiting {
+				if question.By == agents[i].Handle && question.FromSession == group.Session && question.Waiting {
 					agents[i].Waiting = append(agents[i].Waiting, question)
 				}
 			}
@@ -108,6 +160,7 @@ func (s Snapshot) fillTeam(m *Model) {
 		}
 	}
 	m.TeamPage = out
+	m.TeamPage.Org = buildTeamOrg(*m)
 }
 
 func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {
@@ -232,5 +285,9 @@ func openTeamSessions(sessions []TeamSessionPage) []TeamSessionPage {
 }
 
 func teamViewFields(m Model) map[string]any {
-	return map[string]any{"teams": openTeamSessions(m.TeamPage.Sessions)}
+	fields := map[string]any{"teams": openTeamSessions(m.TeamPage.Sessions)}
+	if m.TeamPage.Org != nil {
+		fields["org"] = m.TeamPage.Org
+	}
+	return fields
 }
