@@ -612,12 +612,28 @@ func (p privacySweep) run(t *testing.T, args ...string) []byte {
 	return out
 }
 
+func (p privacySweep) commandEnvironment(args []string) []string {
+	if len(args) > 0 {
+		switch args[0] {
+		case "attach", "detach", "cancel", "reopen", "dismiss", "bind-claude-list", "unbind-claude-list":
+			environment := slices.Clone(p.env)
+			for i, entry := range environment {
+				if strings.HasPrefix(entry, "AM_ROOT=") {
+					environment[i] = "AM_ROOT=" + p.store.BaseRoot
+				}
+			}
+			return environment
+		}
+	}
+	return p.env
+}
+
 func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]byte, int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.exe, args...)
-	cmd.Dir, cmd.Env = p.dir, p.env
+	cmd.Dir, cmd.Env = p.dir, p.commandEnvironment(args)
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	code := 0
@@ -1023,7 +1039,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, sweep.exe, args...)
-			cmd.Dir, cmd.Env = dir, sweep.env
+			cmd.Dir, cmd.Env = dir, sweep.commandEnvironment(args)
 			out, err := cmd.CombinedOutput()
 			if ctx.Err() != nil {
 				t.Fatalf("amq-board %s exceeded its round-trip bound", args)

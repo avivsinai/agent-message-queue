@@ -23,6 +23,11 @@ func actorInstructionFlags(common *commonFlags) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
+	if common.Me == thread.HumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), common.Me); err != nil {
+			return err
+		}
+	}
 	me, err := normalizeHandle(common.Me)
 	if err != nil {
 		return UsageError("--me: %v", err)
@@ -168,6 +173,11 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if common.Me == thread.HumanHandle {
+		if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
+			return err
+		}
+	}
 	// instruction promote/resolve/supersede writes lifecycle records: admit
 	// before any mutation.
 	admission, err := admitZapGate(root.Base())
@@ -207,11 +217,6 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected,
 		InstructionSHA256: digest, State: state, Kind: kind, Assignee: assignee, SuccessorID: successor,
 		MessageID: actionID, Created: now, Reason: reason}
-	if common.Me == thread.HumanHandle {
-		if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
-			return err
-		}
-	}
 	record, lifecycle, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)

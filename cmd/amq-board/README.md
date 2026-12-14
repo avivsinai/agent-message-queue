@@ -139,6 +139,15 @@ Floor sits under More. More also lists each declared team by session. `/<token>/
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
+The Team page also shows a read-only chart from the same team records and
+seat projection. One recorded coordinator sits above every open team.
+Each team puts consultants beside its declared lead, with coders below. Missing
+or ambiguous coordinators and leads, undeclared roles, and empty teams are
+named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
+Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
+the Inbox view. The same nested list works at desktop and phone widths,
+without execution controls or another data read.
+
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
@@ -353,8 +362,11 @@ marked overdue. A bead shows its `bd show` command.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
-("read by `<handle>` at `<time>`" or "delivered, not read yet"). A row
-counted here never counts in Needs you, the Inbox headline, or mail.
+("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
+settled by `amq thread settle --superseded-by <owner-message-id>` instead
+shows `settled in chat` and links the cited newer owner message; it is not
+an answer and has no delivery receipt. A row counted here never counts in
+Needs you, the Inbox headline, or mail.
 
 `Decided without you` lists two-way-door decisions an agent made on its
 own inside `decided_window` (default 24 h). The owner can overrule with

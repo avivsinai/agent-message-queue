@@ -98,16 +98,18 @@ func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	}
 	harness := `
 const vm = require("vm");
-const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; return null;}, querySelectorAll(s){if (s === ".team-session") return [alpha, beta]; return [];}};
-const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha"}, closest(s){return s === ".view" ? view : null;}};
-const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta"}, closest:s => alpha.closest(s)};
+const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return [alpha, beta]; return [];}};
+const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
+const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
 const title = {textContent:"alpha"};
+const empty = {hidden:true, textContent:""};
+const chartSelections = [];
 function node(href) {return {href, attrs:{}, getAttribute(){return this.href;}, setAttribute(k,v){this.attrs[k]=v;if(k === "href")this.href=v;}, removeAttribute(k){delete this.attrs[k];}};}
 const links = [node("#team%2falpha"), node("#team/beta"), node("#view-team")];
 const byID = {"team/alpha":alpha, "team/beta":beta};
 const context = {
   document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){if(s === '[data-primary-team]')return links[2];return s === 'section[data-view="team"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="team"]' ? links : [];}},
-  window:{location:{hash:"#team/beta"}}
+  window:{location:{hash:"#team/beta"}, amqRenderTeamOrg(view, selectedID){chartSelections.push(selectedID);}}
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
@@ -119,12 +121,19 @@ assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
 assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
 assert.strictEqual(links[2].href, "#team/beta", "top-level Teams link");
 assert.strictEqual(links[2].attrs["aria-current"], "page", "Teams aria-current");
+assert.strictEqual(chartSelections.at(-1), "beta", "valid team chart selection");
+context.window.location.hash = "#team/missing";
+context.window.amqRestoreTeamChat(view);
+assert.strictEqual(empty.hidden, false, "missing team notice shown");
+assert.strictEqual(chartSelections.at(-1), null, "missing team hides chart");
 context.window.location.hash = "#team%2falpha";
 context.window.amqRestoreTeamChat(view);
 if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].attrs["aria-current"] !== "page" || links[1].attrs["aria-current"]) {
   throw new Error("the encoded session fragment did not select alpha");
 }
 assert.strictEqual(links[2].href, "#team/alpha", "encoded top-level Teams link");
+assert.strictEqual(empty.hidden, true, "valid team hides notice");
+assert.strictEqual(chartSelections.at(-1), "alpha", "valid team restores chart");
 `
 	runPageScript(t, harness, string(data))
 }
