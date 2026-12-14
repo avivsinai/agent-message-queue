@@ -126,11 +126,22 @@ func (s *bridgeStateStore) resetNotice(cfg BridgeConfig, details string) {
 	}
 }
 
-// fitPending applies the pending-only byte budget. The baseline does not
-// consume it; save applies the separate limit to the combined checkpoint.
-func (s *bridgeStateStore) fitPending() error {
+// fitPending applies both the independent pending budget and the combined
+// checkpoint budget. An oversized baseline gets no combined trim: save refuses
+// it below while the bounded pending queue stays in memory.
+func (s *bridgeStateStore) fitPending(lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
+	base, err := json.Marshal(bridgeStateFile{
+		Version: bridgeStateVersion, Identity: s.identity,
+		LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
+		DroppedEvents: s.dropped + len(s.pending),
+	})
+	if err != nil {
+		return err
+	}
 	available := maxPendingEventBytes
-	var err error
+	if remaining := maxBridgeStateBytes - 1 - len(base); remaining >= 0 && remaining < available {
+		available = remaining
+	}
 	encoded := make([][]byte, len(s.pending))
 	for i, event := range s.pending {
 		encoded[i], err = json.Marshal(event)
@@ -175,7 +186,7 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 		s.pending = append([]BridgeEvent(nil), s.pending[excess:]...)
 		s.dropped += excess
 	}
-	err := s.fitPending()
+	err := s.fitPending(lastStates, lastDepsSatisfied)
 	if s.dropped > droppedBefore {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
 	}

@@ -412,6 +412,46 @@ func TestBridgeLargeBaselineKeepsSmallPending(t *testing.T) {
 	}
 }
 
+// PR #2463 review: the combined budget trims old pending events instead of stalling saves.
+func TestBridgeLargeBaselineTrimsPendingToCombinedBudget(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.save(map[string]string{"one": "small"}, map[string]bool{})
+	before, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := map[string]string{"one": TaskStatusInProgress + ":" + strings.Repeat("x", 3<<20)}
+	for _, id := range []string{"old", "middle", "new"} {
+		store.pending = append(store.pending, BridgeEvent{
+			Type: "task_completed", TaskID: id, Status: TaskStatusCompleted,
+			Evidence: map[string]any{"payload": strings.Repeat("x", 500<<10)},
+		})
+	}
+	store.save(baseline, map[string]bool{})
+	if store.dirty {
+		t.Fatal("combined checkpoint within 4 MiB was refused")
+	}
+	after, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) == string(before) {
+		t.Fatal("combined-budget save did not replace the old checkpoint")
+	}
+	reopened, _, _, resume, err := openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("reload combined checkpoint: resume = %v, err = %v", resume, err)
+	}
+	if len(reopened.pending) != 2 || reopened.dropped != 1 || reopened.pending[0].TaskID != "middle" || reopened.pending[1].TaskID != "new" {
+		t.Fatalf("reloaded pending = %#v, dropped = %d; want middle,new and one drop", reopened.pending, reopened.dropped)
+	}
+}
+
 // PR #2463 review: the final checkpoint, not only pending events, obeys the read cap.
 func TestBridgeOversizedBaselinePreservesPreviousCheckpoint(t *testing.T) {
 	root := t.TempDir()
