@@ -16,7 +16,8 @@ amq-zap worktree import --repo DIR [--worktree ID ...] [--at ID=PATH ...] FILE
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. An empty selection selects every registered worktree. Export
+artifact path. zap moves linked worktrees; the main checkout stays and is the
+anchor. An empty selection selects every registered worktree. Export
 prints each worktree's id next to its path; on import, `--worktree` selects
 ids or recorded paths, and `--at ID=PATH` places a worktree at a different
 repository-relative path than the one it was recorded under. The import
@@ -146,19 +147,21 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
 | Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
 
-## Inspect a transfer
+## Restore the declared layout
+
+After activation on the destination, run plain `amq launch --session SESSION` in the project to create the declared team layout with a fresh local binding. If the moved environment has no team record, start its seats by hand. `LauncherPane`, focus, and OS window position are not restored.
+
+## Inspect a transfer and choose a recovery action
 
 Use the queue root and the transaction ID from the transfer. The ID consists
 of 32 lowercase hexadecimal digits.
 
 ```sh
 amq-zap status --root "$root" --tx "$tx" --json
-amq-zap abort --root "$root" "$tx" --json
-amq-zap recover --root "$root" "$tx" --json
 ```
 
 `status` is read-only. `abort` and `recover` use the local journal and
-authenticated peer to finish safe recorded operations. Omit `--json` for
+contact the authenticated peer when needed. Omit `--json` for
 text output.
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
@@ -169,17 +172,30 @@ text output.
   blocks a new transfer even if the source has yet to close its gate.
   Run `recover` to confirm peer cleanup and release any source fence.
   After peer confirmation, the source removes the aborted transfer archive.
-  After a grant, abort exits 6 and only recovery is allowed.
+  After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
   the committed scope and uses the recorded handoff waivers. After sealing,
   it checks the archive against the journal digest. A prepared destination
   returns its original nonce. Once granted, recovery replays the same grant,
   waits for activation and finishes acknowledgement and surrender.
   An acknowledged source finishes only its local gate change. Destination
-  recovery replays the recorded activation.
+  recovery replays the recorded activation and may install files and worktrees
+  and open the destination gate.
 - A source still at `begin` or an older fence without recorded scope requires
   `abort`. The destination keeps partial staging until activation or abort. Inspect the
   transaction with `status` before deciding whether to abort.
+
+To cancel a source transfer before a grant, run the abort command.
+
+```sh
+amq-zap abort --root "$root" "$tx" --json
+```
+
+To finish a recorded decision, run the recovery command.
+
+```sh
+amq-zap recover --root "$root" "$tx" --json
+```
 
 Status JSON retains `read_only: true`. Successful abort and recovery return
 the resulting transaction view. An uncertain outcome exits nonzero without
@@ -189,9 +205,10 @@ reopening source admission.
 
 Try `amq-zap recover --root R TX` first. If the peer will never answer,
 `amq-zap abort --root R TX --settle-local` lets the owner release a pending
-abort on an open source. Check the peer, slots and transaction at the
+source abort before a grant. Check the peer, slots and transaction at the
 terminal and type `settle-local TX`. This records a local decision without
-a peer acknowledgement. It cannot cancel a grant or reopen a closed gate.
+a peer acknowledgement. It reopens only this transfer’s fence and cannot
+cancel a grant.
 The old peer may still be fenced. Resolve its reservation before reuse.
 
 ## Reclaim a retired owner
@@ -216,7 +233,24 @@ gate remains closed with reason `recovery`; it does not reopen ordinary
 writes. A retry after a crash resumes the same attested incarnation.
 Historical transactions remain readable as lineage, but a late transaction
 or recovery from the retired incarnation returns `SUPERSEDED` and sends no
-grant. Archive and backlog reconciliation are separate follow-up work.
+grant. Use the owner terminal to reconcile the reclaimed checkpoint.
+
+1. Run `amq-zap reconcile ENV` to inspect the transaction, checkpoint digest
+   and number of messages with unknown outcomes.
+2. Run `amq-zap reconcile ENV --archive-all DIGEST` and type
+   `archive-all DIGEST`. The command writes and checks a read-only archive
+   in the slot control directory before removing portable queue records.
+   It keeps the plain roster and empty mailbox directories for the base and
+   each session. The archive preserves message and thread IDs, read mail
+   and receipts. The gate stays closed. After interruption, run the
+   inspection again and follow the printed command.
+3. Run `amq-zap reconcile ENV --discharge DIGEST`. Review every inbox/new
+   entry, including the archive path and the optional resend command.
+   Check whether the work already happened on the retired host. Type
+   `discharge DIGEST` to reopen the queue. No messages or receipts are
+   created. To repeat selected work after discharge, run its printed
+   command as the owner. Each send creates a new message from `user`.
+   Keep the archive and body files private.
 
 ## Check a transfer
 
@@ -241,7 +275,7 @@ a repository with a linked worktree at `trees/app` can declare this scope.
   "env": "demo",
   "root": ".agent-mail",
   "sessions": [],
-  "repositories": [{"id": "app", "worktrees": ["trees/app"]}],
+  "repositories": [{"id": "app", "anchor": ".", "worktrees": ["trees/app"]}],
   "seats": ["builder"],
   "tracker": {"kind": "none", "remote": ""}
 }

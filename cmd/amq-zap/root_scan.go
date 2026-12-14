@@ -40,6 +40,13 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 	for _, item := range items {
 		name := item.Name()
 		rel := path.Join(prefix, name)
+		if rel == "meta/zap" {
+			info, err := dir.Lstat(name)
+			if err != nil || !info.IsDir() || item.Type()&os.ModeSymlink != 0 {
+				return unsupported(rel)
+			}
+			continue
+		}
 		if !zapstate.Safe(name) || name == ".git" || item.Type()&os.ModeSymlink != 0 {
 			return unsupported(rel)
 		}
@@ -194,7 +201,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 
 func queueDir(name string, mail map[string]bool) error {
 	switch name {
-	case "agents", "threads", "meta", "meta/launch", "meta/removing", "bridge", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
+	case "agents", "threads", "meta", "meta/zap", "meta/launch", "meta/removing", "bridge", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
 		return nil
 	}
 	p := strings.Split(name, "/")
@@ -226,6 +233,16 @@ func queueDir(name string, mail map[string]bool) error {
 }
 
 func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
+	// Session creation leaves an empty, host-local advisory lock.
+	if hash, ok := strings.CutPrefix(name, "meta/launch/create-"); ok {
+		if hash, ok = strings.CutSuffix(hash, ".lock"); ok && len(hash) == 24 && strings.Trim(hash, "0123456789abcdef") == "" {
+			data, err := readRecord(b, rel)
+			if err != nil || len(data) != 0 {
+				return true, unsettled(rel)
+			}
+			return true, nil
+		}
+	}
 	switch name {
 	case "meta/config.json":
 		return false, nil

@@ -85,7 +85,9 @@ func (b *CmuxBackend) Detect() DetectResult {
 		cmuxUnsupported(&result, "cmux socket_path: "+err.Error())
 		return result
 	}
-	result.HostIdentity = host
+	hostID := currentHostIdentity(host)
+	result.HostIdentity = hostID.identity()
+	result.machine, result.hostname = hostID.machine, hostID.hostname
 	result.InstanceIdentity = cmuxInstancePrefix + socket
 	if !caps.ProtocolIsInt {
 		cmuxUnsupported(&result, "cmux capabilities.version must be protocol integer 2")
@@ -469,7 +471,7 @@ func (b *CmuxBackend) Reclaim(req ReclaimRequest) (ReclaimResult, error) {
 		Resources:   ResourceIdentitySet{Version: ResourceSetVersion, Resources: resources},
 		Placement:   req.Journal.Placement,
 	}
-	if !detect.Available || detect.HostIdentity != binding.HostIdentity ||
+	if !detect.Available || compareHostIdentity(binding.HostIdentity, detect.hostIdentity()) != identityMatch ||
 		detect.InstanceIdentity != binding.InstanceIdentity || cmuxProfile().Identity() != binding.Profile {
 		return ReclaimResult{Status: ReclaimForeign, Evidence: "cmux runtime identity changed", Resources: resources}, nil
 	}

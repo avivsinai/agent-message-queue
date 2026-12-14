@@ -334,7 +334,7 @@ func TestDoctorGateSelfTestReportsMissingAndUnreadableHooks(t *testing.T) {
 		home := t.TempDir()
 		setDoctorGateSelfTestHome(t, home)
 		check := checkGateHookSelfTest()
-		if check.Status != "warn" || !strings.Contains(check.Message, "not installed") {
+		if check.Status != "warn" || !strings.Contains(check.Message, "not installed") || !strings.Contains(check.Message, "amq-remote claude install-gate-hook") {
 			t.Fatalf("missing hook check = %+v", check)
 		}
 	})

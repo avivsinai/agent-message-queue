@@ -25,12 +25,16 @@ func reclaimJSON(t *testing.T, value any) []byte {
 	return raw
 }
 
-func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
+func fencedSlot(t *testing.T, seed func(string)) (zapslot.Slot, string) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	mustOK(t, err)
 	root, workspace, control := filepath.Join(dir, "queue"), filepath.Join(dir, "workspace"), filepath.Join(dir, "control")
 	mustOK(t, fsq.EnsureRootDirs(root))
+	if seed != nil {
+		seed(root)
+	}
 	mustOK(t, os.Mkdir(workspace, 0700))
 	if code := run([]string{"slot", "add", "demo", "--root", root, "--workspace", workspace, "--control", control, "--peer", "hostb", "--json"}); code != 0 {
 		t.Fatalf("slot add: exit %d", code)
@@ -47,9 +51,14 @@ func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
 	g, m, err := zapgate.Status(root)
 	mustOK(t, err)
 	mustOK(t, zaptx.FenceSource(m, tx, g))
-	retiredGate, _, err := zapgate.Status(root)
+	return before, tx
+}
+func TestReclaimAttestsReplaysAndRetiresLateRecovery(t *testing.T) {
+	before, tx := fencedSlot(t, nil)
+	root, control := before.Root, before.Control
+	retiredGate, m, err := zapgate.Status(root)
 	mustOK(t, err)
-	g = retiredGate
+	g := retiredGate
 	if g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
 		t.Fatalf("source gate: %+v", g)
 	}

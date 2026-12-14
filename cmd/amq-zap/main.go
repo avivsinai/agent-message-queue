@@ -19,6 +19,7 @@
 //	amq-zap abort --root R TX [--settle-local]
 //	amq-zap recover --root R TX
 //	amq-zap reclaim ENV
+//	amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
 //
 //	   amq-zap serve --stdio --root R
 //	   amq-zap root export --root B FILE
@@ -61,6 +62,10 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+func zapCommandContext() context.Context {
+	return workspace.WithZapGitConfig(context.Background())
+}
+
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "--version" {
 		fmt.Println(zapVersionText())
@@ -71,6 +76,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "reconcile":
+		return zapRunReconcile(args[1:])
 	case "reclaim":
 		return zapRunReclaim(args[1:])
 	case "root":
@@ -180,6 +187,7 @@ func zapUsageText() string {
   amq-zap abort --root R TX [--settle-local]       (request pre-grant abort)
   amq-zap recover --root R TX     (resume a durable transfer decision)
   amq-zap reclaim ENV             (two terminal confirmations)
+  amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
   amq-zap serve --stdio --root R
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE
@@ -221,7 +229,7 @@ func zapRunExport(args []string, jsonOut bool) int {
 		return 2
 	}
 	artifact := fs.Arg(0)
-	manifest, err := workspace.ZapWorktreeExport(context.Background(), *repo, worktrees, artifact)
+	manifest, err := workspace.ZapWorktreeExport(zapCommandContext(), *repo, worktrees, artifact)
 	if err != nil {
 		return zapReportError(err)
 	}
@@ -260,7 +268,7 @@ func zapRunImport(args []string, jsonOut bool) int {
 		zapUsage()
 		return 2
 	}
-	manifest, err := workspace.ZapWorktreeImport(context.Background(), *repo, fs.Arg(0), worktrees, placements)
+	manifest, err := workspace.ZapWorktreeImport(zapCommandContext(), *repo, fs.Arg(0), worktrees, placements)
 	if err != nil {
 		return zapReportError(err)
 	}
