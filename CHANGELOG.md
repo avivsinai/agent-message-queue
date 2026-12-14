@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.273.0](https://github.com/avivsinai/agent-message-queue/compare/v0.272.0...v0.273.0) (2026-12-14)
+
+
+### Features
+
+* **board:** key public board labels to one installation ([#2498](https://github.com/avivsinai/agent-message-queue/issues/2498)) ([9329459](https://github.com/avivsinai/agent-message-queue/commit/93294592ae9a93aa398b0cdad5e082b0a11618c7))
+* **board:** refuse board writes from agent sessions ([#2491](https://github.com/avivsinai/agent-message-queue/issues/2491)) ([6ab1722](https://github.com/avivsinai/agent-message-queue/commit/6ab17227b55196e45208da3eaf7b4b991e78a23a))
+* **board:** show open teams as an organization chart ([#2495](https://github.com/avivsinai/agent-message-queue/issues/2495)) ([9319ef5](https://github.com/avivsinai/agent-message-queue/commit/9319ef58847694d0666a329f406e19bea6e21e75))
+* **gate:** ask before changing the shared main checkout while seats exist ([#2418](https://github.com/avivsinai/agent-message-queue/issues/2418)) ([a0f654b](https://github.com/avivsinai/agent-message-queue/commit/a0f654b4497bea37d201601bdae35e0f6da6e2e7))
+* **launch:** mark managed Pi seats with their session ID ([#2524](https://github.com/avivsinai/agent-message-queue/issues/2524)) ([059c201](https://github.com/avivsinai/agent-message-queue/commit/059c2018911b4d2fadaca8c13abbd86541e61acd))
+* **thread:** settle a question with a newer owner chat message ([#2448](https://github.com/avivsinai/agent-message-queue/issues/2448)) ([2d90447](https://github.com/avivsinai/agent-message-queue/commit/2d904479a2558db984fcbe50c368f1995959eb4f))
+
+
+### Bug Fixes
+
+* **remote:** refuse unreadable settled questions ([#2528](https://github.com/avivsinai/agent-message-queue/issues/2528)) ([38bcd92](https://github.com/avivsinai/agent-message-queue/commit/38bcd927649c11a6d16e8f344c78216392ff0eb5))
+* **swarm:** deliver task changes made while the bridge was down ([#2463](https://github.com/avivsinai/agent-message-queue/issues/2463)) ([153933b](https://github.com/avivsinai/agent-message-queue/commit/153933bb51398c5911cdf0179af3450a9b1d30f0))
+
 ## [0.272.0](https://github.com/avivsinai/agent-message-queue/compare/v0.271.0...v0.272.0) (2026-12-14)
 
 
