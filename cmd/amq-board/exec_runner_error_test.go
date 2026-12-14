@@ -19,6 +19,7 @@ import (
 
 // A successful command may leave a background helper holding stdout. The
 // board returns the captured prefix and reports that the output is incomplete.
+// Maintainer review 19:08Z: forced close must not return a successful prefix.
 func TestRunLimitedBoundsDescendantOutputAfterSuccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
@@ -29,12 +30,26 @@ func TestRunLimitedBoundsDescendantOutputAfterSuccess(t *testing.T) {
 	log.SetOutput(&logs)
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
-	out, err := (execRunner{}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
 printf 'held output'
 printf 'drain-warning' >&2
 exit 0`, "sh", gate}, 1<<20)
-	if err := os.WriteFile(gate, []byte("release\n"), 0o600); err != nil {
-		t.Fatal(err)
+		done <- result{out, err}
+	}()
+	var out []byte
+	var err error
+	select {
+	case got := <-done:
+		out, err = got.out, got.err
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunLimited did not close output held by a descendant")
 	}
 	if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "held output" {
 		t.Fatalf("RunLimited = %q, %v; want held output with an incomplete-output error", out, err)
@@ -44,6 +59,7 @@ exit 0`, "sh", gate}, 1<<20)
 	}
 }
 
+// Maintainer review 19:08Z: post-exit cancellation preserves the context error.
 func TestRunLimitedPostExitCancellationReturnsContextError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")

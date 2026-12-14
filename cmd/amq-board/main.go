@@ -666,7 +666,8 @@ func logPrivateCommandError(argv []string, err error) {
 
 // RunStream streams stdout of one command up to maxOut bytes into consume
 // without buffering the full output in memory. On overflow or cancellation the
-// whole process group is killed, and WaitDelay bounds descendant-held pipes.
+// whole process group is killed, matching RunLimited. Stdout is read until
+// EOF; WaitDelay bounds only a stderr pipe that a descendant holds open.
 func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error {
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)

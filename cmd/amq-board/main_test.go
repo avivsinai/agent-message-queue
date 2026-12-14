@@ -333,6 +333,7 @@ func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
 	}
 }
 
+// Commit 760c6da4a: a closed stdin after early exit is not a command error.
 func TestRunLimitedIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
@@ -346,6 +347,7 @@ func TestRunLimitedIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
 	}
 }
 
+// Commit 760c6da4a: a closed stdin after early exit is not a command error.
 func TestRunStreamIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
@@ -362,6 +364,7 @@ func TestRunStreamIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
 	}
 }
 
+// Maintainer review 20:07Z: finite input must not keep cmd.Wait blocked.
 func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
@@ -389,6 +392,7 @@ func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	}
 }
 
+// Maintainer review 07:07Z: nonempty stderr must not hide an incomplete drain.
 func TestRunStreamPreservesIncompleteOutputWithStderr(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
@@ -398,14 +402,21 @@ func TestRunStreamPreservesIncompleteOutputWithStderr(t *testing.T) {
 printf 'prefix'
 printf 'drain-warning' >&2
 exit 0`, "sh", gate}
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
 	var out []byte
-	err := (execRunner{}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
-		var readErr error
-		out, readErr = io.ReadAll(r)
-		return readErr
-	})
-	if writeErr := os.WriteFile(gate, []byte("release\n"), 0o600); writeErr != nil {
-		t.Fatal(writeErr)
+	done := make(chan error, 1)
+	go func() {
+		done <- (execRunner{}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+			var readErr error
+			out, readErr = io.ReadAll(r)
+			return readErr
+		})
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunStream waited for a descendant that holds stderr")
 	}
 	if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "prefix" {
 		t.Fatalf("output = %q, error = %v; want prefix with incomplete-output error", out, err)
@@ -478,6 +489,7 @@ type syntheticErrorReader struct{ err error }
 
 func (r syntheticErrorReader) Read([]byte) (int, error) { return 0, r.err }
 
+// Maintainer review 07:07Z: nonempty stderr must not hide a stdin reader error.
 func TestRunnersPreserveStdinReaderErrorWithStderr(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
@@ -507,6 +519,7 @@ func TestRunnersPreserveStdinReaderErrorWithStderr(t *testing.T) {
 
 // Review #2476: an inherited stdin whose writer stays open must not keep
 // cmd.Wait blocked before the successful-output grace starts.
+// Maintainer review 20:07Z: finite input must not keep cmd.Wait blocked.
 func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
