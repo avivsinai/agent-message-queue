@@ -191,6 +191,12 @@ func TestGateLearningDisabledPolicyCreatesNoStateOrLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.MkdirAll(filepath.Join(queue, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(queue, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("AM_ROOT", queue)
 	t.Setenv("AM_ME", "agent")
 	payload := strings.Replace(gatePayload(cwd, "make test"), `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PermissionDenied"`, 1)
@@ -248,6 +254,11 @@ func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
+			store, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(binding.EnvPath, filepath.Join(store, "binding.json"))
 			for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
 				t.Setenv(name, "")
 				if err := os.Unsetenv(name); err != nil {

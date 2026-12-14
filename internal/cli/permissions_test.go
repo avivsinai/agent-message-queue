@@ -65,6 +65,8 @@ func permissionEnableQueuePolicy(t *testing.T, root string) {
 
 func permissionPhoneBinding(t *testing.T, root, actor string) {
 	t.Helper()
+	// An inherited binding path must not receive this fixture.
+	t.Setenv(binding.EnvPath, filepath.Join(secureTempDirForTest(t), "binding.json"))
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Skip("no process identity on this platform")
@@ -419,6 +421,9 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 func TestPermissionsQueueStatusPolicyUnavailableKeepsFallback(t *testing.T) {
 	for _, mode := range []string{"disabled", "missing", "unreadable", "corrupt"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "unreadable" && os.Geteuid() == 0 {
+				t.Skip("permission bits are not enforced for root")
+			}
 			home := permissionTestHome(t)
 			root := t.TempDir()
 			if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
@@ -459,6 +464,10 @@ func TestPermissionsQueueStatusPolicyUnavailableKeepsFallback(t *testing.T) {
 			}
 			if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
 				t.Fatalf("%s policy status = %s, %v", mode, output, err)
+			}
+			text, err := captureStdout(t, func() error { return runPermissions([]string{"status"}) })
+			if err != nil || !strings.Contains(text, "kit questions remain active") {
+				t.Fatalf("%s policy text = %q, %v; want the local question flow kept active", mode, text, err)
 			}
 		})
 	}
