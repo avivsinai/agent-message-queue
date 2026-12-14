@@ -738,7 +738,13 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 // #2448 review: an absent target is closed and uses the closing reply, not an unreadable refusal.
 func TestAskDeliveryMissingQuestionUsesClosingReply(t *testing.T) {
 	root := t.TempDir()
-	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {
+	for _, agent := range []string{"alpha", thread.HumanHandle} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An unrelated unreadable header is not evidence about the absent target.
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(root, thread.HumanHandle), "unrelated.md"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
