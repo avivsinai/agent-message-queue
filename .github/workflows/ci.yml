@@ -125,7 +125,7 @@ jobs:
           $env:TMP = Join-Path $env:RUNNER_TEMP "amq-testenv"
           $env:TEMP = $env:TMP
           New-Item -ItemType Directory -Force $env:TMP | Out-Null
-          go test ./internal/testenv -run '^TestPrivateHome' -count=1
+          go test ./internal/testenv -count=1
       # Focused regex, not the full fsq suite. read/monitor/DLQ capture all
       # claim through the same MoveNewToCur primitive proven here.
       - name: Claim primitive and maildir contracts
