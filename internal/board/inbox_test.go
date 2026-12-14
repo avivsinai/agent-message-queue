@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -125,6 +126,47 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 			t.Errorf("Inbox page lacks %q", want)
 		}
 	}
+	var terminal strings.Builder
+	if err := WriteViewText(&terminal, m, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		" · about 5 min\n",
+		"    Look for: Check <price> & \"contrast\".\n",
+		"    Open <preview> (example.com): https://example.com/preview?a=1&b=2\n",
+	} {
+		if !strings.Contains(terminal.String(), want) {
+			t.Errorf("terminal Inbox lacks %q:\n%s", want, terminal.String())
+		}
+	}
+}
+
+func TestTerminalInboxTriageCleansEveryValue(t *testing.T) {
+	longURL := "https://example.com/" + strings.Repeat("long-path-", 20)
+	model := Model{GeneratedAt: requestNow, Inbox: Inbox{Items: []OwnerItem{{
+		ID: "question/terminal", Kind: "question", Title: "Check the terminal", Since: requestNow.Add(-time.Hour),
+		LookFor: "check\u202ethis", Effort: "minutes",
+		Links: []format.Link{
+			{Label: "danger\x1b[31m", URL: longURL},
+			{Label: "bad URL", URL: "https://example.com/\x1b[31m"},
+		},
+	}}}}
+	var out strings.Builder
+	if err := WriteViewText(&out, model, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"    Look for: check?this\n",
+		"    danger?[31m (example.com): " + longURL + "\n",
+		"    bad URL (): https://example.com/?[31m\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("terminal Inbox lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.ContainsAny(out.String(), "\x1b\u202e") {
+		t.Fatalf("terminal Inbox emitted a raw control character: %q", out.String())
+	}
 }
 
 func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
@@ -165,6 +207,13 @@ func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "javascript:") || strings.Contains(out.String(), "Hidden with the bad block") {
 				t.Fatal("invalid stored triage reached the Inbox page")
+			}
+			var terminal strings.Builder
+			if err := WriteViewText(&terminal, m, "inbox"); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(terminal.String(), "javascript:") || strings.Contains(terminal.String(), "Hidden with the bad block") {
+				t.Fatal("invalid stored triage reached the terminal Inbox")
 			}
 		})
 	}
