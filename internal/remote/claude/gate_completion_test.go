@@ -2,7 +2,6 @@ package claude
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,7 +61,7 @@ func TestGateTranscriptErrorDoesNotReleaseApprovedExecution(t *testing.T) {
 	}
 	defer scope.Close()
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
-		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: json.RawMessage(`{"command":"gh pr merge 42"}`)}
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: testMergeInput()}
 	if err := completeHarnessTool(scope.Store(), identity, false, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +80,7 @@ func TestGatePendingTranscriptErrorDoesNotCreateRetryApproval(t *testing.T) {
 	}
 	defer scope.Close()
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
-		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: json.RawMessage(`{"command":"gh pr merge 42"}`)}
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: testMergeInput()}
 	if err := completeHarnessTool(scope.Store(), identity, false, false, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}

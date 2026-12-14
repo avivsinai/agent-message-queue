@@ -58,7 +58,7 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	call := func(callID, event string) string {
 		raw, err := json.Marshal(map[string]any{
 			"hook_event_name": event, "session_id": "gate-session", "permission_mode": "default", "cwd": cwd,
-			"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+			"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +90,7 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	permission, err := json.Marshal(map[string]any{
 		"hook_event_name": "PermissionRequest", "session_id": "gate-session", "cwd": cwd,
 		"transcript_path": filepath.Join(t.TempDir(), "session.jsonl"),
-		"tool_name":       "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+		"tool_name":       "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +231,7 @@ func TestGateNoPromptApprovalCannotBeLedgerCreated(t *testing.T) {
 			home, cwd := fixture.home, fixture.cwd
 			call := func(id string) string {
 				raw, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": cwd,
-					"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}})
+					"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand}})
 				if err != nil {
 					t.Fatal(err)
 				}
