@@ -82,6 +82,10 @@ and leaves harness and launch processes alone. Close still serializes with the
 session lease when the session folder exists. If that folder is absent, close
 writes only the closed team record. Closing a launched record refers the owner
 to `amq launch close --session <session>`.
+Every declared write also stores a launch-owned name reservation in the base
+root under `WithSessionCreationLock`. The reservation survives child removal,
+keeps open and closed names unavailable for launch, and is written before the
+team record. Public Apply checks it before publishing a replacement child.
 `CheckLaunchAllowed` refuses both open and closed declared records because
 this record model has no new-generation field. It does not adopt a declared
 record or remap its seats. Declared records point to the launch-owned,

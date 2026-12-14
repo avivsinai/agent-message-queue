@@ -131,6 +131,9 @@ func TestCloseDeclaredRecordWithoutSessionFolder(t *testing.T) {
 	if err != nil || stored.State != "closed" {
 		t.Fatalf("stored close = %+v, %v", stored, err)
 	}
+	if info, err := os.Stat(filepath.Join(root, launch.DeclaredReservationPath("alpha"))); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("durable name reservation = %+v, %v", info, err)
+	}
 }
 
 func TestCloseDeclaredRecordRefusesHeldSessionLease(t *testing.T) {

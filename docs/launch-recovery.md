@@ -100,6 +100,10 @@ present unreadable, invalid, or wrong-version fact fails closed with the
 re-declaration remedy. A valid fact refuses launch into both open and closed
 declared sessions. If a record write fails after the fact is published,
 re-running `amq team declare` repairs the orphan fact by writing the record.
+Declaration also writes a base-root name reservation under the shared session
+creation lock before publishing the record. The reservation survives child
+removal. Both Apply creation paths validate it under that lock and return
+`action_required/session_declared` without publishing a replacement child.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

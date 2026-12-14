@@ -208,7 +208,7 @@ func TestTeamDeclareRefusesIdentityConflicts(t *testing.T) {
 }
 
 func TestTeamDeclareRefusesCoderRoleConflicts(t *testing.T) {
-	for _, role := range []string{"coordinator", "lead"} {
+	for _, role := range []string{"coordinator", "lead", "consultant"} {
 		t.Run(role, func(t *testing.T) {
 			fixture := newTeamDeclareFixture(t)
 			fixture.publish(t, "writer", "codex", role, "gpt-astra", fixture.repo)

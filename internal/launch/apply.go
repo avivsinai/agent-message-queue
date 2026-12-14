@@ -124,6 +124,10 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	}
 	if state.sessionRoot == nil {
 		err = WithSessionCreationLock(state.baseRoot, state.target.Session, func() error {
+			if refusal, refused := applyDeclaredReservationRefusal(state.baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
+				result = refusal
+				return nil
+			}
 			result, err = applyUnderAuthority(ctx, request, dependencies, state, nil)
 			return err
 		})
@@ -436,6 +440,10 @@ func applyMissingBaseRoot(ctx context.Context, request ApplyRequest, dependencie
 		}
 	}
 	err = WithSessionCreationLock(baseRoot, state.target.Session, func() error {
+		if refusal, refused := applyDeclaredReservationRefusal(baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
+			result = refusal
+			return nil
+		}
 		result, err = applyPreparedUnderAuthority(ctx, request, dependencies, state, nil, prepared, decisions)
 		return err
 	})
@@ -859,6 +867,15 @@ func WithSessionCreationLock(base *fsq.DeliveryRoot, session string, operation f
 	}
 	defer func() { returnErr = errors.Join(returnErr, lock.Unlock(file)) }()
 	return operation()
+}
+
+func applyDeclaredReservationRefusal(base *fsq.DeliveryRoot, session string, subjectSchema int) (ApplyResult, bool) {
+	if err := CheckDeclaredReservation(base, session); err != nil {
+		result := applyActionResult(PrepareResult{SubjectSchema: subjectSchema}, "session_declared")
+		result.FailureDetail = err.Error()
+		return result, true
+	}
+	return ApplyResult{}, false
 }
 
 func acquireExistingApplyLease(state *prepareTargetState, nonce string) (*Lease, error) {

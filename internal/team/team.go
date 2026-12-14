@@ -455,7 +455,7 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 	}
 	defer func() { _ = layer.Close() }()
 	defer func() { _ = teams.Close() }()
-	return withRecordsLock(teams, func() (returnErr error) {
+	writeRecords := func() (returnErr error) {
 		write := func(value Record, manifest bool) error {
 			if err := value.validate(); err != nil {
 				return fmt.Errorf("invalid team record: %w", err)
@@ -508,6 +508,9 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 					return err
 				}
 			}
+			if err := launch.WriteDeclaredReservation(root, record.Session); err != nil {
+				return err
+			}
 		}
 		if readErr == nil {
 			if stored.Origin == OriginDeclared && record.State == "closed" {
@@ -540,7 +543,13 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 		}
 		record.initModelHistory()
 		return write(record, true)
-	})
+	}
+	if record.Origin == OriginDeclared {
+		return launch.WithSessionCreationLock(root, record.Session, func() error {
+			return withRecordsLock(teams, writeRecords)
+		})
+	}
+	return withRecordsLock(teams, writeRecords)
 }
 
 func recordsEqual(a, b Record) bool {

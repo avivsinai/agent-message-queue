@@ -797,6 +797,9 @@ and one explicit decision for each required action. It recomputes the subject
 under that schema and fails closed if state changed. A declared or invalid
 launch fact returns `action_required` with reason `launch_lease_unavailable`;
 the public result does not include the internal fact diagnostic or remedy.
+When a closed declaration's child is absent, a durable base-root reservation
+returns `action_required` with reason `session_declared` before any replacement
+child is published.
 
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes

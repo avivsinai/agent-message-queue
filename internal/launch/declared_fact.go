@@ -1,6 +1,8 @@
 package launch
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,35 +51,90 @@ func WriteDeclaredFact(root *fsq.DeliveryRoot, lease *Lease, team string) error 
 // present unreadable or invalid fact. The launch lease is already held here.
 func checkDeclaredFact(root *fsq.DeliveryRoot) error {
 	session := filepath.Base(root.Base())
-	file, info, err := root.OpenRegularNoFollow(DeclaredFactPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	present, err := readDeclaration(root, DeclaredFactPath, session)
 	if err != nil {
 		return declaredFactError(session, err)
+	}
+	if !present {
+		return nil
+	}
+	return fmt.Errorf("team %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
+}
+
+// DeclaredReservationPath returns the base-root reservation for one session
+// name. It survives removal of the child session directory.
+func DeclaredReservationPath(session string) string {
+	sum := sha256.Sum256([]byte(session))
+	return filepath.Join(bindingDirectory, "declared-"+hex.EncodeToString(sum[:12])+".json")
+}
+
+// WriteDeclaredReservation durably reserves a declared team name in the base
+// root. The caller holds WithSessionCreationLock for this session.
+func WriteDeclaredReservation(root *fsq.DeliveryRoot, session string) error {
+	if root == nil {
+		return fmt.Errorf("missing pinned base root")
+	}
+	if err := fsq.ValidateHandle(session); err != nil {
+		return err
+	}
+	data, err := json.Marshal(declaredFact{Version: declaredFactVersion, Team: session})
+	if err != nil {
+		return err
+	}
+	path := DeclaredReservationPath(session)
+	_, err = root.WriteFileAtomic(bindingDirectory, filepath.Base(path), append(data, '\n'), 0o600)
+	return err
+}
+
+// CheckDeclaredReservation refuses reuse of a declared name even when its
+// child directory is absent. Creation callers hold WithSessionCreationLock.
+func CheckDeclaredReservation(root *fsq.DeliveryRoot, session string) error {
+	if root == nil {
+		return fmt.Errorf("missing pinned base root")
+	}
+	if err := fsq.ValidateHandle(session); err != nil {
+		return err
+	}
+	present, err := readDeclaration(root, DeclaredReservationPath(session), session)
+	if err != nil {
+		return declaredFactError(session, err)
+	}
+	if !present {
+		return nil
+	}
+	return fmt.Errorf("session %s has a declared team name reservation; launch into a new session", session)
+}
+
+func readDeclaration(root *fsq.DeliveryRoot, path, session string) (bool, error) {
+	file, info, err := root.OpenRegularNoFollow(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	defer func() { _ = file.Close() }()
 	if info.Mode().Perm() != 0o600 || info.Size() > maxDeclaredFactBytes {
-		return declaredFactError(session, fmt.Errorf("invalid size or permissions"))
+		return false, fmt.Errorf("invalid size or permissions")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxDeclaredFactBytes+1))
 	if err != nil {
-		return declaredFactError(session, err)
+		return false, err
 	}
 	if len(data) > maxDeclaredFactBytes {
-		return declaredFactError(session, fmt.Errorf("fact exceeds %d bytes", maxDeclaredFactBytes))
+		return false, fmt.Errorf("fact exceeds %d bytes", maxDeclaredFactBytes)
 	}
 	if err := format.RejectDuplicateJSONKeysFold(data, "$"); err != nil {
-		return declaredFactError(session, err)
+		return false, err
 	}
 	var fact declaredFact
 	if err := decodeStrict(data, &fact); err != nil {
-		return declaredFactError(session, err)
+		return false, err
 	}
 	if fact.Version != declaredFactVersion || fsq.ValidateHandle(fact.Team) != nil || fact.Team != session {
-		return declaredFactError(session, fmt.Errorf("unsupported version or team identity"))
+		return false, fmt.Errorf("unsupported version or team identity")
 	}
-	return fmt.Errorf("team %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
+	return true, nil
 }
 
 func declaredFactError(session string, err error) error {

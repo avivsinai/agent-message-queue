@@ -170,6 +170,30 @@ func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
 	}
 }
 
+func TestClosedDeclarationWithoutChildStopsPublicApply(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	declaredLaunchRecord(t, project, "collab", true)
+	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	if err := os.RemoveAll(sessionRoot); err != nil {
+		t.Fatal(err)
+	}
+	request := declaredRequest(project)
+	prepared, err := launchapi.Prepare(context.Background(), request)
+	if err != nil || prepared.Outcome != launchapi.PrepareOutcomeReady {
+		t.Fatalf("prepare with reserved absent child = %+v, %v", prepared, err)
+	}
+	result, err := launchapi.Apply(context.Background(), launchapi.ApplyRequestV1{
+		RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []launchapi.DecisionV1{},
+	})
+	if err != nil || result.Outcome != "action_required" || result.ReasonCode != "session_declared" {
+		t.Fatalf("Apply with reserved absent child = %+v, %v", result, err)
+	}
+	if _, err := os.Stat(sessionRoot); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Apply published a replacement child: %v", err)
+	}
+}
+
 func TestUnreadableRecordStopsLaunchBeforePlanning(t *testing.T) {
 	project, state := launchCLIFixture(t, "collab")
 	base := declaredLaunchRecord(t, project, "collab", false)

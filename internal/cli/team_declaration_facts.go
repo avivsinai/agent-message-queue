@@ -67,7 +67,7 @@ func resolveDeclaredSeatFacts(record *team.Record, base string) error {
 			seat.Program = observed.Harness
 			if observed.Launch != nil {
 				role := observed.Launch.Role
-				if role == "coordinator" || lead && role != "" && role != "lead" || !lead && role == "lead" {
+				if role == "coordinator" || lead && role != "" && role != "lead" || !lead && (role == "lead" || role == "consultant") {
 					return UsageError("role for handle %s conflicts with its live identity role %q", seat.Handle, role)
 				}
 				if seat.Worktree != "" && observed.Launch.Cwd != "" {
