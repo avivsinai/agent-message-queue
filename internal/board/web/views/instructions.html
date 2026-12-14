@@ -9,7 +9,13 @@
       {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
       {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
       {{if .Reason}}<p class="item-meta">Resolution reason: {{.Reason}}</p>{{end}}
+      {{if .AcceptedID}}<p class="item-meta">Deviation accepted: {{.AcceptedID}}</p>{{end}}
+      {{if .CanAccept}}<form data-dispatch-form="instruction.accept" data-item="{{.ID}}" data-expect="{{.CurrentID}}">
+        {{if $.WriteToken}}<button type="submit">Accept this deviation</button>{{end}}
+        <button type="button" class="copy" data-command="{{.AcceptCopy}}">Copy accept command</button>
+        <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+      </form>{{end}}
     </div></article>
-  {{else}}<div class="empty"><h2>No open promoted owner instructions.</h2></div>{{end}}</div>
+  {{else}}<div class="empty"><h2>No open or deviated promoted owner instructions.</h2></div>{{end}}</div>
   {{end}}
 </section>

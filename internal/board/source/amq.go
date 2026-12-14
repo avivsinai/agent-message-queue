@@ -357,7 +357,7 @@ func instructionListArgv(envData []byte) []string {
 	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
 		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
 	}
-	return append(argv, "--me", reservedHuman, "--state", "open", "--json")
+	return append(argv, "--me", reservedHuman, "--state", "open", "--include-deviations", "--json")
 }
 
 func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
@@ -367,7 +367,8 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 	}
 	rows := make([]board.OwnerInstruction, 0, len(projections))
 	for _, projection := range projections {
-		if projection.ErrorCode == "" && (projection.Lifecycle.State != instruction.StateOpen || projection.Lifecycle.PromotionID == "") {
+		retainedState := projection.Lifecycle.State == instruction.StateOpen || projection.Lifecycle.State == instruction.StateDeviated
+		if projection.ErrorCode == "" && (!retainedState || projection.Lifecycle.PromotionID == "") {
 			continue
 		}
 		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
@@ -377,7 +378,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 			ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
 			State: projection.Lifecycle.State, Created: projection.Record.Created,
 			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
-			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
+			AcceptedID: projection.Lifecycle.AcceptedID, Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
 			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode,
 		}
 		if row.Type == "" {
@@ -1101,8 +1102,8 @@ func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot strin
 		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
 			continue
 		}
-		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--state", "open", "--json"}
-		out, err := env.Run.Run(ctx, env.Dir, argv)
+		envData, _ := json.Marshal(map[string]string{"base_root": baseRoot})
+		out, err := env.Run.Run(ctx, env.Dir, instructionListArgv(envData))
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 			results[i].Result.InstructionsRead = false

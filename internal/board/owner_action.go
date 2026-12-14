@@ -152,6 +152,15 @@ func ValidateDispatchRequest(q AnswerRequest) bool {
 	return validDispatchShape(q) && len(q.Text) <= answerTextMaxBytes
 }
 
+// ValidateInstructionAccept admits only exact instruction and deviation IDs.
+// Client text, routes, context and provider arguments have no authority.
+func ValidateInstructionAccept(q AnswerRequest) bool {
+	return q.Action == ActionInstructionAccept && validOwnerActionID(q.ActionID) && validMessageID(q.Item) && validMessageID(q.Expect) &&
+		q.Option == "" && q.Text == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" &&
+		q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Payload == "" &&
+		len(q.Context) == 0 && len(q.Labels) == 0
+}
+
 // OwnerActionExpired matches completed-record retention. Saved-result
 // lookup runs first, so retained records still replay at the minute boundary.
 func OwnerActionExpired(id string, now time.Time) bool {
@@ -215,7 +224,7 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 		return teamCreateFingerprint(q)
 	case ActionCloseSession, ActionResumeSession:
 		return ownerLaunchFingerprint(q), nil
-	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
+	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish, ActionInstructionAccept:
 		return dispatchFingerprint(q), nil
 	default:
 		return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)

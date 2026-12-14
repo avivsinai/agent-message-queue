@@ -17,9 +17,10 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 		"amq session list --json":               []byte(`{"sessions":[]}`),
 		"amq who --json":                        []byte(`[]`),
 		"amq thread open --all-sessions --json": []byte(`{"schema":"amq/thread-open/v1"}`),
-		"amq instruction list --me user --state open --json": []byte(`[
+		"amq instruction list --me user --state open --include-deviations --json": []byte(`[
 			{"record":{"message_id":"open-1","type":"instruction","words":"Review the release evidence.","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"worker-a"}},
 			{"record":{"message_id":"done-1","type":"decision","words":"Use the safe option.","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"decision","state":"done","current_id":"resolve-1","assignee":"worker-b"}},
+			{"record":{"message_id":"deviated-1","type":"instruction","words":"Use the verified subset.","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"instruction","state":"deviated","current_id":"accept-1","resolution_id":"resolve-deviation-1","accepted_id":"accept-1","promotion_id":"promote-deviation-1","reason":"Verified subset"}},
 			{"record":{"message_id":"capture-1","type":"terminal_capture","words":"Unclassified words","created":"2026-01-03T11:00:00Z"},"lifecycle":{"type":"terminal_capture","state":"unpromoted"}},
 			{"record":{"message_id":"conflict-1","type":"instruction","words":"Conflicted words","created":"2026-01-01T11:00:00Z"},"lifecycle":{"type":"instruction","promotion_id":"promote-conflict","promoted_at":"2026-01-01T11:00:00Z","assignee":"worker-a"},"error_code":"conflict"}
 		]`),
@@ -28,16 +29,19 @@ func TestAMQReadListsPromotedOwnerInstructions(t *testing.T) {
 	if result.Status != board.StatusOK || result.ReadFailed {
 		t.Fatalf("result = %#v", result)
 	}
-	if !result.InstructionsRead || len(result.Instructions) != 2 {
+	if !result.InstructionsRead || len(result.Instructions) != 3 {
 		t.Fatalf("instructions = %#v, read = %v", result.Instructions, result.InstructionsRead)
 	}
-	open, conflict := result.Instructions[0], result.Instructions[1]
+	open, deviated, conflict := result.Instructions[0], result.Instructions[1], result.Instructions[2]
 	if open.ID != "open-1" || open.State != "open" || open.Assignee != "worker-a" || open.Words != "Review the release evidence." ||
 		open.PromotionID != "promote-1" || open.PromotedAt != "2026-01-02T12:00:00Z" {
 		t.Fatalf("open = %#v", open)
 	}
 	if conflict.ID != "conflict-1" || conflict.State != "error" || conflict.ErrorCode != "conflict" {
 		t.Fatalf("conflict = %#v", conflict)
+	}
+	if deviated.ID != "deviated-1" || deviated.State != "deviated" || deviated.AcceptedID != "accept-1" || deviated.Reason != "Verified subset" {
+		t.Fatalf("deviated = %#v", deviated)
 	}
 }
 
@@ -66,7 +70,7 @@ func TestAMQInstructionListSkippedWithoutLifecycleEvidence(t *testing.T) {
 func TestRefreshOwnerInstructions(t *testing.T) {
 	results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, InstructionsRead: true}}}
 	runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
-		want := "amq instruction list --root /base --ignore-session-pin --me user --state open --json"
+		want := "amq instruction list --root /base --ignore-session-pin --me user --state open --include-deviations --json"
 		if strings.Join(argv, " ") != want {
 			t.Fatalf("argv = %v", argv)
 		}
@@ -116,7 +120,7 @@ func TestAMQInstructionListUsesBaseRootForPinnedSession(t *testing.T) {
 			return []byte(`[]`), nil
 		case "amq thread open --all-sessions --json":
 			return []byte(`{"schema":"amq/thread-open/v1"}`), nil
-		case "amq instruction list --root /base --ignore-session-pin --me user --state open --json":
+		case "amq instruction list --root /base --ignore-session-pin --me user --state open --include-deviations --json":
 			called = true
 			return []byte(`[]`), nil
 		default:

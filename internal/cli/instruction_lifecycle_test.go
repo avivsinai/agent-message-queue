@@ -109,8 +109,10 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("deviation = %#v, %v", deviated, err)
 	}
 
-	if _, err := call("accept", input.EventID, "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil {
-		t.Fatal("agent accepted a deviation")
+	if _, err := call("accept", input.EventID, "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil ||
+		!strings.Contains(err.Error(), "instruction_id="+input.EventID) || !strings.Contains(err.Error(), "deviation_id="+deviated.Lifecycle.CurrentID) ||
+		!strings.Contains(err.Error(), "channel="+instruction.ChannelAgentSession) || !strings.Contains(err.Error(), "refusal=agent_channel") {
+		t.Fatalf("agent acceptance error = %v", err)
 	}
 	setOptionalEnv(t, envMe, "", false)
 	accepted, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json")

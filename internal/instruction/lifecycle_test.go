@@ -681,6 +681,14 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 		accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason {
 		t.Fatalf("accepted deviation = %#v, %v", accepted, err)
 	}
+	openProjections, err := ProjectOpen(root)
+	if err != nil || len(openProjections) != 0 {
+		t.Fatalf("open projections after acceptance = %#v, %v", openProjections, err)
+	}
+	retained, err := ProjectRetained(root)
+	if err != nil || len(retained) != 1 || retained[0].Lifecycle.AcceptedID != accept.MessageID || retained[0].Lifecycle.State != StateDeviated {
+		t.Fatalf("retained accepted deviation = %#v, %v", retained, err)
+	}
 	repeat := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
 	repeat.MessageID = "accept-repeat-" + input.EventID
 	repeat.ExpectedID = deviated.CurrentID

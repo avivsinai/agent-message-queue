@@ -60,6 +60,7 @@ type OwnerInstruction struct {
 	Created     string `json:"created"`
 	PromotionID string `json:"promotion_id,omitempty"`
 	CurrentID   string `json:"current_id,omitempty"`
+	AcceptedID  string `json:"accepted_id,omitempty"`
 	PromotedAt  string `json:"promoted_at,omitempty"`
 	ProgressAt  string `json:"progress_at,omitempty"`
 	Assignee    string `json:"assignee,omitempty"`
@@ -137,18 +138,21 @@ func cleanInstructionWords(s string) string {
 
 type instructionPageRow struct {
 	OwnerInstruction
-	Title string
-	Age   string
-	Clock string
+	Title      string
+	Age        string
+	Clock      string
+	CanAccept  bool
+	AcceptCopy string
 }
 
 type instructionViewPage struct {
-	Read bool
-	Rows []instructionPageRow
+	Read       bool
+	WriteToken string
+	Rows       []instructionPageRow
 }
 
-func buildInstructionPage(m Model) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, Rows: []instructionPageRow{}}
+func buildInstructionPage(m Model, writeToken string) instructionViewPage {
+	page := instructionViewPage{Read: m.InstructionsRead, WriteToken: writeToken, Rows: []instructionPageRow{}}
 	if !m.InstructionsRead {
 		return page
 	}
@@ -158,12 +162,18 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Type = clean(display.Type)
 		display.State = clean(display.State)
 		display.Created = clean(display.Created)
+		display.CurrentID = clean(display.CurrentID)
+		display.AcceptedID = clean(display.AcceptedID)
 		display.Assignee = clean(display.Assignee)
 		display.Reason = clean(display.Reason)
 		display.ErrorCode = clean(display.ErrorCode)
 		display.Words = cleanInstructionWords(display.Words)
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words)))}
+		row.CanAccept = instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
+		if row.CanAccept {
+			row.AcceptCopy = newAction("Copy accept command", "amq", "instruction", "accept", instruction.ID, "--expected", instruction.CurrentID, "--json").Command
+		}
 		if row.Title == "" {
 			row.Title = display.ID
 		}
@@ -214,6 +224,12 @@ func writeInstructions(b *strings.Builder, m Model) {
 		}
 		if instruction.Reason != "" {
 			fmt.Fprintf(b, "  reason: %s\n", clean(firstLine(instruction.Reason)))
+		}
+		if instruction.AcceptedID != "" {
+			fmt.Fprintf(b, "  deviation accepted: %s\n", clean(instruction.AcceptedID))
+		}
+		if instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
+			fmt.Fprintf(b, "  %s\n", newAction("Copy accept command", "amq", "instruction", "accept", instruction.ID, "--expected", instruction.CurrentID, "--json").Command)
 		}
 	}
 }

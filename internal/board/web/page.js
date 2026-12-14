@@ -1238,6 +1238,7 @@
       }
       payload.expect = form.dataset.expect;
       if (!payload.expect) { return {error: "Refresh the board to select the current assignment."}; }
+      if (action === "instruction.accept") { return {payload: payload}; }
       if (action === "dispatch.move") {
         var moveSeat = form.querySelector("[data-dispatch-seat]");
         var moveOpt = moveSeat && moveSeat.options[moveSeat.selectedIndex];
@@ -1346,6 +1347,7 @@
           else if (built.payload.action === "dispatch.reopen") { summary = (reply.replayed ? "Already reopened " : "Reopened ") + reply.item + " for " + reply.assignee + "."; }
           else if (built.payload.action === "dispatch.move") { summary = (reply.replayed ? "Already moved " : "Moved ") + reply.item + " to " + reply.assignee + "."; }
           else if (built.payload.action === "dispatch.finish") { summary = (reply.replayed ? "Already finished " : "Finished ") + reply.item + "."; }
+          else if (built.payload.action === "instruction.accept") { summary = (reply.replayed ? "Already accepted " : "Accepted ") + reply.item + (reply.id ? " (" + reply.id + ")" : "") + "."; }
           report(summary, false);
           delete form.dataset.actionId; delete form.dataset.draft;
           var briefInput = form.querySelector("[data-dispatch-brief]");

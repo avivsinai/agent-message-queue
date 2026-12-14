@@ -83,6 +83,14 @@ func allowlistedOwnerArgv(argv []string) bool {
 	switch argv[1] {
 	case "send":
 		return true
+	case "instruction":
+		if len(argv) == 7 && argv[2] == "show" && argv[3] != "" && !strings.HasPrefix(argv[3], "-") &&
+			argv[4] == "--me" && argv[5] == thread.HumanHandle && argv[6] == "--json" {
+			return true
+		}
+		return len(argv) == 9 && argv[2] == "accept" && argv[3] != "" && !strings.HasPrefix(argv[3], "-") &&
+			argv[4] == "--expected" && argv[5] != "" && !strings.HasPrefix(argv[5], "-") &&
+			argv[6] == "--me" && argv[7] == thread.HumanHandle && argv[8] == "--json"
 	case "dispatch":
 		if len(argv) < 5 {
 			return false
@@ -230,6 +238,9 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 				return refuse("the team is closed or its lead changed")
 			}
 		}
+	}
+	if q.Action == board.ActionInstructionAccept {
+		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 	}
 	var plan ownerActionPlan
 	if recovering {

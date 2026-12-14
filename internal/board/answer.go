@@ -21,16 +21,17 @@ import (
 )
 
 const (
-	ActionSendHandle     = "send.handle"
-	ActionChangeModel    = "model.change.request"
-	ActionRemoveCoder    = "team.coder.remove.request"
-	ActionCloseSession   = "close.session"
-	ActionResumeSession  = "resume.session"
-	ActionDispatchAssign = "dispatch.assign"
-	ActionDispatchReopen = "dispatch.reopen"
-	ActionDispatchMove   = "dispatch.move"
-	ActionDispatchFinish = "dispatch.finish"
-	ActionGateDeny       = "gate.deny"
+	ActionSendHandle        = "send.handle"
+	ActionChangeModel       = "model.change.request"
+	ActionRemoveCoder       = "team.coder.remove.request"
+	ActionCloseSession      = "close.session"
+	ActionResumeSession     = "resume.session"
+	ActionDispatchAssign    = "dispatch.assign"
+	ActionDispatchReopen    = "dispatch.reopen"
+	ActionDispatchMove      = "dispatch.move"
+	ActionDispatchFinish    = "dispatch.finish"
+	ActionGateDeny          = "gate.deny"
+	ActionInstructionAccept = "instruction.accept"
 )
 
 func validGateRequestID(id string) bool {
@@ -61,6 +62,8 @@ type AnswerResult struct {
 	ActionID      string             `json:"action_id,omitempty"`
 	Reason        string             `json:"reason,omitempty"`
 	Outcome       string             `json:"outcome,omitempty"`
+	Channel       string             `json:"channel,omitempty"`
+	DeviationID   string             `json:"deviation_id,omitempty"`
 	CheckThread   string             `json:"check_thread,omitempty"`
 	Replayed      bool               `json:"replayed,omitempty"`
 	Indeterminate bool               `json:"indeterminate,omitempty"`
@@ -481,6 +484,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, q.Payload == "" && validDispatchShape(q)
+	case ActionInstructionAccept:
+		return q, ValidateInstructionAccept(q)
 	case ActionGateDeny:
 		// The state, actor/session and exact tool call come from the authorized
 		// store. The client selects only denial; agent text and claimed identity

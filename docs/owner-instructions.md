@@ -61,6 +61,7 @@ Useful JSON fields are:
 | `lifecycle.promoted_by` | The actual promoting actor. |
 | `lifecycle.assignee` | The agent that may record its own done/deviated result. |
 | `lifecycle.resolution_id` | The current done/deviated/supersede action. |
+| `lifecycle.accepted_id` | The owner action that accepted the exact deviation, when present. |
 | `lifecycle.actor` | The actual actor of that current resolution. |
 | `lifecycle.reason` | The exact deviation reason. |
 | `lifecycle.successor_id` | The linked replacement after owner supersession. |
@@ -147,6 +148,22 @@ An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
 instruction.
 
+The owner can accept the exact current deviation without erasing its reason:
+
+```sh
+amq instruction accept <event-id> --me user --root <root> --expected <deviation-id> --json
+```
+
+Only the unpinned owner terminal can accept. The instruction must be deviated,
+and `--expected` must name its current deviation ID. Agent channels, open or
+done records, stale IDs, and repeat acceptance are refused. Acceptance sets
+`lifecycle.accepted_id` and advances `lifecycle.current_id`; it keeps the
+state `deviated` and retains `resolution_id` and `reason`. It grants no
+execution permission. The Owner instructions board retains deviated rows,
+shows their acceptance, and offers the action only while `accepted_id` is
+empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
+and durable owner-action journal as other board mutations.
+
 For the board's overdue clock, dispatch the order with a direct reference:
 
 ```sh
@@ -176,7 +193,7 @@ different content is a conflict. Existing standing-order withdrawal remains a
 separate terminal fact. Lifecycle projection fails closed on unknown,
 unreadable, or divergent history.
 
-Promotion, resolution, and supersession are `event` messages with low priority,
+Promotion, resolution, acceptance, and supersession are `event` messages with low priority,
 passive notification, structured `context.instruction_lifecycle`, and immutable
 `refs` links. Owner-inbox delivery is the commit point and protects referenced
 evidence. An outbox-only copy after a crash has no lifecycle effect until an

@@ -124,10 +124,12 @@ func runInstructionList(args []string) error {
 	fs := flag.NewFlagSet("instruction list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	stateFlag := fs.String("state", "", "Set to open for explicitly promoted open records")
+	includeDeviationsFlag := fs.Bool("include-deviations", false, "With --state open, retain deviated records for the owner board")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
-	usage := usageWithFlags(fs, "amq instruction list [--state open] --json [options]",
+	usage := usageWithFlags(fs, "amq instruction list [--state open] [--include-deviations] --json [options]",
 		"List owner records and their lifecycle. --state open selects explicitly promoted open records.",
+		"--include-deviations retains deviated records for the owner board.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
 		"The open filter caches header flags at extensions/instructions/instruction-headers.json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
@@ -143,6 +145,9 @@ func runInstructionList(args []string) error {
 	if *stateFlag != "" && *stateFlag != instruction.StateOpen {
 		return UsageError("instruction list --state supports only open")
 	}
+	if *includeDeviationsFlag && *stateFlag != instruction.StateOpen {
+		return UsageError("instruction list --include-deviations requires --state open")
+	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
 	}
@@ -155,7 +160,9 @@ func runInstructionList(args []string) error {
 		return err
 	}
 	var projections []instruction.Projection
-	if *stateFlag == instruction.StateOpen {
+	if *includeDeviationsFlag {
+		projections, err = instruction.ProjectRetained(deliveryRoot)
+	} else if *stateFlag == instruction.StateOpen {
 		projections, err = instruction.ProjectOpen(deliveryRoot)
 	} else {
 		projections, err = instruction.ProjectAll(deliveryRoot)

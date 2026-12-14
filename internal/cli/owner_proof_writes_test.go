@@ -45,6 +45,12 @@ func TestOwnerProofMailboxWrites(t *testing.T) {
 			})
 			return err
 		}},
+		{name: "instruction-accept", run: func(t *testing.T, root string) error {
+			_, _, err := captureEnvOutput(t, func() error {
+				return runInstruction([]string{"accept", "capture-1", "--root", root, "--me", reservedHumanHandle, "--expected", "deviation-1", "--json"})
+			})
+			return err
+		}},
 		{name: "dispatch", run: func(t *testing.T, root string) error {
 			_, _, err := captureEnvOutput(t, func() error {
 				return dispatchWithTools([]string{"assign", "demo-1", "--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner assignment"}, func([]string) ([]byte, error) {

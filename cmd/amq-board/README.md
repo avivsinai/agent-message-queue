@@ -79,7 +79,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
-| `--view instructions` | Open, explicitly promoted owner instructions with exact words, lifecycle, assignee and overdue clock. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
+| `--view instructions` | Open and deviated, explicitly promoted owner instructions with exact words, lifecycle, assignee and overdue clock. Deviations retain their reason and acceptance. A live owner board can accept the exact current deviation through `instruction.accept`; stale, agent, repeat and non-deviated requests are refused. Unavailable optional reads say `not read` only in this view and do not change AMQ status or coverage. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |

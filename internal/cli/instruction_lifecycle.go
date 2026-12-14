@@ -185,8 +185,12 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	if err := actorInstructionFlags(common); err != nil {
 		return err
 	}
-	if (operation == instruction.ActionSupersede || operation == instruction.ActionAccept) && common.Me != thread.HumanHandle {
-		return UsageError("instruction %s must run as the reserved %q mailbox", operation, thread.HumanHandle)
+	if operation == instruction.ActionAccept && common.Me != thread.HumanHandle {
+		return UsageError("instruction accept instruction_id=%s deviation_id=%s channel=%s refusal=agent_channel",
+			idValue, expected, instruction.ChannelAgentSession)
+	}
+	if operation == instruction.ActionSupersede && common.Me != thread.HumanHandle {
+		return UsageError("instruction supersede must run as the reserved %q mailbox", thread.HumanHandle)
 	}
 	if !common.JSON {
 		return UsageError("instruction %s requires --json", operation)

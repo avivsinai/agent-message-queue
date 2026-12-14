@@ -129,6 +129,16 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 // ProjectOpen projects explicitly promoted records whose lifecycle is open.
 // Only records with lifecycle actions need the per-record lookup.
 func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
+	return projectRetained(root, false)
+}
+
+// ProjectRetained projects promoted records that remain on the owner board:
+// open instructions and deviations, including owner-accepted deviations.
+func ProjectRetained(root *fsq.DeliveryRoot) ([]Projection, error) {
+	return projectRetained(root, true)
+}
+
+func projectRetained(root *fsq.DeliveryRoot, includeDeviations bool) ([]Projection, error) {
 	history, lifecycle, err := scanInstructionHistoryForOpen(root)
 	if err != nil {
 		return nil, err
@@ -147,7 +157,7 @@ func ProjectOpen(root *fsq.DeliveryRoot) ([]Projection, error) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return projectHistoryRecords(root, history, ids, true)
+	return projectHistoryRecords(root, history, ids, true, includeDeviations)
 }
 
 // projectAll reads one header-filtered history snapshot, then projects every
@@ -163,10 +173,10 @@ func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return projectHistoryRecords(root, history, ids, false)
+	return projectHistoryRecords(root, history, ids, false, false)
 }
 
-func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, ids []string, openOnly bool) ([]Projection, error) {
+func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, ids []string, openOnly, includeDeviations bool) ([]Projection, error) {
 	out := make([]Projection, 0, len(ids))
 	for _, id := range ids {
 		record, err := Lookup(root, root.Base(), id)
@@ -194,7 +204,8 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		}
 		projection.ErrorCode = projectionErrorCode(projection.Err)
 		if openOnly {
-			if projection.Err == nil && (projection.Lifecycle.State != StateOpen || projection.Lifecycle.PromotionID == "") {
+			retainedState := projection.Lifecycle.State == StateOpen || includeDeviations && projection.Lifecycle.State == StateDeviated
+			if projection.Err == nil && (!retainedState || projection.Lifecycle.PromotionID == "") {
 				continue
 			}
 			if projection.Err != nil {
