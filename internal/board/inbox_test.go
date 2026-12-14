@@ -76,6 +76,80 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 	}
 }
 
+func TestInboxQuestionShowsTriage(t *testing.T) {
+	now := requestNow
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now.Add(-time.Hour))
+	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"}]}}`
+	if err := json.Unmarshal([]byte(context), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), now, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
+	}
+	it := m.Inbox.Items[0]
+	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 1 || it.Links[0].Label != "Open <preview>" {
+		t.Fatalf("triage = look_for %q, effort %q, links %+v", it.LookFor, it.Effort, it.Links)
+	}
+	if len(it.Answer) == 0 {
+		t.Fatal("triage removed the question's answer commands")
+	}
+	raw, err := json.Marshal(it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"look_for":`, `"effort":"minutes"`, `"links":[`} {
+		if !strings.Contains(string(raw), field) {
+			t.Errorf("Inbox JSON lacks %s: %s", field, raw)
+		}
+	}
+	page := buildInboxPage(m.Inbox, now)
+	if got := page.Items[0].Effort; got != "about 5 min" {
+		t.Fatalf("effort words = %q, want about 5 min", got)
+	}
+	for effort, want := range map[string]string{"glance": "about 1 min", "deep": "15 min or more"} {
+		if got := buildInboxItem(OwnerItem{Effort: effort}, now).Effort; got != want {
+			t.Errorf("effort %q = %q, want %q", effort, got, want)
+		}
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`<span>about 5 min</span>`,
+		`<strong>Look for:</strong> Check &lt;price&gt; &amp; &#34;contrast&#34;.`,
+		`<a href="https://example.com/preview?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">Open &lt;preview&gt;</a>`,
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("Inbox page lacks %q", want)
+		}
+	}
+}
+
+func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"javascript:alert(1)"}]}}`
+	if err := json.Unmarshal([]byte(context), &ask.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	it := m.Inbox.Items[0]
+	if it.LookFor != "" || it.Effort != "" || len(it.Links) != 0 {
+		t.Fatalf("invalid triage reached the model: %+v", it)
+	}
+	if len(it.Answer) == 0 {
+		t.Fatal("invalid triage removed the valid decision's answers")
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "javascript:") || strings.Contains(out.String(), "Hidden with the bad block") {
+		t.Fatal("invalid stored triage reached the Inbox page")
+	}
+}
+
 // Live board 2026-11-28: PR #1664 asked for the owner's review, was flagged
 // Needs you on Flow, and appeared in neither the Inbox nor the count: the
 // Inbox read only the Waiting column and needsYou only task cards. The Flow
