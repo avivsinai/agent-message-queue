@@ -43,18 +43,26 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 	var expired []Question
 	_, err := updateRecordedState(root, key, func(state *recordedState) (bool, error) {
 		for otherKey, other := range state.Records {
-			if otherKey == string(key) || !questionOpen(other) || !now.After(other.Question.Created.Add(QuestionLease)) {
+			if other.Status != Pending || other.Question == nil {
+				continue
+			}
+			if other.ClosePending {
+				expired = append(expired, *other.Question)
+				continue
+			}
+			if !questionOpen(other) || !now.After(other.Question.Created.Add(QuestionLease)) {
 				continue
 			}
 			other.Published = false
 			other.Question.PublishedAt = time.Time{}
 			other.SuppressUntil = now.UTC().Add(ReaskDelay)
 			other.PhoneClosed = true
+			other.ClosePending = true
 			state.Records[otherKey] = other
 			expired = append(expired, *other.Question)
 		}
 		record, exists := state.Records[string(key)]
-		if !exists || record.Status != Pending || record.Published || record.SuppressUntil.After(now) || len(Offered(Class(record.Event))) == 1 {
+		if !exists || record.Status != Pending || record.Published || record.ClosePending || record.SuppressUntil.After(now) || len(Offered(Class(record.Event))) == 1 {
 			return len(expired) > 0, nil
 		}
 		open := 0
@@ -74,6 +82,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			digest := sha256.Sum256([]byte(key))
 			record.Question = &Question{ID: id, Thread: "permlearn/" + hex.EncodeToString(digest[:]), From: actor, Created: now.UTC()}
 			record.PhoneClosed = false
+			record.ClosePending = false
 		}
 		record.SuppressUntil = time.Time{}
 		candidate, err := questionMessage(record, Class(event))
@@ -104,8 +113,25 @@ func closeExpiredQuestions(root *fsq.DeliveryRoot, expired []Question, err error
 	for _, question := range expired {
 		if closeErr := CloseQuestion(root, question, "The learning question lease expired."); closeErr != nil {
 			err = errors.Join(err, closeErr)
+		} else if markErr := markQuestionCloseDelivered(root, question.ID); markErr != nil {
+			err = errors.Join(err, markErr)
 		}
 	}
+	return err
+}
+
+func markQuestionCloseDelivered(root *fsq.DeliveryRoot, questionID string) error {
+	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		for key, record := range state.Records {
+			if record.Question == nil || record.Question.ID != questionID || !record.ClosePending {
+				continue
+			}
+			record.ClosePending = false
+			state.Records[key] = record
+			return true, nil
+		}
+		return false, nil
+	})
 	return err
 }
 
@@ -267,6 +293,7 @@ func suppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time, 
 			record.Question.PublishedAt = time.Time{}
 			record.SuppressUntil = now.UTC().Add(ReaskDelay)
 			record.PhoneClosed = phoneClosed
+			record.ClosePending = false
 			state.Records[key] = record
 			return true, nil
 		}

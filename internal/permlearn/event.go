@@ -70,20 +70,28 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, command))
 		return event, nil
 	}
-	for _, key := range []string{"command", "file_path", "url", "pattern", "path", "query", "prompt"} {
-		if text, ok := payload.ToolInput[key].(string); ok {
-			event.Shape = Redact(text)
-			event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, ""))
-			return event, nil
-		}
-	}
 	raw, err := json.Marshal(payload.ToolInput)
 	if err != nil {
 		return Event{}, fmt.Errorf("permission tool input: %w", err)
 	}
-	event.Shape = Redact(string(raw))
-	event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, ""))
+	// Raw values are analysis-only. Stored shapes never retain arbitrary input.
+	event.Shape = nonBashShape(payload.ToolName, payload.ToolInput)
+	event.setAnalysis(analyzeCommand(event.Tool, string(raw), event.Reason, ""))
 	return event, nil
+}
+
+func nonBashShape(tool string, input map[string]any) string {
+	switch tool {
+	case "Write":
+		if path, ok := input["file_path"].(string); ok {
+			return Redact(path)
+		}
+		return "Write ***"
+	case "Read", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Glob", "Grep", "Task":
+		return tool + " ***"
+	default:
+		return "***"
+	}
 }
 
 // ParseAtRoot parses an event with the repository root discovered by the

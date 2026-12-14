@@ -7,6 +7,10 @@ project label is display metadata, not identity. Prompt and denial are sources
 on the same record, not separate keys. The same command in another project has
 a different key because its settings can differ.
 
+Non-Bash tools use fixed allowlisted shapes. `Write` may retain `file_path`;
+other input values are analysis-only and are not stored. Unknown tools store no
+raw input values.
+
 Permission learning asks once about each new pattern and remembers the first verified answer.
 It does **not** apply that answer. It does not add an allow rule, change Claude
 settings, generate a tool, or bypass the current permission check. Every stored
@@ -34,7 +38,8 @@ record was evicted. An indeterminate read or write while marking publication
 keeps the live question and reserved identity for retry. Only a positively
 decided, unpublished record closes at this stage. A failed first delivery
 clears its reservation when no question file exists. Reserved questions older than 14 days are closed and
-suppressed during the next publication transaction.
+suppressed during the next publication transaction. A close-delivery failure
+keeps durable close intent and retries on a later publication.
 
 At most three questions are open, including committed questions whose delivery
 is not yet marked. A fourth pattern stays pending and unpublished until a

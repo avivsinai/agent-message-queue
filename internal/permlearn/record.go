@@ -51,6 +51,7 @@ type recordedPattern struct {
 	Question      *Question  `json:"question,omitempty"`
 	SuppressUntil time.Time  `json:"suppress_until,omitempty"`
 	PhoneClosed   bool       `json:"phone_closed,omitempty"`
+	ClosePending  bool       `json:"close_pending,omitempty"`
 	Decision      *Decision  `json:"decision,omitempty"`
 }
 
@@ -284,7 +285,7 @@ func dropOldestRecord(records map[string]recordedPattern, protect PatternKey) Pa
 			}
 			continue
 		}
-		if questionOpen(record) {
+		if questionOpen(record) || record.ClosePending {
 			continue
 		}
 		if oldestPending == "" || record.LastSeen.Before(records[oldestPending].LastSeen) ||

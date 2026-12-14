@@ -129,6 +129,49 @@ func TestRecordEventCoalescesSources(t *testing.T) {
 	}
 }
 
+func TestRecordEventNonBashStoresOnlyAllowlistedShape(t *testing.T) {
+	root := openRecordRoot(t)
+	secret := strings.Repeat("opaque", 4) + "Text"
+	for _, tc := range []struct {
+		name      string
+		tool      string
+		input     map[string]any
+		wantShape string
+	}{
+		{name: "unknown notebook", tool: "NotebookWrite", input: map[string]any{"path": 42, "content": secret}, wantShape: "***"},
+		{name: "unknown string values", tool: "CustomTool", input: map[string]any{"path": "/raw/" + secret}, wantShape: "***"},
+		{name: "write path", tool: "Write", input: map[string]any{"file_path": "notes/report.md", "content": secret}, wantShape: "notes/report.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{"hook_event_name": "PermissionRequest", "tool_name": tc.tool, "tool_input": tc.input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, err := ParseAtRoot(payload, time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event.Shape != tc.wantShape {
+				t.Fatalf("shape = %q, want %q", event.Shape, tc.wantShape)
+			}
+			storedMetadata := event.Shape + event.Part + string(Key(event))
+			if strings.Contains(storedMetadata, secret) {
+				t.Fatalf("raw input reached event metadata: %q", storedMetadata)
+			}
+			if _, err := RecordEvent(root, event); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := root.ReadFile(filepath.Join(recordStateDir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), secret) {
+				t.Fatal("raw input reached saved state")
+			}
+		})
+	}
+}
+
 func TestRecordEventRecentRepeatSkipsWrite(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "project")

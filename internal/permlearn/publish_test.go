@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -305,6 +306,55 @@ func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
 	record, err = (&Store{root: root}).Show(Key(fourth))
 	if err != nil || !record.Published {
 		t.Fatalf("lease did not release a slot: %+v, %v", record, err)
+	}
+}
+
+func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
+	root := openRecordRoot(t)
+	first := recordedEvent(t, "lease-close-first")
+	second := recordedEvent(t, "lease-close-second")
+	if _, err := RecordEvent(root, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordEvent(root, second); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := Publish(root, "native", first, now); err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&Store{root: root}).Show(Key(first))
+	if err != nil || record.Question == nil {
+		t.Fatalf("first question = %+v, %v", record, err)
+	}
+	questionID := record.Question.ID
+	tmpDir := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "tmp")
+	if err := os.Chmod(tmpDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(tmpDir, 0o700) }()
+	expired := now.Add(QuestionLease + time.Second)
+	if err := Publish(root, "native", second, expired); err == nil {
+		t.Fatal("failed close delivery unexpectedly succeeded")
+	}
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", second, expired.Add(time.Second)); err != nil {
+		t.Fatalf("close retry: %v", err)
+	}
+	closes := 0
+	for _, path := range questionFiles(t, root) {
+		message, err := format.ReadMessageFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Header.Kind == format.KindDecision && slices.Contains(message.Header.Labels, thread.SettledThrough) && slices.Contains(message.Header.Refs, questionID) {
+			closes++
+		}
+	}
+	if closes != 1 {
+		t.Fatalf("close markers after retry = %d", closes)
 	}
 }
 
