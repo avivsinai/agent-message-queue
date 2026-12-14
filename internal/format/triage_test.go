@@ -37,6 +37,34 @@ func TestParseTriage(t *testing.T) {
 	}
 }
 
+func TestParseTriageLinkHostASCII(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, want string
+	}{
+		{name: "normal ASCII", url: "https://example.com/details"},
+		{name: "punycode", url: "https://xn--80ak6aa92e.com/details"},
+		{name: "Unicode lookalike", url: "https://pаypal.com/details", want: "host must contain only ASCII characters"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var context map[string]any
+			raw := `{"triage":{"links":[{"label":"Preview","url":"` + tc.url + `"}]}}`
+			if err := json.Unmarshal([]byte(raw), &context); err != nil {
+				t.Fatal(err)
+			}
+			_, present, err := ParseTriage(context)
+			if !present {
+				t.Fatal("triage key not found")
+			}
+			if tc.want == "" && err != nil {
+				t.Fatalf("valid host refused: %v", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseTriageRefusesInvalidBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name string
