@@ -43,11 +43,10 @@ func TestDiscoverForCallPreservesInvalidToolInput(t *testing.T) {
 	input, _ := json.Marshal(map[string]string{"command": ""})
 	policy := gate.Policy{Enabled: true}
 	facts := gate.Facts{Cwd: t.TempDir(), ToolName: "Bash", ToolInput: input}
-	repository, err := DiscoverForCall(context.Background(), policy, facts)
+	facts, err := DiscoverForCall(context.Background(), policy, facts, QueueScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts.Repository = repository
 	result, err := gate.Decide(policy, facts)
 	if err != nil || result.Decision != gate.Deny || result.Action != "invalid_tool_input" {
 		t.Fatalf("invalid Bash input = %+v, %v", result, err)

@@ -121,6 +121,57 @@ func For(deliveryRoot, base string) Declarations {
 	return append(decls, Read(deliveryRoot))
 }
 
+// ForDeliveryRoots applies For through pinned root capabilities.
+func ForDeliveryRoots(deliveryRoot, base *fsq.DeliveryRoot) Declarations {
+	decls := Declarations{}
+	if base != nil && base.Base() != deliveryRoot.Base() {
+		decls = append(decls, ReadDeliveryRoot(base))
+	}
+	return append(decls, ReadDeliveryRoot(deliveryRoot))
+}
+
+// ObservedDeliveryRoot returns handles with valid identity records and no
+// declaration requirement. Invalid records stay errors, never absent seats.
+func ObservedDeliveryRoot(root *fsq.DeliveryRoot) ([]string, error) {
+	agents, err := root.OpenDirectChild("agents")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = agents.Close() }()
+	entries, err := agents.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > 4096 {
+		return nil, errors.New("too many agent identity entries")
+	}
+	observed := []string{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		handle := entry.Name()
+		if err := fsq.ValidateHandle(handle); err != nil {
+			return nil, err
+		}
+		data, err := agents.ReadRegularNoFollow(filepath.Join(handle, agentidentity.FileName))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if _, err := agentidentity.Parse(data, handle); err != nil {
+			return nil, err
+		}
+		observed = append(observed, handle)
+	}
+	return observed, nil
+}
+
 // Declares reports whether any roster declares handle; the reserved human
 // handle is always declared.
 func (d Declarations) Declares(handle string) bool {

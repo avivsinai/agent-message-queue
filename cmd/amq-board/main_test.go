@@ -129,6 +129,13 @@ func buildAMQTestBinary() {
 
 // Owner-action tests start with the environment of a plain owner terminal.
 // Individual tests add a named harness marker when that is the case under test.
+var boardOwnerIdentityEnvironment = []string{
+	"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID",
+	sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv,
+	sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv,
+	sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv,
+}
+
 func clearOwnerActionTestEnvironment() {
 	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		_ = os.Unsetenv(name)
@@ -198,6 +205,13 @@ func TestMain(m *testing.M) {
 		// history enumerator instead of writing a 0o700 script (ETXTBSY race).
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
+	}
+	// Child command modes above and the Team fake keep their forwarded route
+	// pins. The actual test runner starts without the caller's owner identity.
+	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
+		for _, name := range boardOwnerIdentityEnvironment {
+			_ = os.Unsetenv(name)
+		}
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
