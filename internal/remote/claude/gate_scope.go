@@ -58,11 +58,14 @@ func openGateScope(home, session string) (*gateScope, error) {
 				actor = bound.Handle
 			}
 		}
+		// Ownership only selects phone publication. A failed check withholds
+		// the question; it never changes a gate decision, approval or
+		// completion, which read the policy themselves.
 		name, err := LearningQuestionMailbox(home, rootPath, actor, session)
 		if err != nil {
-			return nil, err
+			learningDiagnostic(err)
 		}
-		phone = name != ""
+		phone = err == nil && name != ""
 	}
 	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue, phone: phone}
 	if queue {
