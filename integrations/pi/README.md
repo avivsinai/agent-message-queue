@@ -110,7 +110,7 @@ posts no option-less copy of a pi prompt beside it.
 
 ## Owner terminal evidence
 
-Pi owner-input capture is not supported yet; ordinary typed input continues to the agent unchanged.
+Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
 
 ## Doorbell guard
 

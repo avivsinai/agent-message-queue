@@ -52,7 +52,7 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi owner-input capture is not supported yet; ordinary typed input continues to the agent unchanged.
+Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
 
 A Claude terminal must match its live target, instance, native session, and
 `UserPromptSubmit` report. Ordinary prompt and grant handling continues even
