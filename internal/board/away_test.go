@@ -2,10 +2,14 @@ package board
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestPausedDeadline(t *testing.T) {
@@ -151,6 +155,54 @@ func TestAwayStartPrunesIrrelevantPeriodsAtCap(t *testing.T) {
 	}
 	if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].Until.Equal(now.Add(time.Hour)) {
 		t.Fatalf("periods after capped start = %+v", state.AwayPeriods)
+	}
+}
+
+// Every stored period overlaps an open owner question's clock, so retention
+// may drop none of them. The start is refused with an actionable message.
+func TestAwayStartAtCapOfNeededPeriodsKeepsHistory(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	now := time.Now().UTC()
+	created := now.Add(-200 * time.Hour)
+	entry := thread.Entry{ID: "cap-needed-question", Thread: "p2p/lead__user", From: "lead", To: []string{"user"}, Kind: "question", Subject: "Needs every period", Body: "Choose", Created: created.Format(time.RFC3339Nano), ReplyBy: now.Add(24 * time.Hour).Format(time.RFC3339Nano)}
+	wire, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(wire))
+	if err := store.Commit(t.Context(), Acquisition{ProjectID: project, Messages: []Message{question}, Evidence: [][]byte{wire}, Input: Input{Config: DefaultConfig(), Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	periods := make([]AwayPeriod, maxAwayPeriods)
+	for i := range periods {
+		start := created.Add(time.Duration(2*i+1) * time.Hour)
+		periods[i] = AwayPeriod{StartedAt: start, Until: start.Add(time.Hour)}
+	}
+	if err := store.update(t.Context(), func(state *Snapshot) error { state.AwayPeriods = periods; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.startAway(t.Context(), now.Add(-time.Minute), now.Add(time.Hour), now)
+	if !errors.Is(err, ErrAwayPeriodCap) {
+		t.Fatalf("start at a cap of needed periods: %v, want ErrAwayPeriodCap", err)
+	}
+	if strings.Contains(err.Error(), "recovery required") || !strings.Contains(err.Error(), "answer older owner questions") {
+		t.Fatalf("cap message does not say what to do: %q", err)
+	}
+	after, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.AwayPeriods) != maxAwayPeriods {
+		t.Fatalf("cap refusal dropped needed periods: %d left", len(after.AwayPeriods))
+	}
+	for i := range after.AwayPeriods {
+		if after.AwayPeriods[i] != before.AwayPeriods[i] {
+			t.Fatalf("cap refusal changed period %d: %+v -> %+v", i, before.AwayPeriods[i], after.AwayPeriods[i])
+		}
 	}
 }
 

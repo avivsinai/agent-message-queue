@@ -15,7 +15,7 @@ const (
 	maxAwayPeriods = 64
 )
 
-var ErrAwayPeriodCap = errors.New("away period history is full at 64 records; recovery required")
+var ErrAwayPeriodCap = errors.New("away history is full: all 64 periods still pause open owner questions or overrule windows; answer older owner questions, then try again")
 
 // AwayPeriod is one owner-declared pause with a required end.
 type AwayPeriod struct {

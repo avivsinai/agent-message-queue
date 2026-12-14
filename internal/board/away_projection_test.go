@@ -228,24 +228,46 @@ func TestAwayRetentionKeepsIndexedClocksAfterIncrementalCommit(t *testing.T) {
 }
 
 func TestAwaySharedRequestKeepsAgentDeadline(t *testing.T) {
-	created := requestNow.Add(-4 * time.Hour)
-	original := requestNow.Add(-2 * time.Hour)
-	question := awayOwnerQuestion("shared-owner-agent", created, original, true)
+	at := func(hour int) time.Time { return time.Date(2026, 11, 1, hour, 0, 0, 0, time.UTC) }
+	question := awayOwnerQuestion("shared-owner-agent", at(9), at(11), true)
 	question.To = []string{reservedHuman, "worker"}
 	question.Copies[0].Agents = []string{"lead", reservedHuman, "worker"}
-	answer := requestMessage("shared-owner-answer", format.KindAnswer, question.Thread, reservedHuman, []string{"lead"}, "s1", created.Add(time.Hour), question.ID)
+	answer := requestMessage("shared-owner-answer", format.KindAnswer, question.Thread, reservedHuman, []string{"lead"}, "s1", at(10), question.ID)
 	state := requestSnapshot(question, answer)
-	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: requestNow}}
-	viewAt := requestNow.Add(-time.Hour)
-	view := state.RequestView(viewAt)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: at(9), Until: at(13)}}
+	view := state.RequestView(at(12))
 	for _, list := range [][]Request{view.Recent, view.Older, view.Undated} {
 		for _, request := range list {
 			if request.Message.ID == question.ID {
 				if !request.Open {
 					t.Fatal("agent obligation is not open in the regression fixture")
 				}
-				if !request.ReplyBy.Equal(original) {
-					t.Fatalf("shared request moved live agent deadline to %s, want %s", request.ReplyBy, original)
+				if !request.ReplyBy.Equal(at(11)) {
+					t.Fatalf("shared request moved live agent deadline to %s, want %s", request.ReplyBy, at(11))
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("shared request missing from RequestView")
+}
+
+// The agent answered and only the owner's clock is still open, so the shared
+// row shows the owner's paused deadline: 2h left at 09:00Z resumes at 13:00Z.
+func TestAwaySharedRequestPausesWhenOnlyOwnerOpen(t *testing.T) {
+	at := func(hour int) time.Time { return time.Date(2026, 11, 1, hour, 0, 0, 0, time.UTC) }
+	question := awayOwnerQuestion("shared-owner-open", at(9), at(11), true)
+	question.To = []string{reservedHuman, "worker"}
+	question.Copies[0].Agents = []string{"lead", reservedHuman, "worker"}
+	answer := requestMessage("shared-worker-answer", format.KindAnswer, question.Thread, "worker", []string{"lead"}, "s1", at(10), question.ID)
+	state := requestSnapshot(question, answer)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: at(9), Until: at(13)}}
+	view := state.RequestView(at(12))
+	for _, list := range [][]Request{view.Recent, view.Older, view.Undated} {
+		for _, request := range list {
+			if request.Message.ID == question.ID {
+				if !request.ReplyBy.Equal(at(15)) {
+					t.Fatalf("owner-only open shared request deadline = %s, want %s", request.ReplyBy, at(15))
 				}
 				return
 			}

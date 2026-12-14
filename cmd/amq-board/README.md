@@ -367,7 +367,9 @@ snapshot. Every period has a required `Until` and requires both
 Both limits apply to backdated starts. It refuses overlapping or second
 active periods and retains at most 64 ordered periods. Each period receives a
 server-assigned identifier. Before a new period reaches the cap, safe
-retention removes ended periods that no open clock needs.
+retention removes ended periods that no open clock needs. If all 64 periods
+are still needed, the start is refused until older owner questions are
+answered or their overrule windows close.
 There is no agent or CLI route. Start and return use the same fresh-login and
 owner-proof checks as answers; every marked agent session gets the fixed 403
 before a lock or write. A failed write leaves the old period unchanged.
@@ -377,7 +379,9 @@ Overlapping and back-to-back periods extend the moving deadline without
 double-counting. A backdated start before the original deadline can take an
 already-overdue owner question out of overdue; a period that starts after the
 original deadline cannot revive it. Agent work, notifications, and delivery
-do not pause. Rulings keep their default time because the agent still acts at
+do not pause. A Requests row for a question that also goes to an agent moves
+only while the owner is its only open recipient, so a live agent deadline
+never moves. Rulings keep their default time because the agent still acts at
 the message deadline. Message `reply_by` values and Buzz text stay unchanged,
 so the phone keeps the original deadline and every owner question keeps its
 phone mention.
