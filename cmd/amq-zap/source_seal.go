@@ -100,7 +100,7 @@ func (s *sourceSeal) build(ctx context.Context, slot zapslot.Slot, p planReport,
 			return err
 		}
 		if err := dir.CreateExclusiveStream("root", 0600, func(w io.Writer) error {
-			_, err := writeRootArchive(w, b, &sealed)
+			_, err := writeCheckpoint(w, b, &sealed)
 			return err
 		}); err != nil {
 			return err

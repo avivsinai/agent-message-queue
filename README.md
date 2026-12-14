@@ -103,7 +103,16 @@ amq setup --agents claude,codex --default-session main --launcher-preference com
 ```
 
 Use `--preview --json` to inspect the plan before applying it. `--fleet <file>`
-replaces `--agents` and `--default-session` with a whole declaration.
+supplies a whole declaration, including the default session.
+
+For a participant that runs outside the terminal, add `--external mayor` to
+setup or include `"external": ["mayor"]` at the top level of the fleet file.
+Setup creates the mailbox and lists it in the roster. `amq who` shows the
+handle. `amq launch` lists it as skipped and never starts a seat for it.
+Keep at least one agent in `agents`. Each external handle must be unique
+and separate from agents, consultants and the reserved `user` handle.
+On a setup rerun without a fleet file, omit `--external` to keep the list
+or pass a comma-separated list to replace it.
 
 ### 4. Start both agents
 

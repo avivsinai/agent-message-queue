@@ -16,7 +16,8 @@ amq-zap worktree import --repo DIR [--worktree ID ...] [--at ID=PATH ...] FILE
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. An empty selection selects every registered worktree. Export
+artifact path. zap moves linked worktrees; the main checkout stays and is the
+anchor. An empty selection selects every registered worktree. Export
 prints each worktree's id next to its path; on import, `--worktree` selects
 ids or recorded paths, and `--at ID=PATH` places a worktree at a different
 repository-relative path than the one it was recorded under. The import
@@ -202,7 +203,24 @@ gate remains closed with reason `recovery`; it does not reopen ordinary
 writes. A retry after a crash resumes the same attested incarnation.
 Historical transactions remain readable as lineage, but a late transaction
 or recovery from the retired incarnation returns `SUPERSEDED` and sends no
-grant. Archive and backlog reconciliation are separate follow-up work.
+grant. Use the owner terminal to reconcile the reclaimed checkpoint.
+
+1. Run `amq-zap reconcile ENV` to inspect the transaction, checkpoint digest
+   and number of messages with unknown outcomes.
+2. Run `amq-zap reconcile ENV --archive-all DIGEST` and type
+   `archive-all DIGEST`. The command writes and checks a read-only archive
+   in the slot control directory before removing portable queue records.
+   It keeps the plain roster and empty mailbox directories for the base and
+   each session. The archive preserves message and thread IDs, read mail
+   and receipts. The gate stays closed. After interruption, run the
+   inspection again and follow the printed command.
+3. Run `amq-zap reconcile ENV --discharge DIGEST`. Review every inbox/new
+   entry, including the archive path and the optional resend command.
+   Check whether the work already happened on the retired host. Type
+   `discharge DIGEST` to reopen the queue. No messages or receipts are
+   created. To repeat selected work after discharge, run its printed
+   command as the owner. Each send creates a new message from `user`.
+   Keep the archive and body files private.
 
 ## Check a transfer
 
@@ -227,7 +245,7 @@ a repository with a linked worktree at `trees/app` can declare this scope.
   "env": "demo",
   "root": ".agent-mail",
   "sessions": [],
-  "repositories": [{"id": "app", "worktrees": ["trees/app"]}],
+  "repositories": [{"id": "app", "anchor": ".", "worktrees": ["trees/app"]}],
   "seats": ["builder"],
   "tracker": {"kind": "none", "remote": ""}
 }
