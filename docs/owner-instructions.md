@@ -65,10 +65,9 @@ and after reading content, with a two-second bound, so a native session
 switch or capture-off between those checks stops before the prompt handler.
 It checks the binding again before writing. The content frame does not run
 the grant handler again. Other traffic keeps metadata-only prompt and grant
-handling, including when capture is disabled or fails. `amq-remote off`
-edits mirror binding files; it does not call `Register` or disable capture.
-Capture-off is an explicit capture configuration write, caught by the same
-live checks.
+handling, including when capture is disabled or fails. Disconnecting with
+`/amq-remote off` (`amq-remote detach --self`) does not turn capture off;
+turn capture off to stop it.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native

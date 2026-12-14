@@ -233,13 +233,23 @@ func (f *verifiedPromptFixture) openCaptureConsent(t *testing.T, eventID, words 
 		EventID: eventID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
 }
 
+func (f *verifiedPromptFixture) waitBindingChecks(t *testing.T, count int) {
+	t.Helper()
+	for range count {
+		select {
+		case <-f.bindingChecks:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for the live binding check")
+		}
+	}
+}
+
 func TestPromptCaptureNativeRebindClosesConsent(t *testing.T) {
 	fixture := newVerifiedPromptFixture(t)
 	session, full := fixture.openCaptureConsent(t, "native-rebind-content", "content after native rebind")
 	// Wait for the endpoint's pre-read check. The native session then changes
 	// without Register, matching the live session-switch path.
-	<-fixture.bindingChecks
-	<-fixture.bindingChecks
+	fixture.waitBindingChecks(t, 2)
 	path := filepath.Join(fixture.home, ".claude", "sessions", fmt.Sprintf("%d.json", os.Getpid()))
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -269,8 +279,7 @@ func TestPromptCaptureNativeRebindClosesConsent(t *testing.T) {
 func TestPromptCaptureDisableAfterConfirmClosesConsent(t *testing.T) {
 	fixture := newVerifiedPromptFixture(t)
 	session, full := fixture.openCaptureConsent(t, "capture-off-content", "content after capture is disabled")
-	<-fixture.bindingChecks
-	<-fixture.bindingChecks
+	fixture.waitBindingChecks(t, 2)
 	fixture.config.Enabled = false
 	fixture.saveConfig(t)
 	if _, err := session.Send(full, time.Second); err == nil {

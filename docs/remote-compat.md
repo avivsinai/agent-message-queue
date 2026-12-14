@@ -115,8 +115,9 @@ closes those channels before waiting for the content lock. The endpoint
 checks live consent before and after reading content and again before
 writing; content never moves to a replacement channel. A native session
 switch or capture-off between the read checks stops before the handler.
-`amq-remote off` edits mirror binding files; it does not call `Register` or
-disable capture. Other traffic remains metadata-only. The content frame does
+Disconnecting with `/amq-remote off` (`amq-remote detach --self`) does not
+turn capture off; turn capture off to stop it. Other traffic remains
+metadata-only. The content frame does
 not run the grant handler again. The in-process prompt handler stores the unchanged
 prompt as a low-priority `event` in the owner's outbox. The generic CLI
 receiver never accepts Claude evidence. The prompt handler does not promote
