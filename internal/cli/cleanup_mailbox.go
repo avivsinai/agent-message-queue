@@ -604,11 +604,11 @@ func inspectMailboxDir(root, parent *fsq.DeliveryRoot, handle, name string, orig
 		path  []string
 		count *int
 	}{
-		{[]string{"inbox", "tmp"}, &state.Inbox.Tmp},
-		{[]string{"inbox", "new"}, &state.Inbox.New},
-		{[]string{"dlq", "tmp"}, &state.DLQ.Tmp},
-		{[]string{"dlq", "new"}, &state.DLQ.New},
-		{[]string{"dlq", "cur"}, &state.DLQ.Cur},
+		{mailboxLeafParts(fsq.MailboxInboxTmp), &state.Inbox.Tmp},
+		{mailboxLeafParts(fsq.MailboxInboxNew), &state.Inbox.New},
+		{mailboxLeafParts(fsq.MailboxDLQTmp), &state.DLQ.Tmp},
+		{mailboxLeafParts(fsq.MailboxDLQNew), &state.DLQ.New},
+		{mailboxLeafParts(fsq.MailboxDLQCur), &state.DLQ.Cur},
 	} {
 		entries, err := listMailboxEntries(mailbox, c.path...)
 		if err != nil {
@@ -633,6 +633,12 @@ func inspectMailboxDir(root, parent *fsq.DeliveryRoot, handle, name string, orig
 		return readWakeLockFileWithInfo(lockPath)
 	})
 	return state, nil
+}
+
+// mailboxLeafParts exposes layout components for capability walks that must
+// check every parent for symlinks before reading the leaf.
+func mailboxLeafParts(leaf fsq.MailboxLeaf) []string {
+	return strings.Split(string(leaf), "/")
 }
 
 // listMailboxEntries names the entries of one mailbox directory, refusing a

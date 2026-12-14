@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -39,10 +40,12 @@ const (
 // any other read or parse failure is kept in Err, never treated as "declares
 // nothing".
 type Roster struct {
-	Path    string
-	Present bool
-	Agents  []string
-	Err     error
+	Path         string
+	Present      bool
+	Agents       []string
+	SendPeers    config.SendPeers
+	SendPeersErr error
+	Err          error
 }
 
 // Read reads the roster of root.
@@ -71,13 +74,33 @@ func parse(path string, data []byte, readErr error) Roster {
 	}
 	roster.Present = true
 	var cfg struct {
-		Agents []string `json:"agents"`
+		Agents    json.RawMessage `json:"agents"`
+		SendPeers json.RawMessage `json:"send_peers"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		roster.Err = fmt.Errorf("invalid %s: %w", path, err)
 		return roster
 	}
-	roster.Agents = cfg.Agents
+	if len(cfg.Agents) > 0 && string(cfg.Agents) != "null" {
+		var agents []string
+		if err := json.Unmarshal(cfg.Agents, &agents); err != nil {
+			roster.Err = fmt.Errorf("invalid agents in %s: %w", path, err)
+		} else {
+			roster.Agents = agents
+		}
+	}
+	if len(cfg.SendPeers) > 0 && string(cfg.SendPeers) != "null" {
+		var peers config.SendPeers
+		if err := json.Unmarshal(cfg.SendPeers, &peers); err != nil {
+			roster.SendPeersErr = fmt.Errorf("invalid send_peers in %s: %w", path, err)
+			return roster
+		}
+		if err := peers.Validate(); err != nil {
+			roster.SendPeersErr = fmt.Errorf("invalid send_peers in %s: %w", path, err)
+			return roster
+		}
+		roster.SendPeers = peers
+	}
 	return roster
 }
 
@@ -112,6 +135,37 @@ func (d Declarations) Declares(handle string) bool {
 		}
 	}
 	return false
+}
+
+// CheckSend applies every declared rule to one sender/recipient pair.
+func (d Declarations) CheckSend(sender, recipient string) (bool, error) {
+	return d.checkSend(sender, recipient, false)
+}
+
+// CheckSendAcrossProjects refuses restricted pairs across project roots.
+func (d Declarations) CheckSendAcrossProjects(sender, recipient string) (bool, error) {
+	return d.checkSend(sender, recipient, true)
+}
+
+func (d Declarations) checkSend(sender, recipient string, crossProject bool) (bool, error) {
+	restricted := false
+	for _, roster := range d {
+		if roster.SendPeersErr != nil {
+			return true, roster.SendPeersErr
+		}
+		var limited bool
+		var err *config.SendPeerError
+		if crossProject {
+			limited, err = roster.SendPeers.CheckAcrossProjects(sender, recipient)
+		} else {
+			limited, err = roster.SendPeers.Check(sender, recipient)
+		}
+		restricted = restricted || limited
+		if err != nil {
+			return true, err
+		}
+	}
+	return restricted, nil
 }
 
 // Err joins the failures of rosters that exist but cannot be read, so a

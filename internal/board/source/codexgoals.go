@@ -176,7 +176,10 @@ func codexGoalsReadable(path string) (time.Time, *codexGoalsStamp, error) {
 	if header[18] != 2 && header[19] != 2 {
 		return fresh, nil, nil
 	}
-	if _, err := os.Lstat(path + "-wal"); errors.Is(err, fs.ErrNotExist) {
+	// An absent or empty -wal holds no frames: the main file is the whole
+	// database and no -shm is required.
+	walInfo, walErr := os.Lstat(path + "-wal")
+	if errors.Is(walErr, fs.ErrNotExist) || (walErr == nil && walInfo.Mode().IsRegular() && walInfo.Size() == 0) {
 		return fresh, &codexGoalsStamp{size: info.Size(), mod: info.ModTime()}, nil
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {

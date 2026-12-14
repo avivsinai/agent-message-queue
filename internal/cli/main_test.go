@@ -66,6 +66,10 @@ func TestMain(m *testing.M) {
 	readTIOCSTILegacySysctl = func() ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
+	// Keep launch host-name fixtures deterministic: the real stable machine
+	// identity must not turn a raw-host-name request into a machine-keyed one.
+	// Tests that exercise machine identity set it themselves.
+	launchHostIdentity = func(hostname string) string { return hostname }
 	runTestHelperProcess(m)
 	guardTestProcessReplacement()
 	clearRoutingEnv()

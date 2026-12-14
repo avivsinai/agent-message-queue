@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -64,7 +63,6 @@ func TestPiFoldRendersTerminalAndBuzzRuns(t *testing.T) {
 	src := SourceFor("pi")
 	var st State
 	var got []string
-	var people []bool
 	for _, l := range lines {
 		var evs []Event
 		st, evs = src.Fold(st, l, carried)
@@ -73,7 +71,6 @@ func TestPiFoldRendersTerminalAndBuzzRuns(t *testing.T) {
 				t.Fatalf("event %s, want only %s", ev.Kind, Ended)
 			}
 			got = append(got, Render(ev.Turn))
-			people = append(people, ev.Turn.Person)
 		}
 	}
 	want := []string{
@@ -85,9 +82,6 @@ func TestPiFoldRendersTerminalAndBuzzRuns(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Fatalf("posts = %q, want %q", got, want)
-	}
-	if wantPeople := []bool{true, false, false, false, true}; !slices.Equal(people, wantPeople) {
-		t.Fatalf("Person = %v; want %v", people, wantPeople)
 	}
 	for i := range want {
 		if got[i] != want[i] {

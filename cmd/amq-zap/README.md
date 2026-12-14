@@ -1,31 +1,417 @@
 # amq-zap
 
-`amq-zap` moves dirty Git worktrees between directories or hosts. One
-artifact file carries, for each exported worktree: the committed HEAD, the
-index snapshot as a tree object, and the byte sidecar of every working file —
-staged, unstaged, untracked, symlinks, and paths that are absent on disk.
+## Move a project to another host
 
-The workspace codec design (membership, refusal list, artifact shape) is the
-worktree section of the AMQ workspace spec.
+Host A owns the project and can reach host B over SSH. A runs both
+`push` and the later `pull`. B can work while A is offline. Only work in
+the open, active copy. Zap transfers the AMQ queue and selected linked
+Git worktrees. Start fresh harness sessions on the receiving host.
+For a Git-only transfer, see [Worktree commands](#worktree-commands).
 
-## Commands
+Use the same AMQ release on both hosts, with Git and your harness installed.
+[Homebrew](../../INSTALL.md) and the [release archives](../../.goreleaser.yaml)
+include `amq-zap` on macOS and Linux. The Windows archive omits it.
+
+```sh
+brew install avivsinai/tap/amq    # or brew upgrade amq
+amq-zap --version
+amq-bridge --version
+command -v amq-bridge
+```
+
+Use owner terminals outside managed seats for setup. Run each step only
+after the preceding one succeeds. The example uses environment `demo`,
+bridge IDs `hosta` and `hostb`, and a single seat `builder`. Add `--json`
+to `plan`, `push` or `pull` for structured output.
+
+### Prepare the two checkouts
+
+On A, start in the project's main checkout. The example uses a queue at
+`.agent-mail` and a linked worktree at `trees/app`. Keep both paths out
+of the main checkout's Git index. If the repository has a commit
+but no queue or linked worktree yet, create them now. Otherwise, use
+your existing paths and roster.
+
+```sh
+amq init --root .agent-mail --agents builder
+git worktree add -b demo-work trees/app HEAD
+```
+
+Commit this [scope](plan_scope.go) as `.amq/zap.json` in the main checkout.
+Adjust it for your actual mailboxes, repositories and tracker before
+committing. Publish the commit through your normal Git workflow.
+
+```json
+{
+  "version": 1,
+  "env": "demo",
+  "root": ".agent-mail",
+  "sessions": [],
+  "repositories": [{"id": "app", "anchor": ".", "worktrees": ["trees/app"]}],
+  "seats": ["builder", "user"],
+  "tracker": {"kind": "none", "remote": ""}
+}
+```
+
+On the sending host, [membership checks](plan_local.go) require every
+child session name and the union of all roster handles and mailboxes in
+the base and child sessions. [Initialization](../../internal/cli/init.go)
+also creates the `user` mailbox. A [plain roster](../../internal/zapstate/manifest.go)
+has only `version`, `agents` and `created_utc`. A policy or extra field
+blocks the transfer. Keep the declared paths relative to the workspace.
+
+On B, set `repo_url` and `branch` to the Git origin and branch containing
+the scope. Use a new full clone. Create an empty queue directory
+and the parent directory for the worktree.
+
+```sh
+git clone --branch "$branch" "$repo_url" demo
+cd demo
+git show HEAD:.amq/zap.json
+mkdir -p trees
+mkdir -m 700 .agent-mail
+```
+
+**Leave B's queue empty.** Do not run `amq init`, create sessions, or
+copy A's roster on B. [Preparation](prepare.go) rejects any portable
+entry on a fresh destination, even an empty roster. The incoming records
+supply the roster and mail. Keep the same seats and sessions in B's
+scope so B can send them back later.
+
+Both workspaces need a [committed scope matching the file on disk](../../internal/workspace/zap_plan.go).
+They can have different absolute paths. For each [repository ID and set
+of worktree paths](prepare_binding.go), B needs its own [local Git anchor](prepare_anchor.go).
+Here `.` means the main checkout. Leave `trees/app` absent on B, on the
+same filesystem as the anchor's Git directory. Keep the incoming branch
+free of [branch conflicts](../../internal/workspace/zap_prepare.go).
+
+### Share open Beads work
+
+Skip this step if the project does not use Beads. For open Beads
+work, set `"tracker": {"kind": "beads", "remote": "shared"}` in the
+scope on both hosts. Install `bd` on both, including on B's noninteractive
+SSH path. Use the same dedicated, credential-free Git-backed Dolt remote
+URL as `tracker_url` on both hosts. Keep authentication outside the URL.
+
+From A's workspace with its existing Beads database, register the remote
+if missing and publish the tracker changes.
+
+```sh
+bd dolt remote list
+bd dolt remote add shared "$tracker_url"   # only if shared is absent
+bd dolt push shared
+```
+
+On B, use `bd init --remote "$tracker_url"` only for a new local database.
+Check `bd dolt remote list`. If `shared` is missing, add it as
+above. Verify that `shared` points to the same database on both hosts.
+Pull the changes on B.
+
+```sh
+bd dolt pull shared
+bd list
+```
+
+Check that the expected open items appear. Repeat the tracker push and
+pull in the direction of each move. Zap does no tracker sync. Its
+[tracker checks](plan_tracker.go) require a local `.beads` directory in
+the registered workspace, inspect `bd --readonly --sandbox --json dolt remote list`
+and check the receiving host's [noninteractive Git access](../../internal/workspace/zap_plan.go).
+Use `git+ssh://`, `ssh://` or `https://` with no password, query or
+fragment. A successful probe alone cannot prove both databases agree.
+
+### Pin the hosts
+
+From the main checkout on **each** host, set the local paths and IDs.
+Use the same paths again when you open a new terminal.
+
+```sh
+workspace=$(pwd -P)
+root="$workspace/.agent-mail"
+control="$HOME/.amq/zap-control/demo"
+local_id=hosta  # use hostb on B
+peer=hostb      # use hosta on B
+```
+
+Keep an existing [bridge identity](../amq-bridge/identity.go). If the
+root has never had one, provision its [local host ID](../../internal/bridge/auth.go)
+once, then generate its private key locally. Never copy a private key
+or overwrite an existing host ID.
+
+```sh
+(umask 077 && mkdir -p "$root/bridge" && set -C &&
+  printf '%s\n' "$local_id" > "$root/bridge/host-id") &&
+  amq-bridge identity init --root "$root"
+```
+
+On B, obtain its [fingerprint](../amq-bridge/peer.go) and give it to
+the operator on A through an independent trusted channel.
+
+```sh
+amq-bridge peer line --root "$root" --fingerprint
+```
+
+On A only, set `b_root` to the absolute path of B's queue, `b_bridge`
+to the absolute path printed by `command -v amq-bridge` on B and
+`b_ssh` to B's SSH destination. Verify the SSH host key independently
+and enable noninteractive login. Use remote paths without spaces or shell
+metacharacters. The [dialer](../../internal/zapwire/transport.go) runs
+`amq-zap serve` beside B's `amq-bridge`.
+
+```sh
+amq-bridge dial set --root "$root" --peer hostb \
+  --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$b_ssh"
+amq-bridge dial show --root "$root" --peer hostb
+```
+
+From an interactive terminal on A, [pair both hosts](../amq-bridge/peer_pair.go)
+over the saved dial. The two lists authorize incoming bridge deliveries
+on A and B respectively. Use only handles you intend to authorize.
+This example permits delivery to `builder` on both hosts.
+
+```sh
+amq-bridge peer pair --root "$root" --dial hostb --allow-in builder --remote-allow-in builder
+```
+
+Check the host IDs and compare the remote fingerprint with the one
+obtained directly on B before answering `y`. Stop on a mismatch.
+Run `amq-bridge peer list --root "$root"` on each host to inspect the pins.
+
+### Hand off work and stop writers
+
+On the current owner, have each seat save its files and send itself a
+status note describing what to do next. Put the note outside the queue
+and selected trees. For example, set `note` to the path of that file.
+
+```sh
+amq send --root "$root" --me builder --to builder --allow-self \
+  --kind status --labels zap-handoff --body "@$note"
+```
+
+Repeat for every mailbox in each root. Use the child root for a session.
+For `user`, the [human owner](../../internal/ownerproof/guard.go) runs
+the following command in an unpinned terminal.
+
+```sh
+amq send --root "$root" --me user --to user --allow-self \
+  --kind status --labels zap-handoff --body "Review the builder handoff on arrival."
+```
+
+[Handoff selection](plan_handoff.go) needs a self-addressed status in
+`new` or `cur` created during the current ownership period.
+
+End each interactive harness from its own terminal using its exit command
+(for example, `/exit`). Wait until it returns to the shell. Stop any
+supervisor that would restart it. Stop foreground wake, monitor and
+`amq-bridge up` processes with Ctrl-C in their own terminals. For managed
+services, stop the specific unit in its service manager. Inspect each
+wake with `amq wake check --root "$root" --me builder --json` and follow
+the [wake recovery instructions](../../docs/wake-operations.md) if needed.
+Stop editors, file watchers and Git operations in the selected worktrees
+on both hosts. [Process checks](../../internal/zapprocess/writers.go)
+and [writer locks](../../internal/zapgate/writers.go) can refuse a move.
+The queue gate cannot stop a Git edit. Leave the source gate open for
+`plan` and `push`. Manual pause is for offline operations.
+
+### Register the slots
+
+On **each** host, [register the slot](../../internal/zapslot/slot.go) once with a
+fresh, private control directory outside the queue and worktrees.
+If the slot already exists, verify all its paths and its peer.
+
+```sh
+amq-zap slot add demo --root "$root" --workspace "$workspace" --control "$control" --peer "$peer"
+amq-zap slot list
+```
+
+### Check a transfer
+
+On A, review the selected Git heads, changed file counts, ignored paths,
+queue counts, handoff IDs, versions and B's reservation.
+
+```sh
+git -C "$workspace/trees/app" status --short
+amq-zap plan demo --to hostb
+```
+
+[Plan](plan.go) probes the pinned peer without creating a transaction,
+exporting data or pausing the queue. For an explicit exception, repeat
+`--no-handoff SEAT` for base mailboxes or `--no-handoff session/NAME:SEAT`
+for child mailboxes on both plan and push. Pull accepts no waivers.
+
+If you see `WRITERS_UNRESOLVED`, check the reported PID and command.
+The [process scan](../../internal/zapprocess/writers.go) can flag an
+older `amq-remote up` even for a different queue. Wait for the command
+to finish or arrange a safe stop with its owner before repeating the
+plan. Do not stop a shared service without coordinating with its users.
+
+### Push a transfer
+
+On A, back up any uncommitted edits outside the workspace in case
+you need to restore the parked files. Run the push and save the
+transaction ID it prints.
+
+```sh
+amq-zap push demo --to hostb
+amq-zap status --root "$root"
+```
+
+[Push](source.go) requires B to advertise `zap_push` version 1. It repairs
+pending receipts, checks both slots again and closes A to queue writes.
+It [selects handoffs again](source_seal.go) and records the grant before
+sending it. On success A shows `state closed reason surrendered`.
+On failure inspect the [transaction](#inspect-a-transfer-and-choose-a-recovery-action)
+before retrying. Keep A closed after a grant.
+
+### Start the seats on B
+
+On B, verify that the gate is open and review the staged, unstaged and
+untracked changes and the unread mail before starting work.
+
+```sh
+amq-zap status --root "$root"
+git -C "$workspace/trees/app" status --short
+amq list --root "$root" --me builder --new
+```
+
+Without a team record, open a new terminal per seat. For the example,
+set `workspace` and `root` to B's paths, then [bind the seat](../../internal/cli/env.go)
+and check the printed root and handle.
+
+```sh
+cd "$workspace/trees/app"
+amq_context="$(amq env --root "$root" --me builder)" && eval "$amq_context"
+amq env --json
+```
+
+Once the root and handle match, start your harness (here, Codex).
+
+```sh
+codex
+```
+
+For a child session, bind its existing root instead. This manual launch
+does not start wake. Have the seat read its handoff and drain mail with
+`amq drain --for-turn`. A [declared launch layout](../../internal/cli/launch.go)
+can use `amq launch --session SESSION` from the project when the declaration
+and session are available locally. Zap does not restore terminal windows,
+focus, or harness conversations.
+
+### Return an environment
+
+On B, sync any tracker changes, send fresh handoffs and stop writers as
+above. On A, use the same dial to bring the project back.
+
+```sh
+amq-zap pull demo --from hostb
+amq-zap status --root "$root"
+git -C "$workspace/trees/app" status --short
+amq list --root "$root" --me builder --new
+```
+
+After a successful [pull](pull.go), A is open and B is surrendered.
+Only one pull can use a slot at a time. If the initial handshake drops,
+repeat the same pull command to continue that transaction.
+After acceptance, run `amq-zap recover --root "$root" "$tx"` on A for
+the reported transaction. [Pull recovery](pull_recover.go) cancels a
+pre-grant transfer on both hosts or replays a recorded grant to finish
+activation. Use `amq-zap abort --root "$root" "$tx"` on A to permit only
+cancellation. A recorded grant prevents cancellation.
+
+### Resolve PARKED_DIVERGED
+
+The **parked copy** is the queue and linked worktrees left at their
+original paths on the host that surrendered ownership. After the push,
+that is A's `$root` and `$workspace/trees/app`. The separate
+[retained seal](prepare_seal.go) in `$control/seal-TX` records what A
+sent, where `TX` is the push ID. A return checks the portable queue, [worktree set](prepare_return_set.go),
+[HEAD, branch, index and files](../../internal/workspace/zap_identity.go)
+against that evidence. Restore the exact state at the time of the push,
+including any staged and unstaged changes.
+
+If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
+Set `tx` to the **failed pull's** ID. Inspect that transaction on both
+hosts, using each host's own root.
+
+```sh
+amq-zap status --root "$root" --tx "$tx" --json
+amq-zap status --root "$root"
+```
+
+1. A refused pull may already have completed the abort.
+   If the pre-grant abort still needs confirmation, run
+   `amq-zap abort --root "$root" "$tx"` on A and check both hosts again.
+   [Status](../../internal/zaptx/state.go) reports `can_abort` for the
+   source role only. If a grant exists, use recovery instead and leave the
+   parked files alone. Stop on conflicting evidence.
+2. After a confirmed abort, check that B is open and A still surrendered.
+   Only then continue on A.
+   Save the extra edits outside the workspace and compare against a
+   known pre-push backup. For example, if the only change was an edit
+   to a regular tracked file that **matched the index at push time** and
+   the index is unchanged, save the file and restore just its working
+   bytes from the index. Set `file` to its worktree-relative path.
+
+   ```sh
+   wt="$workspace/trees/app"
+   git -C "$wt" status --short
+   git -C "$wt" diff --cached -- "$file"
+   git -C "$wt" diff -- "$file"
+   saved=$(mktemp -d "$HOME/zap-edits.XXXXXXXX") &&
+     cp "$wt/$file" "$saved/edited" &&
+     git --literal-pathspecs -C "$wt" restore --worktree -- "$file"
+   ```
+
+3. For earlier unstaged changes, restore the exact pre-push bytes and
+   mode from your backup. Never reset or clean the whole tree. If the
+   queue, seal or Git identity changed, or the original state is uncertain,
+   preserve both copies for inspection. Do not edit queue files or force
+   the gate open.
+4. Once A matches its seal, confirm B has current handoffs and no writers.
+   Retry `amq-zap pull demo --from hostb` on A. Check the gate and files
+   before resuming work. Keep saved edits separate until you review them
+   against the returned project.
+
+## Worktree commands
 
 ```sh
 amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
-amq-zap worktree import --repo DIR [--worktree ID ...] [--at ID=PATH ...] FILE
+amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PATH ...] FILE
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. An empty selection selects every registered worktree. Export
-prints each worktree's id next to its path; on import, `--worktree` selects
-ids or recorded paths, and `--at ID=PATH` places a worktree at a different
-repository-relative path than the one it was recorded under. The import
-summary prints each worktree at its actual destination path — the `--at`
-placement, not the path recorded in the artifact.
+artifact path. The [export](../../internal/workspace/zap_export.go) carries
+the committed HEAD, staged index and working files of linked worktrees.
+The main checkout stays in place as the anchor. Without a selection, each
+command processes all linked worktrees in its input. Export prints each
+worktree's ID and path. On [import](../../internal/workspace/zap_import.go),
+select by ID or recorded path and specify `--at ID=PATH` for **each**
+selected worktree. The summary prints the actual repository-relative
+destination paths.
 
 `amq-zap --version` prints the build version and exits 0. A usage error —
 unknown command, missing flag, or a malformed `--at` value — prints the
 usage text and exits 2.
+
+## Registered slots
+
+```sh
+amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+amq-zap slot list [--json]
+amq-zap slot remove ENV [--json]
+```
+
+A slot records the queue root, workspace, private control directory, and
+pinned peer host. The host-local index is `~/.amq/zap/slots/ENV.json`; the
+full record is `C/slot.json`. The root, control, and workspace paths are
+canonicalized at registration. Adding an existing environment returns
+`SLOT_EXISTS`; loading a slot whose root identity changed returns
+`SLOT_MOVED`.
+
+Removal requires an open gate and no transaction in flight. It removes only
+the index and slot record. The queue root, gate binding, and completed
+transaction history remain. Slot commands are supported on macOS and Linux.
 
 ## Artifact
 
@@ -39,26 +425,25 @@ One tar file, three member kinds:
 - `sidecar/<id>/<path>` — the working bytes, with one symlink entry per
   symlink.
 
-## What does not move
+## What worktree export omits
 
 Stashes, upstream settings, non-sample hooks, ignored paths, and anything
 outside the selected worktrees stay behind. The export lists them in the
 manifest's `omitted` array.
 
-## Refusals
+## Worktree refusals
 
-Every command fails closed: nothing is written until every check has
-passed, and a failure during the import removes the worktrees, branches,
-refs, and staging it created. Each refusal is one typed line, prefixed with
-its code, and exits 6 (`AMQ_ZAP_*`). A malformed `--at` value is not one of
-these: it is a usage error and exits 2 (above).
+The standalone worktree commands report typed action refusals with exit
+code 6. Usage errors exit 2. A failed host transfer can leave a journal
+and a closed gate. Inspect the transaction before taking further action.
 
 | Code | Condition |
 | --- | --- |
 | `NOT_A_REPOSITORY` | path is not a Git repository, or is a linked worktree rather than a root |
 | `NOT_A_WORKTREE` | selected path is not a registered worktree |
 | `DUPLICATE_WORKTREE` | path selected twice |
-| `MEMBERSHIP` | the export scope holds an AMQ root, `.amqrc`, or `.amq/launch.json` |
+| `MEMBERSHIP` | the worktree is an AMQ root |
+| `AT_REQUIRED` | a selected worktree lacks a destination |
 | `MERGE_IN_PROGRESS`, `REBASE_IN_PROGRESS`, `CHERRY_PICK_IN_PROGRESS`, `REVERT_IN_PROGRESS`, `BISECT_IN_PROGRESS` | in-progress Git state |
 | `SPARSE_CHECKOUT`, `SHALLOW_CLONE`, `PARTIAL_CLONE` | partial working tree or history |
 | `CLEAN_SMUDGE_FILTER`, `LFS` | filter drivers (content is not portable through them) |
@@ -127,30 +512,121 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
 | Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
 
-## Inspect a transfer
+## Inspect a transfer and choose a recovery action
 
 Use the queue root and the transaction ID from the transfer. The ID consists
 of 32 lowercase hexadecimal digits.
 
 ```sh
 amq-zap status --root "$root" --tx "$tx" --json
-amq-zap abort --root "$root" "$tx" --json
-amq-zap recover --root "$root" "$tx" --json
 ```
 
-All three commands are read-only. They inspect the local journal and gate.
-They never contact a peer, change ownership, or reopen the queue. Omit
-`--json` for text output.
+`status` is read-only. `abort` and `recover` use the local journal and
+contact the authenticated peer when needed. Omit `--json` for
+text output. The following steps describe push recovery. For a pull,
+see [Return an environment](#return-an-environment).
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
   the slot and any offline stage.
-- `abort` reports whether the source can still abort. If a grant is already
-  recorded or abort is unsafe, the command exits 6. Use `recover` to inspect
-  the next step.
-- `recover` reports the next step for the local side of the transfer.
-  If the journal and gate leave that step uncertain, the command exits 6.
-  Inspect the journal and gate before continuing.
+- `abort` records a pending pre-grant abort, then reconnects with the
+  original transaction and asks the destination to abort. A lost connection
+  blocks a new transfer even if the source has yet to close its gate.
+  Run `recover` to confirm peer cleanup and release any source fence.
+  After peer confirmation, the source removes the aborted transfer archive.
+  After a grant, abort exits 6. Use `status --tx` to inspect the next step.
+- `recover` continues the same source transaction. Before sealing, it checks
+  the committed scope and uses the recorded handoff waivers. After sealing,
+  it checks the archive against the journal digest. A prepared destination
+  returns its original nonce. Once granted, recovery replays the same grant,
+  waits for activation and finishes acknowledgement and surrender.
+  An acknowledged source finishes only its local gate change. Destination
+  recovery replays the recorded activation and may install files and worktrees
+  and open the destination gate.
+- A source still at `begin` or an older fence without recorded scope requires
+  `abort`. The destination keeps partial staging until activation or abort. Inspect the
+  transaction with `status` before deciding whether to abort.
 
-A successful advice command returns `read_only: true` and `next` in JSON.
-Exit 0 means that the command printed advice. No step has run.
+To cancel a source transfer before a grant, run the abort command.
+
+```sh
+amq-zap abort --root "$root" "$tx" --json
+```
+
+To finish a recorded decision, run the recovery command.
+
+```sh
+amq-zap recover --root "$root" "$tx" --json
+```
+
+Status JSON retains `read_only: true`. Successful abort and recovery return
+the resulting transaction view. An uncertain outcome exits nonzero without
+reopening source admission.
+
+### Settle a pending abort when the peer is permanently gone
+
+Try `amq-zap recover --root R TX` first. If the peer will never answer,
+`amq-zap abort --root R TX --settle-local` lets the owner release a pending
+source abort before a grant. Check the peer, slots and transaction at the
+terminal and type `settle-local TX`. This records a local decision without
+a peer acknowledgement. It reopens only this transfer’s fence and cannot
+cancel a grant.
+The old peer may still be fenced. Resolve its reservation before reuse.
+
+## Recover from the local checkpoint
+
+Use this procedure when the remote host is permanently gone. A timeout,
+an unreachable dial or bridge status cannot establish whether the remote
+host can restart. The local slot must have surrendered the environment or
+recorded the grant while waiting for the remote acknowledgement.
+Resolve pending transfers that have no grant first. For a pending abort with a permanently
+lost peer, follow the local settlement procedure above.
+
+Both commands use the local copy parked at the last grant. Check the
+transaction and epoch printed at the terminal. Type the exact
+`lose work after TX epoch E` line shown. Any work done on the remote
+host after that checkpoint is absent from this copy. Standard input and
+output must both be terminals. No flag or environment variable can supply
+the confirmations.
+
+- **Reclaim the same environment** with `amq-zap reclaim --root R ENV`.
+  The shorter `amq-zap reclaim ENV` uses the registered root. Stop every
+  seat on the remote host and every copy that can restart it. Only when
+  you can confirm this, type the second line
+  `retired HOST SLOT epoch E checkpoint TX` using the displayed host ID, slot and last
+  granted epoch. Reclaim records the retirement, gives the local slot a
+  new incarnation and keeps the old history read-only. A late recovery
+  of a retired transaction returns `SUPERSEDED` without sending a grant.
+  After discharge, push to a new, empty slot on the pinned peer. The
+  replacement slot must have no transaction history. The first push uses
+  the retired grant as its predecessor and advances the epoch by one.
+  If you cannot confirm retirement, decline the prompt. The command
+  changes nothing and prints the fork command.
+- **Start a separate environment** with
+  `amq-zap fork --root R ENV --as NEWENV`. This needs only the checkpoint
+  confirmation. It registers the same local root under a fresh environment
+  and slot with no prior grants. The old local history stays read-only.
+  The remote host keeps ownership of ENV if it returns.
+
+### Archive the checkpoint and review outstanding work
+
+Both commands leave the gate closed for recovery. Use the resulting
+environment name for ENV below, including NEWENV after a fork. Archive
+and discharge are separate operations. Only discharge opens the gate.
+
+1. Run `amq-zap reconcile ENV` to inspect the transaction, checkpoint digest
+   and number of messages with unknown outcomes.
+2. Run `amq-zap reconcile ENV --archive-all DIGEST` and type
+   `archive-all DIGEST`. The command writes and checks a read-only archive
+   in the slot control directory before removing portable queue records.
+   It keeps the plain roster and empty mailbox directories for the base and
+   each session. The archive preserves message and thread IDs, read mail
+   and receipts. The gate stays closed. After interruption, run the
+   inspection again and follow the printed command.
+3. Run `amq-zap reconcile ENV --discharge DIGEST`. Review every inbox/new
+   entry, including the archive path and the optional resend command.
+   Check whether the work already happened on the remote host. Type
+   `discharge DIGEST` to reopen the queue. No messages or receipts are
+   created. To repeat selected work after discharge, run its printed
+   command as the owner. Each send creates a new message from `user`.
+   Keep the archive and body files private.

@@ -87,7 +87,7 @@ Commands:
                            Report approval dialog history, or open posted remote dialogs (read-only)
   channel reset NAME       Give up session NAME's Buzz channel; the machine
                            agent makes a new one
-  mirror on|off|people|status --self|--name N
+  mirror on|off|status --self|--name N
                            Show or stop each finished turn of a Claude,
                            Codex or pi session in its Buzz channel
   statusline [--session ID] [--plain]

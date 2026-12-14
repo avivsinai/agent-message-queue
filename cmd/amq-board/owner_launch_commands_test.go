@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestBoardCloseThenResumePreservesNativeConversationID(t *testing.T) {
@@ -35,6 +36,9 @@ func TestBoardCloseThenResumePreservesNativeConversationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerLog := filepath.Join(t.TempDir(), "provider.log")
+	if err := os.WriteFile(providerLog, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	providerScript := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   --version) echo "1.0.0 (Claude Code)"; exit 0 ;;
@@ -137,32 +141,26 @@ exec /bin/sleep 60
 			Conversations []conversationRow `json:"conversations"`
 		} `json:"sessions"`
 	}
-	// Review of PR #2056: the backend can return before the execution
-	// wrapper saves the minted ID. Wait for that durable acknowledgement.
+	// CI 49193477431 (2hry): the session-list loop expired before the
+	// launcher acknowledged the minted ID. Mint saves the ready record
+	// before exec, so the provider argv is a barrier for a single list read.
+	fresh := waitForProviderArgv(t, providerLog, 1)
 	var conversation conversationRow
 	var sourceAgents []string
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		listed.Sessions = nil
-		raw := f.run("session", "list", "--json")
-		if err := json.Unmarshal(raw, &listed); err != nil {
-			t.Fatalf("decode saved conversations: %v: %s", err, raw)
+	raw := f.run("session", "list", "--json")
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatalf("decode saved conversations: %v: %s", err, raw)
+	}
+	for _, session := range listed.Sessions {
+		if session.Name != "source" || len(session.Conversations) != 1 {
+			continue
 		}
-		for _, session := range listed.Sessions {
-			if session.Name != "source" || len(session.Conversations) != 1 {
-				continue
-			}
-			sourceAgents = append([]string{}, session.Agents...)
-			row := session.Conversations[0]
-			if row.Handle == "worker" && row.ID != "" && row.State == "ready" && row.Source == "launch" {
-				conversation = row
-				break
-			}
+		sourceAgents = session.Agents
+		row := session.Conversations[0]
+		if row.Handle == "worker" && row.ID != "" && row.State == "ready" && row.Source == "launch" {
+			conversation = row
 		}
-		if conversation.ID != "" || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+		break
 	}
 	if conversation.ID == "" {
 		t.Fatalf("source has no ready launch conversation after ack wait: %+v", listed)
@@ -170,9 +168,9 @@ exec /bin/sleep 60
 	if !slices.Equal(sourceAgents, []string{"user", "worker"}) {
 		t.Fatalf("source inherited a seat outside the worker-only launch: %v", sourceAgents)
 	}
-	// The execution wrapper can save the conversation before the provider
-	// process writes its argv. Observe the fresh argv before stopping it.
-	waitForProviderArgv(t, providerLog, "--session-id "+conversation.ID)
+	if !hasProviderID(fresh[0], "--session-id", conversation.ID) {
+		t.Fatalf("fresh provider argv %q does not match conversation %q", fresh, conversation.ID)
+	}
 	stopServer()
 	// Review of PR #2056 CI: this preflight must use the named-session
 	// pin, not the base-root runner with an empty session pin.
@@ -217,26 +215,53 @@ exec /bin/sleep 60
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "started" {
 		t.Fatalf("board resume = %+v", result)
 	}
-	log := waitForProviderArgv(t, providerLog, "--resume "+conversation.ID)
-	if !strings.Contains(string(log), "--session-id "+conversation.ID) {
-		t.Fatalf("fresh provider argv is missing after resume = %q", log)
+	log := waitForProviderArgv(t, providerLog, 2)
+	if log[0] != fresh[0] || !hasProviderID(log[1], "--resume", conversation.ID) {
+		t.Fatalf("provider argv after resume = %q, want fresh and resumed ID %q", log, conversation.ID)
 	}
 }
 
-func waitForProviderArgv(t *testing.T, path, want string) []byte {
+func hasProviderID(line, flag, id string) bool {
+	args := strings.Fields(line)
+	i := slices.Index(args, flag)
+	return i >= 0 && i+1 < len(args) && args[i+1] == id
+}
+
+func waitForProviderArgv(t *testing.T, path string, count int) []string {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	var log []byte
-	var err error
+	watch, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watch.Close() }()
+	if err := watch.Add(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	// Subscribe before reading so a write racing the first read cannot be lost.
 	for {
-		log, err = os.ReadFile(path)
-		if err == nil && strings.Contains(string(log), want) {
-			return log
+		log, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("provider argv waiting for %q = %q, %v", want, log, err)
+		if strings.Count(string(log), "\n") >= count {
+			return strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case _, ok := <-watch.Events:
+			if !ok {
+				t.Fatal("provider log watch closed")
+			}
+		case err := <-watch.Errors:
+			t.Fatalf("watch provider log: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("provider argv waiting for line %d = %q: %v", count, log, ctx.Err())
+		}
 	}
 }
 

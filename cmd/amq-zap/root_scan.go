@@ -40,6 +40,13 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 	for _, item := range items {
 		name := item.Name()
 		rel := path.Join(prefix, name)
+		if rel == "meta/zap" {
+			info, err := dir.Lstat(name)
+			if err != nil || !info.IsDir() || item.Type()&os.ModeSymlink != 0 {
+				return unsupported(rel)
+			}
+			continue
+		}
 		if !zapstate.Safe(name) || name == ".git" || item.Type()&os.ModeSymlink != 0 {
 			return unsupported(rel)
 		}
@@ -194,7 +201,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 
 func queueDir(name string, mail map[string]bool) error {
 	switch name {
-	case "agents", "threads", "meta", "meta/launch", "meta/removing", "bridge", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
+	case "agents", "threads", "meta", "meta/zap", "meta/launch", "meta/removing", "bridge", "bridge/exchange", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
 		return nil
 	}
 	p := strings.Split(name, "/")
@@ -218,7 +225,7 @@ func queueDir(name string, mail map[string]bool) error {
 	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
 	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
 		mail[p[1]] = true
-	case fsq.MailboxFollowUps, fsq.MailboxReceipts, "receipts-pending", "dlq/locks", "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
 	default:
 		return unsupported(name)
 	}
@@ -226,6 +233,16 @@ func queueDir(name string, mail map[string]bool) error {
 }
 
 func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
+	// Session creation leaves an empty, host-local advisory lock.
+	if hash, ok := strings.CutPrefix(name, "meta/launch/create-"); ok {
+		if hash, ok = strings.CutSuffix(hash, ".lock"); ok && len(hash) == 24 && strings.Trim(hash, "0123456789abcdef") == "" {
+			data, err := readRecord(b, rel)
+			if err != nil || len(data) != 0 {
+				return true, unsettled(rel)
+			}
+			return true, nil
+		}
+	}
 	switch name {
 	case "meta/config.json":
 		return false, nil
@@ -322,6 +339,15 @@ func bridgeRecord(dir *fsq.DeliveryRoot, root *zapstate.Root, name string) error
 	default:
 		p := strings.Split(name, "/")
 		switch {
+		case len(p) == 3 && p[1] == "exchange":
+			// Pair and sync leave an empty advisory lock on this host.
+			peer, ok := strings.CutSuffix(p[2], ".lock")
+			if _, err := xferv3.ParseHost(peer); !ok || err != nil {
+				return unsupported(name)
+			}
+			if data, err := readRecord(dir, name); err != nil || len(data) != 0 {
+				return unsettled(name)
+			}
 		case len(p) == 3 && p[1] == "trusted":
 			_, _, err = bridge.LoadTrustedFromDeliveryRoot(dir, p[2])
 		case len(p) == 3 && p[1] == "peers":

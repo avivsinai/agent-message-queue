@@ -507,6 +507,21 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 	return d, true, nil
 }
 
+// ValidateDecisionForWrite applies the rules that cannot be imposed on old
+// messages at read time. Other decision validation remains in ParseDecision.
+func ValidateDecisionForWrite(context map[string]any) error {
+	decision, ok, err := ParseDecision(context)
+	if err != nil || !ok {
+		return err
+	}
+	for i, option := range decision.Options {
+		if strings.ContainsFunc(option.Summary, IsControl) {
+			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)
+		}
+	}
+	return nil
+}
+
 func (d Decision) validate() error {
 	if n := len(d.Options); n < decisionMinOptions || n > decisionMaxOptions {
 		return fmt.Errorf("%s.options: want %d to %d options, got %d", decisionContextPath, decisionMinOptions, decisionMaxOptions, n)

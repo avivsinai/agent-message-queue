@@ -43,11 +43,12 @@ func TestExternalApprovalPairingCheckedAtSignatureReceiptAndRetry(t *testing.T) 
 	request := actiongate.Request{OwnerPubKey: credential.Tag.OwnerPubKey, AgentPubKey: agent}
 	dialogRequest := dialog.Request{ID: dialog.NewID(), ApprovalRequest: "g-0123456789abcdef0123456789abcdef"}
 	input := permissionInput{ToolName: "Bash", Cwd: t.TempDir(), ToolInput: []byte(`{"command":"gh pr merge 42"}`)}
-	text, complete := dialogText(input.ToolName, input.Cwd, input.ToolInput)
+	detail := "\"claimed\" checked out at \"/private/worktrees/other\""
+	text, complete := externalActionText(input, detail)
 	if !complete {
 		t.Fatal("test input is incomplete")
 	}
-	verify := externalApprovalVerifier(home, input)
+	verify := externalApprovalVerifier(home, input, detail)
 	for _, test := range []struct {
 		name              string
 		created, received time.Duration

@@ -474,8 +474,12 @@ func (s *Agent) keepHistory(name, dir, id string) bool {
 			}
 		}
 	}
+	kind := ""
+	if req.ID != "" && (req.Kind == dialog.HistoryKindQuestion || req.Kind == dialog.HistoryKindPermission) {
+		kind = req.Kind
+	}
 	return dialog.AppendHistory(dialog.HistoryEntry{
-		ID: id, Binding: name, Harness: req.Harness, Tool: tool,
+		ID: id, Binding: name, Kind: kind, Harness: req.Harness, Tool: tool,
 		OpenedAt: req.OpenedAt, At: res.At, Outcome: res.Outcome, By: res.By, Label: label,
 	}) == nil
 }
@@ -875,10 +879,11 @@ type ownerMsg struct {
 
 // The kinds of owner decision, as a claim records them.
 const (
-	decidedAsk     = "ask"
-	decidedMirror  = "mirror"
-	decidedCommand = "command"
-	decidedDialog  = "dialog"
+	decidedAsk          = "ask"
+	decidedMirror       = "mirror"
+	decidedMirrorPeople = "mirror_people"
+	decidedCommand      = "command"
+	decidedDialog       = "dialog"
 )
 
 // decision is an owner message handled outside the session's turn queue.
@@ -903,10 +908,18 @@ type decision struct {
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	// A reply in the thread of an ask post answers that ask, whatever its words.
 	if d, ok := s.askReplyOf(m); ok {
+		if d.ask.refusal != "" {
+			if dir, answer, ok := s.dialogReplyOf(m); ok {
+				return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+			}
+		}
 		return d, true
 	}
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
 		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
+	}
+	if s.legacyMirrorPeopleOf(m) {
+		return decision{kind: decidedMirrorPeople}, true
 	}
 	// The owner's slash command is typed into the terminal; while a dialog
 	// is open it waits, so it is never taken as an answer.
@@ -924,9 +937,11 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 func (s *Agent) act(channel string, d decision) (string, error) {
 	switch d.kind {
 	case decidedAsk:
-		return d.ask.deliver()
+		return s.deliverAsk(d.ask)
 	case decidedMirror:
 		return setMirror(d.name, d.mode, d.at), nil
+	case decidedMirrorPeople:
+		return mirrorPeopleReply, nil
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
 	}

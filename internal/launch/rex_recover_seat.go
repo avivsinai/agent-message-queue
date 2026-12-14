@@ -329,8 +329,13 @@ func clearPublishedRexIntent(r ReconcileRequest, j LaunchJournal) (returned erro
 
 func (b *RexBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (DetectResult, error) {
 	d := b.Detect()
-	if !d.Available || d.HostIdentity != binding.HostIdentity || d.InstanceIdentity != binding.InstanceIdentity ||
-		d.Profile.Identity() != binding.Profile || r.HostIdentity != "" && r.HostIdentity != d.HostIdentity ||
+	current := d.hostIdentity()
+	// The binding and an explicit request identity are checked independently;
+	// a mismatched explicit request is refused even when the binding is local.
+	bindingForeign := compareHostIdentity(binding.HostIdentity, current) != identityMatch
+	requestForeign := r.HostIdentity != "" && compareHostIdentity(r.HostIdentity, current) != identityMatch
+	if !d.Available || bindingForeign || d.InstanceIdentity != binding.InstanceIdentity ||
+		d.Profile.Identity() != binding.Profile || requestForeign ||
 		binding.Backend != LauncherRex || r.Launcher != "" && r.Launcher != LauncherAuto && r.Launcher != LauncherRex ||
 		!reflect.DeepEqual(binding.CallerContext, r.CallerContext) {
 		return d, errors.New("rex binding identity changed")
@@ -696,6 +701,15 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	detect, err := b.seatAuthority(r, base)
 	if err != nil {
 		return refuse(err.Error(), nil)
+	}
+	// seatAuthority proved the binding and any explicit request identity match
+	// this machine, no journal exists, and the disk binding is unchanged. Heal
+	// a legacy host-name binding to the machine identity under the lease before
+	// the baseline is frozen, and use the persisted record everywhere below.
+	if migrated, err := migrateLegacyBindingToMachine(r.Root, lease, base, detect); err != nil {
+		return refuse("cannot migrate the layout binding to the machine identity", err)
+	} else {
+		base = migrated
 	}
 	inspection, inv, err := b.inspectInventory(ctx, base)
 	if err == nil && inspection.Status != InspectPresent {

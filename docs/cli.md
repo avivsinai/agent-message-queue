@@ -221,6 +221,8 @@ Options:
         Apply only when the recomputed preview matches this digest
   -default-session string
         Default session name
+  -external string
+        Comma-separated mailbox handles that launch never opens
   -fleet string
         Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration
   -json
@@ -265,7 +267,7 @@ Options:
   -json
         Emit JSON output
   -launcher string
-        Launcher backend (auto or commands) (default "auto")
+        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
   -placement string
@@ -1113,7 +1115,7 @@ If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.
 
 Options:
   -all
-        Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch)
+        Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap)
   -y    Run the package-manager delegate without an AMQ confirmation; the manager may still prompt
 ```
 
@@ -1292,7 +1294,7 @@ Use "amq peer <subcommand> --help" for details.
 ```text
 $ amq who --help
 Usage:
-  amq who [options]
+  amq who [--session <name>] [options]
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
@@ -1304,6 +1306,8 @@ Options:
         Agent handle (or AM_ME)
   -root string
         Root directory for the queue (default ".agent-mail")
+  -session string
+        Show only the named session
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
@@ -3180,7 +3184,7 @@ Options:
   -json
         Emit JSON output
   -launcher string
-        Launcher backend (auto or commands) (default "auto")
+        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
   -placement string

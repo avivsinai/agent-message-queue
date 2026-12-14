@@ -601,11 +601,7 @@ func writeApplySessionConfig(root *fsq.DeliveryRoot, lease *Lease, createdUTC st
 	// existing document instead (config.MarshalPreservingUnknowns); a
 	// missing file yields an empty raw map, so the output is the modelled
 	// struct alone in the same sorted-map form.
-	cfg := struct {
-		Version    int      `json:"version"`
-		CreatedUTC string   `json:"created_utc"`
-		Agents     []string `json:"agents"`
-	}{Version: 1, CreatedUTC: createdUTC, Agents: slices.Clone(handles)}
+	cfg := config.Config{Version: 1, CreatedUTC: createdUTC, Agents: slices.Clone(handles)}
 	existing, readErr := root.ReadFile("meta/config.json")
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return fmt.Errorf("read config for key preservation: %w", readErr)
