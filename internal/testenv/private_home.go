@@ -1,14 +1,14 @@
 package testenv
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 // RunWithPrivateHome runs a package's tests with every default queue, home,
@@ -45,13 +45,6 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 	if err == nil {
 		base, err = filepath.EvalSymlinks(base)
 	}
-	if err == nil {
-		base = privateRootBase(base)
-		base, err = filepath.Abs(base)
-	}
-	if err == nil {
-		base, err = filepath.EvalSymlinks(base)
-	}
 	var root string
 	if err == nil {
 		root, err = makePrivateRoot(base)
@@ -80,6 +73,7 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		{"AM_ROOT", filepath.Join(root, "queue")},
 		{"AMQ_GLOBAL_ROOT", filepath.Join(root, "global")},
 		{"AMQ_CACHE_DIR", filepath.Join(root, "cache")},
+		{route.TestWalkCeilingEnv, root},
 	} {
 		if err := os.Setenv(value.name, value.value); err != nil {
 			_ = os.RemoveAll(root)
@@ -114,28 +108,6 @@ func removePrivateTree(root string) error {
 
 const privateRootPattern = ".amq-t-"
 
-// SHORTCUT: measured from cmd/amq-remote startServe endpoint paths. A deeper
-// remote-test socket can exceed bind's limit on a long TMPDIR; measure the new
-// maximum or give that test its own short socket directory.
-const remoteSocketSuffixMax = 73
-
-// privateRootBase respects the caller's temp directory while the longest
-// socket path used by the remote tests fits. Reserve that suffix plus
-// MkdirTemp's worst ten-digit suffix and fall back to /tmp only at the limit.
-func privateRootBase(tempDir string) string {
-	if runtime.GOOS == "windows" {
-		return tempDir
-	}
-	limit := 108
-	if runtime.GOOS == "darwin" {
-		limit = 104
-	}
-	if len(tempDir)+1+len(privateRootPattern)+10+remoteSocketSuffixMax >= limit {
-		return "/tmp"
-	}
-	return tempDir
-}
-
 // makePrivateRoot creates one private tree and removes it if setup fails. A
 // test binary killed with SIGKILL cannot run TestMain cleanup and leaves one
 // .amq-t-N folder for the operating system's temporary-directory cleaner.
@@ -145,9 +117,6 @@ func makePrivateRoot(base string) (string, error) {
 		return "", err
 	}
 	root, err = filepath.EvalSymlinks(root)
-	if err == nil {
-		err = refuseAncestorAMQ(root)
-	}
 	for _, dir := range []string{"home", "tmp", "cache"} {
 		if err == nil {
 			err = os.MkdirAll(filepath.Join(root, dir), 0o700)
@@ -158,24 +127,4 @@ func makePrivateRoot(base string) (string, error) {
 		return "", err
 	}
 	return root, nil
-}
-
-func refuseAncestorAMQ(root string) error {
-	for dir := root; ; {
-		for _, name := range []string{".amqrc", ".agent-mail"} {
-			path := filepath.Join(dir, name)
-			_, err := os.Lstat(path)
-			switch {
-			case err == nil:
-				return fmt.Errorf("remove or move %s: private test roots need no AMQ config or queue above them", path)
-			case !errors.Is(err, os.ErrNotExist):
-				return fmt.Errorf("check private test root ancestor %s: %w", path, err)
-			}
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return nil
-		}
-		dir = parent
-	}
 }

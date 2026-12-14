@@ -1,12 +1,14 @@
 package testenv
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 var testOriginalHome, testOriginalTempDir string
@@ -37,15 +39,11 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	if err == nil {
 		base, err = filepath.EvalSymlinks(base)
 	}
-	if err == nil {
-		base = privateRootBase(base)
-		base, err = filepath.Abs(base)
-	}
-	if err == nil {
-		base, err = filepath.EvalSymlinks(base)
-	}
 	if err != nil || !testPathWithin(base, root) {
-		t.Fatal("private root does not use the selected temp base")
+		t.Fatal("private root is outside the caller's temp directory")
+	}
+	if ceiling := os.Getenv(route.TestWalkCeilingEnv); ceiling != root {
+		t.Fatalf("walk ceiling = %q, want private root %q", ceiling, root)
 	}
 	if homeInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("private home mode = %o", homeInfo.Mode().Perm())
@@ -72,40 +70,30 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	}
 }
 
-func TestPrivateRootBaseHonorsTempDirWithinSocketBudget(t *testing.T) {
-	short := filepath.Join(string(os.PathSeparator), "short")
-	if got := privateRootBase(short); got != short {
-		t.Fatalf("short TMPDIR base = %q, want caller value %q", got, short)
-	}
-	long := filepath.Join(short, strings.Repeat("x", 128))
-	got := privateRootBase(long)
-	if runtime.GOOS == "windows" {
-		if got != long {
-			t.Fatalf("Windows base = %q, want caller value %q", got, long)
+func TestPrivateHomeCeilingBlocksAncestorState(t *testing.T) {
+	const hostileEnv = "AMQ_TESTENV_HOSTILE_TEMP"
+	outer := os.Getenv(hostileEnv)
+	if outer != "" {
+		probe := t.TempDir()
+		if _, err := (route.Walker{}).FindAmqrc(probe); !errors.Is(err, route.ErrAmqrcNotFound) {
+			t.Fatalf("walk escaped the private ceiling: %v", err)
+		}
+		if root, found := (route.Walker{}).FindRootInParents(probe, ".agent-mail"); found {
+			t.Fatalf("walk found an ancestor queue at %s", root)
 		}
 		return
 	}
-	if got != "/tmp" {
-		t.Fatalf("long TMPDIR base = %q, want /tmp fallback", got)
-	}
-	canonical, err := filepath.EvalSymlinks(got)
-	if err != nil {
+	outer = t.TempDir()
+	if err := os.WriteFile(filepath.Join(outer, ".amqrc"), []byte("not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	limit := 108
-	if runtime.GOOS == "darwin" {
-		limit = 104
+	if err := os.Mkdir(filepath.Join(outer, ".agent-mail"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if length := len(canonical) + 1 + len(privateRootPattern) + 10 + remoteSocketSuffixMax; length >= limit {
-		t.Fatalf("fallback worst socket path = %d bytes, limit %d", length, limit)
-	}
-	overhead := 1 + len(privateRootPattern) + 10 + remoteSocketSuffixMax
-	longest := strings.Repeat("x", limit-overhead-1)
-	if got := privateRootBase(longest); got != longest {
-		t.Fatalf("longest caller base was rejected: %q", got)
-	}
-	if got := privateRootBase(longest + "x"); got != "/tmp" {
-		t.Fatalf("one byte over the boundary selected %q", got)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateHomeCeilingBlocksAncestorState$")
+	cmd.Env = append(os.Environ(), "TMPDIR="+outer, "GOTMPDIR="+outer, hostileEnv+"="+outer)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("hostile temp parent: %v\n%s", err, out)
 	}
 }
 
@@ -119,41 +107,6 @@ func TestPrivateHomeWithoutOriginalHome(t *testing.T) {
 	cmd.Env = append(cmd.Env, "GOPATH="+os.Getenv("GOPATH"), "GOMODCACHE="+os.Getenv("GOMODCACHE"), "GOCACHE="+os.Getenv("GOCACHE"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run without HOME: %v\n%s", err, out)
-	}
-}
-
-func TestPrivateRootRefusesAncestorAMQState(t *testing.T) {
-	for _, name := range []string{".amqrc", ".agent-mail"} {
-		t.Run(name, func(t *testing.T) {
-			base := t.TempDir()
-			nested := filepath.Join(base, "nested")
-			if err := os.Mkdir(nested, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			marker := filepath.Join(base, name)
-			if name == ".agent-mail" {
-				if err := os.Mkdir(marker, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := os.WriteFile(marker, []byte("not-json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			root, err := makePrivateRoot(nested)
-			if err == nil {
-				t.Fatalf("private root %s accepted ancestor %s", root, name)
-			}
-			want := "remove or move " + marker + ": private test roots need no AMQ config or queue above them"
-			if err.Error() != want {
-				t.Fatalf("error = %q, want %q", err, want)
-			}
-			entries, err := os.ReadDir(nested)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != 0 {
-				t.Fatal("failed private-root setup left a folder behind")
-			}
-		})
 	}
 }
 

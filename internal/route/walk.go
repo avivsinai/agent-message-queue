@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// TestWalkCeilingEnv carries a package test's walk boundary into real child
+// binaries. Production leaves it unset; the shared test environment owns it.
+const TestWalkCeilingEnv = "AMQ_TEST_WALK_CEILING"
+
 // Walker walks from a directory toward the filesystem root. Every
 // cwd-ancestor resolution walk checks StopsAt before it inspects a directory.
 type Walker struct {
@@ -24,7 +28,11 @@ type Walker struct {
 
 // StopsAt reports whether a walk must stop before inspecting dir.
 func (w Walker) StopsAt(dir string) bool {
-	return w.Stop != "" && SameCleanPath(dir, w.Stop)
+	stop := w.Stop
+	if stop == "" {
+		stop = os.Getenv(TestWalkCeilingEnv)
+	}
+	return stop != "" && SameCleanPath(dir, stop)
 }
 
 // Inspects reports whether a walk that stops at the home directory may
