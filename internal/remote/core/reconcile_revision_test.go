@@ -122,45 +122,65 @@ func TestReconcileNegativeEvidenceReadsCurrentRevisionAtLookup(t *testing.T) {
 	}
 }
 
-// Regression: lookup-time ownership covers a crash after native admission without a revision bump.
-func TestReconcileDefersCrashAfterNativeDuringLookup(t *testing.T) {
+// Regression: a crashed retry inside lookup advances the revision before its outcome write is skipped.
+func TestReconcileDiscardsEvidenceWhenCrashedRetryRunsInsideLookup(t *testing.T) {
 	store, now := openStore(t)
-	rt := &gatedLookupAttachment{Runtime: fake.New("fake", "e_1"), read: make(chan struct{}), release: make(chan struct{})}
-	rt.HoldAdmission()
-	defer rt.ReleaseAdmission()
-	var unblock sync.Once
-	defer unblock.Do(func() { close(rt.release) })
+	nativeCalls := 0
 	ep := core.New(core.Config{Store: store, Now: now, Crash: func(point string) error {
 		if point == core.PointAfterNative {
-			return errors.New("crash after native admission")
+			nativeCalls++
+			if nativeCalls == 2 {
+				return errors.New("crash after native admission")
+			}
 		}
 		return nil
 	}})
+	blocker := &gatedLookupAttachment{Runtime: fake.New("aaa-blocker", "e_1"), read: make(chan struct{}), release: make(chan struct{})}
+	ep.Register(blocker)
+	var blockerRelease sync.Once
+	defer blockerRelease.Do(func() { close(blocker.release) })
+	seedRevisionSweepRecord(t, store, now, "aaa-blocker", "11111111-1111-4111-8111-1111111117c8")
+	rt := &busyLookupAttachment{
+		Runtime: fake.New("fake", "e_1"), firstReady: make(chan struct{}),
+		firstRelease: make(chan struct{}), read: make(chan struct{}), release: make(chan struct{}),
+	}
 	ep.Register(rt)
-	const id = "11111111-1111-4111-8111-1111111117c8"
-	ready := rt.NotifySubmitReady()
-	answered := make(chan admissionAnswer, 1)
+	var firstRelease, lookupRelease sync.Once
+	defer firstRelease.Do(func() { close(rt.firstRelease) })
+	defer lookupRelease.Do(func() { close(rt.release) })
+	const id = "11111111-1111-4111-8111-1111111117c9"
+	first := make(chan admissionAnswer, 1)
 	go func() {
 		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
-		answered <- admissionAnswer{reply: reply, err: err}
+		first <- admissionAnswer{reply: reply, err: err}
 	}()
-	<-ready
+	<-rt.firstReady
 	reconciled := make(chan error, 1)
 	go func() { reconciled <- ep.Reconcile() }()
+	<-blocker.read
+	firstRelease.Do(func() { close(rt.firstRelease) })
+	if reply := waitAdmissionAnswer(t, first); reply.Outcome.Code != protocol.CodeBusy {
+		t.Fatalf("first reply = %+v, want busy", reply)
+	}
+	blockerRelease.Do(func() { close(blocker.release) })
 	<-rt.read
-	rt.ReleaseAdmission()
+	second := make(chan admissionAnswer, 1)
+	go func() {
+		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
+		second <- admissionAnswer{reply: reply, err: err}
+	}()
 	select {
-	case got := <-answered:
+	case got := <-second:
 		if !errors.Is(got.err, core.ErrCrashed) {
-			t.Fatalf("submit error = %v, want ErrCrashed", got.err)
+			t.Fatalf("retry error = %v, want ErrCrashed", got.err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("crashing admission did not finish")
+		t.Fatal("crashing retry did not finish")
 	}
 	if !rt.HasRun(id) {
-		t.Fatal("native admission did not survive the crash")
+		t.Fatal("native retry did not survive the crash")
 	}
-	unblock.Do(func() { close(rt.release) })
+	lookupRelease.Do(func() { close(rt.release) })
 	select {
 	case err := <-reconciled:
 		if err != nil {
@@ -170,7 +190,13 @@ func TestReconcileDefersCrashAfterNativeDuringLookup(t *testing.T) {
 		t.Fatal("reconcile did not finish")
 	}
 	if rec := revisionRecord(t, store, id); rec.State != protocol.StateDispatching || rec.Code != "" {
-		t.Fatalf("crash-owned admission = %s/%s, want dispatching", rec.State, rec.Code)
+		t.Fatalf("crashed retry = %s/%s, want dispatching", rec.State, rec.Code)
+	}
+	if err := ep.Reconcile(); err != nil {
+		t.Fatalf("next reconcile: %v", err)
+	}
+	if rec := revisionRecord(t, store, id); rec.State != protocol.StateRunning || rec.Code != "" {
+		t.Fatalf("surviving retry after fresh evidence = %s/%s, want running", rec.State, rec.Code)
 	}
 }
 
