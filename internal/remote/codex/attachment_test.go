@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // fakeAppServer answers the app-server methods the attachment uses with the
@@ -83,11 +83,7 @@ func waitLostStateGen(t *testing.T, att *Attachment, want uint64) {
 }
 
 func startFakeAppServer(t *testing.T) (string, *fakeAppServer) {
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	return startFakeAppServerAt(t, filepath.Join(dir, "d.sock"))
 }
 

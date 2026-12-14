@@ -70,20 +70,35 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, command))
 		return event, nil
 	}
+	analysisText := ""
+	found := false
 	for _, key := range []string{"command", "file_path", "url", "pattern", "path", "query", "prompt"} {
 		if text, ok := payload.ToolInput[key].(string); ok {
-			event.Shape = Redact(text)
-			event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, ""))
-			return event, nil
+			analysisText = Redact(text)
+			found = true
+			break
 		}
 	}
-	raw, err := json.Marshal(payload.ToolInput)
-	if err != nil {
-		return Event{}, fmt.Errorf("permission tool input: %w", err)
+	if !found {
+		raw, err := json.Marshal(payload.ToolInput)
+		if err != nil {
+			return Event{}, fmt.Errorf("permission tool input: %w", err)
+		}
+		analysisText = Redact(string(raw))
 	}
-	event.Shape = Redact(string(raw))
-	event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, ""))
+	// Stored shapes never retain arbitrary input values.
+	event.Shape = nonBashShape(payload.ToolName)
+	event.setAnalysis(analyzeCommand(event.Tool, analysisText, event.Reason, ""))
 	return event, nil
+}
+
+func nonBashShape(tool string) string {
+	switch tool {
+	case "Write", "Read", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Glob", "Grep", "Task":
+		return tool + " ***"
+	default:
+		return "***"
+	}
 }
 
 // ParseAtRoot parses an event with the repository root discovered by the
