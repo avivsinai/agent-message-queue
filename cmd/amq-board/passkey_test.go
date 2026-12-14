@@ -222,9 +222,13 @@ func runPasskeyWithTestDeadline(t *testing.T, args []string, stdin io.Reader, st
 	}()
 	select {
 	case err := <-result:
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("passkey command reached its 5-second deadline")
+		}
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		t.Fatal("passkey command did not finish within 5 seconds")
+		return nil
 	}
 }
 
