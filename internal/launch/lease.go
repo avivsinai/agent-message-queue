@@ -569,6 +569,17 @@ func Ancestors() []HolderIdentity {
 	return out
 }
 
+// DirectChild reports whether the kernel still identifies these two
+// process incarnations as an immediate parent and child.
+func DirectChild(parent, child HolderIdentity) bool {
+	current := inspectProcess(child.PID)
+	if !current.Running || current.StartToken != child.ProcessStart || child.ProcessStart == "" || current.BootID == "" || current.BootID != child.BootID {
+		return false
+	}
+	p, ok := verifiedParent(current)
+	return ok && p.PID == parent.PID && p.StartToken == parent.ProcessStart && p.BootID == parent.BootID
+}
+
 // verifiedParent is the process child descends from: child keeps its
 // identity and its parent pid across the read of the parent. A parent that
 // exits makes the kernel reparent child before its pid can be reused, so an

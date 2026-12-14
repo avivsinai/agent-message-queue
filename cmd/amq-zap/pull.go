@@ -145,7 +145,7 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 		if err != nil {
 			return empty, err
 		}
-		if err := zapprocess.CheckWriters(ctx, slot.Created); err != nil {
+		if err := zapprocess.CheckWriters(ctx, slot.Root, slot.Created); err != nil {
 			return empty, err
 		}
 		p.Destination.DstSlotIncarnation = req.DstSlot

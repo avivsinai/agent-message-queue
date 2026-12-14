@@ -25,7 +25,7 @@ func TestCheckWritersSpacedExecutablePath(t *testing.T) {
 	if got := strings.Join(processes[0].args, " "); got != "wake check --root /private/path" {
 		t.Fatalf("args after spaced argv0 = %q", got)
 	}
-	err = checkWriters(processes[:1], time.Date(2026, 12, 13, 12, 0, 1, 0, time.Local), 0)
+	err = checkWriters(processes[:1], time.Date(2026, 12, 13, 12, 0, 1, 0, time.Local), 0, remoteScan{})
 	var refusal *WritersUnresolvedError
 	if !errors.As(err, &refusal) {
 		t.Fatalf("error = %v, want typed refusal", err)
@@ -36,7 +36,7 @@ func TestCheckWritersSpacedExecutablePath(t *testing.T) {
 	if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "Tools") {
 		t.Fatalf("refusal exposes argv: %v", err)
 	}
-	err = checkWriters(processes[1:], time.Date(2026, 12, 13, 12, 0, 1, 0, time.Local), 0)
+	err = checkWriters(processes[1:], time.Date(2026, 12, 13, 12, 0, 1, 0, time.Local), 0, remoteScan{})
 	if !errors.As(err, &refusal) || refusal.PID != 43 {
 		t.Fatalf("unknown start error = %v, want pid 43 typed refusal", err)
 	}
@@ -45,7 +45,7 @@ func TestCheckWritersSpacedExecutablePath(t *testing.T) {
 func TestCheckWritersNewerProcessDoesNotNeedArgv(t *testing.T) {
 	// Another plan process can have a rewritten or unusual argv. A known
 	// later start is sufficient to pass it without parsing that argv.
-	err := checkWriters([]process{{pid: 44, executable: "amq-zap", started: time.Now(), startKnown: true}}, time.Now().Add(-time.Minute), 0)
+	err := checkWriters([]process{{pid: 44, executable: "amq-zap", started: time.Now(), startKnown: true}}, time.Now().Add(-time.Minute), 0, remoteScan{})
 	if err != nil {
 		t.Fatal(err)
 	}
