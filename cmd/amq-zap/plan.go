@@ -21,7 +21,7 @@ func zapRunPlan(args []string, jsonOut bool) int {
 	if err != nil {
 		return reportRootError(err, exitcode.ExitUsage, jsonOut)
 	}
-	p, err := planTransfer(context.Background(), env, peer, waivers)
+	p, err := planTransfer(zapCommandContext(), env, peer, waivers)
 	if err != nil {
 		code := exitcode.ExitActionRequired
 		if errors.Is(err, context.DeadlineExceeded) || commanddial.IsIdleTimeout(err) {

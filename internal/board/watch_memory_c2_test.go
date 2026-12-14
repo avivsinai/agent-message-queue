@@ -525,7 +525,7 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 		t.Fatalf("retry after canceled append loaded %d envelopes; want 1", loads)
 	}
 
-	for _, mode := range []string{"changed", "removed", "partial"} {
+	for _, mode := range []string{"changed", "removed", "partial", "reactivated"} {
 		t.Run(mode, func(t *testing.T) {
 			rows := map[string]Message{}
 			for k, m := range large {
@@ -545,6 +545,23 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 				return []any{x, y, z, w, u, v}
 			}
 			prior := project(a, old, orig)
+			if mode == "reactivated" {
+				// A new request on a quiet thread reuses the compact prefix.
+				request := large[timeoutKey]
+				request.Kind = format.KindTodo
+				rows[timeoutKey] = request
+				reader := newMockWatchHistory(rows, nil)
+				got := project(a, next, reader)
+				want := project(NewObligationState(), next, newMockWatchHistory(rows, nil))
+				open, ok := got[0].(map[string]bool)
+				if !ok || !open[timeoutKey] || reader.loads.Load() != 1 {
+					t.Fatalf("reactivated thread: open=%v loads=%d", open, reader.loads.Load())
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatal("reactivated thread differs from full reduction")
+				}
+				return
+			}
 			key := orig.sortedKeys[3]
 			m := rows[key]
 			m.Kind = format.KindReviewRequest

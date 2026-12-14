@@ -144,6 +144,69 @@ mirror also recognize the line an older wake or hook types, `: AMQ doorbell
 run amq drain --include-body then act on it`.
 Upgrade all live wake and hook binaries before sending passive mail.
 
+## Send a metadata-only webhook
+
+Save this Python 3 example as a private executable outside the project.
+Set the HTTPS host and path to your receiver. Put a single bearer token in
+a file readable only by the wake owner (mode 0600). Only the file path is
+an argument. The script ignores the notification text that AMQ appends.
+It reads the current inbox without draining it and builds a new object from
+selected fields. Subjects, bodies, labels and local paths stay on the host.
+
+```python
+#!/usr/bin/env python3
+import http.client
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+session, recipient, secret_file, _notification = sys.argv[1:]
+rows = json.loads(subprocess.check_output(
+    ["amq", "list", "--session", session, "--me", recipient, "--new", "--json"],
+    timeout=3,
+))
+messages = [
+    {"id": row["id"], "sender": row["from"], "kind": row.get("kind", ""),
+     "priority": row.get("priority", ""), "thread": row["thread"]}
+    for row in rows or [] if row.get("notify") != "passive"
+]
+if messages:
+    token = Path(secret_file).read_text(encoding="ascii").strip()
+    if not token or not token.isprintable():
+        sys.exit("Invalid webhook token")
+    data = json.dumps({"session": session, "recipient": recipient, "messages": messages})
+    conn = http.client.HTTPSConnection("hooks.example.org", timeout=3)
+    try:
+        conn.request("POST", "/amq", data, {
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+        })
+        status = conn.getresponse().status
+    except (OSError, http.client.HTTPException):
+        status = 504
+    finally:
+        conn.close()
+    if status == 429 or 500 <= status < 600:
+        print("AMQ_INJECT_PROGRESS=deferred", file=sys.stderr)
+        sys.exit(1)
+    if not 200 <= status < 300:
+        sys.exit("Webhook refused the notification")
+print("AMQ_INJECT_PROGRESS=accepted", file=sys.stderr)
+```
+
+Run from the project with `AM_ROOT` set to the `collab` session root. Use an inbox
+dedicated to this receiver. The snapshot can differ from the set that
+triggered the wake. An empty snapshot needs no POST. Transport errors defer delivery. A timeout can occur
+after delivery, so the receiver must deduplicate by session, recipient and
+message ID before acting. A 2xx response acknowledges notification only.
+The receiver still needs to drain the mailbox.
+
+```sh
+amq wake --me mayor --root "$AM_ROOT" --retry-until injected \
+  --inject-via "$HOME/bin/amq-webhook" --inject-timeout 15s \
+  --inject-arg collab --inject-arg mayor --inject-arg "$HOME/.amq/webhook-token"
+```
+
 ## Hold by priority
 
 Holds delay the first notification for wake-eligible mail. Use

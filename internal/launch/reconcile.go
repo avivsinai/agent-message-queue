@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 const LauncherAuto = "auto"
@@ -151,11 +152,12 @@ type AgentReconcileResult struct {
 const launchTrustRemedy = "the launch plan requires local trust confirmation: run amq launch from a terminal and confirm it, or pass a trust_exact_subject decision with --apply"
 
 type ReconcileResult struct {
-	Session       string  `json:"session"`
-	Backend       string  `json:"backend"`
-	Outcome       Outcome `json:"outcome"`
-	AggregateCode int     `json:"aggregate_code"`
-	Reason        string  `json:"reason"`
+	External      []string `json:"external,omitempty"`
+	Session       string   `json:"session"`
+	Backend       string   `json:"backend"`
+	Outcome       Outcome  `json:"outcome"`
+	AggregateCode int      `json:"aggregate_code"`
+	Reason        string   `json:"reason"`
 	// Evidence is what the inspection of the bound layout observed on an
 	// action-required outcome. Reason stays the stable machine code.
 	Evidence       string                 `json:"evidence,omitempty"`
@@ -220,7 +222,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			markUnattemptedPlannedAgents(&result, planned)
 		}
 	}()
-	result = ReconcileResult{Session: request.Session, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
+	result = ReconcileResult{Session: request.Session, External: request.Config.External, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
 	if request.Context == nil {
 		request.Context = context.Background()
 	}
@@ -292,7 +294,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "authorized_identity_changed"
 		return result, nil
 	}
-	journal, hasJournal, err := loadOptionalJournal(request.Root)
+	foreignJournal := false
+	var foreignJournalBytes []byte
+	journal, journalBytes, hasJournal, err := loadOptionalJournalWithBytes(request.Root)
 	if err != nil {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
 		return result, nil
@@ -335,15 +339,49 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			return intent.settle(request, journal, result), nil
 		}
-		if err := journal.ValidateRequest(request); err != nil {
-			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
-			return result, nil
-		}
-		nonce = journal.LaunchNonce
-		planned, err = plannedFromJournal(request, journal, &result)
-		if err != nil {
-			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_plan_unavailable"
-			return result, nil
+		foreignJournal = request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity
+		if foreignJournal {
+			moved, moveErr := zaptx.DestinationOwns(request.Root.Base())
+			if moveErr != nil {
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "zap_destination_unreadable"
+				result.Detail = moveErr.Error()
+				return result, nil
+			}
+			if !moved {
+				foreignJournal = false
+			} else {
+				foreignJournalBytes = journalBytes
+				// A whole-layout journal from another host is history. It supplies
+				// neither the local nonce nor its plan. Local seat and join transactions
+				// retain their original-host settlement requirement.
+				if journal.JoinBinding != nil || journal.seatIntent() != nil {
+					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
+					return result, nil
+				}
+				hasJournal = false
+				if request.HeldLease != nil {
+					nonce = request.HeldLease.LaunchNonce()
+				} else {
+					nonce, err = generateNonce()
+				}
+				if err == nil {
+					planned, err = buildReconcilePlan(request, nonce, &result)
+					if originalSeatRuntime != nil {
+						request.CheckSeatRuntime = originalSeatRuntime
+					}
+				}
+			}
+		} else {
+			if err := journal.ValidateRequest(request); err != nil {
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
+				return result, nil
+			}
+			nonce = journal.LaunchNonce
+			planned, err = plannedFromJournal(request, journal, &result)
+			if err != nil {
+				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_plan_unavailable"
+				return result, nil
+			}
 		}
 	} else {
 		if request.HeldLease != nil {
@@ -362,6 +400,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if err != nil {
 		return result, err
+	}
+	if hasJournal && !foreignJournal && request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity {
+		// Foreign history without a destination ownership proof cannot establish
+		// local layout state. Keep the ordinary foreign-binding refusal instead
+		// of mistaking its non-adoptable conversations for a no-op.
+		result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+		result.AggregateCode = 6
+		return result, nil
 	}
 	launcher := request.Launcher
 	if launcher == LauncherAuto {
@@ -717,7 +763,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, attachSafe, &result, &outcomeReported)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, foreignJournal, attachSafe, &result, &outcomeReported)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -786,7 +832,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				journal.JoinBinding = &copied
 				journal.JoinKept = joinKept
 			}
-			if err := WriteJournal(request.Root, lease, journal); err != nil {
+			if err := writeJournalReplacing(request.Root, lease, journal, foreignJournalBytes); err != nil {
 				return result, err
 			}
 			journalActive = true
@@ -853,7 +899,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				if clearErr := removeExecutionTickets(request.Root, lease, ticketAgents); clearErr != nil {
 					return result, errors.Join(err, clearErr)
 				}
-				if journalActive {
+				if journalActive && !foreignJournal {
 					if clearErr := ClearJournal(request.Root, lease, journal); clearErr != nil {
 						return result, errors.Join(err, clearErr)
 					}
@@ -1089,6 +1135,10 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 // and join journals. It writes only this invocation's result. The apply path
 // owns the subsequent commit, clear or create; a preview stops here.
 func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
+	if hasBinding && request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity && journal.HostIdentity != request.HostIdentity {
+		result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
+		return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+	}
 	if journal.JoinBinding != nil {
 		if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
 			result.Outcome = OutcomeCreated
@@ -1130,6 +1180,20 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 	if !detect.Available || detect.Profile.Identity() != journal.Profile || compareHostIdentity(journal.HostIdentity, detect.hostIdentity()) != identityMatch || detect.InstanceIdentity != journal.InstanceIdentity {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
+	}
+	if hasBinding && request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity {
+		owned, err := zaptx.DestinationOwns(request.Root.Base())
+		if err != nil {
+			result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "zap_destination_unreadable", err.Error()
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		if !owned {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		// A proven move lets the fresh local generation supersede the old host's
+		// binding without inspecting or reclaiming its terminal resources.
+		hasBinding = false
 	}
 	if hasBinding {
 		if !journalMatchesBinding(journal, binding) {
@@ -1855,7 +1919,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -1907,7 +1971,8 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	// against the current host evidence. A mismatched explicit request is
 	// refused even when the binding matches this machine.
 	currentHost := boundDetect.hostIdentity()
-	bindingForeign := compareHostIdentity(binding.HostIdentity, currentHost) != identityMatch
+	bindingIdentity := compareHostIdentity(binding.HostIdentity, currentHost)
+	bindingForeign := bindingIdentity != identityMatch
 	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
 	foreign := bindingForeign || requestForeign
 	if request.RebootGeneration != "" && (foreign || !boundDetect.Available || boundDetect.InstanceIdentity != binding.InstanceIdentity || boundDetect.Profile.Identity() != binding.Profile) {
@@ -1925,9 +1990,13 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			}
 			result.Evidence = evidence
 		}
-		foreign = binding.InstanceIdentity != boundDetect.InstanceIdentity
 	}
-	if foreign {
+	if foreign || boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
+		if foreignJournal && bindingIdentity == identityForeign && compareHostIdentity(request.HostIdentity, currentHost) == identityMatch {
+			// The moved whole-layout record is history. Do not inspect or close
+			// resources that belong to the former host. Create a local generation.
+			return selected, backend, detect, true, nil
+		}
 		if !request.Rebind || request.ConfirmRebind == nil {
 			result.Outcome, result.Reason = OutcomeActionRequired, "foreign_binding"
 			// Name whichever identity actually differs; when only the instance

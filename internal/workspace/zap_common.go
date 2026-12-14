@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // zapActionRequired is the typed refusal the zap commands print. The command
@@ -159,6 +160,52 @@ func zapValidateRelPath(what, path string) error {
 	return nil
 }
 
+type zapGitConfigKey struct{}
+
+type zapGitConfig struct {
+	excludes func() string
+	mu       sync.Mutex
+	filters  map[string][]string
+}
+
+// WithZapGitConfig scopes Git discovery to one zap command. A later command
+// in the same process must observe new user and repository configuration.
+func WithZapGitConfig(ctx context.Context) context.Context {
+	return context.WithValue(ctx, zapGitConfigKey{}, &zapGitConfig{
+		excludes: sync.OnceValue(zapUserExcludesFile),
+		filters:  make(map[string][]string),
+	})
+}
+
+func (c *zapGitConfig) overrides(ctx context.Context, dir string, args []string) ([]string, error) {
+	if c == nil {
+		return worktreeFilterOverrides(ctx, dir)
+	}
+	// Only reuse discovery for metadata commands. Commands that can convert
+	// files (including status) must see current branch and worktree filters,
+	// even if a checkout was replaced during a transfer.
+	switch args[0] {
+	case "rev-parse", "config", "ls-files", "ls-tree", "for-each-ref", "symbolic-ref", "check-ref-format", "check-attr",
+		"write-tree", "update-ref", "bundle", "log", "cat-file":
+	case "stash", "worktree":
+		if len(args) < 2 || args[1] != "list" {
+			return worktreeFilterOverrides(ctx, dir)
+		}
+	default:
+		return worktreeFilterOverrides(ctx, dir)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if overrides, ok := c.filters[dir]; ok {
+		return overrides, nil
+	}
+	overrides, err := worktreeFilterOverrides(ctx, dir)
+	if err == nil {
+		c.filters[dir] = overrides
+	}
+	return overrides, err
+}
+
 // runZapGit runs one Git command in dir with hooks disabled and conversion
 // filters neutralized.
 func runZapGit(ctx context.Context, dir string, args ...string) (*bytes.Buffer, error) {
@@ -170,7 +217,8 @@ func runZapGitEnv(ctx context.Context, dir string, env map[string]string, args .
 }
 
 func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdin []byte, args ...string) (*bytes.Buffer, error) {
-	overrides, err := worktreeFilterOverrides(ctx, dir)
+	cfg, _ := ctx.Value(zapGitConfigKey{}).(*zapGitConfig)
+	overrides, err := cfg.overrides(ctx, dir, args)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +231,11 @@ func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdi
 	}
 	// The global config is neutralized, but the user's ignore file still
 	// governs what export sees: re-attach core.excludesFile when set.
-	if excludes := zapUserExcludesFile(); excludes != "" {
+	resolveExcludes := zapUserExcludesFile
+	if cfg != nil {
+		resolveExcludes = cfg.excludes
+	}
+	if excludes := resolveExcludes(); excludes != "" {
 		argv = append(argv, "-c", "core.excludesFile="+excludes)
 	}
 	argv = append(argv, overrides...)
@@ -204,7 +256,7 @@ func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdi
 		if detail := strings.TrimSpace(stderr.String()); detail != "" {
 			// Refusals are one typed line: collapse embedded newlines.
 			detail = strings.Join(strings.Fields(detail), " ")
-			return nil, fmt.Errorf("%v: %s", err, detail)
+			return nil, fmt.Errorf("%w: %s", err, detail)
 		}
 		return nil, err
 	}
