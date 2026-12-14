@@ -149,18 +149,18 @@ func TestAwayRetentionKeepsOpenQuestionPeriod(t *testing.T) {
 	}
 }
 
-func TestAwayRetentionUsesConfiguredDecisionWindow(t *testing.T) {
+func TestAwayRetentionUsesDefaultDecisionWindow(t *testing.T) {
 	created := requestNow.Add(-10 * time.Hour)
 	decision := awayDecision("configured-window-decision", created)
 	state := requestSnapshot(decision)
 	state.Input.Config = DefaultConfig()
-	state.Input.Config.DecidedWindow = 72 * time.Hour
+	state.Input.Config.DecidedWindow = 0
 	state.AwayPeriods = []AwayPeriod{{StartedAt: created.Add(-time.Hour), Until: created.Add(time.Hour)}}
 	if err := state.retainAwayPeriods(requestNow); err != nil {
 		t.Fatal(err)
 	}
 	if len(state.AwayPeriods) != 1 {
-		t.Fatal("retention ignored the configured decision window")
+		t.Fatal("retention ignored the default decision window")
 	}
 }
 
