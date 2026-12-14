@@ -88,9 +88,10 @@ When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
 AMQ owns the learning questions and the local workflow only records. This
 requires a healthy queue-backed store, both `AM_ROOT` and `AM_ME`, a live
-mailbox binding for that seat, the current complete Claude gate hook group
-including `PermissionDenied`, and a readable, enabled gate policy for that
-root. An unbound seat records without publishing. Native sessions, unbound
+mailbox binding with positive liveness proof for that seat, the current
+complete Claude gate hook group including `PermissionDenied`, hooks that are
+not disabled, an available hook executable, and a readable, enabled gate policy
+for that root. An unbound seat records without publishing. Native sessions, unbound
 seats, missing hooks, a disabled, missing or unreadable gate policy, an
 unavailable command, corrupt state, or an error leave the local question flow
 active.
