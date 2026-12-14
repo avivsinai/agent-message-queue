@@ -15,8 +15,11 @@ const (
 	maxAwayPeriods = 64
 )
 
+var ErrAwayPeriodCap = errors.New("away period history is full at 64 records; recovery required")
+
 // AwayPeriod is one owner-declared pause with a required end.
 type AwayPeriod struct {
+	ID        string    `json:"id,omitzero"`
 	StartedAt time.Time `json:"started_at"`
 	Until     time.Time `json:"until,omitzero"`
 }
@@ -78,7 +81,14 @@ func (s Snapshot) validateAwayPeriods() error {
 	if len(s.AwayPeriods) > maxAwayPeriods {
 		return fmt.Errorf("away period history exceeds %d records; recovery required", maxAwayPeriods)
 	}
+	ids := make(map[string]bool, len(s.AwayPeriods))
 	for i, period := range s.AwayPeriods {
+		if period.ID != "" {
+			if ids[period.ID] {
+				return errors.New("away period identifiers are not unique; recovery required")
+			}
+			ids[period.ID] = true
+		}
 		if period.StartedAt.IsZero() || period.Until.Before(period.StartedAt) || period.end().Sub(period.StartedAt) > maxAwayPeriod {
 			return errors.New("away period timestamps invalid; recovery required")
 		}
@@ -105,12 +115,22 @@ func (s Store) startAway(ctx context.Context, start, until, now time.Time) error
 		return errors.New("away requires start <= now < until <= now + 14 days and until - start <= 14 days")
 	}
 	return s.update(ctx, func(state *Snapshot) error {
+		if err := state.retainAwayPeriods(ctx, time.Now().UTC()); err != nil {
+			return err
+		}
 		for _, period := range state.AwayPeriods {
 			if start.Before(period.end()) && period.StartedAt.Before(until) {
 				return errors.New("away periods cannot overlap")
 			}
 		}
-		state.AwayPeriods = append(state.AwayPeriods, AwayPeriod{StartedAt: start.UTC(), Until: until.UTC()})
+		if len(state.AwayPeriods) >= maxAwayPeriods {
+			return ErrAwayPeriodCap
+		}
+		id, err := format.NewMessageID(time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		state.AwayPeriods = append(state.AwayPeriods, AwayPeriod{ID: id, StartedAt: start.UTC(), Until: until.UTC()})
 		slices.SortStableFunc(state.AwayPeriods, func(a, b AwayPeriod) int {
 			return a.StartedAt.Compare(b.StartedAt)
 		})
@@ -118,17 +138,17 @@ func (s Store) startAway(ctx context.Context, start, until, now time.Time) error
 	})
 }
 
-// ReturnAway ends only the exact active period rendered by the owner.
-func (s Store) ReturnAway(ctx context.Context, expected AwayPeriod) error {
-	return s.returnAway(ctx, expected, time.Now().UTC())
+// ReturnAway ends only the server-identified active period rendered by the owner.
+func (s Store) ReturnAway(ctx context.Context, expectedID string) error {
+	return s.returnAway(ctx, expectedID, time.Now().UTC())
 }
 
-func (s Store) returnAway(ctx context.Context, expected AwayPeriod, now time.Time) error {
+func (s Store) returnAway(ctx context.Context, expectedID string, now time.Time) error {
 	return s.update(ctx, func(state *Snapshot) error {
 		for i := range state.AwayPeriods {
 			period := &state.AwayPeriods[i]
 			if !period.StartedAt.After(now) && now.Before(period.end()) {
-				if !period.StartedAt.Equal(expected.StartedAt) || !period.end().Equal(expected.Until) {
+				if expectedID == "" || period.ID != expectedID {
 					return errors.New("active away period changed; reload before returning")
 				}
 				period.Until = now.UTC()
@@ -137,6 +157,20 @@ func (s Store) returnAway(ctx context.Context, expected AwayPeriod, now time.Tim
 		}
 		return errors.New("no active away period")
 	})
+}
+
+func (s *Snapshot) ensureAwayPeriodIDs() error {
+	for i := range s.AwayPeriods {
+		if s.AwayPeriods[i].ID != "" {
+			continue
+		}
+		id, err := format.NewMessageID(time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		s.AwayPeriods[i].ID = id
+	}
+	return nil
 }
 
 // retainAwayPeriods drops only ended periods that cannot affect an open owner
@@ -152,6 +186,9 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 	// periods, so keep all periods until the next full-snapshot write.
 	if s.watch != nil {
 		return nil
+	}
+	if err := s.ensureAwayPeriodIDs(); err != nil {
+		return err
 	}
 	type clock struct {
 		created time.Time

@@ -465,7 +465,7 @@ func TestAwayActiveBandAndRetention(t *testing.T) {
 	state := requestSnapshot(decision, question)
 	awayStart := created.Add(123456789 * time.Nanosecond)
 	awayUntil := requestNow.Add(time.Hour).Add(234567891 * time.Nanosecond)
-	state.AwayPeriods = []AwayPeriod{{StartedAt: awayStart, Until: awayUntil}}
+	state.AwayPeriods = []AwayPeriod{{ID: "away-rendered-id", StartedAt: awayStart, Until: awayUntil}}
 	model := state.Project(DefaultConfig(), requestNow, "test")
 	if model.Inbox.AwayUntil == nil || len(model.Inbox.Decided) != 1 || model.Inbox.Decided[0].Away {
 		t.Fatalf("active away projection = %+v", model.Inbox)
@@ -477,13 +477,8 @@ func TestAwayActiveBandAndRetention(t *testing.T) {
 	if !strings.Contains(html.String(), "Phone questions still mention you") {
 		t.Fatal("active away band does not preserve phone expectations")
 	}
-	for _, identity := range []string{
-		`data-away-started-at="` + awayStart.Format(time.RFC3339Nano) + `"`,
-		`data-away-expected-until="` + awayUntil.Format(time.RFC3339Nano) + `"`,
-	} {
-		if !strings.Contains(html.String(), identity) {
-			t.Fatalf("return control lost the exact period identity %s", identity)
-		}
+	if !strings.Contains(html.String(), `data-away-id="away-rendered-id"`) {
+		t.Fatal("return control lost the server-assigned period id")
 	}
 	state.AwayPeriods = []AwayPeriod{{StartedAt: requestNow.Add(-10 * time.Hour), Until: requestNow.Add(-9 * time.Hour)}}
 	if err := state.retainAwayPeriods(t.Context(), requestNow); err != nil {

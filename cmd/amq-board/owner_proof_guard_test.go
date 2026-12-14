@@ -164,10 +164,11 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
 	id := ownerSendTestID("A-0000000000aa")
 	awayPayload := fmt.Sprintf(`{"started_at":%q,"until":%q}`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
+	awayReturnPayload := `{"id":"away-id"}`
 	actions := []map[string]string{
 		{"action": "add-order", "text": "must not write"},
 		{"action": board.ActionStartAway, "payload": awayPayload},
-		{"action": board.ActionReturnAway, "payload": awayPayload},
+		{"action": board.ActionReturnAway, "payload": awayReturnPayload},
 		{"action": "withdraw-order", "item": fixture.key},
 		{"action": "answer", "item": fixture.key, "option": "Later"},
 		{"action": "overrule", "item": fixture.key, "option": "Today"},

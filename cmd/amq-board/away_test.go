@@ -11,11 +11,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-func awayRequestBody(t *testing.T, action string, start, until time.Time) string {
+func awayRequestBody(t *testing.T, action string, start, until time.Time, id ...string) string {
 	t.Helper()
 	fields := map[string]string{"action": action}
 	if action == board.ActionStartAway || action == board.ActionReturnAway {
-		payload, err := json.Marshal(map[string]string{"started_at": start.Format(time.RFC3339Nano), "until": until.Format(time.RFC3339Nano)})
+		value := map[string]string{"started_at": start.Format(time.RFC3339Nano), "until": until.Format(time.RFC3339Nano)}
+		if action == board.ActionReturnAway {
+			value = map[string]string{"id": id[0]}
+		}
+		payload, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,7 +47,11 @@ func TestAwayActionsStartReloadAndReturn(t *testing.T) {
 	if len(state.AwayPeriods) != 1 {
 		t.Fatalf("away did not reload: %+v", state.AwayPeriods)
 	}
-	response = fixture.serve(fixture.request(awayRequestBody(t, board.ActionReturnAway, start, until)))
+	awayID := state.AwayPeriods[0].ID
+	if awayID == "" {
+		t.Fatal("start did not assign a period id")
+	}
+	response = fixture.serve(fixture.request(awayRequestBody(t, board.ActionReturnAway, start, until, awayID)))
 	if response.Code != http.StatusOK {
 		t.Fatalf("return away: HTTP %d: %s", response.Code, response.Body.String())
 	}
@@ -75,8 +83,8 @@ func TestAwayStaleReturnDoesNotEndReplacementPeriod(t *testing.T) {
 				t.Fatal(err)
 			}
 			state.AwayPeriods = []board.AwayPeriod{
-				{StartedAt: firstStart, Until: secondStart},
-				{StartedAt: secondStart, Until: secondUntil},
+				{ID: "first-period", StartedAt: firstStart, Until: secondStart},
+				{ID: "replacement-period", StartedAt: secondStart, Until: secondUntil},
 			}
 			raw, err := json.Marshal(state)
 			if err != nil {
@@ -85,7 +93,7 @@ func TestAwayStaleReturnDoesNotEndReplacementPeriod(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(fixture.store.Dir, "snapshot.json"), raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			staleReturn := awayRequestBody(t, board.ActionReturnAway, firstStart, firstUntil)
+			staleReturn := awayRequestBody(t, board.ActionReturnAway, firstStart, firstUntil, "first-period")
 			if test.legacy {
 				staleReturn = `{"action":"away.return"}`
 			}

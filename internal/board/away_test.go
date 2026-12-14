@@ -50,8 +50,11 @@ func TestAwayStartReloadAndReturn(t *testing.T) {
 		t.Fatalf("reloaded periods = %+v", state.AwayPeriods)
 	}
 	returned := now.Add(30 * time.Minute)
-	expected := AwayPeriod{StartedAt: start, Until: until}
-	if err := store.returnAway(t.Context(), expected, returned); err != nil {
+	expected := state.AwayPeriods[0]
+	if state.AwayPeriods[0].ID == "" {
+		t.Fatal("start did not assign a period id")
+	}
+	if err := store.returnAway(t.Context(), state.AwayPeriods[0].ID, returned); err != nil {
 		t.Fatal(err)
 	}
 	state, err = store.ReadContext(t.Context())
@@ -65,7 +68,7 @@ func TestAwayStartReloadAndReturn(t *testing.T) {
 	if err := store.startAway(t.Context(), returned, until, returned); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.returnAway(t.Context(), expected, returned.Add(time.Minute)); err == nil {
+	if err := store.returnAway(t.Context(), expected.ID, returned.Add(time.Minute)); err == nil {
 		t.Fatal("stale return ended a replacement period with the same until")
 	}
 	state, err = store.ReadContext(t.Context())
@@ -74,6 +77,80 @@ func TestAwayStartReloadAndReturn(t *testing.T) {
 	}
 	if len(state.AwayPeriods) != 2 || !state.AwayPeriods[1].StartedAt.Equal(returned) || !state.AwayPeriods[1].Until.Equal(until) {
 		t.Fatalf("stale return changed the replacement period: %+v", state.AwayPeriods)
+	}
+}
+
+func TestAwayStaleReturnWithReusedDates(t *testing.T) {
+	store := newLockTestStore(t)
+	now := time.Now().UTC()
+	start, until := now.Add(-2*time.Hour), now.Add(2*time.Hour)
+	if err := store.startAway(t.Context(), start, until, now); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := state.AwayPeriods[0]
+	if first.ID == "" {
+		t.Fatal("start did not assign a period id")
+	}
+	if err := store.returnAway(t.Context(), first.ID, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.startAway(t.Context(), start, until, now); err != nil {
+		t.Fatal(err)
+	}
+	state, err = store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 {
+		t.Fatalf("replacement periods = %+v", state.AwayPeriods)
+	}
+	second := state.AwayPeriods[0]
+	if second.ID == "" || second.ID == first.ID {
+		t.Fatalf("replacement did not receive a new id: first=%q second=%q", first.ID, second.ID)
+	}
+	if err := store.returnAway(t.Context(), first.ID, now); err == nil {
+		t.Fatal("stale return ended a replacement with the same dates")
+	}
+	state, err = store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].StartedAt.Equal(second.StartedAt) || !state.AwayPeriods[0].Until.Equal(second.Until) {
+		t.Fatalf("stale return changed the replacement: %+v", state.AwayPeriods)
+	}
+}
+
+func TestAwayStartPrunesIrrelevantPeriodsAtCap(t *testing.T) {
+	store := newLockTestStore(t)
+	now := time.Now().UTC()
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxAwayPeriods {
+		start := now.Add(time.Duration(i-maxAwayPeriods-1) * time.Hour)
+		state.AwayPeriods = append(state.AwayPeriods, AwayPeriod{StartedAt: start, Until: start.Add(time.Hour)})
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.startAway(t.Context(), now.Add(-time.Minute), now.Add(time.Hour), now); err != nil {
+		t.Fatalf("safe retention did not make room: %v", err)
+	}
+	state, err = store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 || !state.AwayPeriods[0].Until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("periods after capped start = %+v", state.AwayPeriods)
 	}
 }
 

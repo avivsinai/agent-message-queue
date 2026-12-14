@@ -34,8 +34,11 @@ func TestAwayRowKeepsOwnerReplyInServedBoard(t *testing.T) {
 	if err := store.Commit(t.Context(), acquisition); err != nil {
 		t.Fatal(err)
 	}
-	expected := AwayPeriod{StartedAt: now.Add(-2 * time.Hour), Until: now.Add(time.Hour)}
-	if err := store.returnAway(t.Context(), expected, time.Now().UTC()); err != nil {
+	before, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.returnAway(t.Context(), before.AwayPeriods[0].ID, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	state, err := store.ReadView(t.Context())

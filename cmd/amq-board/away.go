@@ -23,6 +23,7 @@ func submitAway(ctx context.Context, store board.Store, request board.AnswerRequ
 		reason = "return was not recorded; reload the board, then try again"
 	}
 	var input struct {
+		ID        string `json:"id"`
 		StartedAt string `json:"started_at"`
 		Until     string `json:"until"`
 	}
@@ -34,19 +35,24 @@ func submitAway(ctx context.Context, store board.Store, request board.AnswerRequ
 	if _, err := decoder.Token(); err != io.EOF {
 		return awayFailure(reason, err)
 	}
+	if request.Action == board.ActionReturnAway {
+		if input.ID == "" {
+			return awayFailure(reason, errors.New("away period id is required"))
+		}
+		if err := store.ReturnAway(ctx, input.ID); err != nil {
+			return awayFailure(reason, err)
+		}
+		return board.AnswerResult{OK: true, Outcome: "away_returned"}
+	}
 	start, startErr := time.Parse(time.RFC3339Nano, input.StartedAt)
 	until, untilErr := time.Parse(time.RFC3339Nano, input.Until)
 	if startErr != nil || untilErr != nil {
 		return awayFailure(reason, errors.Join(startErr, untilErr))
 	}
-	if request.Action == board.ActionReturnAway {
-		expected := board.AwayPeriod{StartedAt: start.UTC(), Until: until.UTC()}
-		if err := store.ReturnAway(ctx, expected); err != nil {
-			return awayFailure(reason, err)
-		}
-		return board.AnswerResult{OK: true, Outcome: "away_returned"}
-	}
 	if err := store.StartAway(ctx, start, until); err != nil {
+		if errors.Is(err, board.ErrAwayPeriodCap) {
+			return awayFailure(board.ErrAwayPeriodCap.Error(), err)
+		}
 		return awayFailure(reason, err)
 	}
 	return board.AnswerResult{OK: true, Outcome: "away_started"}

@@ -31,7 +31,7 @@ func TestAwayControlsSubmitOwnerActions(t *testing.T) {
 const vm = require("vm");
 const requests = [];
 const startButton = {hidden:true, dataset:{}, listeners:{}, hasAttribute(name){return name === "data-away-start";}, addEventListener(name, fn){this.listeners[name]=fn;}};
-const returnButton = {hidden:true, dataset:{awayStartedAt:"2026-12-01T10:00:00Z", awayExpectedUntil:"2026-12-01T12:00:00Z"}, listeners:{}, hasAttribute(name){return name === "data-away-return";}, addEventListener(name, fn){this.listeners[name]=fn;}};
+const returnButton = {hidden:true, dataset:{awayId:"period-server-id"}, listeners:{}, hasAttribute(name){return name === "data-away-return";}, addEventListener(name, fn){this.listeners[name]=fn;}};
 const startField = {value:""}, untilField = {value:""};
 const result = {textContent:"", classList:{toggle(){}}};
 const inbox = {dataset:{writeToken:"token"}, querySelector(selector){
@@ -62,7 +62,7 @@ vm.createContext(context);
   await new Promise(resolve => setImmediate(resolve));
   if (requests.length !== 2) throw new Error("return control did not submit");
   const returnAction = JSON.parse(requests[1].init.body), expected = JSON.parse(returnAction.payload);
-  if (returnAction.action !== "away.return" || expected.started_at !== returnButton.dataset.awayStartedAt || expected.until !== returnButton.dataset.awayExpectedUntil) throw new Error("return did not bind the rendered period");
+  if (returnAction.action !== "away.return" || expected.id !== returnButton.dataset.awayId) throw new Error("return did not bind the rendered period id");
   if (context.reloads !== 2) throw new Error("committed return action did not reload");
 })().catch(function(err){console.error(err);process.exit(1);});
 `

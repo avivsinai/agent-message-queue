@@ -1420,7 +1420,7 @@
         }
         payload.payload = JSON.stringify({started_at: startDate.toISOString(), until: untilDate.toISOString()});
       } else {
-        payload.payload = JSON.stringify({started_at: button.dataset.awayStartedAt, until: button.dataset.awayExpectedUntil});
+        payload.payload = JSON.stringify({id: button.dataset.awayId});
       }
       button.disabled = true;
       awayResult(starting ? "Setting away…" : "Recording your return…", false);

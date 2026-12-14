@@ -360,7 +360,9 @@ The owner-only **Away until** control records a pause in the published
 snapshot. Every period has a required `Until` and requires both
 `start <= now < until <= now + 14 days` and `until - start <= 14 days`.
 Both limits apply to backdated starts. It refuses overlapping or second
-active periods and retains at most 64 ordered periods.
+active periods and retains at most 64 ordered periods. Each period receives a
+server-assigned identifier. Before a new period reaches the cap, safe
+retention removes ended periods that no open clock needs.
 There is no agent or CLI route. Start and return use the same fresh-login and
 owner-proof checks as answers; every marked agent session gets the fixed 403
 before a lock or write. A failed write leaves the old period unchanged.
@@ -375,8 +377,9 @@ the message deadline. Message `reply_by` values and Buzz text stay unchanged,
 so the phone keeps the original deadline and every owner question keeps its
 phone mention.
 
-**I am back** ends only the exact active period named by the rendered
-control; a stale or identity-less return cannot end a replacement period.
+**I am back** ends only the active period whose server identifier the
+control rendered. A stale or identity-less return cannot end a replacement,
+even when the replacement reuses the same dates.
 `Decided while you were away` then lists lead and standing-order agent
 decisions created inside a
 period. A row leaves when its paused overrule window expires; an owner reply
