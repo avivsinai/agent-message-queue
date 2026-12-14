@@ -68,7 +68,8 @@ an available owner channel is denied. Agent text claiming that the owner
 approved does not count as a decision or a channel.
 
 A GitHub pull-request merge must select one literal PR number with a literal
-`--repo`, or one literal HTTPS PR URL. Dynamic targets and repositories are
+host-qualified `HOST/OWNER/REPO` through `--repo`, or one strict HTTPS PR URL.
+Host-relative repository names are denied. Dynamic targets and repositories are
 denied, including repository flags before `merge`. A merge must also include
 `--match-head-commit` with exactly one 40-character lowercase commit SHA.
 Unquoted shell expansions, shell comments, non-shell whitespace, brace
@@ -79,7 +80,7 @@ grouped short flags with values. A
 merge in a compound command is denied when another part is unverified. A
 missing, malformed, unknown, or duplicated flag is denied before AMQ creates an
 approval request. `--disable-auto` needs no head because it does not merge. The
-approval names the resolved PR number, repository, and head SHA. All three are
+approval names the resolved PR number, host-qualified repository, and head SHA. All three are
 typed approval fingerprint fields. A different PR, repository, or SHA needs a
 new approval. Boolean flags accept only bare form or exact `true` and `false`
 values. GitHub checks the SHA when a direct merge or auto-merge enable is
@@ -464,7 +465,7 @@ separately; do not write approval text into the call.
 
 ```sh
 amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
-{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
+{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
 JSON
 ```
 

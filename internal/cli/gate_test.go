@@ -11,7 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
-const testGateMergeCommand = "gh pr merge 11 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+const testGateMergeCommand = "gh pr merge 11 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"
 
 func gateCall(cwd, tool string, input any) string {
 	data, err := json.Marshal(gateInput{Cwd: cwd, ToolName: tool, ToolInput: mustRawJSON(input)})

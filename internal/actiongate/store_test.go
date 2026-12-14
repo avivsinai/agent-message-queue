@@ -42,7 +42,7 @@ func classified(toolCallID string) Call {
 	work := filepath.Join("/tmp", "approval-fixture")
 	facts := gate.Facts{
 		Session: "session-1", Harness: "claude", ToolName: "Bash",
-		ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"do-not-store-this-secret"}`),
+		ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"do-not-store-this-secret"}`),
 		Cwd:       work, OwnerChannel: "terminal",
 		Repository: gate.Repository{Worktree: work, CurrentBranch: "feature/test", Remotes: map[string]string{"origin": "https://example.invalid/owner/repo.git"}, DefaultBranches: map[string]string{"origin": "main"}, TagsComplete: true},
 	}

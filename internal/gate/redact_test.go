@@ -76,7 +76,7 @@ func TestDisplayToolInputRedactsSecretKeysAndTokenPrefixes(t *testing.T) {
 func TestDisplayToolInputRedactsSecretsWithoutChangingRawInput(t *testing.T) {
 	secret := testenv.FakeToken("", 20)
 	raw := json.RawMessage(fmt.Sprintf(`{"command":%q,"description":%q}`,
-		"GH_TOKEN="+secret+" gh pr merge 42 --repo example/project --match-head-commit "+testPullRequestHead, fmt.Sprintf("use --token=%s", secret)))
+		"GH_TOKEN="+secret+" gh pr merge 42 --repo github.com/example/project --match-head-commit "+testPullRequestHead, fmt.Sprintf("use --token=%s", secret)))
 	before := string(raw)
 	result, err := Decide(Policy{Enabled: true}, Facts{
 		Session: "session-1", Harness: "pi", Cwd: "/tmp/project", OwnerChannel: "terminal",

@@ -586,12 +586,33 @@ func validPullRequestNumber(value string) bool {
 	return err == nil && number > 0 && strconv.FormatInt(number, 10) == value
 }
 
+func validPullRequestHost(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, char := range label {
+			if char != '-' && (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validPullRequestRepo(value string) bool {
 	if parameterExpansion([]string{value}) || strings.ContainsAny(value, "\\:#{}*?[()^~@") {
 		return false
 	}
 	parts := strings.Split(value, "/")
-	if len(parts) != 2 && len(parts) != 3 {
+	if len(parts) != 3 || !validPullRequestHost(parts[0]) {
 		return false
 	}
 	for _, part := range parts {
@@ -616,7 +637,7 @@ func bindPullRequestIdentity(merge *PullRequestMerge) bool {
 		return false
 	}
 	repo := parts[0] + "/" + parts[1] + "/" + parts[2]
-	if !validPullRequestRepo(repo) || merge.Repo != "" && merge.Repo != repo && merge.Repo != parts[1]+"/"+parts[2] {
+	if !validPullRequestRepo(repo) || merge.Repo != "" && merge.Repo != repo {
 		return false
 	}
 	merge.Target = parts[4]

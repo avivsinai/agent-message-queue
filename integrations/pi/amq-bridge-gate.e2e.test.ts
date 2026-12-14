@@ -48,7 +48,7 @@ test("Pi applies the real helper denial before a selected tool can run", async (
 	const call = (toolName: string, input: object, toolCallId: unknown = "e2e-call") => handler({
 		type: "tool_call", toolCallId, toolName, input,
 	}, ctx);
-	const denial = await call("Bash", { command: "gh pr merge 11 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567" });
+	const denial = await call("Bash", { command: "gh pr merge 11 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567" });
 	assert.equal(denial?.block, true);
 	assert.match(denial?.reason ?? "", /requires an owner channel/);
 	assert.equal(dialogs, 0, "a channel is not manufactured after a helper denial");

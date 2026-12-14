@@ -34,7 +34,7 @@ func enableGateForTest(t *testing.T, home string) {
 }
 
 const testPullRequestHead = "0123456789abcdef0123456789abcdef01234567"
-const testMergeCommand = "gh pr merge 42 --repo example/project --match-head-commit " + testPullRequestHead
+const testMergeCommand = "gh pr merge 42 --repo github.com/example/project --match-head-commit " + testPullRequestHead
 
 // withTestMergeHead keeps existing gate fixtures on the valid merge form.
 // Missing-flag tests use gatePayloadRaw so the fixture cannot hide the denial.
@@ -42,7 +42,7 @@ func withTestMergeHead(command string) string {
 	if strings.Contains(command, "--match-head-commit") {
 		return command
 	}
-	repo := " --repo example/project"
+	repo := " --repo github.com/example/project"
 	if strings.Contains(command, "--repo") || strings.Contains(command, " -R") {
 		repo = ""
 	}
