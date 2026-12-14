@@ -586,8 +586,9 @@ A size bound can remove an image an agent has not opened
 yet when no unread or open message names it.
 Raw native-capture evidence follows its enabled seat policy. Ordinary
 history deletion does not remove it. Only proven, unreferenced raw captures
-are pruned, during capture or an approved history cleanup; unknown or
-unreadable records and all referenced evidence remain available.
+are pruned, during capture or an approved history cleanup; unknown,
+conflicting, and referenced evidence remain available. An unreadable
+owner record stops the command before any deletion and names its path.
 --history-older-than also removes unparsable follow-up timers set aside as follow-ups/*.bad; an
 armed follow-up timer is never removed.
 --mailbox uses --root as given and removes <root>/agents/<handle>, with its

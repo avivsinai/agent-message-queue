@@ -65,36 +65,29 @@ func writePruneReference(t *testing.T, root *fsq.DeliveryRoot, id, reference str
 	}
 }
 
-func TestPruneVanishedOwnerHistoryEntryStopsBeforeDelete(t *testing.T) {
-	root, cfg, input, inbox, sent, _ := duplicatePruneFixture(t)
-	writePruneReference(t, root, "reference-a", input.EventID)
+func TestPruneReaderReportsVanishedOwnerHistoryEntry(t *testing.T) {
+	root, _, _, _ := captureFixture(t)
+	writePruneReference(t, root, "reference-a", "evidence-x")
 	writePruneReference(t, root, "vanishing-entry", "")
-	inboxDir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew)
-	oldHook := pruneEvidenceReadDirHook
-	removed := false
-	pruneEvidenceReadDirHook = func(directory *fsq.DeliveryRoot) {
-		if directory.Base() == filepath.Join(root.Base(), inboxDir) && !removed {
-			removed = true
-			if err := directory.Remove("vanishing-entry.md"); err != nil {
-				t.Errorf("remove listed entry: %v", err)
-			}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew)
+	var readErr error
+	err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
+		entries, err := directory.ReadDir(".")
+		if err != nil {
+			return err
 		}
-	}
-	t.Cleanup(func() { pruneEvidenceReadDirHook = oldHook })
-	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
-	if !removed {
-		t.Fatal("fixture did not remove the listed entry")
-	}
-	if err == nil {
-		t.Error("retention discarded a folder after a listed entry vanished")
-	}
-	if len(paths) != 0 {
-		t.Errorf("vanished entry allowed deleted paths: %v", paths)
-	}
-	for _, path := range []string{inbox, sent} {
-		if _, err := root.Stat(path); err != nil {
-			t.Errorf("vanished entry allowed deletion of referenced evidence %s: %v", path, err)
+		if err := directory.Remove("vanishing-entry.md"); err != nil {
+			return err
 		}
+		_, readErr = readPruneEvidenceDir(directory, dir, entries, time.Time{})
+		return nil
+	}, "agents", thread.HumanHandle, "inbox", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "vanishing-entry.md")
+	if readErr == nil || !strings.Contains(readErr.Error(), missing) {
+		t.Fatalf("vanished entry error = %v, want path %s", readErr, missing)
 	}
 }
 

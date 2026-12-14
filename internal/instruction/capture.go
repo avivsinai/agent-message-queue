@@ -429,13 +429,10 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 // after the original stat and read. A replacement retaining size or mtime does
 // not pass. History cleanup calls this for the original and staged decisions.
 func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHeader format.Header, expectedBody string, expectedRaw []byte, original os.FileInfo) error {
-	if expectedRaw != nil {
-		raw, err := directory.ReadRegularNoFollow(name)
-		if err != nil || !bytes.Equal(raw, expectedRaw) {
-			return fmt.Errorf("retention evidence bytes changed before removal")
-		}
+	raw, msg, err := format.ReadMessageBytesRoot(directory, name)
+	if err == nil && expectedRaw != nil && !bytes.Equal(raw, expectedRaw) {
+		return fmt.Errorf("retention evidence bytes changed before removal")
 	}
-	msg, err := format.ReadMessageFileRoot(directory, name)
 	if err != nil || !reflect.DeepEqual(msg.Header, expectedHeader) || msg.Body != expectedBody {
 		return fmt.Errorf("retention evidence changed before removal")
 	}
@@ -461,10 +458,6 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 }
 
 const prunePlanWorkers = 16
-
-// pruneEvidenceReadDirHook is a named fault-injection seam for a directory
-// entry that disappears between listing and reading. Production leaves it nil.
-var pruneEvidenceReadDirHook func(directory *fsq.DeliveryRoot)
 
 type ownerHistoryHeaderResult struct {
 	file       pruneEvidenceFile
@@ -541,6 +534,10 @@ func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.
 	return files, nil
 }
 
+func ownerHistoryReadError(dir string, err error) error {
+	return fmt.Errorf("read owner history files in %s: %w", dir, err)
+}
+
 func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
 	if err := recoverStagedPruneEvidence(root, dryRun); err != nil {
 		return nil, err
@@ -551,17 +548,17 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			return nil, errPruneBudgetExceeded
 		}
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		var readErr error
 		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
 			entries, err := directory.ReadDir(".")
 			if err != nil {
-				return fmt.Errorf("read owner history directory %s: %v", dir, err)
-			}
-			if pruneEvidenceReadDirHook != nil {
-				pruneEvidenceReadDirHook(directory)
+				readErr = fmt.Errorf("read owner history directory %s: %w", dir, err)
+				return nil
 			}
 			files, err := readPruneEvidenceDir(directory, dir, entries, deadline)
 			if err != nil {
-				return fmt.Errorf("read owner history files in %s: %v", dir, err)
+				readErr = ownerHistoryReadError(dir, err)
+				return nil
 			}
 			all = append(all, files...)
 			return nil
@@ -571,6 +568,9 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		}
 		if err != nil {
 			return nil, err
+		}
+		if readErr != nil {
+			return nil, readErr
 		}
 	}
 	protected := map[string]bool{}
@@ -601,11 +601,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			continue
 		}
 		seen[f.id] = true
-		raw, err := root.ReadRegularNoFollow(f.path)
-		if err != nil || len(raw) > format.MaxMessageSize {
-			continue
-		}
-		msg, err := format.ParseMessage(raw)
+		raw, msg, err := format.ReadMessageBytesRoot(root, f.path)
 		if err != nil {
 			continue
 		}

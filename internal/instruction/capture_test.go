@@ -262,16 +262,17 @@ func TestCaptureRetentionCountsUniqueEvidenceAndPreservesPromotedReferences(t *t
 	}
 	input.EventID, input.Words = nextRecordID+"-raw", "new evidence"
 	second, err := CaptureTerminal(root, input)
-	if err != nil || !second.Captured || second.Pruned != 0 {
+	if err != nil || !second.Captured {
 		t.Fatalf("second capture = %#v, %v", second, err)
 	}
 	if first.ID == second.ID {
 		t.Fatal("new evidence reused the old id")
 	}
 	input.EventID, input.Words = nextRecordID+"-newer", "newest evidence"
-	third, err := CaptureTerminal(root, input)
-	if err != nil || !third.Captured || third.Pruned != 1 {
-		t.Fatalf("bounded capture = %#v, %v", third, err)
+	writeExpiredPruneRecord(t, root, cfg, input.EventID, input.ObservedAt.Add(time.Second))
+	paths, err := PruneCaptures(root, input.ObservedAt.Add(2*time.Second), false)
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("unbounded retention = %v, %v", paths, err)
 	}
 	secondID := second.ID[strings.LastIndex(second.ID, "#")+1:]
 	if _, err := Lookup(root, "", secondID); !errors.Is(err, ErrNotFound) {

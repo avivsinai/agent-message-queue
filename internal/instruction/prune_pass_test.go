@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,37 @@ func writeExpiredPruneRecord(t *testing.T, root *fsq.DeliveryRoot, cfg CaptureCo
 	}
 	if _, err := root.WriteFileAtomic(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), id+".md", data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPruneBudgetErrorRemainsTyped(t *testing.T) {
+	err := ownerHistoryReadError("agents/user/inbox/new", errPruneBudgetExceeded)
+	if !errors.Is(err, errPruneBudgetExceeded) {
+		t.Fatalf("budget stop lost its type: %v", err)
+	}
+}
+
+func TestPrunePlanRejectsOversizeRecordBeforeReadingBody(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	writeExpiredPruneRecord(t, root, cfg, "oversize-capture", input.ObservedAt.Add(-time.Hour))
+	path := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "oversize-capture.md")
+	if err := os.Truncate(filepath.Join(root.Base(), path), 200<<20); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt, "", true, nil)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("oversize retention plan = %v, %v", paths, err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 32<<20 {
+		t.Fatalf("oversize record allocated %d bytes before rejection", allocated)
+	}
+	if _, err := root.Stat(path); err != nil {
+		t.Fatalf("oversize record was not retained: %v", err)
 	}
 }
 
@@ -210,18 +242,21 @@ func TestPrunePassContinuesAfterRecordFailure(t *testing.T) {
 	oldWriter := retentionLogger.Writer()
 	retentionLogger.SetOutput(&logs)
 	t.Cleanup(func() { retentionLogger.SetOutput(oldWriter) })
-	input.EventID = "new-capture-after-record-failure"
-	input.Words = "new owner words"
 	input.ObservedAt = input.ObservedAt.Add(2 * time.Hour)
-	result, err := CaptureTerminal(root, input)
-	if err != nil || !result.Captured {
-		t.Fatalf("capture after record failure = %#v, %v", result, err)
+	if _, err := PruneCaptures(root, input.ObservedAt, false); err == nil || !strings.Contains(err.Error(), aID) {
+		t.Fatalf("unbounded retention error = %v", err)
 	}
 	if _, err := Lookup(root, root.Base(), bID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("record A blocked record B: %v", err)
 	}
 	if got := strings.Count(logs.String(), "retention prune of "); got != 1 {
 		t.Fatalf("failing record logged %d times, want once", got)
+	}
+	input.EventID = "new-capture-after-record-failure"
+	input.Words = "new owner words"
+	result, err := CaptureTerminal(root, input)
+	if err != nil || !result.Captured {
+		t.Fatalf("capture after record failure = %#v, %v", result, err)
 	}
 }
 
