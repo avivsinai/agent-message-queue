@@ -207,9 +207,9 @@ func WriteCaptureConfig(root *fsq.DeliveryRoot, cfg CaptureConfig) error {
 	})
 }
 
-// withCapturePath keeps every directory traversal inside direct, non-symlink
+// openCapturePath keeps every directory traversal inside direct, non-symlink
 // child capabilities. It is the only capture path that creates settings folders.
-func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.DeliveryRoot) error, components ...string) error {
+func openCapturePath(root *fsq.DeliveryRoot, create bool, components ...string) (*fsq.DeliveryRoot, error) {
 	current := root
 	for _, component := range components {
 		var next *fsq.DeliveryRoot
@@ -223,19 +223,29 @@ func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.Delive
 			if current != root {
 				_ = current.Close()
 			}
-			return err
+			return nil, err
 		}
 		if current != root {
 			_ = current.Close()
 		}
 		current = next
 	}
-	defer func() {
-		if current != root {
-			_ = current.Close()
-		}
-	}()
-	return visit(current)
+	return current, nil
+}
+
+func closeCapturePath(root, directory *fsq.DeliveryRoot) {
+	if directory != root {
+		_ = directory.Close()
+	}
+}
+
+func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.DeliveryRoot) error, components ...string) error {
+	directory, err := openCapturePath(root, create, components...)
+	if err != nil {
+		return err
+	}
+	defer closeCapturePath(root, directory)
+	return visit(directory)
 }
 
 // Capture waits longer than lifecycle commits because its observer is
@@ -548,27 +558,26 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			return nil, errPruneBudgetExceeded
 		}
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
-		var readErr error
-		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
-			entries, err := directory.ReadDir(".")
-			if err != nil {
-				readErr = fmt.Errorf("read owner history directory %s: %w", dir, err)
-				return nil
-			}
-			files, err := readPruneEvidenceDir(directory, dir, entries, deadline)
-			if err != nil {
-				readErr = ownerHistoryReadError(dir, err)
-				return nil
-			}
-			all = append(all, files...)
-			return nil
-		}, strings.Split(dir, string(filepath.Separator))...)
+		directory, err := openCapturePath(root, false, strings.Split(dir, string(filepath.Separator))...)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
+		readErr := func() error {
+			defer closeCapturePath(root, directory)
+			entries, err := directory.ReadDir(".")
+			if err != nil {
+				return fmt.Errorf("read owner history directory %s: %w", dir, err)
+			}
+			files, err := readPruneEvidenceDir(directory, dir, entries, deadline)
+			if err != nil {
+				return ownerHistoryReadError(dir, err)
+			}
+			all = append(all, files...)
+			return nil
+		}()
 		if readErr != nil {
 			return nil, readErr
 		}

@@ -64,6 +64,26 @@ func TestPrunePlanRejectsOversizeRecordBeforeReadingBody(t *testing.T) {
 	if _, err := root.Stat(path); err != nil {
 		t.Fatalf("oversize record was not retained: %v", err)
 	}
+
+	root, cfg, input, inbox, sent, _ := duplicatePruneFixture(t)
+	if err := os.Truncate(filepath.Join(root.Base(), inbox), 200<<20); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	paths, err = pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	runtime.ReadMemStats(&after)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("oversize copy group = %v, %v", paths, err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 32<<20 {
+		t.Fatalf("oversize copy allocated %d bytes", allocated)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("oversize copy group lost %s: %v", path, err)
+		}
+	}
 }
 
 func TestCapturePrunePassConvergesExpiredBacklog(t *testing.T) {

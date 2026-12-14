@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -140,6 +141,21 @@ func TestPruneRejectsCopyThatDiffersFromVerifiedOwnerEvidence(t *testing.T) {
 	}
 }
 
+func swapPruneHeaderLines(original []byte) []byte {
+	lines := bytes.Split(original, []byte("\n"))
+	for i := 2; i+1 < len(lines); i++ {
+		a, b := lines[i], lines[i+1]
+		if bytes.HasPrefix(a, []byte("  \"")) && bytes.HasPrefix(b, []byte("  \"")) &&
+			bytes.HasSuffix(a, []byte(",")) && bytes.HasSuffix(b, []byte(",")) && !bytes.Equal(a, b) {
+			out := make([][]byte, len(lines))
+			copy(out, lines)
+			out[i], out[i+1] = b, a
+			return bytes.Join(out, []byte("\n"))
+		}
+	}
+	return nil
+}
+
 func TestPruneRejectsByteDifferentCopyWithSameMessage(t *testing.T) {
 	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
 	altered := bytes.Replace(original, []byte("{"), []byte("{\n  \"x-extra\": true,"), 1)
@@ -161,6 +177,32 @@ func TestPruneRejectsByteDifferentCopyWithSameMessage(t *testing.T) {
 	}
 	if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, altered) {
 		t.Error("byte-different inbox copy was deleted or changed")
+	}
+
+	root, cfg, input, inbox, sent, original = duplicatePruneFixture(t)
+	altered = swapPruneHeaderLines(original)
+	if len(altered) != len(original) || bytes.Equal(altered, original) {
+		t.Fatal("fixture is not a same-length byte change")
+	}
+	beforeMessage, err := format.ParseMessage(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterMessage, err := format.ParseMessage(altered)
+	if err != nil || !reflect.DeepEqual(afterMessage, beforeMessage) {
+		t.Fatalf("line swap changed the parsed message: %v", err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), altered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err = pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("same-length byte-different group = %v, %v", paths, err)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("same-length group lost %s: %v", path, err)
+		}
 	}
 }
 
