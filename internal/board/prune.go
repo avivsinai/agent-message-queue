@@ -17,6 +17,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -158,6 +159,9 @@ func (s *Snapshot) heldMessages() map[string]bool {
 	}
 	// A retained order must not reappear when its withdrawal ages out.
 	for key, message := range s.Messages {
+		if hasInstructionLifecycle(message) {
+			held[key] = true
+		}
 		if ownerDecision(message) && slices.Contains(message.Labels, WithdrawOrderLabel) {
 			for _, ref := range message.Refs {
 				if validMessageID(ref) && !s.Pruned(ref) {
@@ -432,7 +436,7 @@ type reductionMessage struct {
 }
 
 type reductionFields struct {
-	HandoffJSON, DecisionJSON                       []byte
+	HandoffJSON, DecisionJSON, LifecycleJSON        []byte
 	TaskRef, DispatchFinish, DispatchPR, SettledFor string
 	HasDecision                                     bool
 }
@@ -442,7 +446,7 @@ func reductionContext(context map[string]any) map[string]any {
 		return nil
 	}
 	reduced := make(map[string]any, 6)
-	for _, key := range []string{format.HandoffKey, format.TaskRefKey, format.DispatchFinish, format.DispatchPullRequest, thread.SettledForContextKey, "decision"} {
+	for _, key := range []string{format.HandoffKey, format.TaskRefKey, format.DispatchFinish, format.DispatchPullRequest, thread.SettledForContextKey, "decision", instruction.LifecycleContext} {
 		if value, ok := context[key]; ok {
 			reduced[key] = value
 		}
@@ -476,6 +480,9 @@ func newReductionMessage(m Message) reductionMessage {
 		r.DecisionJSON, _ = json.Marshal(raw)
 		r.HasDecision = true
 	}
+	if raw, ok := m.Context[instruction.LifecycleContext]; ok {
+		r.LifecycleJSON, _ = json.Marshal(raw)
+	}
 	return cached
 }
 
@@ -491,7 +498,7 @@ func (cached reductionMessage) message(meta Message) Message {
 	if r == nil {
 		return m
 	}
-	if len(r.HandoffJSON) > 0 || r.TaskRef != "" || r.DispatchFinish != "" || r.DispatchPR != "" || r.SettledFor != "" || r.HasDecision {
+	if len(r.HandoffJSON) > 0 || r.TaskRef != "" || r.DispatchFinish != "" || r.DispatchPR != "" || r.SettledFor != "" || r.HasDecision || len(r.LifecycleJSON) > 0 {
 		m.Context = map[string]any{}
 	}
 	if len(r.HandoffJSON) > 0 {
@@ -516,6 +523,12 @@ func (cached reductionMessage) message(meta Message) Message {
 		var decision any
 		if json.Unmarshal(r.DecisionJSON, &decision) == nil {
 			m.Context["decision"] = decision
+		}
+	}
+	if len(r.LifecycleJSON) > 0 {
+		var lifecycle any
+		if json.Unmarshal(r.LifecycleJSON, &lifecycle) == nil {
+			m.Context[instruction.LifecycleContext] = lifecycle
 		}
 	}
 	return m
@@ -2107,6 +2120,19 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	withdrawn := map[string]bool{}
 	var loadErr error
 	p.HistoryRange(func(m Message) bool {
+		if m.Thread == instruction.CaptureThread && m.Kind == format.KindEvent {
+			full := m
+			if full.Context == nil {
+				var err error
+				if full, err = loadHistoryEnvelope(ctx, p, m.Key); err != nil {
+					loadErr = err
+					return false
+				}
+			}
+			if hasInstructionLifecycle(full) {
+				held[m.Key] = true
+			}
+		}
 		if m.From != reservedHuman || m.Kind != format.KindDecision {
 			return true
 		}

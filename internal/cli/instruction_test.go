@@ -102,6 +102,163 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 	}
 }
 
+func TestInstructionListProjectsAllOwnerRecords(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		id, words string
+		kind      string
+	}{
+		{id: "2026-01-02T03-04-05.006Z_pid123_abcd1234", words: "Use the safe option.\n", kind: format.KindDecision},
+		{id: "2026-01-02T03-04-06.006Z_pid123_abcd1235", words: "Review the queue before merging.\n", kind: format.KindTodo},
+	} {
+		msg := format.Message{Header: format.Header{
+			Schema: format.CurrentSchema, ID: tc.id, From: thread.HumanHandle,
+			To: []string{thread.HumanHandle}, Thread: "owner-instructions", Kind: tc.kind,
+			Created: time.Date(2026, 1, 2, 3, 4, 5+i, 6000, time.UTC).Format(time.RFC3339Nano),
+		}, Body: tc.words}
+		data, err := msg.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), tc.id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--json"})
+	})
+	var projections []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &projections); err != nil {
+		t.Fatalf("stdout: %q\nstderr: %q\n%v", stdout, stderr, err)
+	}
+	if len(projections) != 2 {
+		t.Fatalf("projections = %#v", projections)
+	}
+	if projections[0].Record.Words != "Use the safe option.\n" || projections[0].Lifecycle.Type != instruction.TypeDecision ||
+		projections[1].Record.Words != "Review the queue before merging.\n" || projections[1].Lifecycle.Type != instruction.TypeInstruction {
+		t.Fatalf("projections = %#v", projections)
+	}
+	for _, projection := range projections {
+		if projection.Lifecycle.State != instruction.StateOpen || projection.ErrorCode != "" {
+			t.Fatalf("projection = %#v", projection)
+		}
+	}
+}
+
+func TestInstructionListStateOpenReturnsOnlyExplicitlyPromotedRecords(t *testing.T) {
+	t.Setenv(envClaudeSession, "")
+	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "captured-open", "review the promoted order\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	t.Setenv(envMe, "lead")
+	_, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--root", root, "--assignee", "worker-a", input.EventID, "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("promote stderr = %q", stderr)
+	}
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema,
+		ID: "2026-01-02T03-04-06.006Z_pid123_abcd1235", From: thread.HumanHandle, To: []string{thread.HumanHandle},
+		Thread: instruction.CaptureThread, Kind: format.KindTodo, Created: "2026-01-02T03:04:06Z"}, Body: "legacy open todo\n"}
+	data, err := legacy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), legacy.Header.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setOptionalEnv(t, envMe, "", false)
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
+	})
+	var projections []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &projections); err != nil {
+		t.Fatalf("stdout = %q, stderr = %q, err = %v", stdout, stderr, err)
+	}
+	if len(projections) != 1 || projections[0].Record.MessageID != input.EventID ||
+		projections[0].Lifecycle.PromotionID == "" || projections[0].Lifecycle.PromotedAt == "" {
+		t.Fatalf("open projections = %#v", projections)
+	}
+}
+
+func TestInstructionListStateOpenReadsOwnerTerminalPromotion(t *testing.T) {
+	t.Setenv(envClaudeSession, "")
+	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "owner-terminal-open", "owner terminal order\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	_, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--me", "user", "--root", root, input.EventID, "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("owner promote stderr = %q", stderr)
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
+	})
+	var projections []instruction.Projection
+	if err := json.Unmarshal([]byte(stdout), &projections); err != nil {
+		t.Fatalf("stdout = %q, stderr = %q, err = %v", stdout, stderr, err)
+	}
+	if len(projections) != 1 || projections[0].Record.MessageID != input.EventID || projections[0].Lifecycle.PromotionID == "" {
+		t.Fatalf("owner-terminal open projections = %#v", projections)
+	}
+}
+
+func TestInstructionListStateOpenRejectsActionOnUnpromotedCapture(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "unpromoted-capture", "capture words must stay hidden\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if err := fsq.EnsureAgentDirs(root, "lead"); err != nil {
+		t.Fatal(err)
+	}
+	action := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "bad-action",
+		From: "lead", To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
+		Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
+		Created: "2026-01-02T03:05:05Z", Refs: []string{input.EventID},
+		Context: map[string]any{instruction.LifecycleContext: map[string]any{
+			"schema": instruction.LifecycleSchema, "operation": instruction.ActionResolve, "actor": "lead",
+			"channel": instruction.ChannelAgentSession, "instruction_id": input.EventID, "state": instruction.StateDone,
+		}}}, Body: ""}
+	data, err := action.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), action.Header.ID+".md"),
+		filepath.Join(fsq.AgentOutboxSent(root, "lead"), action.Header.ID+".md"),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"list", "--root", root, "--state", "open", "--json"})
+	})
+	if strings.TrimSpace(stdout) != "[]" || stderr != "" {
+		t.Fatalf("unpromoted capture became visible: stdout = %q, stderr = %q", stdout, stderr)
+	}
+}
+
 // The owner's base-root sender copy carries a bare handle. Only the queue
 // holding the direct delivery can bind that handle to the intended recipient.
 func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {

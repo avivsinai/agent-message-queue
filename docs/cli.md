@@ -45,6 +45,7 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq instruction list](#amq-instruction-list)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
@@ -448,6 +449,7 @@ $ amq instruction --help
 amq instruction - Project exact owner words and channel provenance without granting execution permission
 
 Subcommands:
+  list       List all owner records and their lifecycle as JSON
   show       Show one immutable owner record and its lifecycle as JSON
   answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
@@ -1509,6 +1511,34 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 Subcommands:
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
+```
+
+## amq instruction list
+
+```text
+$ amq instruction list --help
+Usage:
+  amq instruction list [--state open] --json [options]
+
+List owner records and their lifecycle. --state open selects explicitly promoted open records.
+Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
+The open filter caches header flags at extensions/instructions/instruction-headers.json.
+
+Options:
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -state string
+        Set to open for explicitly promoted open records
+  -strict
+        Error on unknown handles (default: send and reply warn)
 ```
 
 ## amq instruction show

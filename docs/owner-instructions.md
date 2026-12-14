@@ -147,6 +147,18 @@ An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
 instruction.
 
+For the board's overdue clock, dispatch the order with a direct reference:
+
+```sh
+amq send --me lead --to coder --kind todo --refs <event-id> --body "Implement the order"
+amq send --me coder --to lead --kind status --refs <todo-id> --body "Progress"
+```
+
+Only newer scoped status progress from the assignee on a request referencing
+the instruction ID or promotion ID resets that clock. A todo without the ref,
+or a status from another seat, does not. This progress does not resolve the
+instruction.
+
 Only the unpinned owner terminal can supersede. Promote the successor first,
 then bind the exact current ID and words and link both records in one immutable
 owner action:
@@ -171,6 +183,27 @@ evidence. An outbox-only copy after a crash has no lifecycle effect until an
 identical re-apply, which then counts it once. Projection uses only the acting
 sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
 No lifecycle record grants approval or execution permission.
+
+Run `amq instruction list --json` from the owner terminal to read every record
+and its lifecycle in one command. It uses the same owner-routing and pinned-root
+checks as `instruction show`, does not claim messages, and returns `[]` when no
+records exist. Add `--state open` to read only explicitly promoted open records.
+That mode keeps a derived cache at
+`extensions/instructions/instruction-headers.json` in the queue root. It stores
+two flags plus size and `mtime_ns` per folder-relative message path, and
+re-parses when either stat changes. The cache is capped at 50,000 entries and
+6 MiB and is replaced atomically. Past either cap it is not written, lists scan
+cold, and the command writes one cap warning to stderr. Empty and legacy-only
+roots write no cache. The board runs this command only when its held
+publication contains lifecycle evidence. A missing, corrupt, or wrong-version
+cache causes a full scan and rewrite. Cache I/O failure never changes the
+answer, and no mailbox message is modified. Only candidate records get the
+fail-closed lifecycle projection.
+
+A replacement with the same size and `mtime_ns` is not detected on a warm list.
+This can occur through `cp -p`, `rsync -t`, tar, restore, or a coarse-mtime file
+system. The upgrade path is inode and ctime on Unix and the file index on
+Windows.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

@@ -172,6 +172,110 @@ func TestUnchangedWatchPassPublishesNothingButFreshness(t *testing.T) {
 	}
 }
 
+func watchInstructionRun(t *testing.T, historyMode string) *syncRun {
+	t.Helper()
+	run, _ := watchFixture(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner := run.env.Run.(execRunner)
+	runner.amqEnv = append(runner.amqEnv, historyFixtureEnv+"="+run.store.BaseRoot, historyInstructionEnv+"="+historyMode)
+	run.env.Run = runner
+	entry := thread.Entry{ID: "capture-1", Thread: "owner-instructions", From: "user", To: []string{"user"}, Kind: "event",
+		Created: "2026-01-02T03:04:05Z", Context: map[string]any{"owner_input": map[string]any{"schema": 1}}}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(blob)
+	msg := board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:]))
+	held, err := run.store.CommitState(t.Context(), board.Acquisition{ProjectID: run.held.ProjectID,
+		Input: board.Input{Dir: run.dir}, Messages: []board.Message{msg}, Evidence: [][]byte{blob}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.held = held
+	return run
+}
+
+func TestWatchPromotionRefreshesOnceAndIdlePassStaysQuiet(t *testing.T) {
+	run := watchInstructionRun(t, "1")
+	first, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := func(state board.Snapshot) (int, bool) {
+		t.Helper()
+		for _, result := range state.Input.Results {
+			if result.Name == "amq" {
+				return len(result.Result.Instructions), result.Result.InstructionsRead
+			}
+		}
+		t.Fatal("missing AMQ result")
+		return 0, false
+	}
+	if count, read := instructions(first); count != 1 || !read {
+		t.Fatalf("promotion pass instructions = %d, read = %v, messages=%d", count, read, len(first.Messages))
+	}
+	if run.lifecycleGen != first.Generation || !run.lifecycleHas {
+		t.Fatalf("memo not updated after publish: gen=%d has=%v", run.lifecycleGen, run.lifecycleHas)
+	}
+	second, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Generation != first.Generation {
+		t.Fatalf("idle instruction pass published %d after %d", second.Generation, first.Generation)
+	}
+	if count, read := instructions(second); count != 1 || !read {
+		t.Fatalf("idle pass instructions = %d, read = %v", count, read)
+	}
+}
+
+func TestWatchOutsideWriterPromotionRecomputesLifecycleMemo(t *testing.T) {
+	run := watchInstructionRun(t, "2")
+	first, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := thread.Entry{ID: "promote-1", Thread: "owner-instructions", From: "lead", To: []string{"user"}, Kind: "event",
+		Created: "2026-01-02T03:04:05Z", Refs: []string{"capture-1"},
+		Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote", "assignee": "coder", "schema": 1}}}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(blob)
+	msg := board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:]))
+	if _, err := run.store.CommitState(t.Context(), board.Acquisition{ProjectID: first.ProjectID,
+		Input: board.Input{Dir: run.dir}, Messages: []board.Message{msg}, Evidence: [][]byte{blob}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range second.Input.Results {
+		if result.Name != "amq" {
+			continue
+		}
+		if len(result.Result.Instructions) != 1 || !result.Result.InstructionsRead {
+			t.Fatalf("outside-writer promotion instructions = %#v, read = %v", result.Result.Instructions, result.Result.InstructionsRead)
+		}
+		if run.lifecycleGen != second.Generation || !run.lifecycleHas {
+			t.Fatalf("outside-writer memo gen=%d has=%v, state generation=%d", run.lifecycleGen, run.lifecycleHas, second.Generation)
+		}
+		return
+	}
+	t.Fatal("missing AMQ result")
+}
+
 func TestWatchPassPublishesConfigurationChange(t *testing.T) {
 	run, loader := watchFixture(t)
 	ctx := context.Background()
