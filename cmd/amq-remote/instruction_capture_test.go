@@ -271,13 +271,13 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 	}, path, cfg.Seat, &warnings)
 	done := make(chan struct{})
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
-		return ipc.PromptReply{Text: "unchanged"}
+		return ipc.PromptReply{Text: "must not be revived"}
 	}, func(req ipc.PromptRequest) {
 		defer close(done)
 		capture(req)
 	})
-	if reply := handler(req); reply.Text != "unchanged" {
-		t.Fatalf("prompt reply changed: %#v", reply)
+	if reply := handler(req); reply != (ipc.PromptReply{}) {
+		t.Fatalf("full capture request ran the grant handler: %#v", reply)
 	}
 	select {
 	case <-verified:
