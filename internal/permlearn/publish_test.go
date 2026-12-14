@@ -345,7 +345,7 @@ func TestPublishReadFailureBetweenDeliveryAndMarkCloses(t *testing.T) {
 	}
 }
 
-func TestPublishW19ClosedBeforeMarkDoesNotCloseAgain(t *testing.T) {
+func TestPublishPhoneClosedBeforeMarkDoesNotCloseAgain(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "w19-closed-before-mark")
 	if _, err := RecordEvent(root, event); err != nil {
@@ -366,7 +366,7 @@ func TestPublishW19ClosedBeforeMarkDoesNotCloseAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if files := questionFiles(t, root); len(files) != 1 {
-		t.Fatalf("W19 close was duplicated: %d files", len(files))
+		t.Fatalf("phone-question close was duplicated: %d files", len(files))
 	}
 }
 

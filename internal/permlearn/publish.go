@@ -21,7 +21,7 @@ const (
 	QuestionLease = thread.DefaultObligationMaxAge
 )
 
-// Publish commits one stable W19 question identity before delivering it.
+// Publish commits one stable decision-question identity before delivering it.
 // Repeating the same event reconciles that identity and never opens a second ask.
 // SHORTCUT: this adds one full-state read and lock (bounded at 1,000 records
 // and 4 MiB) after RecordEvent; merge those transactions if hook latency matters.
@@ -136,7 +136,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		Context: map[string]any{
 			format.TaskRefKey: question.Thread,
 			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
-				Why: "S2 remembers the choice without changing settings."},
+				Why: "The choice is remembered without changing settings."},
 		},
 	}, Body: body}
 	return message.Marshal()
@@ -255,7 +255,7 @@ func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) err
 	return err
 }
 
-// SuppressQuestionAfterClose records that W19 already closed the phone ask.
+// SuppressQuestionAfterClose records that the phone question already closed.
 func SuppressQuestionAfterClose(root *fsq.DeliveryRoot, questionID string, now time.Time) error {
 	return suppressQuestion(root, questionID, now, true)
 }
@@ -278,8 +278,9 @@ func suppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time, 
 	return err
 }
 
-// RecordPhoneDecision consumes one delivered W19 claim. W19 remains the only
-// signed-reply verifier; this function binds its proof to the stored question.
+// RecordPhoneDecision consumes one delivered decision-question claim. The
+// existing signed-reply verifier remains the only verifier; this function binds
+// its proof to the stored question.
 func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, label, digest string, at time.Time) error {
 	digest = strings.TrimPrefix(digest, "sha256:")
 	at = at.UTC().Round(0)

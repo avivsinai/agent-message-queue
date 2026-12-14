@@ -120,7 +120,7 @@ func TestGateLearningPermissionDeniedRecordsAndFailsOpen(t *testing.T) {
 	}
 }
 
-func TestGateLearningQueuePublishesOneW19Question(t *testing.T) {
+func TestGateLearningQueuePublishesOneDecisionQuestion(t *testing.T) {
 	cwd, queue := t.TempDir(), t.TempDir()
 	if err := fsq.EnsureAgentDirs(queue, "agent"); err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestGateLearningQueuePublishesOneW19Question(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok, err := format.ParseDecision(message.Header.Context); err != nil || !ok {
-		t.Fatalf("W19 decision = %t, %v", ok, err)
+		t.Fatalf("decision question = %t, %v", ok, err)
 	}
 	if message.Header.Context[format.TaskRefKey] == "" {
 		t.Fatal("learning task ref is missing")

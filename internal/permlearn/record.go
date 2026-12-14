@@ -54,7 +54,7 @@ type recordedPattern struct {
 	Decision      *Decision  `json:"decision,omitempty"`
 }
 
-// Question is the stable W19 identity committed before publication.
+// Question is the stable decision-question identity committed before publication.
 type Question struct {
 	ID          string    `json:"id"`
 	Thread      string    `json:"thread"`

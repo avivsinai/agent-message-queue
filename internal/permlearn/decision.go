@@ -52,8 +52,8 @@ type OwnerProof struct {
 	EventID         string `json:"event_id,omitempty"`
 }
 
-// Decision is the first verified owner answer for one pattern. S2 never
-// applies a choice, so Applied must remain false.
+// Decision is the first verified owner answer for one pattern. This recorder
+// never applies a choice, so Applied must remain false.
 type Decision struct {
 	Key     PatternKey `json:"key"`
 	Kind    Kind       `json:"kind"`

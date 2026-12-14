@@ -799,7 +799,7 @@ func FindBinding(root, handle, session string) (string, error) {
 	return nativeName, nil
 }
 
-// FindMailboxBinding returns the live mailbox binding that W19 can serve.
+// FindMailboxBinding returns the live mailbox binding that can serve phone questions.
 // Native bindings never qualify, including when their session matches.
 func FindMailboxBinding(root, handle, session string) (string, error) {
 	name, err := FindBinding(root, handle, session)

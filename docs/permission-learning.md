@@ -7,15 +7,15 @@ project label is display metadata, not identity. Prompt and denial are sources
 on the same record, not separate keys. The same command in another project has
 a different key because its settings can differ.
 
-S2 asks once about each new pattern and remembers the first verified answer.
+Permission learning asks once about each new pattern and remembers the first verified answer.
 It does **not** apply that answer. It does not add an allow rule, change Claude
 settings, generate a tool, or bypass the current permission check. Every stored
 decision has `applied=false`.
 
 ## Questions and decisions
 
-Queue-backed sessions publish a normal AMQ question. W19 renders its phone
-buttons and verifies the signed answer. Every phone question mentions the
+Queue-backed sessions publish a normal AMQ question. The decision-question
+flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
 owner. Options come from `Offered(Class(event))`:
 
 - `Allow (remember only)`
@@ -39,12 +39,13 @@ is not yet marked. A fourth pattern stays pending and unpublished until a
 decision or expiry releases a slot. It publishes on its next gate event; a
 pattern that never repeats does not publish. Closing an unanswered
 question releases its slot and suppresses a new ask for seven days. A later
-ask uses a new question identity. Replies to a closed or superseded W19 claim
-do not decide the newer question.
+ask uses a new question identity. Replies to a closed or superseded
+decision-question claim do not decide the newer question.
 
-Only the enrolled owner can answer a W19 decision. A different signer changes
-no learning state. Reconciliation consumes only a delivered W19 claim and
-stores its canonical option, question ID and W19 digest, answer message ID,
+Only the enrolled owner can answer a decision question. A different signer
+changes no learning state. Reconciliation consumes only a delivered
+decision-question claim and stores its canonical option, question ID and
+question digest, answer message ID,
 signed event ID, and decision time in one transaction. The committed AMQ
 question digest is never overwritten. Signed bodies and owner keys are not
 stored.
@@ -53,8 +54,8 @@ Owner-answer store and lock failures are retried three times with a two-second
 backoff. After the final failure AMQ sends exactly one `Not recorded. Answer in
 the terminal.` reply. A failed notice send retries only that notice, never the
 owner's answer. A terminal decision that wins during backoff sends one
-`Not recorded: already decided in the terminal.` reply. W19 close suppression
-instead retries until it succeeds; an unanswered close never sends a failure
+`Not recorded: already decided in the terminal.` reply. Phone-question close
+suppression instead retries until it succeeds; an unanswered close never sends a failure
 notice. The first verified terminal or phone decision wins.
 
 `amq permissions decide <key> block` records terminal proof and withdraws the
@@ -81,7 +82,7 @@ When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
 AMQ owns the learning questions and the local workflow only records. This
 requires a healthy queue-backed store, both `AM_ROOT` and `AM_ME`, a live
-mailbox W19 binding for that seat, and the current complete Claude gate hook group
+mailbox binding for that seat, and the current complete Claude gate hook group
 including `PermissionDenied`. An unbound seat records without publishing.
 Native sessions, unbound seats, missing hooks, an unavailable command, corrupt
 state, or an error leave the local question flow active.

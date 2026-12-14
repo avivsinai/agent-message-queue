@@ -79,8 +79,8 @@ func learningNoticeLocked(dir, id string) (askPost, bool, error) {
 	return record, true, nil
 }
 
-// reconcileLearningAskLocked consumes only W19's delivered claim or closed
-// state. The caller holds asks.mu. Relay sends happen after it returns.
+// reconcileLearningAskLocked consumes only the decision question's delivered
+// claim or closed state. The caller holds asks.mu. Relay sends happen after it returns.
 func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 	record, found, err := readAskPost(dir, id)
 	if err != nil {
