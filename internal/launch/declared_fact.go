@@ -95,7 +95,7 @@ func CheckDeclarationRecovery(root *fsq.DeliveryRoot, lease *Lease, session stri
 	if err := fsq.ValidateHandle(session); err != nil {
 		return err
 	}
-	journalRemedy := fmt.Sprintf("amq cleanup --launch-journal --root %s --dry-run", root.Base())
+	journalRemedy := fmt.Sprintf("amq cleanup --launch-journal --root %s --dry-run", shellQuote(root.Base()))
 	if _, err := LoadJournal(root); err == nil {
 		return fmt.Errorf("session %s has an unresolved launch journal; inspect it with %s and resolve it before declaring the team", session, journalRemedy)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -115,9 +115,9 @@ func CheckDeclarationRecovery(root *fsq.DeliveryRoot, lease *Lease, session stri
 			return fmt.Errorf("cannot verify launch execution tickets for session %s; run amq launch close --session %s before declaring the team", session, session)
 		}
 		if _, err := LoadExecutionTicket(root, handle); err != nil {
-			return fmt.Errorf("cannot verify the launch execution ticket for %s in session %s: %v; resolve it with amq cleanup --launch-execution %s --root %s before declaring the team", handle, session, err, handle, root.Base())
+			return fmt.Errorf("cannot verify the launch execution ticket for %s in session %s: %v; resolve it with amq cleanup --launch-execution %s --root %s before declaring the team", handle, session, err, handle, shellQuote(root.Base()))
 		}
-		return fmt.Errorf("session %s has an open executable launch ticket for %s; resolve it with amq cleanup --launch-execution %s --root %s before declaring the team", session, handle, handle, root.Base())
+		return fmt.Errorf("session %s has an open executable launch ticket for %s; resolve it with amq cleanup --launch-execution %s --root %s before declaring the team", session, handle, handle, shellQuote(root.Base()))
 	}
 	return nil
 }
