@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.272.0](https://github.com/avivsinai/agent-message-queue/compare/v0.271.0...v0.272.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **board:** report a failed owner validation instead of 'identity changed' ([#2497](https://github.com/avivsinai/agent-message-queue/issues/2497)) ([4b97d6e](https://github.com/avivsinai/agent-message-queue/commit/4b97d6e80560f446fa22642cbc0b6516dd1c67d5))
+* **zap:** allow verified Remote login services on idle project transfers ([#2521](https://github.com/avivsinai/agent-message-queue/issues/2521)) ([cc401c6](https://github.com/avivsinai/agent-message-queue/commit/cc401c68fb844d28cf53faa6e55f09e9c51f01c4))
+
 ## [0.271.0](https://github.com/avivsinai/agent-message-queue/compare/v0.270.0...v0.271.0) (2026-12-14)
 
 
