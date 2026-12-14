@@ -170,6 +170,11 @@ func TestAwayRetentionDoesNotAliasHeldSnapshot(t *testing.T) {
 	held := requestSnapshot()
 	held.AwayPeriods = []AwayPeriod{old, live}
 	copyState := held.acquisitionCopy()
+	copyState.AwayPeriods[0].StartedAt = old.StartedAt.Add(time.Minute)
+	if !held.AwayPeriods[0].StartedAt.Equal(old.StartedAt) {
+		t.Fatal("acquisition copy aliased the source period")
+	}
+	copyState.AwayPeriods[0].StartedAt = old.StartedAt
 	if err := copyState.retainAwayPeriods(requestNow); err != nil {
 		t.Fatal(err)
 	}
