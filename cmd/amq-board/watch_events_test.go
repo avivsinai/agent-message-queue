@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestWatchTimingKeepsTheEventWindowAndSlowFloor(t *testing.T) {
@@ -32,6 +33,66 @@ func TestWatchTimingKeepsTheEventWindowAndSlowFloor(t *testing.T) {
 	s.changed(base, false)
 	if !s.ready(base.Add(watchDebounce)) || !s.next().Equal(base.Add(watchDebounce)) {
 		t.Fatal("a quiet event did not request its debounced pass")
+	}
+}
+
+// Only the validated human inbox gets the owner fast path.
+func TestWatchDirectoriesMarksOnlyOwnerInboxes(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []string{thread.HumanHandle, "worker"} {
+		for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
+			if err := os.MkdirAll(filepath.Join(base, "agents", handle, dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	state := board.Snapshot{BaseRoot: base, Input: board.Input{Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: base}}},
+		Roster: []board.RosterEntry{{Handle: thread.HumanHandle, ValidHandle: true}, {Handle: "worker", ValidHandle: true}},
+	}}}}}
+	dirs, err := WatchDirectories(state, boardContext{BaseRoot: base, Root: base}, "/store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{fsq.AgentInboxNew(base, thread.HumanHandle), fsq.AgentInboxCur(base, thread.HumanHandle)}
+	if len(dirs.OwnerInboxes) != len(want) {
+		t.Fatalf("owner inboxes = %v", dirs.OwnerInboxes)
+	}
+	for _, path := range want {
+		if !dirs.OwnerInboxes[path] {
+			t.Fatalf("missing owner inbox %s", path)
+		}
+	}
+	if dirs.OwnerInboxes[fsq.AgentInboxNew(base, "worker")] {
+		t.Fatal("worker inbox received the owner fast path")
+	}
+}
+
+// An owner burst waits one debounce; a following ordinary event keeps its gap.
+func TestWatchTimingOwnerMailSkipsOnlyEventGap(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	timing := watchTiming{lastEventPass: base}
+	timing.changed(base.Add(time.Second), false)
+	timing.ownerChanged(base.Add(2 * time.Second))
+	timing.ownerChanged(base.Add(3 * time.Second))
+	if timing.ready(base.Add(7*time.Second)) || !timing.next().Equal(base.Add(8*time.Second)) {
+		t.Fatal("owner burst bypassed its debounce")
+	}
+	if !timing.ready(base.Add(8 * time.Second)) {
+		t.Fatal("owner event retained the ordinary event gap")
+	}
+	timing.pending, timing.ownerFast, timing.lastEventPass = false, false, base.Add(8*time.Second)
+	timing.changed(base.Add(9*time.Second), false)
+	if timing.ready(base.Add(14 * time.Second)) {
+		t.Fatal("ordinary event reused the owner fast path")
+	}
+	if !timing.ready(base.Add(68 * time.Second)) {
+		t.Fatal("ordinary event lost its normal gap")
 	}
 }
 
@@ -343,6 +404,68 @@ func TestWatchNoteChangeDuringAcquisitionRequestsNextPass(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// The scheduler acquires owner mail on the first debounce, not after a minute.
+func TestOwnerMailRequestsSecondPassInsideDebounce(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	for _, dir := range []string{"inbox/new", "inbox/cur", "outbox/sent", "receipts"} {
+		if err := os.MkdirAll(filepath.Join(state.BaseRoot, "agents", thread.HumanHandle, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+		Roster: []board.RosterEntry{{Handle: thread.HumanHandle, ValidHandle: true}},
+	}}}
+	s.run.held = state
+	watch := &fakeDirectoryWatch{changed: make(chan string, 1), errors: make(chan error)}
+	s.open = func([]string) (directoryWatch, error) { return watch, nil }
+	s.root = func() (boardContext, error) {
+		return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: state.BaseRootID, BaseRootID: state.BaseRootID}, nil
+	}
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	s.now = func() time.Time { return time.Unix(0, now.Load()) }
+	var delay atomic.Int64
+	s.timer = func(wait time.Duration) (<-chan time.Time, func()) {
+		delay.Store(int64(wait))
+		tick := make(chan time.Time, 1)
+		at := now.Load()
+		go func() {
+			time.Sleep(time.Millisecond)
+			tick <- time.Unix(0, at)
+			now.Add(int64(wait))
+		}()
+		return tick, func() {}
+	}
+	second := make(chan struct{})
+	var passes atomic.Int32
+	var secondWait atomic.Int64
+	s.acquire = func(context.Context) (board.Snapshot, error) {
+		if passes.Add(1) == 1 {
+			s.timing.lastEventPass = s.now()
+			watch.changed <- fsq.AgentInboxNew(state.BaseRoot, thread.HumanHandle)
+		} else {
+			secondWait.Store(delay.Load())
+			close(second)
+		}
+		return state, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- s.await(ctx) }()
+	select {
+	case <-second:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("owner mail did not request a second pass")
+	}
+	cancel()
+	<-done
+	if got := time.Duration(secondWait.Load()); got != watchDebounce {
+		t.Fatalf("owner mail wait = %s, want %s", got, watchDebounce)
+	}
 }
 
 func TestMembershipChangeRequestsImmediateReopen(t *testing.T) {
