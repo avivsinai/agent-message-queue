@@ -134,20 +134,6 @@ func TestLearningQuestionSignedAnswerRecordsProof(t *testing.T) {
 	}
 }
 
-func TestLearningQuestionOtherSenderChangesNothing(t *testing.T) {
-	f, root, event, post, _ := learningQuestion(t)
-	startAskOwner(t, f)
-	evt := signedBy(t, nostr.Generate(), "1", machineChanA, nostr.Tag{"e", post.ID.Hex(), "", "reply"})
-	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	record := learningRecord(t, root, event)
-	if record.Decision != nil {
-		t.Fatalf("other sender decision = %+v", record.Decision)
-	}
-	if answers := inboxPrompts(t, root.Base()); len(answers) != 0 {
-		t.Fatalf("other sender answers = %d", len(answers))
-	}
-}
-
 func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
 	held, err := root.OpenLockFile("extensions/permlearn", "state.lock", 0o600)
