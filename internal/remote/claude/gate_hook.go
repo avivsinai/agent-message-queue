@@ -212,11 +212,7 @@ func gateHookFacts(in permissionInput, policy gate.Policy, queueScope gatefacts.
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
 	}
-	facts, err := gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
-	if err != nil {
-		return gate.Facts{}, err
-	}
-	return facts, nil
+	return gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {

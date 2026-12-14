@@ -408,8 +408,9 @@ dry-run flag is present; force is not required. Recognized
 Slack/Discord/webhook and external-message tools ask.
 
 Directory changes and deletions resolve both bash's logical path and the
-filesystem's physical path. A relative deletion after a resolved `cd` uses
-that directory. Missing tails resolve beneath the deepest existing ancestor.
+filesystem's physical path. A relative deletion after a resolved `cd` in a
+top-level `&&` chain uses that directory; other forms also check the original
+directory. Missing tails resolve beneath the deepest existing ancestor.
 Windows junctions and bind mounts are not resolved.
 
 An ordinary origin push to the current non-default, non-protected branch is

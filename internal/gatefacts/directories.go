@@ -101,15 +101,18 @@ func resolveDirectory(ctx context.Context, directories map[string]gate.ResolvedD
 		return false
 	}
 	resolved := gate.ResolvedDirectory{Logical: logical, Physical: physical}
-	if previous, ok := directories[key]; ok {
-		if previous != resolved {
-			directories[key] = gate.ResolvedDirectory{}
-			return false
+	// Operations in different directories can share a raw key. Keep each
+	// resolution; the gate asks when any one is outside or unresolved.
+	for n, slot := 0, key; ; n, slot = n+1, gate.AlternateKey(key, n+1) {
+		previous, ok := directories[slot]
+		if !ok {
+			directories[slot] = resolved
+			return true
 		}
-		return previous.Logical != "" && previous.Physical != ""
+		if previous == resolved {
+			return true
+		}
 	}
-	directories[key] = resolved
-	return true
 }
 
 // resolvePath resolves the deepest existing ancestor and appends the missing

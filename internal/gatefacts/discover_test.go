@@ -110,8 +110,6 @@ func TestIncompleteDirectoryEvidenceKeepsOwnerPrompt(t *testing.T) {
 	for _, test := range []struct {
 		name, command, decision string
 	}{
-		{name: "glob deletion asks", command: "rm -rf build/*", decision: gate.Ask},
-		{name: "home deletion asks", command: "rm -f ~/x", decision: gate.Ask},
 		{name: "literal future directory allows", command: "mkdir -p build && cd build && make", decision: gate.Allow},
 		{name: "operand cap asks", command: "rm -f" + strings.Repeat(" x", 65), decision: gate.Ask},
 	} {

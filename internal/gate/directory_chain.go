@@ -1,8 +1,33 @@
 package gate
 
+import "strconv"
+
 // OriginalCwdKey marks the original-cwd candidate for an uncertain operand.
 // It is a map key, never a filesystem path.
 const OriginalCwdKey = "\x00original"
+
+// AlternateKey names another resolution recorded under one raw key. Two
+// operations share a raw key when they run in different directories, as in
+// rm -f x && cd sub && rm -f x. It is a map key, never a filesystem path.
+func AlternateKey(key string, n int) string {
+	return key + "\x00alternate" + strconv.Itoa(n)
+}
+
+// resolvedCandidates returns every resolution recorded under key.
+func resolvedCandidates(directories map[string]ResolvedDirectory, key string) ([]ResolvedDirectory, bool) {
+	first, ok := directories[key]
+	if !ok {
+		return nil, false
+	}
+	candidates := []ResolvedDirectory{first}
+	for n := 1; ; n++ {
+		next, ok := directories[AlternateKey(key, n)]
+		if !ok {
+			return candidates, true
+		}
+		candidates = append(candidates, next)
+	}
+}
 
 // DirectoryChainTrusted reports whether later operands can rely on a cd's
 // target. Only a top-level && chain of simple commands qualifies, and cd must
@@ -54,14 +79,22 @@ func DirectoryChainTrusted(facts Facts) bool {
 		if len(words) == 0 {
 			continue
 		}
+		// A wrapper (env, nice, sudo, timeout) runs its program in a child,
+		// so check the wrapped program as well as the first word. enable -n
+		// replaces the cd builtin with an external program.
 		first := program(words[0])
-		switch first {
-		case "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "case", "esac", "select", "function", "!",
-			"pushd", "popd", "eval", "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".", "test", "[", "false":
-			return false
+		inner := first
+		if part, known := commandArgs(words); known && len(part) > 0 {
+			inner = program(part[0])
 		}
-		part, known := commandArgs(words)
-		if known && len(part) > 0 && program(part[0]) == "cd" && first != "cd" && first != "builtin" && first != "command" {
+		for _, name := range []string{first, inner} {
+			switch name {
+			case "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "case", "esac", "select", "function", "!",
+				"pushd", "popd", "eval", "enable", "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".", "test", "[", "false":
+				return false
+			}
+		}
+		if inner == "cd" && first != "cd" && first != "builtin" && first != "command" {
 			return false
 		}
 	}

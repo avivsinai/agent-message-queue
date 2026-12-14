@@ -1927,12 +1927,15 @@ func outsideDirectory(path string, facts Facts) bool {
 		keys = append(keys, key+OriginalCwdKey)
 	}
 	for _, key := range keys {
-		resolved, ok := facts.ResolvedDirectories[key]
-		if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+		candidates, ok := resolvedCandidates(facts.ResolvedDirectories, key)
+		if !ok {
 			return true
 		}
-		if resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical) {
-			return true
+		for _, resolved := range candidates {
+			if !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) ||
+				resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1971,17 +1974,22 @@ func outsidePathAfterDirectoryChange(path string, facts Facts, afterDirectoryCha
 		keys = append(keys, key+OriginalCwdKey)
 	}
 	for _, key := range keys {
-		resolved, ok := facts.ResolvedDirectories[key]
-		if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+		candidates, ok := resolvedCandidates(facts.ResolvedDirectories, key)
+		if !ok {
 			return true
 		}
-		logical, physical := resolved.Logical, resolved.Physical
-		if leaf != "" {
-			logical = filepath.Join(logical, leaf)
-			physical = filepath.Join(physical, leaf)
-		}
-		if resolvedPathOutside(root, logical) || resolvedPathOutside(root, physical) {
-			return true
+		for _, resolved := range candidates {
+			if !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+				return true
+			}
+			logical, physical := resolved.Logical, resolved.Physical
+			if leaf != "" {
+				logical = filepath.Join(logical, leaf)
+				physical = filepath.Join(physical, leaf)
+			}
+			if resolvedPathOutside(root, logical) || resolvedPathOutside(root, physical) {
+				return true
+			}
 		}
 	}
 	return false
