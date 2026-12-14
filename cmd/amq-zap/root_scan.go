@@ -233,6 +233,16 @@ func queueDir(name string, mail map[string]bool) error {
 }
 
 func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
+	// Session creation leaves an empty, host-local advisory lock.
+	if hash, ok := strings.CutPrefix(name, "meta/launch/create-"); ok {
+		if hash, ok = strings.CutSuffix(hash, ".lock"); ok && len(hash) == 24 && strings.Trim(hash, "0123456789abcdef") == "" {
+			data, err := readRecord(b, rel)
+			if err != nil || len(data) != 0 {
+				return true, unsettled(rel)
+			}
+			return true, nil
+		}
+	}
 	switch name {
 	case "meta/config.json":
 		return false, nil

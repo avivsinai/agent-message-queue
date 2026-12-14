@@ -170,7 +170,8 @@ func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
 // the destination had a dial route back to the source.
 func TestPullRecoverReplaysLostGrant(t *testing.T) {
 	a, b, _ := pushBeforeReturn(t)
-	d := newDestination(t.Context(), a)
+	ctx := zapCommandContext()
+	d := newDestination(ctx, a)
 	d.pull = true
 	cfg := destinationConfig(d)
 	drop := errors.New("disconnect before receiving grant")
@@ -178,7 +179,7 @@ func TestPullRecoverReplaysLostGrant(t *testing.T) {
 	peer, err := xferv3.ParseHost(a.PeerHostID)
 	mustOK(t, err)
 	var tx string
-	err = zapwire.DialConfigured(t.Context(), a.Root, a.PeerHostID, func(ctx context.Context, p zaptx.Peer) error {
+	err = zapwire.DialConfigured(ctx, a.Root, a.PeerHostID, func(ctx context.Context, p zaptx.Peer) error {
 		conn := p.(*zapwire.Conn)
 		h, err := conn.Pull(ctx, zaptx.Pull{Proto: zapwire.Protocol, Env: a.Env, DstSlot: a.Incarnation, Epoch: 1, Versions: cfg.Versions})
 		if err != nil {

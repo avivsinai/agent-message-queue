@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -14,4 +16,26 @@ import (
 // it on return. Lock order: admission comes before every per-domain lock.
 func admitZapGate(root string) (*zapgate.Handle, error) {
 	return zapgate.Admit(root)
+}
+
+// Host-local wake state survives pauses and transfers. Reclaimed mail
+// has an unknown outcome and must never trigger another turn.
+func checkWakeRecovery(root string) error {
+	h, err := admitZapGate(root)
+	if err == nil {
+		h.Release()
+		return nil
+	}
+	var refusal *zapgate.Refusal
+	if errors.As(err, &refusal) && refusal.Reason != zapgate.ReasonRecovery {
+		return nil
+	}
+	return err
+}
+
+// Doorbells only suppress mail known to be in recovery. A broken binding
+// must still let the agent see the drain failure.
+func hookMailInRecovery(root string) bool {
+	var refusal *zapgate.Refusal
+	return errors.As(checkWakeRecovery(root), &refusal) && refusal.Reason == zapgate.ReasonRecovery
 }

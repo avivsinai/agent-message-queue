@@ -26,7 +26,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 			settle = true
 			args = args[:len(args)-1]
 		}
-		fs.BoolVar(&settle, "settle-local", settle, "settle an open pending source abort locally")
+		fs.BoolVar(&settle, "settle-local", settle, "settle a pre-grant source abort locally")
 	}
 	usage := fmt.Errorf("expected %s --root R TX", op)
 	wantArgs := 1
@@ -57,7 +57,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	view, err := zaptx.Read(*root, tx)
 	if op != "status" && (errors.Is(err, zaptx.ErrUnknown) || err == nil && view.Pull && view.Role == zaptx.Destination) {
-		if err := recoverPull(context.Background(), *root, tx, op == "abort"); err != nil {
+		if err := recoverPull(zapCommandContext(), *root, tx, op == "abort"); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)
@@ -77,11 +77,11 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "recover" {
 		if isSourceRecoveryPhase(view) {
-			view, err = recoverSource(context.Background(), *root, tx)
+			view, err = recoverSource(zapCommandContext(), *root, tx)
 		} else if view.Role == zaptx.Source {
 			err = errSourcePreGrantRecovery(*root, tx)
 		} else {
-			err = zaptx.Activate(context.Background(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
+			err = zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
 		}
 		if err != nil {
 			code := exitcode.ExitActionRequired
@@ -104,7 +104,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		if !view.CanAbort() {
 			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap recover to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
 		}
-		if err := abortSource(context.Background(), *root, tx); err != nil {
+		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)
