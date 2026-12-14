@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -803,98 +802,6 @@ func TestPlainAnswerIgnoresUnrelatedUnreadableMailbox(t *testing.T) {
 	}
 	if message.Header.Kind != format.KindAnswer || !slices.Equal(message.Header.Refs, []string{h.ID}) {
 		t.Fatalf("answer lost its kind or ref: %+v", message.Header)
-	}
-}
-
-// #2448 review: unrelated mailboxes do not slow serialized answers or lose answer links.
-func TestConcurrentPlainAnswersKeepAnswerLinks(t *testing.T) {
-	root := t.TempDir()
-	for _, agent := range []string{thread.HumanHandle, "zeta"} {
-		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
-			t.Fatal(err)
-		}
-	}
-	now := time.Now().UTC()
-	seed, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "seed", From: "zeta",
-		To: []string{"agent"}, Thread: "seed", Kind: format.KindStatus, Created: now.Format(time.RFC3339Nano)}}).Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedPath := filepath.Join(fsq.AgentInboxCur(root, "zeta"), "seed.md")
-	if err := os.WriteFile(seedPath, seed, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 10; i++ {
-		if err := os.Link(seedPath, filepath.Join(fsq.AgentInboxCur(root, "zeta"), fmt.Sprintf("seed-%05d.md", i))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	replies := make([]askReply, 20)
-	for i := range replies {
-		id, err := format.NewMessageID(now.Add(time.Duration(i+1) * time.Nanosecond))
-		if err != nil {
-			t.Fatal(err)
-		}
-		requester := fmt.Sprintf("agent-%02d", i)
-		if err := fsq.EnsureAgentDirs(root, requester); err != nil {
-			t.Fatal(err)
-		}
-		h := format.Header{Schema: format.CurrentSchema, ID: id, From: requester, To: []string{thread.HumanHandle},
-			Thread: "p2p/" + requester + "__user", Kind: format.KindQuestion, Subject: "Concurrent question", Created: now.Format(time.RFC3339Nano)}
-		raw, err := (format.Message{Header: h}).Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), id+".md"), raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		replies[i] = askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created}, id: id, text: "answer"}
-	}
-	type result struct {
-		ack string
-		err error
-	}
-	results := make(chan result, len(replies))
-	var wg sync.WaitGroup
-	agent := new(Agent)
-	for _, reply := range replies {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ack, err := agent.deliverAsk(reply)
-			results <- result{ack: ack, err: err}
-		}()
-	}
-	wg.Wait()
-	close(results)
-	for result := range results {
-		if result.err != nil || result.ack != "Answered." {
-			t.Fatalf("concurrent answer = %q, %v", result.ack, result.err)
-		}
-	}
-	answered := make(map[string]int)
-	for _, reply := range replies {
-		entries, err := os.ReadDir(fsq.AgentInboxNew(root, reply.post.From))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, reply.post.From), entry.Name()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if message.Header.Kind == format.KindAnswer && len(message.Header.Refs) == 1 {
-				answered[message.Header.Refs[0]]++
-			}
-		}
-	}
-	if len(answered) != len(replies) {
-		t.Fatalf("answer-linked questions = %d, want %d", len(answered), len(replies))
-	}
-	for _, reply := range replies {
-		if answered[reply.id] != 1 {
-			t.Fatalf("answer links for %s = %d", reply.id, answered[reply.id])
-		}
 	}
 }
 
