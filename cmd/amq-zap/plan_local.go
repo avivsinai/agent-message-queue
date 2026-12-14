@@ -114,12 +114,15 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 	return nil
 }
 
-func (repo planRepository) paths(dir, control string) ([]string, error) {
+func (repo planRepository) paths(ctx context.Context, dir, control string) ([]string, error) {
 	paths := make([]string, len(repo.Worktrees))
 	for i, path := range repo.Worktrees {
 		paths[i] = filepath.Join(dir, filepath.FromSlash(path))
 		info, err := os.Lstat(paths[i])
 		if err != nil {
+			return nil, err
+		}
+		if err := workspace.ZapCheckTransferSource(ctx, paths[i], path, repo.ID); err != nil {
 			return nil, err
 		}
 		if !info.IsDir() || zapgate.CheckOutside(control, info) != nil {
@@ -132,7 +135,7 @@ func (repo planRepository) paths(dir, control string) ([]string, error) {
 func (p *planReport) inspectGit(ctx context.Context, dir, control string) error {
 	p.Repositories = make(map[string][]workspace.ZapWorktreePlan)
 	for _, repo := range p.Scope.Repositories {
-		paths, err := repo.paths(dir, control)
+		paths, err := repo.paths(ctx, dir, control)
 		if err != nil {
 			return err
 		}

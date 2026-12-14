@@ -20,6 +20,7 @@ import (
 // frame. Slot reservation and tracker reachability are supplied by the CLI
 // when the slot registry becomes available.
 type ServerConfig struct {
+	Unbound        bool // Refuse-only endpoint for a pinned probe without a root binding.
 	Versions       map[string]string
 	Root           string
 	Slot           zaptx.Slot
@@ -27,6 +28,8 @@ type ServerConfig struct {
 	Peer           string
 	Incarnation    string
 	AuthorizeHello func(string, zaptx.Hello) error
+	// LockPull serializes source authorization and transfer for one slot.
+	LockPull func() (func(), error)
 	// AuthorizePull validates the pinned peer, environment, expected
 	// destination slot against the last grant, local source binding and
 	// versions before any mutation. It returns the Hello this host sends
@@ -54,7 +57,53 @@ type ServerConfig struct {
 // After ProbeOK only the advertised page sequence or EOF is accepted.
 // A successful pull runs SourceServe inline on the reversed connection.
 func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) error {
-	tx := ""
+	return serve(ctx, conn, peer, cfg, "")
+}
+
+// ReceivePull accepts the source hello and handles the reversed transfer on
+// the original pipe. EOF before the final acknowledgement is not success.
+func (conn *Conn) ReceivePull(ctx context.Context, peer xferv3.Host, cfg ServerConfig, h zaptx.Hello) error {
+	if cfg.AuthorizeHello == nil || h.Tx == "" || h.Role != zaptx.Source || peer.String() != cfg.Peer || !maps.Equal(h.Versions, cfg.Versions) {
+		return refuseOrError(conn, "NOT_AUTHORIZED", "invalid pull hello", zaptx.ErrUnauthorized)
+	}
+	if err := cfg.AuthorizeHello(peer.String(), h); err != nil {
+		if errors.Is(err, zaptx.ErrSuperseded) {
+			return refuseOrError(conn, "SUPERSEDED", "the owning incarnation was retired", err)
+		}
+		return refuseOrError(conn, "NOT_AUTHORIZED", "pull hello does not match the destination", err)
+	}
+	if err := conn.Reply(frameHelloOK, zaptx.HelloOK{Versions: cfg.Versions}); err != nil {
+		return err
+	}
+	return serve(ctx, conn, peer, cfg, h.Tx)
+}
+
+func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, tx string) error {
+	reversed := tx != ""
+	// After refusing a reversed transfer, allow one abort on the same
+	// authenticated pipe. A successful abort does not undo the refusal.
+	refusePreparation := func(code, line string, cause error) error {
+		if !reversed {
+			return refuseOrError(conn, code, line, cause)
+		}
+		if cause == nil {
+			cause = errors.New(code + ": " + line)
+		}
+		if err := conn.Refuse(code, line); err != nil {
+			return errors.Join(cause, err)
+		}
+		kind, body, err := conn.recv()
+		if err != nil {
+			return errors.Join(cause, err)
+		}
+		if kind != frameAbort {
+			return errors.Join(cause, refuseOrError(conn, "PROTO_MISMATCH", "only abort may follow a refused pull", nil))
+		}
+		if err := serveTransaction(conn, kind, body, tx, cfg); err != nil {
+			return errors.Join(cause, err)
+		}
+		return errors.Join(cause, conn.waitPullAbort(tx))
+	}
 	var offerFailure error
 	probeDone := false
 	var pending []xferv3.PendingMetadata
@@ -62,11 +111,14 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 	lastID := ""
 	for {
 		kind, body, err := conn.ReadRequest()
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) && !reversed {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if cfg.Unbound && kind != frameProbe {
+			return conn.Refuse("NOT_AUTHORIZED", "no destination binding")
 		}
 		if kind == frameProbe {
 			if tx != "" || probeDone {
@@ -121,6 +173,9 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			}
 			if err := cfg.AuthorizeHello(peer.String(), hello); err != nil {
 				code := "NOT_AUTHORIZED"
+				if errors.Is(err, zaptx.ErrSuperseded) {
+					code = "SUPERSEDED"
+				}
 				if hello.Proto != Protocol {
 					code = "PROTO_MISMATCH"
 				}
@@ -145,7 +200,7 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 			}
 			if cfg.PreflightOffer != nil {
 				if err := cfg.PreflightOffer(offer); err != nil {
-					return refuseOrError(conn, "NOT_AUTHORIZED", "offer was not accepted", err)
+					return refusePreparation("NOT_AUTHORIZED", "offer was not accepted", err)
 				}
 			}
 			if err := conn.Reply(frameOfferOK, struct {
@@ -161,13 +216,44 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 					return err
 				}
 			}
-		case framePrepared, frameGrant, frameActivated, frameAck, frameAbort:
-			if kind == framePrepared && offerFailure != nil {
-				err := offerFailure
-				return refuseOrError(conn, "OFFER_FAILED", "offered artifacts were not accepted", err)
+		case framePrepared:
+			if offerFailure != nil {
+				return refusePreparation("OFFER_FAILED", "offered artifacts were not accepted", offerFailure)
 			}
+			if cfg.Prepared == nil {
+				if reversed {
+					return refusePreparation("NOT_SUPPORTED", "this amq-zap does not accept transfers yet", nil)
+				}
+				if err := conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := decodeJSON(body, &struct{}{}); err != nil {
+				if reversed {
+					return refusePreparation("PROTO_MISMATCH", "prepared has no request payload", err)
+				}
+				if err := conn.Refuse("PROTO_MISMATCH", "prepared has no request payload"); err != nil {
+					return err
+				}
+				continue
+			}
+			answer, err := cfg.Prepared()
+			if err != nil || answer.Tx != tx {
+				return refusePreparation("PROTO_MISMATCH", "prepared transaction does not match hello", err)
+			}
+			if err := conn.Reply(framePrepared, answer); err != nil {
+				return err
+			}
+		case frameGrant, frameActivated, frameAck, frameAbort:
 			if err := serveTransaction(conn, kind, body, tx, cfg); err != nil {
 				return err
+			}
+			if reversed && kind == frameAbort {
+				return conn.waitPullAbort(tx)
+			}
+			if reversed && kind == frameAck {
+				return nil
 			}
 		default:
 			if err := conn.Refuse("PROTO_MISMATCH", fmt.Sprintf("unknown zap frame %d", kind)); err != nil {
@@ -183,13 +269,19 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 	if err := decodeJSON(body, &probe); err != nil || probe.Proto != Protocol {
 		return false, refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
 	}
-	if probe.Env != cfg.Slot.Env || !validSlotLabel(probe.SrcSlot) || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local {
-		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
-	}
-	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
+	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer || !validSlotLabel(probe.SrcSlot) {
 		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
+	if !cfg.Unbound && (probe.Env != cfg.Slot.Env || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local) {
+		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
+	}
 	reserved, err := cfg.ProbeReservation(probe)
+	if cfg.Unbound {
+		if err != nil || reserved {
+			return false, conn.Refuse("SLOT_MOVED", "check the destination slot binding")
+		}
+		return false, conn.Refuse(slotNotRegistered, "register the destination slot")
+	}
 	if err != nil || !reserved {
 		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
@@ -207,8 +299,14 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 	if cfg.TrackerReachable != nil && cfg.TrackerReachable(ctx, probe.TrackerRemote) {
 		answer.TrackerRemote = probe.TrackerRemote
 	}
-	if cfg.PendingTransfers != nil {
+	push := cfg.AuthorizeHello != nil && cfg.PreflightOffer != nil && cfg.Offer != nil && cfg.Prepared != nil && cfg.Grant != nil && cfg.Activated != nil && cfg.Ack != nil && cfg.Abort != nil
+	if push || cfg.PendingTransfers != nil {
 		answer.Versions = maps.Clone(answer.Versions)
+	}
+	if push {
+		answer.Versions["zap_push"] = "1"
+	}
+	if cfg.PendingTransfers != nil {
 		answer.Versions["zap_pending_transfers"] = "1"
 	}
 	return true, conn.Reply(frameProbeOK, answer)
@@ -229,9 +327,32 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 	if cfg.AuthorizePull == nil || cfg.SourceServe == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
 		return conn.Refuse("NOT_AUTHORIZED", "this amq-zap does not accept pull requests")
 	}
+	if cfg.LockPull != nil {
+		release, err := cfg.LockPull()
+		if err != nil {
+			if errors.Is(err, zaptx.ErrBusy) {
+				return refuseOrError(conn, "TX_IN_FLIGHT", "another pull is in progress", err)
+			}
+			return refuseOrError(conn, "UNSETTLED_STATE", "cannot acquire the source pull lock", err)
+		}
+		defer release()
+	}
 	hello, err := cfg.AuthorizePull(peer.String(), pull)
 	if err != nil {
-		return refuseOrError(conn, "NOT_AUTHORIZED", "pull does not match the local source binding", err)
+		// Report actionable categories without forwarding paths or command output.
+		code, _, _ := strings.Cut(err.Error(), ":")
+		switch code {
+		case "SUPERSEDED":
+			return refuseOrError(conn, code, "the owning incarnation was retired", err)
+		case "HANDOFF_MISSING":
+			return refuseOrError(conn, code, "send a fresh handoff for each mailbox on the source", err)
+		case "TRACKER_UNAVAILABLE":
+			return refuseOrError(conn, code, "check the declared source tracker", err)
+		case "TX_IN_FLIGHT", "UNSETTLED_STATE", "WRITERS_UNRESOLVED":
+			return refuseOrError(conn, code, "settle the source before pulling", err)
+		default:
+			return refuseOrError(conn, "NOT_AUTHORIZED", "pull does not match the local source binding", err)
+		}
 	}
 	// The authorized Hello is authoritative: check it agrees with the pull
 	// request and this host's advertised versions instead of rewriting it.
@@ -290,18 +411,6 @@ func refuseOrError(conn *Conn, code, line string, err error) error {
 
 func serveTransaction(conn *Conn, kind byte, body []byte, tx string, cfg ServerConfig) error {
 	switch kind {
-	case framePrepared:
-		if cfg.Prepared == nil {
-			return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
-		}
-		if err := decodeJSON(body, &struct{}{}); err != nil {
-			return conn.Refuse("PROTO_MISMATCH", "prepared has no request payload")
-		}
-		answer, err := cfg.Prepared()
-		if err != nil || answer.Tx != tx {
-			return refuseOrError(conn, "PROTO_MISMATCH", "prepared transaction does not match hello", err)
-		}
-		return conn.Reply(framePrepared, answer)
 	case frameGrant:
 		if cfg.Grant == nil {
 			return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
@@ -403,4 +512,26 @@ func serveTransferPage(conn *Conn, body []byte, pending []xferv3.PendingMetadata
 	}
 	*offset = end
 	return answer.More, conn.Reply(frameProbeOK, answer)
+}
+
+// ConfirmPullAbort lets the dialing side close the child only after the
+// source has durably reopened admission.
+func (c *Conn) ConfirmPullAbort(tx string) error {
+	return c.Reply(frameAck, struct {
+		Tx string `json:"tx"`
+	}{tx})
+}
+
+func (c *Conn) waitPullAbort(tx string) error {
+	kind, body, err := c.recv()
+	if err != nil {
+		return err
+	}
+	var confirmed struct {
+		Tx string `json:"tx"`
+	}
+	if kind != frameAck || decodeJSON(body, &confirmed) != nil || confirmed.Tx != tx {
+		return zaptx.ErrConflict
+	}
+	return nil
 }

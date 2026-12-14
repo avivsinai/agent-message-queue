@@ -504,7 +504,13 @@ type worktreeGitAdmin struct {
 }
 
 func worktreeGitIdentity(ctx context.Context, path string) (worktreeGitAdmin, error) {
-	raw, err := runWorktreeGit(ctx, path, "rev-parse", "--show-toplevel", "--path-format=absolute", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir")
+	args := []string{"rev-parse", "--show-toplevel", "--path-format=absolute", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"}
+	cfg, _ := ctx.Value(zapGitConfigKey{}).(*zapGitConfig)
+	overrides, err := cfg.overrides(ctx, path, args)
+	if err != nil {
+		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "cannot inspect Git identity at %q: %v", path, err)
+	}
+	raw, err := runWorktreeGitWithOverrides(ctx, path, gitWorkspaceConfig, false, overrides, args...)
 	if err != nil {
 		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "cannot inspect Git identity at %q: %v", path, err)
 	}

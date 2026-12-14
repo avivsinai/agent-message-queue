@@ -334,6 +334,14 @@ func TestDestinationFreshHandlerAcceptsOriginalGrant(t *testing.T) {
 	if fresh.prepared.Nonce != prepared.Nonce {
 		t.Fatalf("fresh handler did not restore prepared nonce: got %q want %q", fresh.prepared.Nonce, prepared.Nonce)
 	}
+	// A lost prepare response left the source sealed and repeating the offer.
+	offer, stream := offerFor(t, hello.Tx, map[string][]byte{"root": []byte("root-archive-bytes"), "repo-0": []byte("worktree-export-bytes")})
+	mustOK(t, fresh.Offer(offer, bytes.NewReader(stream)))
+	replay, err := fresh.Prepared()
+	mustOK(t, err)
+	if replay != prepared || fresh.staging != nil {
+		t.Fatal("duplicate offer replaced prepared evidence")
+	}
 	if err := fresh.Grant(grant); err != nil {
 		t.Fatalf("fresh handler must accept the original valid grant: %v", err)
 	}

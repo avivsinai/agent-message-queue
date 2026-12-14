@@ -298,14 +298,11 @@ func loadLaunchRosterHandles() ([]string, bool, error) {
 	if err != nil || !ok {
 		return nil, ok, err
 	}
-	handles := make([]string, 0, len(parsed.Agents))
-	for _, agent := range parsed.Agents {
-		handle := strings.TrimSpace(agent.Handle)
-		normalized, err := normalizeHandle(handle)
-		if err != nil {
+	handles := projectRosterHandles(parsed)
+	for _, handle := range handles {
+		if _, err := normalizeHandle(handle); err != nil {
 			return nil, false, fmt.Errorf("launch.json roster handle %q: %w", handle, err)
 		}
-		handles = append(handles, normalized)
 	}
 	return handles, true, nil
 }

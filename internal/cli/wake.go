@@ -1327,6 +1327,11 @@ func deliverNewMessageNotification(
 	deferForInput bool,
 	pending wakePendingMessages,
 ) error {
+	if len(pending.eligible) > 0 && cfg.root != "" {
+		if err := checkWakeRecovery(cfg.root); err != nil {
+			return err
+		}
+	}
 	cfg.lastPiBridgeBypassDetail = ""
 	currentPending := pending.eligible
 	// Doorbell results are evidence that arrives later and is recorded on

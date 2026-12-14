@@ -2329,6 +2329,9 @@ func (s *wakeStart) validateFlags() error {
 	}
 
 	s.root = resolveRoot(f.common.Root)
+	if err := checkWakeRecovery(s.root); err != nil {
+		return err
+	}
 	if err := validateKnownHandles(s.root, f.common.Strict, s.me); err != nil {
 		return err
 	}

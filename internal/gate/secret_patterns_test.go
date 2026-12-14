@@ -28,6 +28,9 @@ func TestRedactJSONSecretValues(t *testing.T) {
 		{name: "dash key", input: `{"X-Auth-Token":"V"}`, want: `{"X-Auth-Token":"***"}`},
 		{name: "escaped composite with trailing text", input: `curl -d "{\"token\":[\"a\\\"]V\"]}" X`, want: `curl -d "{\"token\":[***]}" X`},
 		{name: "digit prefix command key", input: `{"2fa_token":"V"}`, want: `{"2fa_token":"***"}`},
+		{name: "Unicode escape in key", input: `{"\u0070assword":"V"}`, want: `{"\u0070assword":"***"}`},
+		{name: "mixed-case Unicode escape in key", input: `{"\u0050AssWord":"V"}`, want: `{"\u0050AssWord":"***"}`},
+		{name: "shell-escaped Unicode key", input: `curl -d "{\"pass\\u0077ord\":\"V\"}" x`, want: `curl -d "{\"pass\\u0077ord\":\"***\"}" x`},
 		{name: "legacy compact key names", input: `{"privatekey":"V","PrivateKey":"V","accesskey":"V","AccessKey":"V","sessionKey":"V","stripe_apikey":"V","x-apikey":"V"}`, want: `{"privatekey":"***","PrivateKey":"***","accesskey":"***","AccessKey":"***","sessionKey":"***","stripe_apikey":"***","x-apikey":"***"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

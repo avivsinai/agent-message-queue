@@ -9,16 +9,21 @@
 //
 // Slot and offline queue commands:
 //
-//		amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
-//		amq-zap slot list [--json]
-//		amq-zap slot remove ENV [--json]
-//		amq-zap pause --root R
-//		amq-zap resume --root R
-//		amq-zap status --root R [--tx TX]
-//		amq-zap abort --root R TX
-//		amq-zap recover --root R TX
+//	amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
+//	amq-zap slot list [--json]
+//	amq-zap slot remove ENV [--json]
+//	amq-zap pause --root R
+//	amq-zap resume --root R
+//	amq-zap status --root R [--tx TX]
+//	amq-zap pull ENV --from HOST
+//	amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
+//	amq-zap abort --root R TX [--settle-local]
+//	amq-zap recover --root R TX
+//	amq-zap reclaim [--root R] ENV
+//	amq-zap fork --root R ENV --as NEWENV
+//	amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
 //
-//	   amq-zap serve --stdio --root R
+//	   amq-zap serve --stdio --root R [--peer HOST]
 //	   amq-zap root export --root B FILE
 //	   amq-zap root import --root B FILE
 //	   amq-zap root discard --root B --digest HASH
@@ -59,6 +64,10 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+func zapCommandContext() context.Context {
+	return workspace.WithZapGitConfig(context.Background())
+}
+
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "--version" {
 		fmt.Println(zapVersionText())
@@ -69,13 +78,17 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "reconcile":
+		return zapRunReconcile(args[1:])
+	case "reclaim", "fork":
+		return zapRunRecovery(args)
 	case "root":
 		return runRoot(args[1:])
 	case "serve":
 		return zapRunServe(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
-	case "plan", "slot", "pause", "resume", "status", "abort", "recover":
+	case "plan", "slot", "push", "pull", "pause", "resume", "status", "abort", "recover":
 		return runSlot(args)
 	default:
 		zapUsage()
@@ -147,6 +160,10 @@ func runSlot(args []string) int {
 			zapUsage()
 			return 2
 		}
+	case "pull":
+		return zapRunPull(args[1:], jsonOut)
+	case "push":
+		return zapRunPush(args[1:], jsonOut)
 	case "pause":
 		return zapRunPause(args[1:], jsonOut)
 	case "resume":
@@ -167,18 +184,24 @@ func zapUsageText() string {
   amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
   amq-zap slot list [--json]
   amq-zap slot remove ENV [--json]
+  amq-zap pull ENV --from HOST
+  amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
-  amq-zap abort --root R TX       (read-only advice)
-  amq-zap recover --root R TX     (resume prepared activation)
-  amq-zap serve --stdio --root R
+  amq-zap abort --root R TX [--settle-local]       (request pre-grant abort)
+  amq-zap recover --root R TX     (resume a durable transfer decision)
+  amq-zap reclaim --root R ENV   (also reclaim ENV, two terminal confirmations)
+  amq-zap fork --root R ENV --as NEWENV   (one terminal confirmation)
+  amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
+  amq-zap serve --stdio --root R [--peer HOST]
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE
   amq-zap root discard --root B --digest HASH
   amq-zap --version
 
-All commands accept --json. A usage error exits 2. A typed refusal
+Reclaim, fork and reconciliation require typed confirmations for changes.
+A usage error exits 2. A typed refusal
 prints one line and exits 6.`
 }
 
@@ -213,7 +236,7 @@ func zapRunExport(args []string, jsonOut bool) int {
 		return 2
 	}
 	artifact := fs.Arg(0)
-	manifest, err := workspace.ZapWorktreeExport(context.Background(), *repo, worktrees, artifact)
+	manifest, err := workspace.ZapWorktreeExport(zapCommandContext(), *repo, worktrees, artifact)
 	if err != nil {
 		return zapReportError(err)
 	}
@@ -252,7 +275,7 @@ func zapRunImport(args []string, jsonOut bool) int {
 		zapUsage()
 		return 2
 	}
-	manifest, err := workspace.ZapWorktreeImport(context.Background(), *repo, fs.Arg(0), worktrees, placements)
+	manifest, err := workspace.ZapWorktreeImport(zapCommandContext(), *repo, fs.Arg(0), worktrees, placements)
 	if err != nil {
 		return zapReportError(err)
 	}
