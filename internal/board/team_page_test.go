@@ -23,7 +23,10 @@ func TestTeamMaskTextPreservesProseAndHidesSecrets(t *testing.T) {
 		{name: "curl bearer header", input: "curl -H 'Authorization: Bearer " + testenv.FakeToken("", 26) + "'", want: "curl -H '[hidden]"},
 		{name: "short basic token", input: "basic " + testenv.FakeToken("", 15) + "=", want: "[hidden]"},
 		{name: "short bearer token", input: "bearer " + testenv.FakeToken("", 16), want: "[hidden]"},
+		{name: "capitalized bearer word", input: "Bearer Authentication", want: "[hidden]"},
 		{name: "embedded access key", input: "key_" + testenv.FakeToken("AKIA", 16), want: "key_[hidden]"},
+		{name: "access key in base64-like text", input: "prefix_" + testenv.FakeToken("AKIA", 16) + "_suffix", want: "prefix_[hidden]_suffix"},
+		{name: "overlong access key", input: testenv.FakeToken("AKIA", 17), want: "[hidden]A"},
 		{name: "credential", input: `token="fixture-value"`, want: "[hidden]"},
 		{name: "web token", input: "prefix eyJabcdefghij.qrstuv.wxyz", want: "prefix [hidden]"},
 	} {
