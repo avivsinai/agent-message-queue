@@ -115,6 +115,7 @@ func codersFixture(t *testing.T) (Model, map[string]Message) {
 
 func TestCodersUseDeclaredAliasesAndActualPerSeatModels(t *testing.T) {
 	model, messages := codersFixture(t)
+	model.Roster[0].Agents = append(model.Roster[0].Agents, RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-consultant-1", Role: "consultant", Model: "consultant-only"}})
 	view := readCoders(model, readTeam(model.Roster, model.Stations, model.Usage), messages)
 	sentAt := model.GeneratedAt.Add(-20 * time.Minute).In(time.Local).Format("15:04")
 	if len(view.Rows) != 7 || len(view.Models) != 3 {
@@ -137,6 +138,9 @@ func TestCodersUseDeclaredAliasesAndActualPerSeatModels(t *testing.T) {
 	}
 	if row.State != "running" || row.LastAt != sentAt || row.TeamLead != "lead-alpha" || row.TeamHref != "" {
 		t.Fatalf("activity or last report = %+v", row)
+	}
+	if !slices.Equal(row.ModelChoices, []string{"fast", "slow", "unused-model"}) || !row.CanChangeModel() {
+		t.Fatalf("consultant changed coder model controls = %+v", row)
 	}
 	fast, slow, unused := view.Models[1], view.Models[2], view.Models[0]
 	if fast.Alias != "fast" || fast.Used != 4 || fast.Cost5h == nil || *fast.Cost5h != 4 || fast.Cost7d == nil || *fast.Cost7d != 5 || fast.Unpriced5h != 768 || fast.Unpriced7d != 768 || !fast.Partial5h || !fast.Partial7d {
