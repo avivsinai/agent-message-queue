@@ -367,15 +367,25 @@ func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 		t.Skip("needs a POSIX sh")
 	}
 	input := strings.Repeat("x", 4<<20)
-	argv := []string{"sh", "-c", "exec 3<&0; sleep 30 <&3 >/dev/null 2>&1 & printf ok; exit 0"}
+	gate := filepath.Join(t.TempDir(), "release")
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	argv := []string{"sh", "-c", `exec 3<&0; (while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
 	var out []byte
-	err := (execRunner{stdin: strings.NewReader(input)}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
-		var err error
-		out, err = io.ReadAll(r)
-		return err
-	})
-	if err != nil || string(out) != "ok" {
-		t.Fatalf("RunStream = %q, %v; want ok", out, err)
+	done := make(chan error, 1)
+	go func() {
+		done <- (execRunner{stdin: strings.NewReader(input)}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+			var err error
+			out, err = io.ReadAll(r)
+			return err
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil || string(out) != "ok" {
+			t.Fatalf("RunStream = %q, %v; want ok", out, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunStream waited for a descendant that holds stdin")
 	}
 }
 
@@ -384,7 +394,7 @@ func TestRunStreamPreservesIncompleteOutputWithStderr(t *testing.T) {
 		t.Skip("needs a POSIX sh")
 	}
 	gate := filepath.Join(t.TempDir(), "release")
-	argv := []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+	argv := []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) >/dev/null &
 printf 'prefix'
 printf 'drain-warning' >&2
 exit 0`, "sh", gate}
@@ -402,26 +412,21 @@ exit 0`, "sh", gate}
 	}
 }
 
-type closeTrackingReader struct {
-	closed     atomic.Bool
-	afterClose atomic.Bool
-	state      int
+// Review of PR #2476 at a56723e: the runners returned while the stdin copy
+// was still inside the caller's Read, so streamHistoryList closed its
+// iter.Pull reader concurrently with next (a -race report in 4 of 20 runs).
+type blockedInputReader struct {
+	entered chan struct{}
+	release chan struct{}
+	inRead  atomic.Bool
 }
 
-func (r *closeTrackingReader) Read([]byte) (int, error) {
-	if r.closed.Load() {
-		r.afterClose.Store(true)
-	}
-	r.state++
-	runtime.Gosched()
-	r.state--
+func (r *blockedInputReader) Read([]byte) (int, error) {
+	r.inRead.Store(true)
+	close(r.entered)
+	<-r.release
+	r.inRead.Store(false)
 	return 0, io.EOF
-}
-
-func (r *closeTrackingReader) Close() error {
-	r.closed.Store(true)
-	r.state++
-	return nil
 }
 
 func TestRunnersFinishInputBeforeReturn(t *testing.T) {
@@ -430,24 +435,40 @@ func TestRunnersFinishInputBeforeReturn(t *testing.T) {
 	}
 	for _, runner := range []string{"limited", "stream"} {
 		t.Run(runner, func(t *testing.T) {
-			for range 20 {
-				input := &closeTrackingReader{}
-				var err error
+			input := &blockedInputReader{entered: make(chan struct{}), release: make(chan struct{})}
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			argv := []string{"sh", "-c", `printf '%s\n' "$$" > "$1"; exit 0`, "sh", pidFile}
+			done := make(chan bool, 1)
+			go func() {
 				if runner == "limited" {
-					_, err = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 2"}, 1<<20)
+					_, _ = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
 				} else {
-					err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 2"}, 1<<20, func(r io.Reader) error {
-						_, copyErr := io.Copy(io.Discard, r)
-						return copyErr
+					_ = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+						_, err := io.Copy(io.Discard, r)
+						return err
 					})
 				}
-				if err == nil {
-					t.Fatal("command exit 2 returned nil")
+				done <- input.inRead.Load()
+			}()
+			<-input.entered
+			deadline := time.Now().Add(5 * time.Second)
+			pid := 0
+			for pid == 0 || pidAlive(pid) {
+				if time.Now().After(deadline) {
+					t.Fatal("the command did not exit")
 				}
-				_ = input.Close()
-				if input.afterClose.Load() {
-					t.Fatal("runner read caller input after return")
-				}
+				raw, _ := os.ReadFile(pidFile)
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+				runtime.Gosched()
+			}
+			select {
+			case <-done:
+				t.Fatal("runner returned while its stdin copy was inside Read")
+			case <-time.After(2 * pipeCloseDelay):
+			}
+			close(input.release)
+			if stillReading := <-done; stillReading {
+				t.Fatal("runner returned while its stdin copy was inside Read")
 			}
 		})
 	}
@@ -491,10 +512,25 @@ func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 		t.Skip("needs a POSIX sh")
 	}
 	input := strings.Repeat("x", 4<<20)
-	argv := []string{"sh", "-c", "exec 3<&0; sleep 30 <&3 >/dev/null 2>&1 & printf ok; exit 0"}
-	out, err := (execRunner{stdin: strings.NewReader(input)}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
-	if err != nil || string(out) != "ok" {
-		t.Fatalf("RunLimited = %q, %v; want ok", out, err)
+	gate := filepath.Join(t.TempDir(), "release")
+	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
+	argv := []string{"sh", "-c", `exec 3<&0; (while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := (execRunner{stdin: strings.NewReader(input)}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
+		done <- result{out, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil || string(got.out) != "ok" {
+			t.Fatalf("RunLimited = %q, %v; want ok", got.out, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunLimited waited for a descendant that holds stdin")
 	}
 }
 

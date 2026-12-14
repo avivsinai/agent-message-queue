@@ -489,10 +489,6 @@ const successOutputGrace = 5 * time.Second
 // process group is killed and the pipes close within pipeCloseDelay, so a
 // descendant that holds stdout cannot carry the call past its deadline.
 func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error) {
-	return r.runLimited(ctx, dir, argv, maxOut)
-}
-
-func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	program := argv[0]
@@ -670,7 +666,7 @@ func logPrivateCommandError(argv []string, err error) {
 
 // RunStream streams stdout of one command up to maxOut bytes into consume
 // without buffering the full output in memory. On overflow or cancellation the
-// whole process group is killed, matching RunLimited.
+// whole process group is killed, and WaitDelay bounds descendant-held pipes.
 func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error {
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
@@ -701,83 +697,36 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 		return err
 	}
 	defer commandIn.close()
-	pipeReader, pipeWriter, err := os.Pipe()
+	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = pipeReader.Close() }()
-	defer func() { _ = pipeWriter.Close() }()
-	stderrReader, stderrWriter, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stderrReader.Close() }()
-	defer func() { _ = stderrWriter.Close() }()
 	var stderr tailBuffer
-	cmd.Stdout, cmd.Stderr = pipeWriter, stderrWriter
+	cmd.Stderr = &stderr
 	killProcessGroupOnCancel(cmd)
+	cmd.WaitDelay = pipeCloseDelay
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	_ = pipeWriter.Close()
-	_ = stderrWriter.Close()
-	stderrDone := make(chan struct{})
-	stderrResults := make(chan error, 1)
-	go func() {
-		_, copyErr := io.Copy(&stderr, stderrReader)
-		stderrResults <- copyErr
-		close(stderrDone)
-	}()
 	commandIn.start()
 	stopInputClose := context.AfterFunc(ctx, func() {
 		time.AfterFunc(pipeCloseDelay, commandIn.close)
 	})
 	defer stopInputClose()
-	consumeDone := make(chan struct{})
-	type waitResult struct {
-		err        error
-		incomplete bool
-	}
-	waitResults := make(chan waitResult, 1)
-	drainDone := make(chan struct{})
-	go func() {
-		<-consumeDone
-		<-stderrDone
-		close(drainDone)
-	}()
-	go func() {
-		waitErr := cmd.Wait()
-		timer := time.NewTimer(pipeCloseDelay)
-		incomplete := false
-		select {
-		case <-drainDone:
-			_ = timer.Stop()
-		case <-timer.C:
-			incomplete = waitErr == nil
-			_ = pipeReader.Close()
-			_ = stderrReader.Close()
-		}
-		waitResults <- waitResult{err: waitErr, incomplete: incomplete}
-	}()
-	lr := &limitReader{r: pipeReader, max: maxOut, overflow: cancel}
+	lr := &limitReader{r: pipe, max: maxOut, overflow: cancel}
 	consumeErr := consume(lr)
 	cancelledByConsume := false
 	if consumeErr != nil {
 		cancelledByConsume = true
-	} else {
-		_, consumeErr = io.Copy(io.Discard, lr)
-	}
-	close(consumeDone)
-	if consumeErr != nil {
 		cancel()
+	} else {
+		_, _ = io.Copy(io.Discard, lr)
 	}
-	wait := <-waitResults
-	waitErr := wait.err
-	stderrErr := <-stderrResults
+	waitErr := cmd.Wait()
 	inputErr := commandIn.finish()
 	preserveWaitErr := false
-	if wait.incomplete && errors.Join(consumeErr, stderrErr) != nil {
-		waitErr = fmt.Errorf("%s: incomplete output: %w", argv[0], errors.Join(consumeErr, stderrErr))
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = fmt.Errorf("%s: incomplete output: %w", argv[0], waitErr)
 		preserveWaitErr = true
 	}
 	if waitErr == nil {

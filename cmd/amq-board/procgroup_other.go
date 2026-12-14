@@ -5,7 +5,8 @@ package main
 import "os/exec"
 
 // killProcessGroupOnCancel keeps the default cancellation, which kills the
-// command's process; the runners close their explicit pipes after a bounded grace.
+// command's process; RunLimited's pipe close and RunStream's WaitDelay bound
+// pipes held by descendants.
 func killProcessGroupOnCancel(*exec.Cmd) {}
 
 // pidAlive cannot probe a process here, so every recorded serve counts as
