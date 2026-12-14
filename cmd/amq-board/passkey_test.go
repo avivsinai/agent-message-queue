@@ -169,13 +169,63 @@ func passkeyTestTerminal(t *testing.T, input string) (master, slave *os.File) {
 	return master, slave
 }
 
-func passkeyTerminalOutput(t *testing.T, master *os.File) string {
+type passkeyTerminalCapture struct {
+	master *os.File
+	slave  *os.File
+	buffer bytes.Buffer
+	done   chan struct{}
+}
+
+func passkeyTestTerminalCapture(t *testing.T, input string) *passkeyTerminalCapture {
 	t.Helper()
-	if err := setPasskeyTerminalNonblocking(master); err != nil {
+	if runtime.GOOS == "windows" {
+		t.Skip("pseudo-terminal is unavailable on Windows")
+	}
+	master, slave, err := pty.Open()
+	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := io.ReadAll(master)
-	return string(raw)
+	capture := &passkeyTerminalCapture{master: master, slave: slave, done: make(chan struct{})}
+	go func() {
+		_, _ = io.Copy(&capture.buffer, master)
+		close(capture.done)
+	}()
+	if _, err := io.WriteString(master, input); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
+	return capture
+}
+
+func passkeyTerminalOutput(t *testing.T, capture *passkeyTerminalCapture) string {
+	t.Helper()
+	if err := capture.slave.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-capture.done:
+		return capture.buffer.String()
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out reading passkey terminal output")
+		return ""
+	}
+}
+
+func runPasskeyWithTestDeadline(t *testing.T, args []string, stdin io.Reader, stdout io.Writer, store passkey.Store, env board.Env) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := runPasskeyWithEnv(ctx, args, stdin, stdout, store, env)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func TestPasskeyRegistrationNeedsCLIChallenge(t *testing.T) {
@@ -902,14 +952,14 @@ func TestPasskeyLostRecoveryNeedsTypedConfirmation(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{SPKI: base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3})}}}
 	_, wrong := passkeyTestTerminal(t, "no\n")
-	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, wrong, wrong, store, passkeyTestEnv(t)); err == nil || store.deletes != 0 {
+	if err := runPasskeyWithTestDeadline(t, []string{"remove", "--lost"}, wrong, wrong, store, passkeyTestEnv(t)); err == nil || store.deletes != 0 {
 		t.Fatalf("unconfirmed recovery: err=%v deletes=%d", err, store.deletes)
 	}
-	master, slave := passkeyTestTerminal(t, "LOST\n")
-	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, slave, slave, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
+	capture := passkeyTestTerminalCapture(t, "LOST\n")
+	if err := runPasskeyWithTestDeadline(t, []string{"remove", "--lost"}, capture.slave, capture.slave, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
 		t.Fatalf("confirmed recovery: err=%v deletes=%d", err, store.deletes)
 	}
-	out := passkeyTerminalOutput(t, master)
+	out := passkeyTerminalOutput(t, capture)
 	if !errors.Is(store.err, passkey.ErrNoKey) || !strings.Contains(out, "WARNING: --lost skips the old-key check") || !strings.Contains(out, "Deny and terminal answers remain available") {
 		t.Fatalf("recovery output=%q store err=%v", out, store.err)
 	}
