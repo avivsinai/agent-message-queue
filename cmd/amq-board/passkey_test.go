@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -9,8 +10,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -27,11 +32,16 @@ type fakePasskeyStore struct {
 	err      error
 	saves    int
 	deletes  int
+	loads    int
 }
 
 func (f *fakePasskeyStore) Load(context.Context) (passkey.Metadata, error) {
+	f.loads++
 	if f.err != nil {
 		return passkey.Metadata{}, f.err
+	}
+	if err := f.metadata.Validate(); err != nil {
+		return passkey.Metadata{}, err
 	}
 	return f.metadata, nil
 }
@@ -75,6 +85,16 @@ func TestPasskeyAgentSessionCannotWrite(t *testing.T) {
 			t.Fatalf("%v: err=%v saves=%d deletes=%d", args, err, store.saves, store.deletes)
 		}
 	}
+	clearPasskeyOwnerEnv(t)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
+	t.Setenv(sessionpin.EnvMe, "alpha")
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	env := passkeyTestEnv(t)
+	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + t.TempDir() + `","base_root_id":"base","me":"alpha"}`
+	env.Run = ownerSendFunc(func([]string) ([]byte, error) { return []byte(raw), nil })
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, strings.NewReader("LOST\n"), ioDiscard{}, store, env); err == nil || store.deletes != 0 {
+		t.Fatalf("pinned agent seat passed owner guard: err=%v deletes=%d", err, store.deletes)
+	}
 }
 
 type ioDiscard struct{}
@@ -83,7 +103,7 @@ func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
 func TestPasskeyRegistrationNeedsCLIChallenge(t *testing.T) {
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
-	p := &passkeyPage{store: store, token: "token", origin: "http://localhost:43777", deadline: time.Now().Add(time.Minute), now: time.Now}
+	p := &passkeyPage{store: store, token: "token", origin: "http://localhost:43777", challenge: bytes.Repeat([]byte{1}, 32), deadline: time.Now(), now: time.Now}
 	req := httptest.NewRequest(http.MethodPost, "http://localhost:43777/token/done", strings.NewReader(`{"client_data_json":"","attestation_object":""}`))
 	req.Host = "localhost:43777"
 	req.Header.Set("Origin", "http://localhost:43777")
@@ -113,6 +133,221 @@ func passkeyTestRegistration(t *testing.T, challenge []byte, origin string) (cli
 	return clientData, append(attestation, auth...), priv
 }
 
+func passkeyPageRequest(t *testing.T, p *passkeyPage, clientData, attestation, authData, signature []byte, origin, host string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := `{"client_data_json":"` + base64.RawURLEncoding.EncodeToString(clientData) + `","attestation_object":"` + base64.RawURLEncoding.EncodeToString(attestation) + `","authenticator_data":"` + base64.RawURLEncoding.EncodeToString(authData) + `","signature":"` + base64.RawURLEncoding.EncodeToString(signature) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "http://localhost:43777/"+p.token+"/done", strings.NewReader(body))
+	req.Host = host
+	req.Header.Set("Origin", origin)
+	response := httptest.NewRecorder()
+	p.ServeHTTP(response, req)
+	return response
+}
+
+func TestPasskeyRegistrationPrintsFingerprintAndTime(t *testing.T) {
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	reader, writer := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- runPasskeyPage(ctx, store, nil, writer) }()
+	buffered := bufio.NewReader(reader)
+	line, err := buffered.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		t.Fatalf("registration prompt = %q", line)
+	}
+	pageURL, err := url.Parse(fields[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := pageURL.Scheme + "://" + pageURL.Host
+	response, err := http.Get(pageURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "challenge:d(\""
+	_, encoded, found := strings.Cut(string(page), marker)
+	if !found {
+		t.Fatal("registration page has no challenge")
+	}
+	encoded, _, _ = strings.Cut(encoded, "\"")
+	challenge, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cd, att, _ := passkeyTestRegistration(t, challenge, origin)
+	body := `{"client_data_json":"` + base64.RawURLEncoding.EncodeToString(cd) + `","attestation_object":"` + base64.RawURLEncoding.EncodeToString(att) + `"}`
+	req, err := http.NewRequest(http.MethodPost, pageURL.String()+"done", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", origin)
+	response, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("registration HTTP %d", response.StatusCode)
+	}
+	registeredLine, err := buffered.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprintLine, err := buffered.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	output := registeredLine + fingerprintLine
+	fingerprint, err := passkey.Fingerprint(store.metadata.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := store.metadata.RegisteredAt.UTC().Format(time.RFC3339)
+	if !strings.Contains(string(output), "Fingerprint: "+fingerprint) || !strings.Contains(string(output), "Registered: "+registered) {
+		t.Fatalf("registration output = %q", output)
+	}
+}
+
+func TestPasskeyPageBindsBothLoopbacksAndPreservesRemovalOrigin(t *testing.T) {
+	listeners, origin, err := listenPasskeyPage(nil)
+	if err != nil {
+		t.Skipf("dual loopback unavailable: %v", err)
+	}
+	v4 := listeners[0].Addr().(*net.TCPAddr).Port
+	v6 := listeners[1].Addr().(*net.TCPAddr).Port
+	for _, listener := range listeners {
+		_ = listener.Close()
+	}
+	if v4 == 0 || v4 != v6 {
+		t.Fatalf("listener ports = %d and %d", v4, v6)
+	}
+	key := &passkey.Key{Origin: origin}
+	listeners, removalOrigin, err := listenPasskeyPage(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, listener := range listeners {
+		_ = listener.Close()
+	}
+	if removalOrigin != origin {
+		t.Fatalf("removal origin = %q; want %q", removalOrigin, origin)
+	}
+}
+
+func TestPasskeyPageRefusesIPv6Takeover(t *testing.T) {
+	v4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := v4.Addr().(*net.TCPAddr).Port
+	_ = v4.Close()
+	attacker, err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port))
+	if err != nil {
+		t.Skipf("IPv6 unavailable: %v", err)
+	}
+	defer attacker.Close()
+	key := &passkey.Key{Origin: fmt.Sprintf("http://localhost:%d", port)}
+	if listeners, _, err := listenPasskeyPage(key); err == nil {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+		t.Fatal("passkey page started with a foreign IPv6 listener")
+	}
+}
+
+func TestPasskeyServeHTTPGates(t *testing.T) {
+	start := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	const origin = "http://localhost:43777"
+	for _, tc := range []struct {
+		name         string
+		age          time.Duration
+		origin, host string
+		want         int
+	}{
+		{name: "119 seconds", age: 119 * time.Second, origin: origin, host: "localhost:43777", want: http.StatusOK},
+		{name: "120 seconds", age: 120 * time.Second, origin: origin, host: "localhost:43777", want: http.StatusForbidden},
+		{name: "121 seconds", age: 121 * time.Second, origin: origin, host: "localhost:43777", want: http.StatusForbidden},
+		{name: "wrong Origin", age: time.Second, origin: "http://attacker.test", host: "localhost:43777", want: http.StatusForbidden},
+		{name: "wrong Host", age: time.Second, origin: origin, host: "attacker.test", want: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakePasskeyStore{err: passkey.ErrNoKey}
+			challenge := bytes.Repeat([]byte{1}, 32)
+			cd, att, _ := passkeyTestRegistration(t, challenge, origin)
+			p := &passkeyPage{store: store, token: "token", origin: origin, challenge: challenge,
+				deadline: start.Add(2 * time.Minute), now: func() time.Time { return start.Add(tc.age) }, done: make(chan error, 1)}
+			response := passkeyPageRequest(t, p, cd, att, nil, nil, tc.origin, tc.host)
+			wantSaves := 0
+			if tc.want == http.StatusOK {
+				wantSaves = 1
+			}
+			if response.Code != tc.want || store.saves != wantSaves {
+				t.Fatalf("HTTP %d saves=%d; want HTTP %d saves=%d", response.Code, store.saves, tc.want, wantSaves)
+			}
+		})
+	}
+}
+
+func TestPasskeyServeHTTPSingleUseAndExistingKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	challenge := bytes.Repeat([]byte{1}, 32)
+	cd, att, _ := passkeyTestRegistration(t, challenge, origin)
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	p := &passkeyPage{store: store, token: "token", origin: origin, challenge: challenge,
+		deadline: now.Add(time.Minute), now: func() time.Time { return now }, done: make(chan error, 1)}
+	if response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777"); response.Code != http.StatusOK {
+		t.Fatalf("first response = %d", response.Code)
+	}
+	if response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777"); response.Code != http.StatusConflict || store.saves != 1 {
+		t.Fatalf("reuse = HTTP %d saves=%d", response.Code, store.saves)
+	}
+
+	existing := &fakePasskeyStore{metadata: store.metadata}
+	p = &passkeyPage{store: existing, token: "other", origin: origin, challenge: bytes.Repeat([]byte{2}, 32),
+		deadline: now.Add(time.Minute), now: func() time.Time { return now }, done: make(chan error, 1)}
+	cd, att, _ = passkeyTestRegistration(t, p.challenge, origin)
+	if response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777"); response.Code != http.StatusForbidden || existing.saves != 0 {
+		t.Fatalf("existing key = HTTP %d saves=%d", response.Code, existing.saves)
+	}
+}
+
+func TestPasskeyServeHTTPBadRemovalSignatureKeepsKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	challenge := bytes.Repeat([]byte{1}, 32)
+	cd, att, priv := passkeyTestRegistration(t, challenge, origin)
+	key, err := passkey.VerifyRegistration(challenge, "localhost", origin, cd, att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: key, RegisteredAt: time.Now()}}
+	challenge = bytes.Repeat([]byte{2}, 32)
+	p := &passkeyPage{store: store, key: &key, token: "token", origin: origin, challenge: challenge,
+		deadline: time.Now().Add(time.Minute), now: time.Now, done: make(chan error, 1)}
+	clientData := []byte(`{"type":"webauthn.get","challenge":"` + base64.RawURLEncoding.EncodeToString(challenge) + `","origin":"` + origin + `","crossOrigin":false}`)
+	rp := sha256.Sum256([]byte("localhost"))
+	authData := binary.BigEndian.AppendUint32(append(rp[:], 0x01|0x04), 0)
+	badSignature := ed25519.Sign(priv, []byte("wrong signed payload"))
+	response := passkeyPageRequest(t, p, clientData, nil, authData, badSignature, origin, "localhost:43777")
+	if response.Code != http.StatusForbidden || store.deletes != 0 {
+		t.Fatalf("bad removal signature = HTTP %d deletes=%d", response.Code, store.deletes)
+	}
+}
+
 func TestPasskeyPageReportsVerificationFailure(t *testing.T) {
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
 	challenge := bytes.Repeat([]byte{1}, 32)
@@ -125,7 +360,7 @@ func TestPasskeyPageReportsVerificationFailure(t *testing.T) {
 	req.Header.Set("Origin", "http://localhost:43777")
 	response := httptest.NewRecorder()
 	p.ServeHTTP(response, req)
-	if response.Code != http.StatusForbidden || store.saves != 0 || !strings.Contains(response.Body.String(), "did not come from this endpoint") {
+	if response.Code != http.StatusForbidden || store.saves != 0 || !strings.Contains(response.Body.String(), "see the terminal for details") || strings.Contains(response.Body.String(), "did not come from this endpoint") {
 		t.Fatalf("verification failure: HTTP %d body=%q saves=%d", response.Code, response.Body.String(), store.saves)
 	}
 }
@@ -180,20 +415,64 @@ func TestPasskeyServePinRefusesOutOfBandChange(t *testing.T) {
 	}
 	metadata.Key.SPKI = passkeyTestSPKI(t, "two")
 	store.metadata = metadata
-	if status := pin.status(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "restarted from an owner terminal") {
+	for range 10 {
+		if status := pin.status(context.Background()); status.State != "ready" {
+			t.Fatalf("cached pin = %+v", status)
+		}
+	}
+	if store.loads != 1 {
+		t.Fatalf("board refreshes made %d Keychain reads; want 1", store.loads)
+	}
+	if status := pin.repin(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "Any restart clears this lock") {
 		t.Fatalf("changed pin = %+v", status)
 	}
 	store.err = passkey.ErrNoKey
-	if status := pin.status(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "restarted from an owner terminal") {
+	if status := pin.repin(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "Restart from an owner terminal") {
 		t.Fatalf("deleted pin = %+v", status)
 	}
 	store.err, store.metadata = nil, original
-	if status := pin.status(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "restarted from an owner terminal") {
+	if status := pin.repin(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "Restart from an owner terminal") {
 		t.Fatalf("reverted pin was silently re-enabled = %+v", status)
 	}
-	store.err = errors.New("read failed")
-	if status := (&passkeyPin{store: store}).status(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "metadata is unavailable") {
+	failedStore := &fakePasskeyStore{err: errors.New("read failed")}
+	failedPin := &passkeyPin{store: failedStore}
+	if status := failedPin.status(context.Background()); status.State != "unavailable" || !strings.Contains(status.Detail, "metadata is unavailable") || strings.Contains(status.Detail, "changed") {
 		t.Fatalf("read failure = %+v", status)
+	}
+	failedStore.err, failedStore.metadata = nil, original
+	if status := failedPin.status(context.Background()); status.State != "unavailable" || strings.Contains(status.Detail, "changed") {
+		t.Fatalf("cached read failure = %+v", status)
+	}
+	if status := failedPin.repin(context.Background()); status.State != "ready" {
+		t.Fatalf("successful read after failure = %+v", status)
+	}
+}
+
+func TestPasskeyLostRecoveryReadsOneLineFromOpenInput(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "lost"), Alg: -8,
+		RPID: "localhost", Origin: "http://localhost:43777"}, RegisteredAt: time.Now()}}
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	go func() {
+		_, _ = io.WriteString(writer, "LOST\n")
+	}()
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, ioDiscard{}, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
+		t.Fatalf("open terminal line: err=%v deletes=%d", err, store.deletes)
+	}
+}
+
+func TestPasskeyLostRecoveryRefusesNonTerminalFile(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, ioDiscard{}, store, passkeyTestEnv(t)); err == nil || !strings.Contains(err.Error(), "owner terminal") || store.deletes != 0 {
+		t.Fatalf("nonterminal recovery: err=%v deletes=%d", err, store.deletes)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -13,7 +14,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,9 +25,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"golang.org/x/term"
 )
-
-const passkeyPageAddress = "127.0.0.1:43777"
 
 const passkeyUsage = `Usage: amq-board passkey register [--session <name>]
        amq-board passkey status [--json]
@@ -95,7 +98,7 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 		if err != nil {
 			return exitGeneral, err
 		}
-		if err := ownerproof.GuardWrite(route.BaseRoot, route.Me); err != nil {
+		if err := ownerproof.GuardWrite(route.BaseRoot, thread.HumanHandle); err != nil {
 			return 0, err
 		}
 		switch {
@@ -107,23 +110,24 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 			}
 			return 0, runPasskeyPage(ctx, store, nil, stdout)
 		case *lost:
+			if file, ok := stdin.(*os.File); ok && !term.IsTerminal(int(file.Fd())) {
+				return exitGeneral, errors.New("lost-key recovery requires an owner terminal")
+			}
 			if _, err := fmt.Fprint(stdout, "Type LOST to remove the board passkey: "); err != nil {
 				return exitGeneral, err
 			}
-			line, err := io.ReadAll(io.LimitReader(stdin, 32))
-			if err != nil {
+			line, err := bufio.NewReader(io.LimitReader(stdin, 32)).ReadString('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
 				return exitGeneral, err
 			}
-			if strings.TrimSpace(string(line)) != "LOST" {
+			if len(line) == 32 || strings.TrimSpace(line) != "LOST" {
 				return exitGeneral, errors.New("lost-key recovery was not confirmed")
 			}
-			m, err := store.Load(ctx)
-			if err != nil {
-				return exitGeneral, err
-			}
-			fingerprint, err := passkey.Fingerprint(m.Key)
-			if err != nil {
-				return exitGeneral, err
+			fingerprint := "unavailable"
+			if m, loadErr := store.Load(ctx); loadErr == nil {
+				if value, fingerprintErr := passkey.Fingerprint(m.Key); fingerprintErr == nil {
+					fingerprint = value
+				}
 			}
 			if err := store.Delete(ctx); err != nil {
 				return exitGeneral, err
@@ -150,31 +154,47 @@ type passkeyPin struct {
 	logged      string
 	initialized bool
 	refused     bool
+	cached      *passkey.Status
+}
+
+func passkeyPinChangedStatus() passkey.Status {
+	return passkey.Status{State: "unavailable", Detail: "Passkey metadata changed. Any restart clears this lock. Restart from an owner terminal."}
 }
 
 func (p *passkeyPin) status(ctx context.Context) passkey.Status {
-	status := passkey.ReadStatus(ctx, p.store)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	fingerprint := status.Fingerprint
-	if !p.initialized {
-		p.initialized = true
-		p.pinned = fingerprint
-	}
-	if (status.State == "ready" || status.State == "unregistered") && fingerprint != p.logged {
-		log.Printf("amq-board: passkey Keychain pin old=%s new=%s", p.logged, fingerprint)
-		p.logged = fingerprint
-	}
 	if p.refused {
-		return passkey.Status{State: "unavailable", Detail: "Passkey metadata changed; Allow and one-way answers are disabled until the board is restarted from an owner terminal."}
+		return passkeyPinChangedStatus()
 	}
+	if p.cached != nil {
+		return *p.cached
+	}
+	status := passkey.ReadStatus(ctx, p.store)
+	fingerprint := status.Fingerprint
 	if status.State == "ready" || status.State == "unregistered" {
-		if fingerprint != p.pinned {
+		if !p.initialized {
+			p.initialized = true
+			p.pinned = fingerprint
+		} else if fingerprint != p.pinned {
 			p.refused = true
-			return passkey.Status{State: "unavailable", Detail: "Passkey metadata changed; Allow and one-way answers are disabled until the board is restarted from an owner terminal."}
+			return passkeyPinChangedStatus()
+		}
+		if fingerprint != p.logged {
+			log.Printf("amq-board: passkey Keychain pin old=%s new=%s", p.logged, fingerprint)
+			p.logged = fingerprint
 		}
 	}
+	p.cached = &status
 	return status
+}
+
+// repin is the owner-terminal refresh path. Board refreshes use the cache.
+func (p *passkeyPin) repin(ctx context.Context) passkey.Status {
+	p.mu.Lock()
+	p.cached = nil
+	p.mu.Unlock()
+	return p.status(ctx)
 }
 
 type passkeyPage struct {
@@ -203,31 +223,74 @@ func runPasskeyPage(ctx context.Context, store passkey.Store, key *passkey.Key, 
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", passkeyPageAddress)
+	listeners, origin, err := listenPasskeyPage(key)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = ln.Close() }()
-	p := &passkeyPage{store: store, key: key, challenge: challenge, origin: "http://localhost:43777",
+	defer func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}()
+	p := &passkeyPage{store: store, key: key, challenge: challenge, origin: origin,
 		token: token, nonce: nonce, deadline: time.Now().Add(2 * time.Minute), now: time.Now, done: make(chan error, 1)}
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	for _, listener := range listeners {
+		go func() { _ = srv.Serve(listener) }()
+	}
 	defer func() { _ = srv.Shutdown(context.Background()) }()
 	if _, err := fmt.Fprintf(stdout, "Open %s/%s/ to confirm with Touch ID.\n", p.origin, p.token); err != nil {
 		return err
 	}
+	timer := time.NewTimer(time.Until(p.deadline))
+	defer timer.Stop()
 	select {
 	case err := <-p.done:
+		if err != nil || key != nil {
+			return err
+		}
+		status := passkey.ReadStatus(ctx, store)
+		if status.State != "ready" {
+			return errors.New("the registered passkey could not be read back")
+		}
+		_, err = fmt.Fprintf(stdout, "Registered: %s\nFingerprint: %s\n", status.RegisteredAt, status.Fingerprint)
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(2 * time.Minute):
+	case <-timer.C:
 		return errors.New("the passkey challenge expired")
 	}
 }
 
+func listenPasskeyPage(key *passkey.Key) ([]net.Listener, string, error) {
+	port, origin := "0", ""
+	if key != nil {
+		parsed, err := url.Parse(key.Origin)
+		if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "localhost" || parsed.Port() == "" || parsed.Path != "" {
+			return nil, "", errors.New("registered passkey has an invalid loopback origin")
+		}
+		port, origin = parsed.Port(), key.Origin
+	}
+	v4, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		return nil, "", err
+	}
+	port = strconv.Itoa(v4.Addr().(*net.TCPAddr).Port)
+	v6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
+	if err != nil {
+		_ = v4.Close()
+		return nil, "", fmt.Errorf("localhost IPv6 listener unavailable; passkey page refused: %w", err)
+	}
+	if origin == "" {
+		origin = "http://localhost:" + port
+	}
+	return []net.Listener{v4, v6}, origin, nil
+}
+
 func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Host != strings.TrimPrefix(p.origin, "http://") && r.Host != "127.0.0.1:"+strings.TrimPrefix(p.origin, "http://localhost:") {
+	parsedOrigin, _ := url.Parse(p.origin)
+	port := parsedOrigin.Port()
+	if r.Host != parsedOrigin.Host && r.Host != net.JoinHostPort("127.0.0.1", port) && r.Host != net.JoinHostPort("::1", port) {
 		http.Error(w, "wrong host", http.StatusForbidden)
 		return
 	}
@@ -265,7 +328,8 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if finishErr != nil {
-			http.Error(w, finishErr.Error(), http.StatusForbidden)
+			log.Printf("amq-board: passkey verification failed: %v", finishErr)
+			http.Error(w, "Passkey verification failed; see the terminal for details.", http.StatusForbidden)
 			return
 		}
 		_, _ = io.WriteString(w, "Passkey operation complete. You can close this page.")

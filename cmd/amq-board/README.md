@@ -39,8 +39,10 @@ amq-board retro --owner-audit-batch --json
 
 `amq-board passkey register` prepares the public credential metadata used by
 signed board answers. It requires an unpinned owner terminal and prints a
-CLI-issued Touch ID page URL at `http://localhost:43777`. No board HTTP route can
-start registration. The authenticator keeps private keys; macOS Keychain keeps
+CLI-issued Touch ID page URL on a random localhost port. The page binds both
+`127.0.0.1` and `[::1]` on that port and refuses to start if either bind fails.
+Normal removal rebinds the registered origin's port on both loopbacks. No board
+HTTP route can start registration. The authenticator keeps private keys; macOS Keychain keeps
 only the credential ID, SPKI, origin, and registration time. The Keychain ACL
 trusts only the Developer ID `amq-board` binary. Signed upgrades preserve
 access; ad-hoc upgrades require owner reauthorization. Registration and normal
@@ -49,11 +51,12 @@ removal refuse off macOS.
 `amq-board passkey status [--json]` shows the fingerprint and registration
 time, or one fail-closed status line. `amq-board passkey remove` requires the
 current authenticator. If it is lost, `amq-board passkey remove --lost`
-requires the owner terminal and typed `LOST` confirmation. Deny and terminal
-answers remain available while no key is registered. The served board pins the
-verified Keychain state; an out-of-band change or deletion requires an
-owner-terminal restart before sign-offs can resume. CI uses a fake store and
-never accesses the real Keychain.
+requires a real owner terminal and typed `LOST` confirmation. Deny and terminal
+answers remain available while no key is registered. The served board reads the
+Keychain once at startup and caches that status; owner re-pin is the only
+refresh. A detected change locks sign-offs. Any restart clears that lock,
+including a launchd restart, self-upgrade re-exec, or agent kill. Restart from
+an owner terminal. CI uses a fake store and never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.

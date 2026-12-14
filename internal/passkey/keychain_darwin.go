@@ -50,9 +50,13 @@ func (k keychainStore) Save(ctx context.Context, m Metadata) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.run(ctx, "add-generic-password", "-a", keychainAccount, "-s", keychainService,
-		"-X", hex.EncodeToString(raw), "-T", "", "-T", k.executable, "-U")
+	_, err = k.run(ctx, keychainSaveArgs(k.executable, hex.EncodeToString(raw))...)
 	return err
+}
+
+func keychainSaveArgs(executable, encodedMetadata string) []string {
+	return []string{"add-generic-password", "-a", keychainAccount, "-s", keychainService,
+		"-X", encodedMetadata, "-T", "", "-T", executable, "-U"}
 }
 
 func (k keychainStore) Delete(ctx context.Context) error {

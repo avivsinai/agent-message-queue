@@ -18,11 +18,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const (
-	webauthnFlagUP = 0x01
-	webauthnFlagUV = 0x04
-)
-
 // localAuthenticator is a software authenticator for the localhost relying
 // party: it registers an Ed25519 passkey and signs confirm challenges.
 type localAuthenticator struct {
