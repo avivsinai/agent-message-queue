@@ -80,7 +80,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 func TestInboxQuestionShowsTriage(t *testing.T) {
 	now := requestNow
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now.Add(-time.Hour))
-	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"}]}}`
+	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"},{"label":"Punycode","url":"https://xn--exmple-cua.com/x"}]}}`
 	if err := json.Unmarshal([]byte(context), &ask.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 		t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
 	}
 	it := m.Inbox.Items[0]
-	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 1 || it.Links[0].Label != "Open <preview>" {
+	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 2 || it.Links[0].Label != "Open <preview>" {
 		t.Fatalf("triage = look_for %q, effort %q, links %+v", it.LookFor, it.Effort, it.Links)
 	}
 	if len(it.Answer) == 0 {
@@ -134,6 +134,7 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 		" · about 5 min\n",
 		"    Look for: Check <price> & \"contrast\".\n",
 		"    Open <preview> (example.com): https://example.com/preview?a=1&b=2\n",
+		"    Punycode (xn--exmple-cua.com): https://xn--exmple-cua.com/x\n",
 	} {
 		if !strings.Contains(terminal.String(), want) {
 			t.Errorf("terminal Inbox lacks %q:\n%s", want, terminal.String())
@@ -188,6 +189,8 @@ func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 	}{
 		{"invalid block", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"javascript:alert(1)"}]}`, "", true},
 		{"repeated context key", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://example.com/javascript:"}]}`, "context.triage.look_for", false},
+		{"raw non-ASCII host", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://exаmple.com/x"}]}`, "", true},
+		{"percent-encoded host", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://ex%D0%B0mple.com/x"}]}`, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
