@@ -405,7 +405,7 @@ func setupFleetFixture(t *testing.T) (project, fleetPath string) {
 	writeSetupFile(t, filepath.Join(project, ".amq", "roles", "reviewer.json"), `{"schema":1,"command":["codex"],"resume_policy":"fresh"}`)
 	caller := t.TempDir()
 	fleetPath = filepath.Join(caller, "fleets", "pair.json")
-	writeSetupFile(t, fleetPath, `{"schema":1,"default_session":"saved","named":false,"recover_exited_seats":true,
+	writeSetupFile(t, fleetPath, `{"schema":1,"default_session":"saved","named":false,"recover_exited_seats":true,"external":["mayor"],
 		"layout":{"type":"main"},"agents":[
 		{"handle":"reviewer","role":"reviewer","cwd":"review"},
 		{"handle":"builder","command":["claude","--model","opus"],"resume_policy":"fresh"}]}`)

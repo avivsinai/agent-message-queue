@@ -560,10 +560,14 @@ func baseOwnsDirName(name string) bool {
 	return fsq.BaseOwnsDirName(name)
 }
 
-func parseHandles(raw string) ([]string, error) {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
+func splitHandleList(raw string) []string {
+	return strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n'
 	})
+}
+
+func parseHandles(raw string) ([]string, error) {
+	parts := splitHandleList(raw)
 	out := make([]string, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)

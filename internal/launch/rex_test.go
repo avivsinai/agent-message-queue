@@ -1227,7 +1227,7 @@ func TestReconcileNamesWhyExplicitRexIsUnavailable(t *testing.T) {
 func rexReconcileRequest(t *testing.T, b *RexBackend) ReconcileRequest {
 	t.Helper()
 	req := reconcileFixture(t, &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent})
-	req.Launcher, req.Preferences, req.HostIdentity = LauncherRex, []string{LauncherRex}, "host.test"
+	req.Launcher, req.Preferences, req.HostIdentity = LauncherRex, []string{LauncherRex}, RequestHostIdentity("host.test")
 	req.Backends[LauncherRex] = b
 	return req
 }
@@ -1317,7 +1317,7 @@ func TestReconcileCarriesRexFocusAndCloseRefusalDetail(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, true, &result, new(bool))
+				_, _, _, _, err = chooseReconcileBackend(req, nil, nil, binding, true, false, true, &result, new(bool))
 			}
 			if err != nil {
 				t.Fatal(err)

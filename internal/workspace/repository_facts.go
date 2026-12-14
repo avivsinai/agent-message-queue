@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -120,6 +121,30 @@ func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error
 		}
 	}
 	return facts, nil
+}
+
+// DiscoverBranchWorktrees returns other worktrees' checked-out branches.
+// The caller decides when this extra Git read is needed. A read failure returns
+// no claims; the false completeness bit makes the gate ask instead of allowing.
+func DiscoverBranchWorktrees(ctx context.Context, currentWorktree string) (map[string][]string, bool) {
+	records, err := worktreeRegistry(ctx, currentWorktree)
+	if err != nil {
+		return nil, false
+	}
+	current := canonicalAuditPath(currentWorktree)
+	claims := map[string][]string{}
+	for _, record := range records {
+		branch, ok := strings.CutPrefix(record.Branch, "refs/heads/")
+		path := canonicalAuditPath(record.Path)
+		if !ok || branch == "" || path == current {
+			continue
+		}
+		claims[branch] = append(claims[branch], path)
+	}
+	for _, paths := range claims {
+		sort.Strings(paths)
+	}
+	return claims, true
 }
 
 func gitNotRepository(cwd string, err error) bool {

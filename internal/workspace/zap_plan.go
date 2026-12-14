@@ -23,6 +23,25 @@ func VerifyZapScope(ctx context.Context, dir string, data []byte) error {
 	return nil
 }
 
+// ZapCheckTransferSource requires a linked checkout with a matching Git
+// backlink. A separate Git directory alone does not make a checkout movable.
+func ZapCheckTransferSource(ctx context.Context, path, declared, repoID string) error {
+	admin, err := worktreeGitIdentity(ctx, path)
+	if err != nil {
+		return zapRefuse("WORKTREE_UNREADABLE", "cannot identify %s: %v", declared, err)
+	}
+	if !sameWorktreePath(admin.topLevel, path) {
+		return zapRefuse("NOT_A_WORKTREE", "%s is not a checkout root", declared)
+	}
+	if sameWorktreePath(admin.gitDir, admin.commonDir) {
+		return zapRefuse("UNSUPPORTED_LAYOUT", "%s is the main checkout of %s; zap moves linked worktrees only", declared, repoID)
+	}
+	if err := verifyLinkedWorktreeIdentity(path, admin); err != nil {
+		return zapRefuse("NOT_A_WORKTREE", "cannot verify linked checkout %s: %v", declared, err)
+	}
+	return nil
+}
+
 // ZapWorktreePlan is a read-only observation, not a snapshot for export.
 type ZapWorktreePlan struct {
 	Ignored []string `json:"ignored,omitempty"`

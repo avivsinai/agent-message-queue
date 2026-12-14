@@ -396,7 +396,14 @@ silently turn it into an ordinary origin push. A `remote.*.push` refspec asks.
 A missing or ambiguous fact does not become permission. Tags are looked up
 locally, and discovery examines at most 64 remotes. Git reads use no network.
 Direct URL or path push targets ask because this discovery verifies configured
-remotes. Unknown pull-request and worktree subcommands ask. Shell expansions
+remotes. A parsed branch push also makes one local `git worktree list` call.
+When its destination branch is checked out in another worktree, the gate asks
+and names the branch and claiming paths. The current worktree is excluded.
+An unreadable registry asks with `branch_ownership_unverified` instead of
+allowing. Branches not checked out anywhere have no claim. Non-push calls do
+not list worktrees, so unrelated worktree changes do not stale their pending
+approvals. A changed claim or registry completeness does stale a push approval.
+Unknown pull-request and worktree subcommands ask. Shell expansions
 in those verb positions and in clean or PR-review option positions ask. Quoted
 simple scalar values of known data options, in attached or separate form, and
 other known data operands stay ordinary. Unquoted, array, and operator
@@ -445,7 +452,9 @@ amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
 JSON
 ```
 
-The result is `allow`, `ask`, or `deny`, with an action and bounded reason.
+The result is `allow`, `ask`, or `deny`, with an action and sanitized reason.
+Optional `detail` carries typed branch-claim text for owner dialog display;
+`target` omits the claiming worktree paths, so board titles do not expose them.
 For a matched call, `display_input` contains the complete sanitized JSON input
 for owner display. This command does not grant permission, execute the call, create an approval,
 or spend an existing approval. With no root, use

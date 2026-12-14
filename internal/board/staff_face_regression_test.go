@@ -59,7 +59,7 @@ func TestKindSeatsNeverShareMixedMoney(t *testing.T) {
 		t.Errorf("text omitted trailing model facts: %s", text.String())
 	}
 	var html bytes.Buffer
-	if err := WriteHTML(&html, Model{Usage: &v, GeneratedAt: now}, "cost"); err != nil {
+	if err := WriteHTML(&html, withTestLabelKeyModel(Model{Usage: &v, GeneratedAt: now}), "cost"); err != nil {
 		t.Fatal(err)
 	}
 	for _, seat := range []string{"$80.00", "$20.00", "openai:sub", "openai:meter"} {
@@ -104,17 +104,17 @@ func TestQuotaHeadlineAndInactiveAllowance(t *testing.T) {
 		t.Errorf("healthy quota without runout was hidden: %q", got)
 	}
 	capAccount.Active = false
-	problems := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now)
+	problems := accountNearCap(withTestLabelKeyModel(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}), now)
 	if len(problems) != 0 {
 		t.Errorf("inactive cap must not alert = %+v", problems)
 	}
 	// lf55: the previous login can lack a known billing kind.
 	capAccount.Kind, capAccount.RemoteKey = usage.KindUnknown, "old-login"
-	if got := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now); len(got) != 0 {
+	if got := accountNearCap(withTestLabelKeyModel(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}), now); len(got) != 0 {
 		t.Errorf("retained inactive login raised a cap alert: %+v", got)
 	}
 	capAccount.Limits[0].Used = "50"
-	if got := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}, now); len(got) != 0 {
+	if got := accountNearCap(withTestLabelKeyModel(Model{Usage: &UsageView{Accounts: []AccountUsage{capAccount}}}), now); len(got) != 0 {
 		t.Errorf("inactive cap below threshold reported: %+v", got)
 	}
 }
@@ -141,7 +141,7 @@ func TestInternalTurnsRemainTokensAndRelayFallbackIsOnce(t *testing.T) {
 		t.Errorf("internal model lacks tokens: %+v", p.Models)
 	}
 	var html bytes.Buffer
-	if err := WriteHTML(&html, Model{Usage: v, GeneratedAt: now}, "cost"); err != nil {
+	if err := WriteHTML(&html, withTestLabelKeyModel(Model{Usage: v, GeneratedAt: now}), "cost"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(html.String(), "unpriced") || strings.Contains(html.String(), "$101.00") {
@@ -188,7 +188,7 @@ func TestCostViewOrdersCurrentAllowancesAndOmitsEmptySeats(t *testing.T) {
 	anon := AccountUsage{Key: "anthropic@/example/home#unattributed", Harness: usage.Claude, Provider: "anthropic", Unattributed: true, Limits: []usage.Limit{{Kind: "unknown", Source: "none"}}}
 	v := &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, FleetByKind: []FleetKind{{Kind: usage.KindSubscription}}, Accounts: []AccountUsage{expired, loose, tight, anon}}
 	var b strings.Builder
-	if err := WriteViewText(&b, Model{Usage: v, GeneratedAt: now}, "cost"); err != nil {
+	if err := WriteViewText(&b, withTestLabelKeyModel(Model{Usage: v, GeneratedAt: now}), "cost"); err != nil {
 		t.Fatal(err)
 	}
 	text := b.String()
@@ -204,7 +204,7 @@ func TestCostViewOrdersCurrentAllowancesAndOmitsEmptySeats(t *testing.T) {
 	if !strings.HasPrefix(lead, "quota: "+wantTight+" · "+wantLoose) || strings.Contains(lead, "old12345") {
 		t.Errorf("quota = %q", lead)
 	}
-	publicAnonKey := publicAccountUsageKey(anon)
+	publicAnonKey := publicAccountUsageKey(testLabelKey, anon)
 	if strings.Contains(text, "by seat (") || !strings.Contains(text, "reported reset was "+resetTime(past, now)) || !strings.Contains(text, "["+publicAnonKey+"]: sessions with no account mark") || strings.Count(text, publicAnonKey) != 1 || strings.Contains(text, anon.Key) {
 		t.Errorf("cost detail = %s", text)
 	}

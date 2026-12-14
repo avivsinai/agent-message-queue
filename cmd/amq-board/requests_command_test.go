@@ -83,7 +83,7 @@ func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
 			}
 			found = true
 			message := request.Message
-			if message.Key != board.PublicMessageKey(f.key) || message.Key == f.key || message.Root == state.Messages[f.key].Root || message.Namespace == f.store.BaseRoot {
+			if message.Key != model.PublicMessageKey(f.key) || message.Key == f.key || message.Root == state.Messages[f.key].Root || message.Namespace == f.store.BaseRoot {
 				t.Fatalf("full JSON leaked request identity: %+v", message)
 			}
 		}

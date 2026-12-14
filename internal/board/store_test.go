@@ -130,7 +130,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 		t.Fatalf("request count = %d", requestCount(model))
 	}
 	// A path-free public message key resolves to its exact private source key.
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: publicMessageKey(ask.Key)}); err != nil {
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: model.PublicMessageKey(ask.Key)}); err != nil {
 		t.Fatal(err)
 	}
 	// Wave1 review: one message may support independent outcomes. Record the
@@ -169,7 +169,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 			t.Fatal("attachment removed another task binding")
 		}
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: publicMessageKey(ask.Key)}); err != nil {
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: model.PublicMessageKey(ask.Key)}); err != nil {
 		t.Fatal(err)
 	}
 	// Review of owner writer retirement: Apply itself must reject move; the
