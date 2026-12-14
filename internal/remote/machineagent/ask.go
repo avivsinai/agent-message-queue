@@ -638,9 +638,7 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 		return decision{}, false
 	}
 	if m.event.PubKey.Hex() != s.id.Owner {
-		return decision{kind: decidedAsk, ask: askReply{
-			refusal: "Answer not sent: only the enrolled owner can answer.",
-		}}, true
+		return refuseAsk(m)
 	}
 	created, err := time.Parse(time.RFC3339, a.post.Created)
 	if err != nil || !signedWithin(m.event, created.Add(-ownerSkew), time.Now()) {
