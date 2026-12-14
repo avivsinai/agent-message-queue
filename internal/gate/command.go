@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -581,19 +582,12 @@ func ValidPullRequestHead(head string) bool {
 }
 
 func validPullRequestNumber(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, char := range value {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
-	return strings.Trim(value, "0") != ""
+	number, err := strconv.ParseInt(value, 10, 32)
+	return err == nil && number > 0 && strconv.FormatInt(number, 10) == value
 }
 
 func validPullRequestRepo(value string) bool {
-	if parameterExpansion([]string{value}) || strings.ContainsAny(value, "\\:#{}*?[()^") {
+	if parameterExpansion([]string{value}) || strings.ContainsAny(value, "\\:#{}*?[()^~@") {
 		return false
 	}
 	parts := strings.Split(value, "/")
@@ -773,7 +767,25 @@ func forge(words []string) []match {
 	}
 	target := strings.Join(words[:min(3, len(words))], " ")
 	unit, noun := words[0], words[1]
-	if (unit == "gh" || unit == "glab") && shellOpaque(noun) {
+	if unit == "gh" {
+		// gh accepts inherited repository flags before the command group.
+		lead := 1
+		for lead < len(words) && (words[lead] == "-R" || words[lead] == "--repo" ||
+			strings.HasPrefix(words[lead], "-R") || strings.HasPrefix(words[lead], "--repo=")) {
+			if words[lead] == "-R" || words[lead] == "--repo" {
+				lead++
+			}
+			lead++
+		}
+		if lead > 1 && lead < len(words) && words[lead] == "pr" {
+			words = slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])
+			noun = "pr"
+		}
+	}
+	if unit == "gh" && shellOpaque(noun) {
+		return dynamicPullRequestRepo(words[1:], target)
+	}
+	if unit == "glab" && shellOpaque(noun) {
 		return []match{{action: "unverified_shell", target: target}}
 	}
 	if unit == "gh" {
@@ -797,12 +809,12 @@ repoFlags:
 		switch {
 		case word == "-R" || word == "--repo":
 			if verbIndex+1 < len(words) && splittingExpansion(words[verbIndex+1]) {
-				return []match{{action: "unverified_shell", target: target}}
+				return dynamicPullRequestRepo(words[verbIndex:], target)
 			}
 			verbIndex += 2
 		case strings.HasPrefix(word, "-R") && !strings.HasPrefix(word, "--") || strings.HasPrefix(word, "--repo="):
 			if splittingExpansion(word) {
-				return []match{{action: "unverified_shell", target: target}}
+				return dynamicPullRequestRepo(words[verbIndex:], target)
 			}
 			verbIndex++
 		default:
@@ -818,6 +830,9 @@ repoFlags:
 	verb := words[verbIndex]
 	target = unit + " " + noun + " " + verb
 	if (noun == "pr" || noun == "mr" || noun == "release" || noun == "issue") && shellOpaque(verb) {
+		if unit == "gh" && noun == "pr" {
+			return dynamicPullRequestRepo(words[verbIndex:], target)
+		}
 		return []match{{action: "unverified_shell", target: target}}
 	}
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
@@ -1900,4 +1915,14 @@ func splitCommands(input string) [][]string {
 func toolMatch(pattern, tool string) bool {
 	matched, err := filepath.Match(pattern, tool)
 	return err == nil && matched
+}
+
+// dynamicPullRequestRepo keeps an opaque pre-verb repository an ordinary
+// unverified ask, but denies it when the visible verb is merge.
+func dynamicPullRequestRepo(rest []string, target string) []match {
+	out := []match{{action: "unverified_shell", target: target}}
+	if slices.Contains(rest, "merge") {
+		out = append(out, match{action: "pr_merge", target: target, pullRequest: &PullRequestMerge{}})
+	}
+	return out
 }

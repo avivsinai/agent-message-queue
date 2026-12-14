@@ -73,8 +73,9 @@ denied, including repository flags before `merge`. A merge must also include
 `--match-head-commit` with exactly one 40-character lowercase commit SHA.
 Unquoted shell expansions, shell comments, non-shell whitespace, brace
 expansion, and glob patterns (including parenthesized groups) after `merge`
-are denied because they can remove or replace the target or head flag. Only
-known merge flags are accepted, including grouped short flags with values. A
+are denied because they can remove or replace the target or head flag. Shell
+redirections are also denied. Only known merge flags are accepted, including
+grouped short flags with values. A
 merge in a compound command is denied when another part is unverified. A
 missing, malformed, unknown, or duplicated flag is denied before AMQ creates an
 approval request. `--disable-auto` needs no head because it does not merge. The
@@ -84,6 +85,10 @@ new approval. Boolean flags accept only bare form or exact `true` and `false`
 values. GitHub checks the SHA when a direct merge or auto-merge enable is
 requested. A later push can change what a deferred auto-merge or merge queue
 merges; the approval does not pin that later operation.
+
+Limit: an unknown wrapper such as `xargs`, `find -exec`, `watch`, `setsid`,
+`doas`, or `parallel` is not parsed as a merge. It keeps the previous approval
+behavior and does not bind a PR head.
 
 Limit: in `default` or `acceptEdits`, a mod can still skip the hook's `ask`
 unless managed settings or a Team/Enterprise login applies. In that
