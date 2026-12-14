@@ -265,9 +265,10 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 	// A parked-only group has no visible original to populate removeIDs.
 	// Decide membership after every readable sibling has been discovered so
 	// directory order cannot hide an unverifiable member of that group.
+	// Valid approvals carry RecordID, so approvedGroups covers an approved
+	// path even when that file is unreadable. Invalid approvals fail separately.
 	for _, f := range unverified {
-		_, approvedPath := approved[f.path]
-		if removeIDs[f.id] || selectedGroups[f.id] || approvedGroups[f.id] || approvedPath {
+		if removeIDs[f.id] || selectedGroups[f.id] || approvedGroups[f.id] {
 			selected = append(selected, f)
 		}
 	}

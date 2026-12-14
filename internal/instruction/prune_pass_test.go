@@ -481,6 +481,59 @@ func TestPruneSelectedCapturesRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
 	}
 }
 
+func TestPrunePreviewRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	parked := writeExpiredPruneConflict(t, root, cfg, "parked-only-preview", old)
+	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"parked-only-preview.md.conflict-fedcba9876543210")
+	if _, err := root.WriteFileAtomic(filepath.Dir(sibling), filepath.Base(sibling), []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, true)
+	if err == nil || !strings.Contains(err.Error(), sibling) || len(paths) != 0 {
+		t.Fatalf("parked-only preview = %v, %v; want sibling path %s", paths, err, sibling)
+	}
+	for _, path := range []string{parked, sibling} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("parked-only preview lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesKeepsUnverifiableSiblingOfUnselectedApproval(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	parked := writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("parked-only preview = %v, %v", plan, err)
+	}
+	// Make the approved readable copy ineligible for selection after preview.
+	// Its approved record ID must still pull the unreadable sibling into the group.
+	parked = writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", input.ObservedAt)
+	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"unselected-approved-group.md.conflict-fedcba9876543210")
+	if _, err := root.WriteFileAtomic(filepath.Dir(sibling), filepath.Base(sibling), []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || !strings.Contains(err.Error(), sibling) || len(removed) != 0 {
+		t.Fatalf("unselected approved group cleanup = %v, %v; want sibling path %s", removed, err, sibling)
+	}
+	for _, path := range []string{parked, sibling} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("unselected approved group lost %s: %v", path, err)
+		}
+	}
+}
+
 func TestPruneSelectedCapturesRejectsOtherSeatConflictAfterPreview(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1
