@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -27,7 +28,7 @@ func replaceSecretPatterns(value, marker string, patterns []secretPattern) strin
 
 // quotedJSONKeyPattern finds syntax only. secretJSONKey is the single secret
 // name predicate for both structured display and command text.
-var quotedJSONKeyPattern = regexp.MustCompile(`(?s)(\\?")([^"\\]+)(\\?")\s*:`)
+var quotedJSONKeyPattern = regexp.MustCompile(`(?s)(\\?")((?:\\[^"]|[^"\\])+)(\\?")\s*:`)
 
 // SHORTCUT: shell quotes split inside a JSON key are not rejoined; join shell
 // words first if that form must be supported.
@@ -49,11 +50,21 @@ func redactJSONSecrets(value, marker string) (string, int) {
 		for valueStart < len(value) && isJSONSpace(value[valueStart]) {
 			valueStart++
 		}
+		// Structured display has already decoded its map keys. Only this raw
+		// command-text path needs JSON string decoding before the shared check.
+		escaped := value[start] == '\\'
+		if escaped {
+			// The shell-quoted form has one more backslash layer.
+			key = strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(key)
+		}
+		var decoded string
+		if json.Unmarshal([]byte(`"`+key+`"`), &decoded) == nil {
+			key = decoded
+		}
 		if !secretJSONKey(key) {
 			search = valueStart
 			continue
 		}
-		escaped := value[start] == '\\'
 		end, open, closing, ok := scanJSONSecretValue(value, valueStart, escaped)
 		if !ok {
 			search = valueStart

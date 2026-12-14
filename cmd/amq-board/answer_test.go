@@ -164,7 +164,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		context, _ := json.Marshal(document.Context)
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
-		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
+		if scenario == "blocking" {
+			decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
+		}
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 	}
 	if scenario == "single_launch_worker" {
 		// Cross-session sends need an explicit base from an unpinned shell.

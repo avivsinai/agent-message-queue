@@ -99,6 +99,20 @@ refuse the field clearly.
 }
 ```
 
+The matching `.amqrc` names the lead used by setup's consultant message rules:
+
+```json
+{
+  "root": ".agent-mail",
+  "dispatch": {"lead": "collab-lead"}
+}
+```
+
+Existing declarations need this `dispatch.lead`, or exactly one agent with the
+explicit `lead` role, before setup can derive their consultant peer rules. The
+lead must be a declared non-consultant agent. When both forms exist, they must
+name the same handle.
+
 Each entry requires a positive `n`, and its derived launch handle is
 `<default_session>-consultant-<n>`. Supported programs are `claude`, `codex`,
 `agy`, `pi`, `cursor-agent`, and `grok`. Consultants join the ordinary launch

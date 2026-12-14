@@ -144,6 +144,7 @@ type AgentReconcileResult struct {
 	ConversationDisposition ConversationDisposition `json:"conversation_disposition"`
 	Reason                  string                  `json:"reason"`
 	TerminalOnlyReason      string                  `json:"terminal_only_reason,omitempty"`
+	PiBridgeNotice          string                  `json:"pi_bridge_notice,omitempty"`
 	ApprovalReviewer        string                  `json:"approval_reviewer,omitempty"`
 }
 
@@ -516,6 +517,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if hasJournal {
 		historyJournal = &journal
 	}
+	addPiBridgeNotices(request, result.Agents, historyBinding, historyJournal)
 	if request.Config.HasConsultants() {
 		closed, closeErr := readConsultantClose(request.Root)
 		if closeErr != nil {
@@ -775,6 +777,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			journal.BootID = lease.holder.BootID
 			if tmuxJoinJournal {
+				migrated, err := tmuxJoinBaseline(request, lease, *joinBinding, detect)
+				if err != nil {
+					return result, err
+				}
+				joinBinding = &migrated
 				copied := *joinBinding
 				journal.JoinBinding = &copied
 				journal.JoinKept = joinKept
@@ -2296,4 +2303,31 @@ func reconcileErrorCode(err error) int {
 		return 4
 	}
 	return 1
+}
+
+// tmuxJoinBaseline freezes the persisted identity before a new join.
+// Recovery compares the whole baseline, including its host.
+func tmuxJoinBaseline(request ReconcileRequest, lease *Lease, base BindingRecord, detect DetectResult) (BindingRecord, error) {
+	if base.HostIdentity == detect.HostIdentity {
+		return base, nil
+	}
+	host := detect.hostIdentity()
+	if !detect.Available || compareHostIdentity(base.HostIdentity, host) != identityMatch ||
+		(request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, host) != identityMatch) ||
+		base.InstanceIdentity != detect.InstanceIdentity || base.Profile != detect.Profile.Identity() {
+		return BindingRecord{}, fmt.Errorf("tmux join identity changed before creating the journal")
+	}
+	if _, exists, err := loadOptionalJournal(request.Root); err != nil {
+		return BindingRecord{}, err
+	} else if exists {
+		return BindingRecord{}, fmt.Errorf("cannot migrate tmux join binding with a pending journal")
+	}
+	current, err := LoadBinding(request.Root)
+	if err != nil {
+		return BindingRecord{}, err
+	}
+	if !reflect.DeepEqual(current, base) {
+		return BindingRecord{}, fmt.Errorf("tmux join binding changed before migration")
+	}
+	return migrateLegacyBindingToMachine(request.Root, lease, base, detect)
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -300,6 +301,14 @@ func runThreadSettle(args []string) error {
 		sortingKeys = append(sortingKeys, key)
 	}
 	sort.Strings(sortingKeys)
+	queue := endpointQueue{root: deliveryFS, decls: roster.For(root, classifyRoot(root))}
+	owners := make([]string, 0, len(sortingKeys))
+	for _, key := range sortingKeys {
+		owners = append(owners, groups[key].OwnerHandle)
+	}
+	if err := checkEndpointSendPeers(queue, me, defaultMe(), queue, false, owners...); err != nil {
+		return err
+	}
 	var firstErr error
 	for _, key := range sortingKeys {
 		g := groups[key]
