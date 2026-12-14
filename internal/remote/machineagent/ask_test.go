@@ -18,7 +18,9 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -755,19 +757,34 @@ func TestAskDeliveryMissingQuestionUsesClosingReply(t *testing.T) {
 	assertClosingOwnerReply(t, root, "alpha", nil, "/merge", a.event.ID.Hex(), a.id)
 }
 
-// #2448 review: an unreadable target with no valid copy refuses without publishing.
+// #2448 review: an unreadable target with no valid copy refuses without publishing,
+// including after settlement moved the Buzz post to done (agent-message-queue-nx14).
 func TestAskDeliveryUnreadableTargetRefuses(t *testing.T) {
 	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	f.s.askTick(time.Now())
+	if _, err := os.Stat(filepath.Join(f.s.askDir("alpha"), "done", h.ID+".json")); err != nil {
+		t.Fatalf("settled post did not move to done: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created}, id: h.ID, text: "/merge"}
-	text, err := f.s.deliverAsk(a)
-	if err == nil || text != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
-		t.Fatalf("delivery with unreadable target = %q, %v", text, err)
+	before := askInboxIDs(t, root, h.From)
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if ack := f.lastAgentPost(machineChanA); ack != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
+		t.Fatalf("delivery with unreadable target = %q", ack)
 	}
-	if ids := askInboxIDs(t, root, h.From); len(ids) != 0 {
-		t.Fatalf("unreadable target published a reply: %v", ids)
+	if after := askInboxIDs(t, root, h.From); len(after) != len(before) {
+		t.Fatalf("unreadable target published a reply: before %v, after %v", before, after)
 	}
 }
 
@@ -828,9 +845,17 @@ func TestPlainAnswerIgnoresUnrelatedUnreadableMailbox(t *testing.T) {
 	}
 }
 
-// An owner reply in the post's thread closes the original question in AMQ and in Buzz.
+// Regression: mirror command text in a live ask thread answers the ask in AMQ and Buzz.
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
+	b, err := binding.ReadNamed("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Harness = harness.Claude
+	if err := binding.WriteNamed(b); err != nil {
+		t.Fatal(err)
+	}
 	f.s.askTick(time.Now())
 	posts := f.agentMessages(machineChanA)
 	if len(posts) != 1 {
@@ -976,11 +1001,11 @@ func TestAskDecisionRefusesUncertainMatch(t *testing.T) {
 			}
 			evt := f.ownerSignedAt(t, machineChanA, "1", time.Now(), nostr.Tag{"e", post.ID.Hex(), "", "reply"})
 			d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-			if !ok || d.kind != decidedAsk {
+			if !ok || d.kind != decidedOrphan {
 				t.Fatalf("uncertain ask decision = %+v, %t; must not fall through to session input", d, ok)
 			}
 			ack, err := f.s.act(machineChanA, d)
-			if err != nil || !strings.Contains(ack, "question state is uncertain") {
+			if err != nil || !strings.Contains(ack, "The question or dialog is no longer available") {
 				t.Fatalf("uncertain ask refusal = %q, %v", ack, err)
 			}
 			if ids := inboxPrompts(t, root); len(ids) != 0 {

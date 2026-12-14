@@ -92,8 +92,18 @@ func resolveStore(ctx context.Context, env board.Env) (board.Store, error) {
 	store, _, err := resolveBoardContext(ctx, env)
 	return store, err
 }
+
+func resolveOwnerStore(ctx context.Context, env board.Env) (board.Store, error) {
+	store, _, err := resolveOwnerBoardContext(ctx, env)
+	return store, err
+}
+
 func resolveBoardContext(ctx context.Context, env board.Env) (board.Store, board.Env, error) {
 	return resolveBoardSession(ctx, env, "")
+}
+
+func resolveOwnerBoardContext(ctx context.Context, env board.Env) (board.Store, board.Env, error) {
+	return resolveBoardSelectionGuarded(ctx, env, boardSelection{}, true)
 }
 
 func resolveBoardSession(ctx context.Context, env board.Env, session string) (board.Store, board.Env, error) {
@@ -101,9 +111,18 @@ func resolveBoardSession(ctx context.Context, env board.Env, session string) (bo
 }
 
 func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute boardSelection) (board.Store, board.Env, error) {
+	return resolveBoardSelectionGuarded(ctx, env, selectRoute, false)
+}
+
+func resolveBoardSelectionGuarded(ctx context.Context, env board.Env, selectRoute boardSelection, ownerWrite bool) (board.Store, board.Env, error) {
 	initial, err := selectRoute.read(ctx, env)
 	if err != nil {
 		return board.Store{}, env, err
+	}
+	if ownerWrite {
+		if err := guardBoardOwnerRoot(initial.BaseRoot); err != nil {
+			return board.Store{}, env, err
+		}
 	}
 	host, err := boardHostID(ctx)
 	if err != nil {
