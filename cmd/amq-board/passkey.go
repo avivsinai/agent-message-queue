@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -103,17 +104,21 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 		}
 		switch {
 		case args[0] == "register":
-			if _, err := store.Load(ctx); err == nil {
-				return exitGeneral, errors.New("a passkey is already registered; remove it with the current authenticator first")
-			} else if !errors.Is(err, passkey.ErrNoKey) {
+			m, err := store.Load(ctx)
+			switch {
+			case err == nil:
+				return 0, runPasskeyPageMode(ctx, store, nil, &m.Key, stdout)
+			case errors.Is(err, passkey.ErrNoKey):
+				return 0, runPasskeyPage(ctx, store, nil, stdout)
+			default:
 				return exitGeneral, err
 			}
-			return 0, runPasskeyPage(ctx, store, nil, stdout)
 		case *lost:
 			if file, ok := stdin.(*os.File); ok && !term.IsTerminal(int(file.Fd())) {
 				return exitGeneral, errors.New("lost-key recovery requires an owner terminal")
 			}
-			if _, err := fmt.Fprint(stdout, "Type LOST to remove the board passkey: "); err != nil {
+			log.Print("WARNING: amq-board passkey remove --lost skips the old-key check")
+			if _, err := fmt.Fprint(stdout, "WARNING: --lost skips the old-key check and removes the board passkey without Touch ID.\nType LOST to remove the board passkey: "); err != nil {
 				return exitGeneral, err
 			}
 			line, err := bufio.NewReader(io.LimitReader(stdin, 32)).ReadString('\n')
@@ -198,19 +203,28 @@ func (p *passkeyPin) repin(ctx context.Context) passkey.Status {
 }
 
 type passkeyPage struct {
-	store     passkey.Store
-	key       *passkey.Key
-	challenge []byte
-	origin    string
-	token     string
-	nonce     string
-	deadline  time.Time
-	now       func() time.Time
-	once      sync.Once
-	done      chan error
+	store                passkey.Store
+	key                  *passkey.Key
+	replaceKey           *passkey.Key
+	challenge            []byte
+	replacementChallenge []byte
+	pendingNew           *passkey.Metadata
+	origin               string
+	token                string
+	nonce                string
+	deadline             time.Time
+	now                  func() time.Time
+	mu                   sync.Mutex
+	used                 bool
+	completed            bool
+	done                 chan error
 }
 
 func runPasskeyPage(ctx context.Context, store passkey.Store, key *passkey.Key, stdout io.Writer) error {
+	return runPasskeyPageMode(ctx, store, key, nil, stdout)
+}
+
+func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKey *passkey.Key, stdout io.Writer) error {
 	challenge := make([]byte, 32)
 	if _, err := rand.Read(challenge); err != nil {
 		return err
@@ -223,7 +237,11 @@ func runPasskeyPage(ctx context.Context, store passkey.Store, key *passkey.Key, 
 	if err != nil {
 		return err
 	}
-	listeners, origin, err := listenPasskeyPage(key)
+	listenerKey := key
+	if replaceKey != nil {
+		listenerKey = replaceKey
+	}
+	listeners, origin, err := listenPasskeyPage(listenerKey)
 	if err != nil {
 		return err
 	}
@@ -232,7 +250,7 @@ func runPasskeyPage(ctx context.Context, store passkey.Store, key *passkey.Key, 
 			_ = listener.Close()
 		}
 	}()
-	p := &passkeyPage{store: store, key: key, challenge: challenge, origin: origin,
+	p := &passkeyPage{store: store, key: key, replaceKey: replaceKey, challenge: challenge, origin: origin,
 		token: token, nonce: nonce, deadline: time.Now().Add(2 * time.Minute), now: time.Now, done: make(chan error, 1)}
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
 	for _, listener := range listeners {
@@ -316,26 +334,83 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unreadable answer", http.StatusBadRequest)
 			return
 		}
-		ran := false
-		var finishErr error
-		p.once.Do(func() {
-			ran = true
-			finishErr = p.finish(result["client_data_json"], result["attestation_object"], result["authenticator_data"], result["signature"])
-			p.done <- finishErr
-		})
-		if !ran {
+		p.mu.Lock()
+		secondReplacementStep := p.replaceKey != nil && p.pendingNew != nil
+		if p.completed || (p.used && !secondReplacementStep) {
+			p.mu.Unlock()
 			http.Error(w, "this challenge was already used", http.StatusConflict)
 			return
 		}
+		p.used = true
+		var replacementChallenge []byte
+		var finishErr error
+		if p.replaceKey != nil {
+			replacementChallenge, finishErr = p.finishReplacement(result)
+		} else {
+			finishErr = p.finish(result["client_data_json"], result["attestation_object"], result["authenticator_data"], result["signature"])
+		}
+		terminal := p.replaceKey == nil || secondReplacementStep || finishErr != nil
+		if terminal {
+			p.completed = true
+			p.done <- finishErr
+		}
+		p.mu.Unlock()
 		if finishErr != nil {
 			log.Printf("amq-board: passkey verification failed: %v", finishErr)
 			http.Error(w, "Passkey verification failed; see the terminal for details.", http.StatusForbidden)
+			return
+		}
+		if replacementChallenge != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"replace_challenge": base64.RawURLEncoding.EncodeToString(replacementChallenge),
+				"allow_credential":  p.replaceKey.CredentialID,
+			})
 			return
 		}
 		_, _ = io.WriteString(w, "Passkey operation complete. You can close this page.")
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (p *passkeyPage) finishReplacement(result map[string]string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if p.pendingNew == nil {
+		clientData, err1 := base64.RawURLEncoding.DecodeString(result["client_data_json"])
+		attestation, err2 := base64.RawURLEncoding.DecodeString(result["attestation_object"])
+		if err := errors.Join(err1, err2); err != nil {
+			return nil, errors.New("the registration is not base64url")
+		}
+		key, err := passkey.VerifyRegistration(p.challenge, "localhost", p.origin, clientData, attestation)
+		if err != nil {
+			return nil, err
+		}
+		fingerprint, err := passkey.Fingerprint(key)
+		if err != nil {
+			return nil, err
+		}
+		binding := "amq-board passkey replace\x00" + base64.RawURLEncoding.EncodeToString(p.challenge) + "\x00" + fingerprint
+		challenge := sha256.Sum256([]byte(binding))
+		p.pendingNew = &passkey.Metadata{Key: key, RegisteredAt: p.now().UTC()}
+		p.replacementChallenge = challenge[:]
+		return challenge[:], nil
+	}
+	if _, err1 := base64.RawURLEncoding.DecodeString(result["client_data_json"]); err1 != nil {
+		return nil, errors.New("the assertion is not base64url")
+	}
+	if _, err2 := base64.RawURLEncoding.DecodeString(result["authenticator_data"]); err2 != nil {
+		return nil, errors.New("the assertion is not base64url")
+	}
+	if _, err3 := base64.RawURLEncoding.DecodeString(result["signature"]); err3 != nil {
+		return nil, errors.New("the assertion is not base64url")
+	}
+	originOK := func(origin string) bool { return p.replaceKey.Origin != "" && origin == p.replaceKey.Origin }
+	if err := passkey.VerifyAssertion(*p.replaceKey, p.replacementChallenge, originOK, result["authenticator_data"], result["client_data_json"], result["signature"]); err != nil {
+		return nil, err
+	}
+	return nil, p.store.Save(ctx, *p.pendingNew)
 }
 
 func (p *passkeyPage) finish(clientB64, attestationB64, authenticatorB64, signatureB64 string) error {
@@ -373,6 +448,9 @@ func (p *passkeyPage) finish(clientB64, attestationB64, authenticatorB64, signat
 func (p *passkeyPage) html() string {
 	challenge := base64.RawURLEncoding.EncodeToString(p.challenge)
 	action, script := "Create the board passkey", ""
+	if p.replaceKey != nil {
+		action = "Replace the board passkey with a new authenticator"
+	}
 	if p.key == nil {
 		user := base64.RawURLEncoding.EncodeToString([]byte("amq-board owner"))
 		script = fmt.Sprintf(`document.getElementById('b').onclick=async()=>{try{
@@ -387,11 +465,15 @@ const c=await navigator.credentials.get({publicKey:{challenge:d(%q),rpId:'localh
 await send({authenticator_data:e(c.response.authenticatorData),client_data_json:e(c.response.clientDataJSON),signature:e(c.response.signature)});
 }catch(x){st('Not removed: '+x);}};`, challenge, p.key.CredentialID)
 	}
-	body := `<h1>` + html.EscapeString(action) + `</h1><p>Only this CLI-issued page at ` + html.EscapeString(p.origin) + ` can change the Keychain record.</p><button id="b">Confirm with Touch ID</button><div id="s"></div>`
+	body := `<h1>` + html.EscapeString(action) + `</h1><p>This CLI-issued page at ` + html.EscapeString(p.origin) + ` changes public passkey metadata.</p><button id="b">Confirm with Touch ID</button><div id="s"></div>`
 	return `<!doctype html><html><head><meta charset="utf-8"><title>amq-board passkey</title><style nonce="` + p.nonce + `">body{font:15px system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}button{font-size:1rem;padding:.5rem 1rem}#s{margin-top:1rem}</style></head><body>` + body + `<script nonce="` + p.nonce + `">
 const d=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 const e=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const st=t=>document.getElementById('s').textContent=t;
-async function send(res){const r=await fetch('done',{method:'POST',body:JSON.stringify(res)});st(await r.text());}
+async function send(res){const r=await fetch('done',{method:'POST',body:JSON.stringify(res)});
+if(r.ok&&(r.headers.get('content-type')||'').startsWith('application/json')){const v=await r.json();
+const c=await navigator.credentials.get({publicKey:{challenge:d(v.replace_challenge),rpId:'localhost',userVerification:'required',timeout:120000,allowCredentials:[{type:'public-key',id:d(v.allow_credential)}]}});
+await send({authenticator_data:e(c.response.authenticatorData),client_data_json:e(c.response.clientDataJSON),signature:e(c.response.signature)});return;}
+st(await r.text());}
 ` + script + `</script></body></html>`
 }

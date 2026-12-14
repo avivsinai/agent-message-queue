@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -116,7 +117,12 @@ func TestPasskeyRegistrationNeedsCLIChallenge(t *testing.T) {
 
 func passkeyTestRegistration(t *testing.T, challenge []byte, origin string) (clientData, attestation []byte, priv ed25519.PrivateKey) {
 	t.Helper()
-	seed := sha256.Sum256([]byte("amq-board passkey CLI test"))
+	return passkeyTestRegistrationSeed(t, "amq-board passkey CLI test", challenge, origin)
+}
+
+func passkeyTestRegistrationSeed(t *testing.T, name string, challenge []byte, origin string) (clientData, attestation []byte, priv ed25519.PrivateKey) {
+	t.Helper()
+	seed := sha256.Sum256([]byte(name))
 	priv = ed25519.NewKeyFromSeed(seed[:])
 	clientData = []byte(`{"type":"webauthn.create","challenge":"` + base64.RawURLEncoding.EncodeToString(challenge) + `","origin":"` + origin + `","crossOrigin":false}`)
 	rp := sha256.Sum256([]byte("localhost"))
@@ -142,6 +148,99 @@ func passkeyPageRequest(t *testing.T, p *passkeyPage, clientData, attestation, a
 	response := httptest.NewRecorder()
 	p.ServeHTTP(response, req)
 	return response
+}
+
+func passkeyTestAssertion(priv ed25519.PrivateKey, challenge []byte, origin string) (clientData, authData, signature []byte) {
+	clientData = []byte(`{"type":"webauthn.get","challenge":"` + base64.RawURLEncoding.EncodeToString(challenge) + `","origin":"` + origin + `","crossOrigin":false}`)
+	rp := sha256.Sum256([]byte("localhost"))
+	authData = binary.BigEndian.AppendUint32(append(rp[:], 0x01|0x04), 0)
+	clientSum := sha256.Sum256(clientData)
+	signature = ed25519.Sign(priv, append(append([]byte{}, authData...), clientSum[:]...))
+	return clientData, authData, signature
+}
+
+// Owner N99: replacing a key needs the old key and saves only after verification.
+func TestPasskeyReplacementBindsOldAssertionToNewKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
+	oldKey, err := passkey.VerifyRegistration([]byte("old enrollment"), "localhost", origin, oldCD, oldAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: oldKey, RegisteredAt: time.Now()}}
+	now := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	p := &passkeyPage{store: store, replaceKey: &oldKey, token: "token", origin: origin, challenge: bytes.Repeat([]byte{9}, 32),
+		deadline: now.Add(time.Minute), now: func() time.Time { return now }, done: make(chan error, 1)}
+	newChallenge := bytes.Repeat([]byte{9}, 32)
+	newCD, newAtt, _ := passkeyTestRegistrationSeed(t, "new passkey", newChallenge, origin)
+	first := passkeyPageRequest(t, p, newCD, newAtt, nil, nil, origin, "localhost:43777")
+	if first.Code != http.StatusOK || store.saves != 0 {
+		t.Fatalf("first replacement step = HTTP %d saves=%d", first.Code, store.saves)
+	}
+	var replacement map[string]string
+	if err := json.NewDecoder(first.Body).Decode(&replacement); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(replacement["replace_challenge"])
+	if err != nil || replacement["allow_credential"] != oldKey.CredentialID {
+		t.Fatalf("replacement response = %+v, %v", replacement, err)
+	}
+	clientData, authData, signature := passkeyTestAssertion(oldPriv, challenge, origin)
+	second := passkeyPageRequest(t, p, clientData, nil, authData, signature, origin, "localhost:43777")
+	if second.Code != http.StatusOK || store.saves != 1 {
+		t.Fatalf("second replacement step = HTTP %d saves=%d", second.Code, store.saves)
+	}
+	wantKey, err := passkey.VerifyRegistration(newChallenge, "localhost", origin, newCD, newAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.metadata.Key.SPKI != wantKey.SPKI || !store.metadata.RegisteredAt.Equal(now) {
+		t.Fatalf("installed metadata = %+v", store.metadata)
+	}
+	third := passkeyPageRequest(t, p, clientData, nil, authData, signature, origin, "localhost:43777")
+	if third.Code != http.StatusConflict || store.saves != 1 {
+		t.Fatalf("replacement replay = HTTP %d saves=%d", third.Code, store.saves)
+	}
+}
+
+// Owner N99: the replacement challenge binds the old assertion to the new SPKI hash.
+func TestPasskeyReplacementRejectsAssertionForDifferentNewKey(t *testing.T) {
+	const origin = "http://localhost:43777"
+	oldCD, oldAtt, oldPriv := passkeyTestRegistrationSeed(t, "old passkey", []byte("old enrollment"), origin)
+	oldKey, err := passkey.VerifyRegistration([]byte("old enrollment"), "localhost", origin, oldCD, oldAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPage := func(seed string, challengeByte byte) (*passkeyPage, *fakePasskeyStore, string) {
+		store := &fakePasskeyStore{metadata: passkey.Metadata{Key: oldKey, RegisteredAt: time.Now()}}
+		challenge := bytes.Repeat([]byte{challengeByte}, 32)
+		p := &passkeyPage{store: store, replaceKey: &oldKey, token: "token", origin: origin, challenge: challenge,
+			deadline: time.Now().Add(time.Minute), now: time.Now, done: make(chan error, 1)}
+		cd, att, _ := passkeyTestRegistrationSeed(t, seed, challenge, origin)
+		response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777")
+		if response.Code != http.StatusOK {
+			t.Fatalf("first replacement step = HTTP %d", response.Code)
+		}
+		var replacement map[string]string
+		if err := json.NewDecoder(response.Body).Decode(&replacement); err != nil {
+			t.Fatal(err)
+		}
+		return p, store, replacement["replace_challenge"]
+	}
+	_, _, challengeB := newPage("new key B", 1)
+	pageC, storeC, challengeC := newPage("new key C", 2)
+	if challengeB == challengeC {
+		t.Fatal("different new keys produced the same replacement challenge")
+	}
+	decodedB, err := base64.RawURLEncoding.DecodeString(challengeB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientData, authData, signature := passkeyTestAssertion(oldPriv, decodedB, origin)
+	response := passkeyPageRequest(t, pageC, clientData, nil, authData, signature, origin, "localhost:43777")
+	if response.Code != http.StatusForbidden || storeC.saves != 0 {
+		t.Fatalf("assertion for key B installed key C: HTTP %d saves=%d", response.Code, storeC.saves)
+	}
 }
 
 func TestPasskeyRegistrationPrintsFingerprintAndTime(t *testing.T) {
@@ -448,6 +547,22 @@ func TestPasskeyServePinRefusesOutOfBandChange(t *testing.T) {
 	}
 }
 
+// Owner N99: --lost skips the old-key check, so a non-owner terminal is refused.
+func TestPasskeyLostFromNonOwnerTerminalRefused(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
+	t.Setenv(sessionpin.EnvMe, "alpha")
+	env := passkeyTestEnv(t)
+	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + t.TempDir() + `","base_root_id":"base","me":"alpha"}`
+	env.Run = ownerSendFunc(func([]string) ([]byte, error) { return []byte(raw), nil })
+	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "lost"), Alg: -8,
+		RPID: "localhost", Origin: "http://localhost:43777"}, RegisteredAt: time.Now()}}
+	var out bytes.Buffer
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, strings.NewReader("LOST\n"), &out, store, env); err == nil || store.deletes != 0 || out.Len() != 0 {
+		t.Fatalf("non-owner --lost: err=%v deletes=%d output=%q", err, store.deletes, out.String())
+	}
+}
+
 func TestPasskeyLostRecoveryReadsOneLineFromOpenInput(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "lost"), Alg: -8,
@@ -486,7 +601,7 @@ func TestPasskeyLostRecoveryNeedsTypedConfirmation(t *testing.T) {
 	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, strings.NewReader("LOST\n"), &out, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
 		t.Fatalf("confirmed recovery: err=%v deletes=%d", err, store.deletes)
 	}
-	if !errors.Is(store.err, passkey.ErrNoKey) || !strings.Contains(out.String(), "Deny and terminal answers remain available") {
+	if !errors.Is(store.err, passkey.ErrNoKey) || !strings.Contains(out.String(), "WARNING: --lost skips the old-key check") || !strings.Contains(out.String(), "Deny and terminal answers remain available") {
 		t.Fatalf("recovery output=%q store err=%v", out.String(), store.err)
 	}
 }

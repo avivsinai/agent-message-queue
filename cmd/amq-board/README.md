@@ -46,12 +46,16 @@ HTTP route can start registration. The authenticator keeps private keys; macOS K
 only the credential ID, SPKI, origin, and registration time. The Keychain ACL
 trusts only the Developer ID `amq-board` binary. Signed upgrades preserve
 access; ad-hoc upgrades require owner reauthorization. Registration and normal
-removal refuse off macOS.
+removal refuse off macOS. Replacing a registered key first creates the new key,
+then requires the old key to sign a fresh `replace` challenge bound to the new
+key's SPKI hash. No new metadata is saved before that assertion verifies.
+This protects against accidents and confused agents, not against a program that runs as you and changes your Keychain.
 
 `amq-board passkey status [--json]` shows the fingerprint and registration
 time, or one fail-closed status line. `amq-board passkey remove` requires the
-current authenticator. If it is lost, `amq-board passkey remove --lost`
-requires a real owner terminal and typed `LOST` confirmation. Deny and terminal
+current authenticator. If it is lost, `amq-board passkey remove --lost` skips
+the old-key check. It requires a real owner terminal, a loud warning, and typed
+`LOST` confirmation. Deny and terminal
 answers remain available while no key is registered. The served board reads the
 Keychain once at startup and caches that status; owner re-pin is the only
 refresh. A detected change locks sign-offs. Any restart clears that lock,
