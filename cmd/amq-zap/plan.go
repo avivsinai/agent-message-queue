@@ -83,7 +83,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	}
 	probe := zaptx.Probe{Proto: 1, Env: env, SrcSlot: slot.Incarnation, TrackerRemote: p.Scope.Tracker.Remote}
 	var dst zaptx.ProbeOK
-	err = zapwire.DialConfigured(ctx, slot.Root, peer, func(ctx context.Context, conn zaptx.Peer) error {
+	err = zapwire.DialProbe(ctx, slot.Root, peer, env, func(ctx context.Context, conn zaptx.Peer) error {
 		var probeErr error
 		dst, probeErr = conn.Probe(ctx, probe)
 		if probeErr != nil || dst.Versions["zap_pending_transfers"] != "1" {

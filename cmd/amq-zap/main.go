@@ -23,7 +23,7 @@
 //	amq-zap fork --root R ENV --as NEWENV
 //	amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
 //
-//	   amq-zap serve --stdio --root R
+//	   amq-zap serve --stdio --root R [--peer HOST]
 //	   amq-zap root export --root B FILE
 //	   amq-zap root import --root B FILE
 //	   amq-zap root discard --root B --digest HASH
@@ -194,7 +194,7 @@ func zapUsageText() string {
   amq-zap reclaim --root R ENV   (also reclaim ENV, two terminal confirmations)
   amq-zap fork --root R ENV --as NEWENV   (one terminal confirmation)
   amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
-  amq-zap serve --stdio --root R
+  amq-zap serve --stdio --root R [--peer HOST]
   amq-zap root export --root B FILE
   amq-zap root import --root B FILE
   amq-zap root discard --root B --digest HASH

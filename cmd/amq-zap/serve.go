@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -20,6 +21,7 @@ func zapRunServe(args []string) int {
 	fs.SetOutput(os.Stderr)
 	stdio := fs.Bool("stdio", false, "serve one pinned peer on stdin/stdout")
 	root := zapRootFlag(fs)
+	selector := fs.String("peer", "", "pinned source host for a destination probe")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -27,15 +29,32 @@ func zapRunServe(args []string) int {
 		zapUsage()
 		return 2
 	}
-	if err := zapServe(zapCommandContext(), *root, os.Stdin, os.Stdout); err != nil {
+	if err := zapServe(zapCommandContext(), *root, *selector, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 6
 	}
 	return 0
 }
 
-func zapServe(ctx context.Context, root string, input io.Reader, output io.Writer) error {
+func zapServe(ctx context.Context, root, selector string, input io.Reader, output io.Writer) error {
+	rw := struct {
+		io.Reader
+		io.Writer
+	}{input, output}
 	g, marker, err := zapgate.Status(root)
+	if errors.Is(err, zapgate.ErrNotBound) && selector != "" {
+		conn, peer, err := zapwire.Accept(ctx, root, selector, rw)
+		if err != nil {
+			return err
+		}
+		return zapwire.Serve(ctx, conn, peer, zapwire.ServerConfig{
+			Unbound: true, Peer: selector,
+			ProbeReservation: func(probe zaptx.Probe) (bool, error) {
+				_, present, err := amqhome.ReadZapSlotIndex(probe.Env)
+				return present, err
+			},
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -46,10 +65,10 @@ func zapServe(ctx context.Context, root string, input io.Reader, output io.Write
 	if slot.Root != marker.RootPath || slot.Control != marker.Control || slot.Incarnation != marker.Incarnation {
 		return errors.New("SLOT_MOVED: registered slot does not match root binding")
 	}
-	conn, peer, err := zapwire.Accept(ctx, marker.RootPath, slot.PeerHostID, struct {
-		io.Reader
-		io.Writer
-	}{input, output})
+	if selector != "" && selector != slot.PeerHostID {
+		return zaptx.ErrUnauthorized
+	}
+	conn, peer, err := zapwire.Accept(ctx, marker.RootPath, slot.PeerHostID, rw)
 	if err != nil {
 		return err
 	}
