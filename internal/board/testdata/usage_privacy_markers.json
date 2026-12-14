@@ -77,6 +77,8 @@
     "OwnerAuditQuestion.QuestionText": true,
     "OwnerAuditQuestion.Schema": true,
     "OwnerAuditQuestion.Subject": true,
+    "PageOwnerNotice.ID": true,
+    "PageOwnerNotice.Title": true,
     "Retro.AskRoutes[0].Binding": true,
     "Retro.AskRoutes[0].Handle": true,
     "Retro.AskRoutes[0].Session": true,
