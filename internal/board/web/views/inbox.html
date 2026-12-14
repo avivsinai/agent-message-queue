@@ -1,6 +1,6 @@
 {{with .Data}}
 <section class="view view-inbox" id="view-{{$.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
-  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-headline">{{.Headline}}</p></div></div>
+  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-headline">{{.Headline}}</p>{{if $.WriteToken}}<button type="button" class="copy" id="enable-owner-notices" hidden>Enable blocking notices</button>{{end}}</div></div>
   {{if .GateWarning}}<p class="request-note tool-approval-warning">{{.GateWarning}}</p>{{end}}
   {{- if or .AwayUntil $.WriteToken}}<section class="away-period" aria-label="Away periods">
     {{if .AwayUntil}}<p class="request-note"><strong>Away until <time datetime="{{.AwayUntilAt}}">{{.AwayUntil}}</time></strong>. Owner question and overrule clocks are paused. Phone questions still mention you.</p>{{if $.WriteToken}}<div class="answer-controls away-controls"><button type="button" data-away-return data-away-id="{{.AwayID}}" hidden>I am back</button><p class="answer-result" data-away-result role="status"></p></div>{{end}}
