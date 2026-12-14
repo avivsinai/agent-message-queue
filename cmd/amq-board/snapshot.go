@@ -527,7 +527,12 @@ func runOwner(kind string, args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	store, err := resolveStore(ctx, newEnv(dir, execRunner{}))
+	var store board.Store
+	if kind == "catalogue" {
+		store, err = resolveStore(ctx, newEnv(dir, execRunner{}))
+	} else {
+		store, err = resolveOwnerStore(ctx, newEnv(dir, execRunner{}))
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return exitcode.GetExitCode(err)

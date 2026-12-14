@@ -59,6 +59,26 @@ func TestDisplayToolInputRedactsCompoundSecretKeys(t *testing.T) {
 	}
 }
 
+func TestSharedSecretPatternsPreserveNonSecrets(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{name: "bearer authentication", value: "Bearer authentication"},
+		{name: "basic authentication", value: "Basic authentication"},
+		{name: "basic realm", value: "Basic realm"},
+		{name: "bearer placeholder", value: "Bearer <token>"},
+		{name: "bearer variable", value: "Bearer $TOKEN"},
+		{name: "short access key", value: "AKIAEXAMPLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactSharedSecrets(tc.value, "***"); got != tc.value {
+				t.Errorf("RedactSharedSecrets() = %q, want unchanged %q", got, tc.value)
+			}
+			if kind, line, ok := FindSharedSecret(tc.value); ok {
+				t.Errorf("FindSharedSecret() = %q, %d, true; want no warning", kind, line)
+			}
+		})
+	}
+}
+
 func TestFindSharedSecret(t *testing.T) {
 	privateKey := "-----BEGIN " + "PRIVATE KEY-----\nvalue\n-----END " + "PRIVATE KEY-----"
 	jwt := testenv.FakeToken("eyJ", 12) + "." + testenv.FakeToken("", 8) + "." + testenv.FakeToken("", 12)
@@ -71,6 +91,11 @@ func TestFindSharedSecret(t *testing.T) {
 		{name: "token", value: "first line\n" + testenv.FakeToken("ghp_", 36), wantKind: "token", wantLine: 2},
 		{name: "JWT", value: jwt, wantKind: "JWT", wantLine: 1},
 		{name: "bearer or basic token", value: "Bearer " + testenv.FakeToken("", 20), wantKind: "bearer/basic token", wantLine: 1},
+		{name: "short bearer or basic token", value: "Bearer " + testenv.FakeToken("", 7) + "1", wantKind: "bearer/basic token", wantLine: 1},
+		{name: "capitalized bearer word", value: "Bearer Authentication", wantKind: "bearer/basic token", wantLine: 1},
+		{name: "embedded access key", value: "key_" + testenv.FakeToken("AKIA", 16), wantKind: "token", wantLine: 1},
+		{name: "overlong access key", value: testenv.FakeToken("AKIA", 17), wantKind: "token", wantLine: 1},
+		{name: "access key in base64-like text", value: "prefix_" + testenv.FakeToken("AKIA", 16) + "_suffix", wantKind: "token", wantLine: 1},
 		{name: "URL credential", value: "https://u:p@host", wantKind: "URL credential", wantLine: 1},
 		{name: "Slack webhook", value: "https://hooks.slack.com/services/T000/B000/" + testenv.FakeToken("", 7), wantKind: "Slack webhook", wantLine: 1},
 		{name: "private key", value: privateKey, wantKind: "private key", wantLine: 1},
