@@ -19,6 +19,7 @@ import (
 // path-only approval.
 type CapturePruneApproval struct {
 	Path         string
+	Seat         string
 	RecordID     string
 	SHA256       string
 	FileIdentity string
@@ -53,6 +54,14 @@ func PlanCapturePruning(root *fsq.DeliveryRoot, now time.Time) ([]CapturePruneAp
 				return err
 			}
 			approval.RecordID = message.Header.ID
+			var proof Capture
+			if err := decodeCapture(message.Header.Context, &proof); err != nil {
+				return err
+			}
+			if proof.Source.Seat == "" {
+				return fmt.Errorf("capture proof has no seat")
+			}
+			approval.Seat = proof.Source.Seat
 			after, err := directory.Stat(name)
 			if err != nil {
 				return err
@@ -115,16 +124,29 @@ func pruneCapturesWithYield(root *fsq.DeliveryRoot, now time.Time, dryRun bool, 
 	return selected, err
 }
 
+func captureApprovalsForSeat(approved map[string]CapturePruneApproval, seat string) map[string]CapturePruneApproval {
+	if approved == nil {
+		return nil
+	}
+	filtered := make(map[string]CapturePruneApproval)
+	for path, approval := range approved {
+		if approval.Seat == seat {
+			approval.Path = path
+			filtered[path] = approval
+		}
+	}
+	return filtered
+}
+
 func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]CapturePruneApproval, yield func()) ([]string, error) {
 	entries, err := root.ReadDir("agents")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	var selected []string
+	var pruneErrors []error
+	processedSeats := map[string]bool{}
 	for _, entry := range entries {
 		if !entry.IsDir() || fsq.ValidateHandle(entry.Name()) != nil {
 			continue
@@ -132,13 +154,15 @@ func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun
 		seat := entry.Name()
 		cfg, err := ReadCaptureConfig(root, seat)
 		if err != nil {
-			return selected, fmt.Errorf("capture settings for %s: %w", seat, err)
+			pruneErrors = append(pruneErrors, fmt.Errorf("capture settings for %s: %w", seat, err))
+			return selected, errors.Join(pruneErrors...)
 		}
 		if !cfg.Enabled && cfg.Harness == "" {
 			continue
 		}
+		processedSeats[seat] = true
 		sliceStarted := time.Time{}
-		paths, err := pruneEvidenceBatch(root, seat, now, "", false, dryRun, approved, 0, func(commit func() error) error {
+		paths, err := pruneEvidenceBatch(root, seat, now, "", false, dryRun, captureApprovalsForSeat(approved, seat), 0, func(commit func() error) error {
 			if sliceStarted.IsZero() {
 				sliceStarted = time.Now()
 			}
@@ -153,10 +177,32 @@ func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun
 			selected = append(selected, filepath.Join(root.Base(), path))
 		}
 		if err != nil {
-			return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
+			pruneErrors = append(pruneErrors, fmt.Errorf("capture retention for %s: %w", seat, err))
+			var recordFailures *pruneRecordFailures
+			if !errors.As(err, &recordFailures) {
+				return selected, errors.Join(pruneErrors...)
+			}
 		}
 	}
-	return selected, nil
+	if approved != nil {
+		missing := make([]CapturePruneApproval, 0)
+		for path, approval := range approved {
+			if !processedSeats[approval.Seat] {
+				approval.Path = path
+				missing = append(missing, approval)
+			}
+		}
+		slices.SortFunc(missing, func(a, b CapturePruneApproval) int {
+			if delta := strings.Compare(a.Seat, b.Seat); delta != 0 {
+				return delta
+			}
+			return strings.Compare(a.Path, b.Path)
+		})
+		for _, approval := range missing {
+			pruneErrors = append(pruneErrors, fmt.Errorf("approved capture seat %s for %s no longer exists", approval.Seat, approval.Path))
+		}
+	}
+	return selected, errors.Join(pruneErrors...)
 }
 
 // CaptureHistoryIDs protects raw evidence and its other retained copies from

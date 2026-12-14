@@ -22,6 +22,14 @@ var errPruneBudgetExceeded = errors.New("capture pruning budget exceeded")
 
 type pruneLockFunc = func(func() error) error
 
+// pruneRecordFailures marks refusals isolated to selected record groups.
+// Cleanup can continue with independent seats. Planning and read failures do
+// not use this type and still stop the retention run.
+type pruneRecordFailures struct{ err error }
+
+func (e *pruneRecordFailures) Error() string { return e.err.Error() }
+func (e *pruneRecordFailures) Unwrap() error { return e.err }
+
 // pruneEvidenceBatch scans once and reuses that plan only while no other
 // serialized writer ran. Every record is deleted under a fresh lock. A changed
 // generation or configuration forces a new plan before deletion.
@@ -125,7 +133,10 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 		}
 	}
 
-	return removed, errors.Join(pruneErrors...)
+	if len(pruneErrors) > 0 {
+		return removed, &pruneRecordFailures{err: errors.Join(pruneErrors...)}
+	}
+	return removed, nil
 }
 
 func pruneConflictOriginalName(name string) (string, bool) {

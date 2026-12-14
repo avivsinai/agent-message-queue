@@ -705,7 +705,10 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			case approval.RecordID == "" || approval.SHA256 == "" || approval.FileIdentity == "":
 				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention path %s has no record, byte, or file identity proof", f.path))
 			case approval.RecordID != f.id:
-				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention record changed at %s", f.path))
+				err := fmt.Errorf("approved retention record changed at %s", f.path)
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], err)
+				groupErrors[approval.RecordID] = errors.Join(groupErrors[approval.RecordID], err)
+				approvedGroups[approval.RecordID] = true
 			case approval.SHA256 != Digest(string(f.raw)):
 				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention bytes changed at %s", f.path))
 			}
@@ -746,9 +749,14 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			}
 		}
 		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return !approvedGroups[f.id] })
-		// Apply the complete error only after every group member was checked.
+		// Apply each group's complete error once, after every member was checked.
+		reportedGroups := map[string]bool{}
 		for i := range selected {
-			selected[i].approvalErr = groupErrors[selected[i].id]
+			id := selected[i].id
+			if !reportedGroups[id] && groupErrors[id] != nil {
+				selected[i].approvalErr = groupErrors[id]
+				reportedGroups[id] = true
+			}
 		}
 	}
 	// File.ReadDir uses filesystem order. Stable oldest-first pruning keeps

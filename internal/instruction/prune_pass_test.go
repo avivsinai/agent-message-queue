@@ -463,6 +463,167 @@ func TestPruneSelectedCapturesRefusedGroupLeavesIndependentGroup(t *testing.T) {
 	}
 }
 
+func TestPruneSelectedCapturesDeletesIndependentCaptureSeats(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	coder := cfg
+	coder.Seat = "coder"
+	coder.TargetID = "cc-coder"
+	coder.Instance = "inst-coder"
+	if err := WriteCaptureConfig(root, coder); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, coder, "coder-rec", old)
+	writeExpiredPruneRecord(t, root, cfg, "lead-rec", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("two-seat preview = %v, %v", plan, err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err != nil || len(removed) != 2 {
+		t.Fatalf("two-seat cleanup = %v, %v", removed, err)
+	}
+	for _, id := range []string{"coder-rec", "lead-rec"} {
+		path := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), id+".md")
+		if _, err := root.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("approved seat record %s remains: %v", id, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesRefusedSeatLeavesIndependentSeat(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	coder := cfg
+	coder.Seat = "coder"
+	coder.TargetID = "cc-coder"
+	coder.Instance = "inst-coder"
+	if err := WriteCaptureConfig(root, coder); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, coder, "coder-refused-rec", old)
+	writeExpiredPruneRecord(t, root, cfg, "lead-healthy-rec", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("two-seat preview = %v, %v", plan, err)
+	}
+	sent := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "coder-refused-rec.md")
+	inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "coder-refused-rec.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), readPruneBytes(t, root, sent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || !strings.Contains(err.Error(), "coder-refused-rec") {
+		t.Fatalf("refused seat error = %v, removed = %v", err, removed)
+	}
+	lead := filepath.Join(root.Base(), fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "lead-healthy-rec.md")
+	if len(removed) != 1 || removed[0] != lead {
+		t.Fatalf("independent seat removal = %v, want %s", removed, lead)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("refused seat lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesUnreadableSeatStopsLaterSeat(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	coder := cfg
+	coder.Seat = "coder"
+	coder.TargetID = "cc-coder"
+	coder.Instance = "inst-coder"
+	if err := WriteCaptureConfig(root, coder); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, coder, "coder-unreadable-rec", old)
+	writeExpiredPruneRecord(t, root, cfg, "lead-after-unreadable", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("two-seat preview = %v, %v", plan, err)
+	}
+	coderPath := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "coder-unreadable-rec.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(coderPath), filepath.Base(coderPath), []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || !strings.Contains(err.Error(), coderPath) || len(removed) != 0 {
+		t.Fatalf("unreadable seat cleanup = %v, %v", removed, err)
+	}
+	leadPath := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "lead-after-unreadable.md")
+	if _, err := root.Stat(leadPath); err != nil {
+		t.Fatalf("unreadable seat allowed later deletion: %v", err)
+	}
+}
+
+func TestPruneSelectedCapturesRejectsApprovedPathReplacedByAnotherRecord(t *testing.T) {
+	for _, inPlace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in_place_%t", inPlace), func(t *testing.T) {
+			root, _, cfg, input := captureFixture(t)
+			cfg.MaxAgeSeconds = 1
+			if err := WriteCaptureConfig(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			old := input.ObservedAt.Add(-time.Hour)
+			writeExpiredPruneRecord(t, root, cfg, "a-original-record", old)
+			sent := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "a-original-record.md")
+			inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "a-original-record.md")
+			original := readPruneBytes(t, root, sent)
+			if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), original, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanCapturePruning(root, input.ObservedAt)
+			if err != nil || len(plan) != 2 {
+				t.Fatalf("preview = %v, %v", plan, err)
+			}
+			writeExpiredPruneRecord(t, root, cfg, "c-replacement-record", old)
+			replacementPath := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "c-replacement-record.md")
+			replacement := readPruneBytes(t, root, replacementPath)
+			if inPlace {
+				file, err := os.OpenFile(filepath.Join(root.Base(), inbox), os.O_WRONLY|os.O_TRUNC, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := file.Write(replacement); err != nil {
+					_ = file.Close()
+					t.Fatal(err)
+				}
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), replacement, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+			if err == nil || !strings.Contains(err.Error(), "a-original-record") || len(removed) != 0 {
+				t.Fatalf("record replacement = %v, %v", removed, err)
+			}
+			if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
+				t.Fatal("remaining original sent copy was deleted")
+			}
+			if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, replacement) {
+				t.Fatal("replacement inbox copy was deleted or altered")
+			}
+			if got := readPruneBytes(t, root, replacementPath); !bytes.Equal(got, replacement) {
+				t.Fatal("replacement sent copy was deleted or altered")
+			}
+		})
+	}
+}
+
 func TestPruneSelectedCapturesReportsApprovedRecordThatNoLongerVerifies(t *testing.T) {
 	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
 	if err := WriteCaptureConfig(root, cfg); err != nil {
@@ -488,6 +649,11 @@ func TestPruneSelectedCapturesReportsApprovedRecordThatNoLongerVerifies(t *testi
 	removed, err := PruneSelectedCaptures(root, input.ObservedAt.Add(2*time.Second), plan)
 	if err == nil || !strings.Contains(err.Error(), input.EventID) || !strings.Contains(err.Error(), "no longer verifies") {
 		t.Fatalf("unverified approved group error = %v, removed = %v", err, removed)
+	}
+	for _, path := range []string{inbox, sent} {
+		if count := strings.Count(err.Error(), path); count != 1 {
+			t.Fatalf("error reports %s %d times, want once: %v", path, count, err)
+		}
 	}
 	independent := filepath.Join(root.Base(), fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "independent-after-unverified.md")
 	if len(removed) != 1 || removed[0] != independent {
