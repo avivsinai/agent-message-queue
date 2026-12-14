@@ -469,7 +469,7 @@ func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := runDeclaredTeam(t, fixture.args())
-		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "live launch binding") {
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "managed launch state") {
 			t.Fatalf("live binding error = %v, code=%d", err, GetExitCode(err))
 		}
 		fixture.requireNoRecord(t)
