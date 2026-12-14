@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -20,13 +21,46 @@ const FrameIdleTimeout = 60 * time.Second
 // DialConfigured reuses the operator's saved command, remote paths and PATH.
 // The zap companion is installed beside the configured amq-bridge binary.
 func DialConfigured(ctx context.Context, root, peerName string, exchange func(context.Context, zaptx.Peer) error) error {
+	return dialConfigured(ctx, root, peerName, "", exchange)
+}
+
+// DialProbe supplies a pinned key selector for an unbound destination.
+// Only a probe can suggest registration, never recovery or a transfer retry.
+func DialProbe(ctx context.Context, root, peerName, env string, exchange func(context.Context, zaptx.Peer) error) error {
+	return dialConfigured(ctx, root, peerName, env, exchange)
+}
+
+func dialConfigured(ctx context.Context, root, peerName, env string, exchange func(context.Context, zaptx.Peer) error) error {
 	cfg, err := bridge.LoadDialConfig(root, peerName)
 	if err != nil {
 		return err
 	}
 	args := append([]string(nil), cfg.Argv[1:]...)
 	args = append(args, filepath.Join(filepath.Dir(cfg.RemoteBin), "amq-zap"), "serve", "--stdio", "--root", cfg.RemoteRoot)
-	return Dial(ctx, commanddial.Config{Argv: cfg.Argv, Path: cfg.Path}, args, root, peerName, exchange)
+	var host string
+	if env != "" {
+		host, err = bridge.LoadHostID(root)
+		if err != nil {
+			return err
+		}
+		args = append(args, "--peer", host)
+	}
+	err = Dial(ctx, commanddial.Config{Argv: cfg.Argv, Path: cfg.Path}, args, root, peerName, exchange)
+	if env == "" {
+		return err
+	}
+	return probeError(err, env, cfg.RemoteRoot, host)
+}
+
+const slotNotRegistered = "SLOT_NOT_REGISTERED"
+
+func probeError(err error, env, remoteRoot, host string) error {
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != slotNotRegistered {
+		return err
+	}
+	// Never copy shell instructions from the remote peer.
+	return &Refusal{Code: slotNotRegistered, Line: fmt.Sprintf("run on the destination: amq-zap slot add %s --root %s --workspace DIR --control DIR --peer %s", hookfile.ShellQuote(env), hookfile.ShellQuote(remoteRoot), hookfile.ShellQuote(host))}
 }
 
 // Dial starts an operator-selected amq-zap serve --stdio command and performs

@@ -1,6 +1,7 @@
 package zapwire
 
 import (
+	"errors"
 	"io"
 	"path/filepath"
 	"runtime"
@@ -58,6 +59,19 @@ func TestProbeExchange(t *testing.T) {
 		answer, err := peer.Probe(t.Context(), zaptx.Probe{Proto: Protocol, Env: "test", SrcSlot: "source"})
 		if err != nil || answer.Versions["zap_push"] != "1" {
 			t.Fatalf("probe %v: %v", answer, err)
+		}
+	})
+	t.Run("unbound destination gives the source a registration command", func(t *testing.T) {
+		peer, _, _ := pullPair(t, &ServerConfig{
+			Unbound: true, Peer: "client",
+			ProbeReservation: func(zaptx.Probe) (bool, error) { return false, nil },
+		})
+		_, err := peer.Probe(t.Context(), zaptx.Probe{Proto: Protocol, Env: "test", SrcSlot: "source"})
+		err = probeError(err, "test", "/remote/queue", "client")
+		var refusal *Refusal
+		const want = "SLOT_NOT_REGISTERED: run on the destination: amq-zap slot add 'test' --root '/remote/queue' --workspace DIR --control DIR --peer 'client'"
+		if !errors.As(err, &refusal) || err.Error() != want {
+			t.Fatalf("probe refusal = %v, want %s", err, want)
 		}
 	})
 	t.Run("refusal ends exchange", func(t *testing.T) {

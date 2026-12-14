@@ -20,6 +20,7 @@ import (
 // frame. Slot reservation and tracker reachability are supplied by the CLI
 // when the slot registry becomes available.
 type ServerConfig struct {
+	Unbound        bool // Refuse-only endpoint for a pinned probe without a root binding.
 	Versions       map[string]string
 	Root           string
 	Slot           zaptx.Slot
@@ -67,6 +68,9 @@ func Serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig) 
 		}
 		if err != nil {
 			return err
+		}
+		if cfg.Unbound && kind != frameProbe {
+			return conn.Refuse("NOT_AUTHORIZED", "no destination binding")
 		}
 		if kind == frameProbe {
 			if tx != "" || probeDone {
@@ -183,13 +187,19 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 	if err := decodeJSON(body, &probe); err != nil || probe.Proto != Protocol {
 		return false, refuseOrError(conn, "PROTO_MISMATCH", "expected zap protocol 1", err)
 	}
-	if probe.Env != cfg.Slot.Env || !validSlotLabel(probe.SrcSlot) || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local {
-		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
-	}
-	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer {
+	if cfg.ProbeReservation == nil || cfg.Peer == "" || peer.String() != cfg.Peer || !validSlotLabel(probe.SrcSlot) {
 		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
+	if !cfg.Unbound && (probe.Env != cfg.Slot.Env || !validSlotLabel(cfg.Slot.Local) || probe.SrcSlot == cfg.Slot.Local) {
+		return false, conn.Refuse("NOT_AUTHORIZED", "probe does not match the local destination slot")
+	}
 	reserved, err := cfg.ProbeReservation(probe)
+	if cfg.Unbound {
+		if err != nil || reserved {
+			return false, conn.Refuse("SLOT_MOVED", "check the destination slot binding")
+		}
+		return false, conn.Refuse(slotNotRegistered, "register the destination slot")
+	}
 	if err != nil || !reserved {
 		return false, conn.Refuse("NOT_AUTHORIZED", "destination slot reservation is not configured")
 	}
