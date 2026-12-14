@@ -156,6 +156,7 @@ func runThreadSettle(args []string) error {
 	if err := guardReservedOwnerHandle(me); err != nil {
 		return err
 	}
+	ownerWrite := !*dryRunFlag && (!*allRequestersFlag || *yesFlag)
 	if me == reservedHumanHandle {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
@@ -193,6 +194,11 @@ func runThreadSettle(args []string) error {
 	root := absPath(resolveRoot(common.Root))
 	if !dirExists(root) {
 		return NotFoundError("root not found at %s", root)
+	}
+	if me == reservedHumanHandle && ownerWrite {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	// thread settle writes decision markers: admit once for the whole run.
 	// --dry-run mutates nothing and skips admission.

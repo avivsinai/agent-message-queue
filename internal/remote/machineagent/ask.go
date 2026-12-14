@@ -630,9 +630,6 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 // deliveryStateError distinguishes an unreadable target from an absent or
 // closed one. Unrelated unreadable headers stay tolerated.
 func (a askReply) deliveryStateError(now time.Time) error {
-	if a.done {
-		return nil
-	}
 	var targetErr error
 	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root, Agents: []string{thread.HumanHandle, a.post.From}}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, err error) error {
 		if filepath.Base(path) == a.id+".md" {

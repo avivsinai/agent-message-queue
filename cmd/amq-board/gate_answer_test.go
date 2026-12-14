@@ -214,7 +214,7 @@ func TestGateHTTPRequiresWriteAuthorityAndRejectsAgentText(t *testing.T) {
 	t.Run("agent session", func(t *testing.T) {
 		t.Setenv(sessionguard.ClaudeSessionEnv, "11111111-2222-4333-8444-555555555555")
 		response := f.serve(f.request(f.body(board.ActionGateDeny, f.id)))
-		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "unpinned owner terminal") || f.view(t).Status != actiongate.Pending {
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), boardOwnerIdentityRefusal) || f.view(t).Status != actiongate.Pending {
 			t.Fatalf("agent-session decision: %d %s; record=%+v", response.Code, response.Body.String(), f.view(t))
 		}
 	})
