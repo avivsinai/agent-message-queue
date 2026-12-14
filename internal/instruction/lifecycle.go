@@ -23,6 +23,7 @@ const (
 
 	ActionPromote   = "promote"
 	ActionResolve   = "resolve"
+	ActionAccept    = "accept"
 	ActionSupersede = "supersede"
 
 	ChannelOwnerTerminal = "owner_terminal"
@@ -83,6 +84,7 @@ type Lifecycle struct {
 	Assignee     string `json:"assignee,omitempty"`
 	Actor        string `json:"actor,omitempty"`
 	ResolutionID string `json:"resolution_id,omitempty"`
+	AcceptedID   string `json:"accepted_id,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	SuccessorID  string `json:"successor_id,omitempty"`
 }
@@ -371,7 +373,7 @@ func actionMessage(action Action) (format.Message, error) {
 
 func actionRefs(action Action) []string {
 	values := []string{action.InstructionID}
-	if action.Operation == ActionResolve || action.Operation == ActionSupersede {
+	if action.Operation == ActionResolve || action.Operation == ActionAccept || action.Operation == ActionSupersede {
 		values = append(values, action.ExpectedID)
 	}
 	if action.Operation == ActionSupersede {
@@ -748,6 +750,22 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.ResolutionID = action.MessageID
 			lifecycle.Actor = action.Actor
 			lifecycle.Reason = action.Reason
+		case ActionAccept:
+			if action.Channel != ChannelOwnerTerminal {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "agent_channel", ErrUnauthorized)
+			}
+			if lifecycle.AcceptedID != "" {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "repeat_accept", ErrConflict)
+			}
+			if lifecycle.State != StateDeviated {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "not_deviated", ErrConflict)
+			}
+			if action.ExpectedID != lifecycle.CurrentID {
+				return Lifecycle{}, acceptRefusal(action, lifecycle, "stale_expected_id", ErrConflict)
+			}
+			lifecycle.CurrentID = action.MessageID
+			lifecycle.AcceptedID = action.MessageID
+			lifecycle.Actor = action.Actor
 		case ActionSupersede:
 			if action.Channel != ChannelOwnerTerminal {
 				return Lifecycle{}, fmt.Errorf("%w: only the owner can supersede", ErrUnauthorized)
@@ -778,6 +796,15 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 		lifecycle.CurrentID = withdrawalID
 	}
 	return lifecycle, nil
+}
+
+func acceptRefusal(action Action, lifecycle Lifecycle, reason string, kind error) error {
+	deviationID := action.ExpectedID
+	if reason == "repeat_accept" && lifecycle.ResolutionID != "" {
+		deviationID = lifecycle.ResolutionID
+	}
+	return fmt.Errorf("%w: instruction accept instruction_id=%s deviation_id=%s accepted_id=%s channel=%s refusal=%s",
+		kind, action.InstructionID, deviationID, lifecycle.AcceptedID, action.Channel, reason)
 }
 
 func isWithdrawal(message format.Message, id string) bool {
@@ -866,6 +893,11 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		if action.State == StateDeviated && strings.TrimSpace(action.Reason) == "" ||
 			action.State == StateDone && action.Reason != "" || len(action.Reason) > maxDeviationReasonBytes {
 			return Action{}, fmt.Errorf("%w: deviation reason is required and done has no reason", ErrInvalidAction)
+		}
+	case ActionAccept:
+		if action.ExpectedID == "" || action.InstructionSHA256 != "" || action.SuccessorID != "" ||
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" {
+			return Action{}, fmt.Errorf("%w: acceptance fields", ErrInvalidAction)
 		}
 	case ActionSupersede:
 		if action.ExpectedID == "" || action.SuccessorID == "" || action.InstructionSHA256 == "" ||

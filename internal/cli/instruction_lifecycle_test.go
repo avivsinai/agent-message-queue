@@ -44,11 +44,14 @@ func writeInstructionCLICapture(t *testing.T, root, id, words string, observed t
 }
 
 type instructionCLIResult struct {
-	ActionID     string                   `json:"action_id"`
-	Record       instruction.Record       `json:"record"`
-	Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
-	Verification instruction.Verification `json:"verification"`
-	Permission   string                   `json:"permission_to_execute"`
+	ActionID      string                   `json:"action_id"`
+	Operation     string                   `json:"operation"`
+	InstructionID string                   `json:"instruction_id"`
+	Channel       string                   `json:"channel"`
+	Record        instruction.Record       `json:"record"`
+	Lifecycle     instruction.Lifecycle    `json:"lifecycle"`
+	Verification  instruction.Verification `json:"verification"`
+	Permission    string                   `json:"permission_to_execute"`
 }
 
 func TestInstructionLifecycleCLI(t *testing.T) {
@@ -66,13 +69,15 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	call := func(args ...string) (instructionCLIResult, error) {
 		t.Helper()
 		var result instructionCLIResult
-		stdout, stderr := captureOutput(t, func() error { return runInstruction(args) })
+		stdout, stderr, err := captureEnvOutput(t, func() error { return runInstruction(args) })
 		if stderr != "" {
 			t.Fatalf("command %v stderr = %q", args, stderr)
 		}
-		err := json.Unmarshal([]byte(stdout), &result)
-		if err != nil && stdout != "" {
-			t.Fatalf("command %v output = %q: %v", args, stdout, err)
+		if stdout == "" {
+			return result, err
+		}
+		if decodeErr := json.Unmarshal([]byte(stdout), &result); decodeErr != nil {
+			t.Fatalf("command %v output = %q: %v", args, stdout, decodeErr)
 		}
 		return result, err
 	}
@@ -104,6 +109,20 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("deviation = %#v, %v", deviated, err)
 	}
 
+	if _, err := call("accept", input.EventID, "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil {
+		t.Fatal("agent accepted a deviation")
+	}
+	setOptionalEnv(t, envMe, "", false)
+	accepted, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json")
+	if err != nil || accepted.Lifecycle.State != instruction.StateDeviated || accepted.Lifecycle.AcceptedID != accepted.ActionID ||
+		accepted.Lifecycle.ResolutionID != deviated.Lifecycle.CurrentID || accepted.Channel != instruction.ChannelOwnerTerminal ||
+		accepted.InstructionID != input.EventID || accepted.Operation != instruction.ActionAccept {
+		t.Fatalf("acceptance = %#v, %v", accepted, err)
+	}
+	if _, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil || !strings.Contains(err.Error(), "refusal=repeat_accept") {
+		t.Fatalf("repeat acceptance error = %v", err)
+	}
+
 	successor := writeInstructionCLICapture(t, root, "captured-successor", "replacement instruction\n", input.ObservedAt.Add(time.Second))
 	t.Setenv("AM_ME", "lead")
 	successorPromotion, err := call("promote", successor.EventID, "--root", root, "--json")
@@ -112,14 +131,14 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	}
 
 	setOptionalEnv(t, envMe, "", false)
-	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, input.EventID,
+	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", accepted.Lifecycle.CurrentID, input.EventID,
 		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
 	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||
 		superseded.Permission != "not_granted" {
 		t.Fatalf("supersession = %#v, %v", superseded, err)
 	}
 	final, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Record.Words != input.Words {
+	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Lifecycle.AcceptedID != accepted.ActionID || final.Record.Words != input.Words {
 		t.Fatalf("final show = %#v, %v", final, err)
 	}
 }

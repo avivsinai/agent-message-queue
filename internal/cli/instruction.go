@@ -63,6 +63,8 @@ func runInstruction(args []string) error {
 		return runInstructionPromote(args[1:])
 	case "resolve":
 		return runInstructionResolve(args[1:])
+	case "accept":
+		return runInstructionAccept(args[1:])
 	case "supersede":
 		return runInstructionSupersede(args[1:])
 	default:

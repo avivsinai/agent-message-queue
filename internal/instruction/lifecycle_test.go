@@ -101,6 +101,8 @@ func newTestAction(operation, actor, instructionID string) Action {
 	switch operation {
 	case ActionResolve:
 		created = created.Add(time.Minute)
+	case ActionAccept:
+		created = created.Add(90 * time.Second)
 	case ActionSupersede:
 		created = created.Add(2 * time.Minute)
 	}
@@ -646,6 +648,52 @@ func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	_, got, err := Apply(root, action)
 	if err != nil || got.State != StateDeviated || got.Reason != action.Reason {
 		t.Fatalf("deviation = %#v, %v", got, err)
+	}
+}
+
+func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	resolution := newTestAction(ActionResolve, "coder", input.EventID)
+	resolution.ExpectedID, resolution.State = current.CurrentID, StateDeviated
+	resolution.Reason = "implemented the verified subset\n"
+	_, deviated, err := Apply(root, resolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	agent := newTestAction(ActionAccept, "coder", input.EventID)
+	agent.ExpectedID = deviated.CurrentID
+	if _, _, err := Apply(root, agent); !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "refusal=agent_channel") ||
+		!strings.Contains(err.Error(), "instruction_id="+input.EventID) || !strings.Contains(err.Error(), "deviation_id="+deviated.CurrentID) ||
+		!strings.Contains(err.Error(), "channel="+ChannelAgentSession) {
+		t.Fatalf("agent acceptance error = %v", err)
+	}
+	stale := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+	stale.MessageID = "accept-stale-" + input.EventID
+	stale.ExpectedID = current.CurrentID
+	if _, _, err := Apply(root, stale); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "refusal=stale_expected_id") {
+		t.Fatalf("stale acceptance error = %v", err)
+	}
+	accept := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+	accept.ExpectedID = deviated.CurrentID
+	_, accepted, err := Apply(root, accept)
+	if err != nil || accepted.State != StateDeviated || accepted.AcceptedID != accept.MessageID ||
+		accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason {
+		t.Fatalf("accepted deviation = %#v, %v", accepted, err)
+	}
+	repeat := newTestAction(ActionAccept, thread.HumanHandle, input.EventID)
+	repeat.MessageID = "accept-repeat-" + input.EventID
+	repeat.ExpectedID = deviated.CurrentID
+	if _, _, err := Apply(root, repeat); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "refusal=repeat_accept") ||
+		!strings.Contains(err.Error(), "accepted_id="+accept.MessageID) {
+		t.Fatalf("repeat acceptance error = %v", err)
+	}
+
+	openRoot, openInput, _, open := promotedFixture(t, "lead", "coder")
+	notDeviated := newTestAction(ActionAccept, thread.HumanHandle, openInput.EventID)
+	notDeviated.ExpectedID = open.CurrentID
+	if _, _, err := Apply(openRoot, notDeviated); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "refusal=not_deviated") {
+		t.Fatalf("open acceptance error = %v", err)
 	}
 }
 

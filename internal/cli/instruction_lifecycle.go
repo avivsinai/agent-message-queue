@@ -13,10 +13,13 @@ import (
 )
 
 type instructionMutationResult struct {
-	ActionID   string                `json:"action_id"`
-	Record     instruction.Record    `json:"record"`
-	Lifecycle  instruction.Lifecycle `json:"lifecycle"`
-	Permission string                `json:"permission_to_execute"`
+	ActionID      string                `json:"action_id"`
+	Operation     string                `json:"operation"`
+	InstructionID string                `json:"instruction_id"`
+	Channel       string                `json:"channel"`
+	Record        instruction.Record    `json:"record"`
+	Lifecycle     instruction.Lifecycle `json:"lifecycle"`
+	Permission    string                `json:"permission_to_execute"`
 }
 
 func actorInstructionFlags(common *commonFlags) error {
@@ -127,6 +130,30 @@ func runInstructionResolve(args []string) error {
 	return runInstructionAction(common, *sessionFlag, *ignoreSessionPinFlag, instruction.ActionResolve, *idFlag, *expectedFlag, "", *stateFlag, "", "", "", reason)
 }
 
+func runInstructionAccept(args []string) error {
+	fs := flag.NewFlagSet("instruction accept", flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	idFlag := fs.String("id", "", "Deviated instruction or promoted capture ID")
+	expectedFlag := fs.String("expected", "", "Current deviation ID returned by instruction show")
+	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
+	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	usage := usageWithFlags(fs, "amq instruction accept <instruction-id> --expected <deviation-id> --json [options]",
+		"Accept the exact current deviation through the unpinned owner terminal.",
+		"Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.",
+		"Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.")
+	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
+	if err != nil {
+		return err
+	} else if handled {
+		return nil
+	}
+	*idFlag = idValue
+	if *idFlag == "" || *expectedFlag == "" {
+		return UsageError("instruction accept requires an instruction ID and --expected")
+	}
+	return runInstructionAction(common, *sessionFlag, *ignoreSessionPinFlag, instruction.ActionAccept, *idFlag, *expectedFlag, "", "", "", "", "", "")
+}
+
 func runInstructionSupersede(args []string) error {
 	fs := flag.NewFlagSet("instruction supersede", flag.ContinueOnError)
 	common := addCommonFlags(fs)
@@ -158,8 +185,8 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	if err := actorInstructionFlags(common); err != nil {
 		return err
 	}
-	if operation == instruction.ActionSupersede && common.Me != thread.HumanHandle {
-		return UsageError("instruction supersede must run as the reserved %q mailbox", thread.HumanHandle)
+	if (operation == instruction.ActionSupersede || operation == instruction.ActionAccept) && common.Me != thread.HumanHandle {
+		return UsageError("instruction %s must run as the reserved %q mailbox", operation, thread.HumanHandle)
 	}
 	if !common.JSON {
 		return UsageError("instruction %s requires --json", operation)
@@ -178,8 +205,7 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 			return err
 		}
 	}
-	// instruction promote/resolve/supersede writes lifecycle records: admit
-	// before any mutation.
+	// Lifecycle commands write immutable owner evidence: admit before mutation.
 	admission, err := admitZapGate(root.Base())
 	if err != nil {
 		return err
@@ -225,6 +251,6 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		return err
 	}
 	record.Type = lifecycle.Type
-	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Record: record,
-		Lifecycle: lifecycle, Permission: "not_granted"})
+	return writeJSON(os.Stdout, instructionMutationResult{ActionID: actionID, Operation: operation,
+		InstructionID: id, Channel: channel, Record: record, Lifecycle: lifecycle, Permission: "not_granted"})
 }
