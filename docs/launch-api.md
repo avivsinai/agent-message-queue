@@ -654,6 +654,18 @@ board joins them to its roster by exact `(session, handle)`. Legacy or manual
 identity records, and declarations without a role or model, leave those fields
 empty; a later start or attach refreshes the observation.
 
+### External mailboxes
+
+A project can declare `"external": ["mayor"]` alongside `agents`. Setup
+includes those handles in the preview digest, roster and mailbox provisioning.
+New sessions also provision these mailboxes. A consultant can use an external
+handle as its dispatch lead. Changing only the mailbox list preserves launch
+trust and recovery records. External handles have no adapter, command or
+execution ticket. Launch reports them in
+the `external` array in JSON and lists them as skipped in text. An external
+consumer owns its own wake and drain. Changing the declaration does not stop
+an existing consumer. Stop it before moving its handle between the two lists.
+
 ### Saved fleets
 
 A fleet file is a declaration in the format of `.amq/launch.json`, kept
@@ -667,10 +679,11 @@ writes anything.
   other command: a relative path is not read from the project root, and
   `link/..` leads to the parent of the link's target.
 - The file is the complete declaration: `agents` in the order of the file,
-  `layout`, `named`, `recover_exited_seats`, and `default_session`. Only an
+  `external`, `consultants`, `layout`, `named`, `recover_exited_seats`, and
+  `default_session`. Only an
   explicit `--default-session` replaces a field. Nothing is merged with an
   existing declaration; an existing seat with the same handle does not stay.
-  `--fleet` with `--agents` or `--layout` is a usage error, and an interactive
+  `--fleet` with `--agents`, `--external` or `--layout` is a usage error. An interactive
   setup asks for neither the agents nor the session.
 - AMQ decodes and validates the file as the project's declaration. A seat that
   names a role resolves in the project, from its `.amq/roles/` first, then
@@ -770,6 +783,10 @@ Claude Code and Codex retain their read-only startup checks and doorbell hold.
 ## Claude launch plan trust and preview placeholder
 
 When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
+
+## Pi launch plan trust and preview placeholder
+
+Saved Pi plans require trust confirmation again after the managed-seat marker is added. Prepare saved results again before applying them. `--prepare --json` renders both the dynamic `--session-id` argv slot and its declared `AMQ_PI_SESSION_ID` environment value as `${conversation_id}`.
 
 ## Prepare and Apply
 

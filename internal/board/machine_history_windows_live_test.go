@@ -39,7 +39,7 @@ func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 		Load: func() (FileConfig, []string) { return DefaultFileConfig(), nil },
 		Build: func(context.Context, FileConfig, bool) Model {
 			builds++
-			model := Model{Generation: 3, Config: DefaultFileConfig().Board, GeneratedAt: now, PublishedAt: now, Dir: "/work/project", Project: "project"}
+			model := Model{labelKey: testLabelKey, Generation: 3, Config: DefaultFileConfig().Board, GeneratedAt: now, PublishedAt: now, Dir: "/work/project", Project: "project"}
 			model.MachineHistoryData = &doc
 			return model
 		},
@@ -156,7 +156,7 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 		SeatTurns: []SeatTurns{{Session: "alpha", Handle: "red-seat", DoorbellTurns: 1}},
 	}
 	pageFor := func(window string) pageCost {
-		model := WithMachineHistoryWindow(Model{Usage: usageView, GeneratedAt: now}, window)
+		model := WithMachineHistoryWindow(Model{labelKey: testLabelKey, Usage: usageView, GeneratedAt: now}, window)
 		return costViewPage(&pageData{}, model).(pageCost)
 	}
 	shortPage := pageFor("5h")
@@ -183,7 +183,7 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 	historyEnabled.Fleet = append(historyEnabled.Fleet, month)
 	historyEnabled.FleetByKind = []FleetKind{{Kind: usage.KindSubscription, Usage: append([]Usage{}, short, week, month)}}
 	documented := &usage.HistoryViewSnapshot{Schema: usage.HistoryViewSchema, SourceTime: now}
-	defaultPage := costViewPage(&pageData{}, WithMachineHistorySnapshot(Model{Usage: &historyEnabled, GeneratedAt: now, UsageState: "ready"}, documented)).(pageCost)
+	defaultPage := costViewPage(&pageData{}, WithMachineHistorySnapshot(Model{labelKey: testLabelKey, Usage: &historyEnabled, GeneratedAt: now, UsageState: "ready"}, documented)).(pageCost)
 	if defaultPage.Window != "7 d" || len(defaultPage.Seats) != 1 || !strings.Contains(defaultPage.Seats[0].Cost, "$2.50") || len(defaultPage.Turns) != 1 {
 		t.Fatalf("history-enabled static page did not default to 7d: %+v", defaultPage)
 	}
@@ -199,7 +199,7 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 	if !ok || projected == usageView {
 		t.Fatal("JSON returned the source object instead of the public projection")
 	}
-	if !reflect.DeepEqual(projected, publicUsageView(usageView)) {
+	if !reflect.DeepEqual(projected, publicUsageView(testLabelKey, usageView)) {
 		t.Fatal("JSON lost or bypassed the public source facts")
 	}
 	if _, ok := costViewFields(Model{})["usage"]; ok {

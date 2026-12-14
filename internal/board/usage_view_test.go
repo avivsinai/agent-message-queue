@@ -449,11 +449,11 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 	if len(badRep.Accounts[0].Sessions) != 1 || badRep.Accounts[0].Sessions[0].Unknown != "pi session version is not verified" {
 		t.Fatalf("session Unknown = %+v, want fixed diagnostic", badRep.Accounts[0].Sessions)
 	}
-	badModel := WithUsage(Model{
+	badModel := WithUsage(withTestLabelKeyModel(Model{
 		GeneratedAt:   now,
 		Conversations: badConvs,
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
-	}, badRep, badMap)
+	}), badRep, badMap)
 	var textOut, htmlOut strings.Builder
 	if err := WriteText(&textOut, badModel); err != nil {
 		t.Fatal(err)
@@ -735,7 +735,7 @@ func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
 		if p.Kind != ProblemSeatModelError {
 			continue
 		}
-		for _, want := range []string{"s1/worker", publicMessageKey(first.Key), publicMessageKey(second.Key), "Parser is ready.", "Requests (2)", wrapProjectCommand("/base/s1", "s1", "", "amq thread --agents worker --id work --message-ids first,update --include-body") + " (" + projectFolderHint + ")", "amq-board catalogue --task card-1", "More assignments may exist"} {
+		for _, want := range []string{"s1/worker", publicMessageKey(first.Key, testLabelKey), publicMessageKey(second.Key, testLabelKey), "Parser is ready.", "Requests (2)", wrapProjectCommand("/base/s1", "s1", "", "amq thread --agents worker --id work --message-ids first,update --include-body") + " (" + projectFolderHint + ")", "amq-board catalogue --task card-1", "More assignments may exist"} {
 			if !strings.Contains(p.Text, want) {
 				t.Errorf("missing %q in %s", want, p.Text)
 			}

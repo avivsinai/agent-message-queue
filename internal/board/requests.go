@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -594,7 +595,13 @@ func (x requestIndex) digest(r Request) string {
 		Omitted    int
 	}{recipients, tasks, x.s.Dismissed[m.Key], x.s.ActionCancelled[m.Key], x.coverage.Complete, x.coverage.Omitted})
 	h.Write(tail[1:])
-	return hex.EncodeToString(h.Sum(nil))
+	rawDigest := hex.EncodeToString(h.Sum(nil))
+	for key, message := range x.s.Messages {
+		if filepath.IsAbs(key) || filepath.IsAbs(message.Namespace) || filepath.IsAbs(message.Root) {
+			return publicRequestEvidenceDigest(x.s.labelKey, rawDigest)
+		}
+	}
+	return rawDigest
 }
 
 // Bare task references belong to the sender's project. Only a local request

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,13 @@ func parseProcessRow(line string) (process, bool, error) {
 		return process{}, false, fmt.Errorf("invalid process id")
 	}
 	executable := executableName(fields[6])
+	// On Linux up executes /proc/self/exe with the installed argv0. The
+	// kernel reports "exe". Treat it as a candidate, never as proof.
+	if runtime.GOOS == "linux" && executable == "exe" {
+		if _, ok := consumeArgv0(fields[7:], "amq-remote"); ok {
+			executable = "amq-remote"
+		}
+	}
 	if !amqFamily(executable) {
 		return process{}, false, nil
 	}

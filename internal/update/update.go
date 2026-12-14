@@ -45,7 +45,7 @@ const (
 // beside amq; the Scoop manifest installs only amq. A companion no package
 // manager installed is direct-installed at a stable path (~/.local/bin or
 // next to amq) and upgraded in place.
-var CompanionBinaries = []string{"amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch"}
+var CompanionBinaries = []string{"amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch", "amq-zap"}
 
 // InstallKind classifies how a resolved executable path was installed.
 type InstallKind int
@@ -274,8 +274,8 @@ func NormalizeVersion(version string) string {
 	return normalizeVersion(version)
 }
 
-// AssetNameFor returns the release archive asset name for a given binary
-// (amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch). The archive name template is
+// AssetNameFor returns the release archive asset name for amq or one of
+// CompanionBinaries. The archive name template is
 // <binary>_<version>_<os>_<arch>.<ext>, matching .goreleaser.yaml's
 // name_template per build. amq and amq-keepalive publish Windows zip assets;
 // the other companions are darwin/linux tar.gz. This function does not
@@ -309,7 +309,7 @@ func AssetNameFor(binaryName, tag, goos, goarch string) (string, error) {
 
 func validateBinaryName(binaryName string) error {
 	switch binaryName {
-	case BinaryName, "amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch":
+	case BinaryName, "amq-keepalive", "amq-bridge", "amq-acp", "amq-remote", "amq-owner-sign", "amq-board", "amq-chatwatch", "amq-zap":
 		return nil
 	default:
 		return fmt.Errorf("invalid binary name: %q", binaryName)

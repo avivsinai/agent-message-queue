@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -168,54 +169,85 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	}
 }
 
-func TestTransferCommandsGiveReadOnlyAdvice(t *testing.T) {
+func TestAbortRefusalDirectsInspectionToStatus(t *testing.T) {
 	dir := t.TempDir()
 	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
 	mustOK(t, fsq.EnsureRootDirs(root))
 	mustOK(t, zapgate.SlotAdd(root, control, "demo", "local"))
 	tx := strings.Repeat("1", 32)
-	h := zaptx.Hello{Proto: 1, Tx: tx,
-		Env: "demo", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Destination,
-		Epoch: 1, Predecessor: strings.Repeat("a", 64), Nonce: strings.Repeat("b", 32),
-	}
+	h := zaptx.Hello{Proto: 1, Tx: tx, Env: "demo", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Destination,
+		Epoch: 1, Predecessor: strings.Repeat("a", 64), Nonce: strings.Repeat("b", 32)}
 	mustOK(t, zaptx.Start(root, "peer", h, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		return zaptx.Slot{Env: "demo", Local: "local", Remote: "remote", Role: zaptx.Source, Peer: "peer"}, zaptx.History{GrantHash: h.Predecessor}, nil
 	}))
-	before := tree(t, dir)
-	for _, tc := range []struct{ command, next string }{
-		{"status", "fence"},
-		{"abort", "abort"},
-	} {
-		t.Run(tc.command, func(t *testing.T) {
-			args := []string{tc.command, "--root", root}
-			if tc.command == "status" {
-				args = append(args, "--tx")
-			}
-			out, err := os.CreateTemp(t.TempDir(), "result")
-			mustOK(t, err)
-			stdout := os.Stdout
-			os.Stdout = out
-			defer func() { os.Stdout = stdout }()
-			code := run(append(args, tx, "--json"))
-			mustOK(t, out.Close())
-			raw, err := os.ReadFile(out.Name())
-			mustOK(t, err)
-			var got struct {
-				Tx, Phase, Role, Gate, Next string
-				Epoch                       uint64
-				ReadOnly                    bool `json:"read_only"`
-				CanAbort                    bool `json:"can_abort"`
-			}
-			mustOK(t, json.Unmarshal(raw, &got))
-			if code != 0 || !got.ReadOnly || got.Next != tc.next {
-				t.Fatalf("exit %d, output %s", code, raw)
-			}
-			if tc.command == "status" && (got.Tx != tx || got.Phase != "begin" || got.Role != "source" || got.Epoch != 1 || got.Gate != "open" || !got.CanAbort) {
-				t.Fatalf("unexpected status %s", raw)
-			}
-			if !reflect.DeepEqual(tree(t, dir), before) {
-				t.Fatal("inspection changed the slot")
-			}
-		})
+	gate, marker, err := zapgate.Status(root)
+	mustOK(t, err)
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
+	mustOK(t, zaptx.FenceSource(marker, tx, gate))
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "sealed", Digest: strings.Repeat("d", 64)}))
+	prepared := zaptx.Prepared{Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32)}
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "prepared", Digest: prepared.Digest, Nonce: prepared.Nonce}))
+	begin := zaptx.Begin{Env: h.Env, Role: zaptx.Source, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Peer: "peer", Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "granted", GrantHash: zaptx.GrantDigest(tx, begin, prepared)}))
+	out, err := os.CreateTemp(t.TempDir(), "advice")
+	mustOK(t, err)
+	stderr := os.Stderr
+	os.Stderr = out
+	code := zapRunInspection("abort", []string{"--root", root, tx}, false)
+	os.Stderr = stderr
+	mustOK(t, out.Close())
+	advice, err := os.ReadFile(out.Name())
+	mustOK(t, err)
+	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), "amq-zap status --tx") {
+		t.Fatalf("exit %d, advice %s", code, advice)
+	}
+}
+
+func TestSourceStatusAndUnconfirmedAbort(t *testing.T) {
+	src := beginTestSource(t)
+	root, tx := src.slot.Root, src.hello.Tx
+	invoke := func(args ...string) (int, []byte) {
+		t.Helper()
+		out, err := os.CreateTemp(t.TempDir(), "result")
+		mustOK(t, err)
+		stdout := os.Stdout
+		os.Stdout = out
+		defer func() { os.Stdout = stdout }()
+		code := run(append(args, "--json"))
+		mustOK(t, out.Close())
+		raw, err := os.ReadFile(out.Name())
+		mustOK(t, err)
+		return code, raw
+	}
+	before := tree(t, filepath.Dir(root))
+	code, raw := invoke("status", "--root", root, "--tx", tx)
+	var got struct {
+		zaptx.View
+		ReadOnly bool `json:"read_only"`
+		CanAbort bool `json:"can_abort"`
+	}
+	mustOK(t, json.Unmarshal(raw, &got))
+	if code != 0 || !got.ReadOnly || got.Next != "hello" || got.Tx != tx || got.Phase != "begin" || got.Role != "source" || got.Epoch != 1 || got.Gate != "open" || !got.CanAbort {
+		t.Fatalf("status exit %d, output %s", code, raw)
+	}
+	if !reflect.DeepEqual(tree(t, filepath.Dir(root)), before) {
+		t.Fatal("status changed the slot")
+	}
+
+	// The registered slot has no dial configuration. Abort must keep its
+	// decision pending until a peer confirms cleanup.
+	code, raw = invoke("abort", "--root", root, tx)
+	var refusal struct {
+		Exit  int
+		Error string
+	}
+	mustOK(t, json.Unmarshal(raw, &refusal))
+	if code != 6 || refusal.Exit != 6 || refusal.Error == "" {
+		t.Fatalf("abort exit %d, output %s", code, raw)
+	}
+	view, err := zaptx.Read(root, tx)
+	mustOK(t, err)
+	if view.Phase != "aborting" || view.Next != "abort" || view.Gate != "open" {
+		t.Fatalf("unconfirmed abort: %+v", view)
 	}
 }

@@ -20,7 +20,7 @@ func TestTurnTruncationIsPublicAndVisible(t *testing.T) {
 	view := &UsageView{
 		Fleet: []Usage{{Window: "7d"}}, SeatTurns: []SeatTurns{st},
 	}
-	got := publicUsageView(view)
+	got := publicUsageView(testLabelKey, view)
 	if got.SeatTurns[0].TruncatedPrompts != 3 {
 		t.Fatalf("public usage = %+v, want truncation", got)
 	}

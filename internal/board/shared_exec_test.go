@@ -66,12 +66,44 @@ func sharedExecBinary(t *testing.T, name string) string {
 	return sharedExecExe[name]
 }
 
-// TestMain builds no binaries itself; it only removes the shared binary
-// directory that sharedExecBinary created during the run.
+// TestMain builds no binaries itself; it removes the shared binary directory
+// and isolates the install-scoped label key from the caller's real home.
 func TestMain(m *testing.M) {
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		panic(err)
+	}
+	realKey := filepath.Join(realHome, ".amq", "board-label-key")
+	before, beforeErr := os.Stat(realKey)
+	if beforeErr != nil && !os.IsNotExist(beforeErr) {
+		panic(beforeErr)
+	}
+	home, err := os.MkdirTemp("", "amq-board-label-tests-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		panic(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		panic(err)
+	}
 	code := m.Run()
+	after, afterErr := os.Stat(realKey)
+	switch {
+	case afterErr != nil && !os.IsNotExist(afterErr):
+		panic(afterErr)
+	case beforeErr == nil && afterErr != nil,
+		beforeErr != nil && afterErr == nil,
+		beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
+		panic("test touched the real board label key")
+	}
 	if sharedExecDir != "" {
 		_ = os.RemoveAll(sharedExecDir)
 	}
+	_ = os.RemoveAll(home)
 	os.Exit(code)
 }

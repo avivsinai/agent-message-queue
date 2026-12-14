@@ -94,7 +94,7 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		return true
 	}
 	if now.Before(record.LearningAfter) {
-		return true
+		return false
 	}
 	closing := record.Closing && (record.Answer == nil || !record.Answer.Delivered)
 	if !closing && (record.Answer == nil || !record.Answer.Delivered) {
@@ -132,7 +132,8 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 	}
 	if closing {
 		record.LearningAfter = now.Add(learningRecordBackoff)
-		return s.writeLearningStateLocked(dir, id, record)
+		s.writeLearningStateLocked(dir, id, record)
+		return false
 	}
 	conflict := errors.Is(err, permlearn.ErrDecisionExists)
 	if conflict {
@@ -147,7 +148,8 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 	if record.LearningAttempts == 1 && record.Answer != nil {
 		record.LearningAfter = record.Answer.At.Add(learningRecordBackoff)
 	}
-	return s.writeLearningStateLocked(dir, id, record)
+	s.writeLearningStateLocked(dir, id, record)
+	return false
 }
 
 // notifyLearningFailure runs without asks.mu. The deterministic Buzz key

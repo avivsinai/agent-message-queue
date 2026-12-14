@@ -178,9 +178,9 @@ each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
 
-At startup, `amq-board sync --watch` sets a 56 MiB soft limit on memory
-managed by the Go runtime. Set `GOMEMLIMIT` in the watch process environment
-to choose a different limit. The runtime can exceed a soft limit to make
+By default, `amq-board sync --watch` uses the Go runtime's memory settings.
+To set a soft memory limit, set `GOMEMLIMIT` in the watch process environment
+before startup. The runtime can exceed a soft limit to make
 progress on large inputs.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
@@ -203,6 +203,9 @@ to refresh the granted tool profiles and the default profile.
   `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. Changing it live
   would let a running process disagree with the claim that other processes
   verify, so it needs a restart through the owning terminal or supervisor.
+  `~/.amq/board-label-key` is also fixed identity: each board process loads it
+  once, and a replacement or loss stops the next store read or commit. Restart
+  with one stable key; do not replace it while the board is running.
 
 A start has no last good value. A start or resume that finds a refused user
 file runs without that layer, so a refused file never blocks a start or a
