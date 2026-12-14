@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -153,7 +154,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := os.WriteFile(ready, []byte("ready\n"), 0o600); err != nil {
+		if err := os.WriteFile(ready, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -258,12 +259,20 @@ func TestRunLimitedReadsOutputAfterProcessExit(t *testing.T) {
 		results <- result{out: out, err: err}
 	}()
 	readyDeadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
+	leaderPID := 0
+	for leaderPID == 0 {
+		raw, _ := os.ReadFile(ready)
+		leaderPID, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		if leaderPID == 0 {
+			if time.Now().After(readyDeadline) {
+				t.Fatal("the command did not reach its exit gate")
+			}
+			runtime.Gosched()
 		}
+	}
+	for pidAlive(leaderPID) {
 		if time.Now().After(readyDeadline) {
-			t.Fatal("the command did not reach its exit gate")
+			t.Fatal("the command leader did not exit")
 		}
 		runtime.Gosched()
 	}
@@ -354,6 +363,71 @@ func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 		t.Fatal("inherited stdin kept RunStream blocked after parent exit")
 	}
 	_ = stdinW.Close()
+}
+
+func TestRunnersPreserveIncompleteOutputWithStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	for _, runner := range []string{"limited", "stream"} {
+		t.Run(runner, func(t *testing.T) {
+			gate := filepath.Join(t.TempDir(), "release")
+			argv := []string{"sh", "-c", `(while [ ! -f "$1" ]; do :; done) &
+printf 'prefix'
+printf 'drain-warning' >&2
+exit 0`, "sh", gate}
+			var out []byte
+			var err error
+			if runner == "limited" {
+				out, err = (execRunner{}).runLimited(context.Background(), t.TempDir(), argv, 1<<20, 20*time.Millisecond)
+			} else {
+				err = (execRunner{}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+					out = make([]byte, len("prefix"))
+					if _, readErr := io.ReadFull(r, out); readErr != nil {
+						return readErr
+					}
+					return os.ErrClosed
+				})
+			}
+			if writeErr := os.WriteFile(gate, []byte("release\n"), 0o600); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "prefix" {
+				t.Fatalf("output = %q, error = %v; want prefix with incomplete-output error", out, err)
+			}
+		})
+	}
+}
+
+type syntheticErrorReader struct{ err error }
+
+func (r syntheticErrorReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestRunnersPreserveStdinReaderErrorWithStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	readErr := errors.New("synthetic reader failure")
+	for _, runner := range []string{"limited", "stream"} {
+		t.Run(runner, func(t *testing.T) {
+			for range 10 {
+				input := io.MultiReader(strings.NewReader("payload"), syntheticErrorReader{err: readErr})
+				argv := []string{"sh", "-c", "cat >/dev/null; printf 'reader-warning' >&2"}
+				var err error
+				if runner == "limited" {
+					_, err = (execRunner{stdin: input}).runLimited(context.Background(), t.TempDir(), argv, 1<<20, time.Second)
+				} else {
+					err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+						_, copyErr := io.Copy(io.Discard, r)
+						return copyErr
+					})
+				}
+				if err == nil || !strings.Contains(err.Error(), readErr.Error()) {
+					t.Fatalf("error = %v; want the synthetic reader error", err)
+				}
+			}
+		})
+	}
 }
 
 // Review #2476: an inherited stdin whose writer stays open must not keep

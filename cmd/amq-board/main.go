@@ -606,6 +606,7 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 			}
 		}
 	}
+	preserveError := false
 	outputErr := errors.Join(<-copyResults, <-copyResults)
 	if err == nil && (forcedClose.Load() || outputErr != nil) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -615,11 +616,13 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 				outputErr = errors.New("output pipe closed before EOF")
 			}
 			err = fmt.Errorf("%s: incomplete output: %w", argv[0], outputErr)
+			preserveError = true
 		}
 	}
 	if err == nil {
 		if inputErr := commandIn.resultErr(); inputErr != nil {
 			err = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
+			preserveError = true
 		}
 	}
 	if stdout.over {
@@ -632,6 +635,9 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 			err := fmt.Errorf("%s: %w", argv[0], ctxErr)
 			logPrivateCommandError(argv, err)
 			return nil, err
+		}
+		if preserveError {
+			return stdout.buf, err
 		}
 		// Structured JSON errors such as bd's no_beads_directory belong to
 		// stdout and may be the only stdout even when the command fails.
@@ -720,9 +726,15 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 		_, _ = io.Copy(io.Discard, lr)
 	}
 	waitErr := cmd.Wait()
+	preserveWaitErr := false
+	if errors.Is(waitErr, exec.ErrWaitDelay) || errors.Is(consumeErr, os.ErrClosed) {
+		waitErr = fmt.Errorf("%s: incomplete output: %w", argv[0], errors.Join(waitErr, consumeErr))
+		preserveWaitErr = true
+	}
 	if waitErr == nil {
 		if inputErr := commandIn.resultErr(); inputErr != nil {
 			waitErr = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
+			preserveWaitErr = true
 		}
 	}
 	if lr.over {
@@ -731,6 +743,9 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	if waitErr != nil {
 		if ctxErr := parentCtx.Err(); ctxErr != nil {
 			return fmt.Errorf("%s: %w", argv[0], ctxErr)
+		}
+		if preserveWaitErr {
+			return waitErr
 		}
 		if !cancelledByConsume || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0) {
 			if len(stderr.buf) == 0 {

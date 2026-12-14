@@ -44,8 +44,8 @@ func (s *commandStdin) start() {
 		if ignoreStdinCopyError(err) {
 			err = nil
 		}
-		_ = s.writer.Close()
 		s.result <- err
+		_ = s.writer.Close()
 	}()
 }
 
