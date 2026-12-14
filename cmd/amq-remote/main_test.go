@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +99,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_TEST_HELPER_UP611132") == "1" {
 		os.Exit(m.Run())
 	}
+	before, err := amqrTempDirs()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	home, err := os.MkdirTemp("", "amqr-home")
 	if err == nil {
 		home, err = filepath.EvalSymlinks(home)
@@ -116,7 +122,37 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
+	after, err := amqrTempDirs()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	var leaked []string
+	for name := range after {
+		if _, existed := before[name]; !existed {
+			leaked = append(leaked, name)
+		}
+	}
+	if len(leaked) > 0 {
+		slices.Sort(leaked)
+		fmt.Fprintf(os.Stderr, "amq-remote tests left new temp directories: %s\n", strings.Join(leaked, ", "))
+		code = 1
+	}
 	os.Exit(code)
+}
+
+func amqrTempDirs() (map[string]struct{}, error) {
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	dirs := make(map[string]struct{})
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "amqr") {
+			dirs[entry.Name()] = struct{}{}
+		}
+	}
+	return dirs, nil
 }
 
 // synchronizedTestWriter protects an in-process endpoint's streams when its
@@ -132,6 +168,29 @@ func (w *synchronizedTestWriter) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
+// stopServe interrupts an in-process serve and joins it before root cleanup.
+func stopServe(t *testing.T, done <-chan int) {
+	t.Helper()
+	select {
+	case <-done:
+		return
+	default:
+	}
+	process, err := os.FindProcess(os.Getpid())
+	if err == nil {
+		err = process.Signal(os.Interrupt)
+	}
+	if err != nil {
+		t.Errorf("interrupt serve: %v", err)
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("serve did not stop after interrupt")
+	}
+}
+
 // startServeWithArgs starts serve with explicit arguments and the same
 // readiness probe + cleanup contract as startServe.
 func startServeWithArgs(t *testing.T, args []string, root string) {
@@ -141,12 +200,7 @@ func startServeWithArgs(t *testing.T, args []string, root string) {
 		var out, errBuf synchronizedTestWriter
 		done <- run(args, strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var probeOut, probeErr bytes.Buffer
@@ -174,14 +228,7 @@ func startServe(t *testing.T) string {
 		var out, errBuf synchronizedTestWriter
 		done <- run([]string{"serve", "--fake", "--root", root}, strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		// serve exits on its own when the test process ends; drain if it
-		// already returned so a failure surfaces instead of hanging.
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 
 	// Wait for the socket to accept: `sessions` succeeds only once serving.
 	deadline := time.Now().Add(5 * time.Second)
@@ -631,12 +678,7 @@ func TestServeRegistersHandleInConfig(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		done <- run([]string{"serve", "--fake", "--root", root, "--me", "remote"}, strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var out, errBuf bytes.Buffer
@@ -732,12 +774,7 @@ func TestSenderB7PersistBeforeDispatchCLI(t *testing.T) {
 		done <- run([]string{"serve", "--fake", "--root", root, "--poll", "50ms"},
 			strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 
 	// Wait for the socket to accept.
 	deadline := time.Now().Add(5 * time.Second)
@@ -900,12 +937,7 @@ func startServeCaptured(t *testing.T) (string, *syncBuffer, *syncBuffer, string)
 	go func() {
 		done <- run([]string{"serve", "--fake", "--root", root, "--poll", "10ms"}, strings.NewReader(""), out, errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var probeOut, probeErr bytes.Buffer
