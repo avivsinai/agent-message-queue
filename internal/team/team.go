@@ -38,7 +38,7 @@ var (
 	// ErrRecordUnreadable separates corrupt record content from other filesystem errors.
 	ErrRecordUnreadable = errors.New("team record is unreadable")
 	// ErrLaunchBindingExists prevents declarations from replacing managed launch state.
-	ErrLaunchBindingExists = errors.New("live launch binding exists")
+	ErrLaunchBindingExists = errors.New("managed launch state exists")
 )
 
 // Seat stores the declared handle, program, model and working directory.

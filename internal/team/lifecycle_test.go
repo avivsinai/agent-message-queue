@@ -145,7 +145,7 @@ func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = EnsureRecord(root, declaration)
-	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "amq cleanup --launch-journal") {
+	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "managed launch state exists") || !strings.Contains(err.Error(), "amq cleanup --launch-journal") {
 		t.Fatalf("declaration error = %v", err)
 	}
 	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
