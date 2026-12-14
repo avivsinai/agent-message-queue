@@ -16,9 +16,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
-func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
+func gateApprovalDirs(t *testing.T) (string, string) {
+	t.Helper()
 	home, cwd := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	// CI runs 49172314183 and 49174695341: a Git probe timing out on only one call changes the
+	// repository facts in the approval fingerprint. Keep Git unavailable
+	// throughout these dialog transitions in a non-repository directory.
+	t.Setenv("PATH", "")
 	t.Setenv("AM_ROOT", "")
 	t.Setenv("AM_ME", "")
 	for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
@@ -34,6 +39,11 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":true}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return home, cwd
+}
+
+func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
+	home, cwd := gateApprovalDirs(t)
 	if err := binding.WriteNamed(binding.Binding{Name: "gate-e2e", Carrier: binding.CarrierNative, Harness: "claude",
 		Root: t.TempDir(), Target: "fixture-target", NativeSession: "gate-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
 		t.Fatal(err)
@@ -48,7 +58,7 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	call := func(callID, event string) string {
 		raw, err := json.Marshal(map[string]any{
 			"hook_event_name": event, "session_id": "gate-session", "permission_mode": "default", "cwd": cwd,
-			"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+			"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +90,7 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	permission, err := json.Marshal(map[string]any{
 		"hook_event_name": "PermissionRequest", "session_id": "gate-session", "cwd": cwd,
 		"transcript_path": filepath.Join(t.TempDir(), "session.jsonl"),
-		"tool_name":       "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+		"tool_name":       "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +231,7 @@ func TestGateNoPromptApprovalCannotBeLedgerCreated(t *testing.T) {
 			home, cwd := fixture.home, fixture.cwd
 			call := func(id string) string {
 				raw, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": cwd,
-					"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}})
+					"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand}})
 				if err != nil {
 					t.Fatal(err)
 				}

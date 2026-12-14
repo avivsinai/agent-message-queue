@@ -70,19 +70,6 @@ type InboxToolApproval struct {
 	External   bool
 }
 
-// toolApprovalStoreReader reads through one already-authorized root. Native
-// membership is set by the caller's authenticated binding scope; a shared
-// native home alone grants no project access.
-func toolApprovalStoreReader(store *actiongate.Store) ToolApprovalReader {
-	return func(now time.Time) ([]ToolApproval, error) {
-		records, err := store.List(now)
-		if err != nil {
-			return nil, err
-		}
-		return toolApprovalsFromState(records), nil
-	}
-}
-
 func toolApprovalsFromState(records []actiongate.Request) []ToolApproval {
 	out := make([]ToolApproval, 0, len(records))
 	for _, record := range records {
@@ -138,12 +125,6 @@ func ReadToolApprovals(reader ToolApprovalReader, now time.Time) *ToolApprovals 
 
 // AttachToolApprovals merges companion requests with ordinary owner work.
 func AttachToolApprovals(m *Model, set *ToolApprovals) { attachToolApprovals(m, set) }
-
-// ToolApprovalFromStore adapts one already-authorized action-gate root.
-// The caller applies fleet membership to the returned records before display.
-func ToolApprovalFromStore(store *actiongate.Store) ToolApprovalReader {
-	return toolApprovalStoreReader(store)
-}
 
 // CanonicalToolApprovals records a read-only expiry projection from stored requests.
 func CanonicalToolApprovals(records []actiongate.Request) []ToolApproval {

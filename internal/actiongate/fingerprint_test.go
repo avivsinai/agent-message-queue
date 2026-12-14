@@ -5,15 +5,17 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 func fingerprintFixture() (gate.Policy, string, gate.Facts) {
 	return gate.Policy{Enabled: true}, "seat-a", gate.Facts{
 		Session: "session-1", Harness: "claude", Cwd: "/workspace/seat/subdir",
-		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42","description":"merge"}`),
-		OwnerChannel: "terminal",
+		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`),
+		OwnerChannel: "terminal", PullRequestTarget: "42", PullRequestRepo: "github.com/example/project", PullRequestHead: testPullRequestHead,
 		Repository: gate.Repository{
 			Worktree: "/workspace/seat", CurrentBranch: "feature",
 			Remotes:         map[string]string{"origin": "git@example.test:seat/project.git"},
@@ -49,13 +51,33 @@ func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
 		"harness":           func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Harness = "pi" },
 		"working directory": func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Cwd = "/workspace/seat/other" },
 		"worktree":          func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Repository.Worktree = "/workspace/other" },
+		"checkout kind":     func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Checkout = gate.CheckoutPrimary },
+		"seat presence":     func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Seats = gate.SeatsPresent },
+		"branch claims": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.Repository.BranchWorktrees = map[string][]string{"claimed": {"/workspace/other"}}
+		},
+		"branch claim completeness": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.Repository.BranchWorktreesComplete = true
+		},
 		"remote": func(_ *gate.Policy, _ *string, f *gate.Facts) {
 			f.Repository.Remotes = maps.Clone(f.Repository.Remotes)
 			f.Repository.Remotes["origin"] = "git@example.test:other/project.git"
 		},
 		"tool": func(_ *gate.Policy, _ *string, f *gate.Facts) { f.ToolName = "bash" },
 		"input": func(_ *gate.Policy, _ *string, f *gate.Facts) {
-			f.ToolInput = json.RawMessage(`{"command":"gh pr merge 43","description":"merge"}`)
+			f.ToolInput = json.RawMessage(`{"command":"gh pr merge 43 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`)
+		},
+		"pull request target": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestTarget = "43"
+		},
+		"pull request repo": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestRepo = "github.com/example/other"
+		},
+		"pull request host": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestRepo = "ghe.example.com/example/project"
+		},
+		"pull request head": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestHead = "1111111111111111111111111111111111111111"
 		},
 	}
 	for name, mutate := range mutations {
@@ -91,7 +113,8 @@ func TestDistinctGatedCallsKeepSeparatePendingRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := classified("distinct-tool-2")
-	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 43","description":"merge"}`)
+	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 43 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`)
+	call.Facts.PullRequestTarget = "43"
 	call.Match, _ = gate.Decide(call.Policy, call.Facts)
 	second, err := s.Prepare(call, testTime)
 	if err != nil {
@@ -106,10 +129,28 @@ func TestDistinctGatedCallsKeepSeparatePendingRequests(t *testing.T) {
 	}
 }
 
+func TestChangedPullRequestHeadNeedsNewApproval(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("original-merge")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve(t, s, call, first.RequestID, dialog.ByBuzz)
+	call.ToolCallID = "changed-head-merge"
+	call.Facts.PullRequestHead = "1111111111111111111111111111111111111111"
+	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 1111111111111111111111111111111111111111","description":"do-not-store-this-secret"}`)
+	call.Match, _ = gate.Decide(call.Policy, call.Facts)
+	second, err := s.Prepare(call, testTime.Add(time.Second))
+	if err != nil || second.Decision != gate.Ask || second.RequestID == first.RequestID || second.Fingerprint == first.Fingerprint {
+		t.Fatalf("changed head = %+v, %v; want a new approval", second, err)
+	}
+}
+
 func TestFingerprintCanonicalizesObjectsAndPreservesArrays(t *testing.T) {
 	policy, seat, facts := fingerprintFixture()
 	digest, _ := checksum(t, policy, seat, facts)
-	facts.ToolInput = json.RawMessage(" { \"description\": \"merge\", \"command\": \"gh pr merge 42\" } \n")
+	facts.ToolInput = json.RawMessage(" { \"description\": \"merge\", \"command\": \"gh pr merge 42 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "\" } \n")
 	if again, _ := checksum(t, policy, seat, facts); again != digest {
 		t.Fatal("insignificant JSON whitespace or key order changed the digest")
 	}

@@ -139,7 +139,7 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 	if path, err := machineWakeSettingsPath(); err == nil {
 		extra = append(extra, path)
 	}
-	events := newCoopWaitEvents(agent, extra...)
+	events := newCoopWaitEvents(root, me, extra...)
 	defer events.close()
 	var (
 		release  func()
@@ -179,6 +179,9 @@ func waitCoopMail(ctx context.Context, root, me string, w coopWaiter) error {
 		wake := observeSeatWake(root, me)
 		held := w.claudeHost.PID != 0 && wake.live && wake.heldSession != "" && wake.heldSession == w.session && !wake.attended
 		if release != nil && (held || (wake.heldSession == "" && wake.ringer(false) == doorbellHook)) {
+			if hookMailInRecovery(root) {
+				return nil
+			}
 			if now := time.Now(); now.Sub(promoted) >= coopWaitFollowUpEvery {
 				promoted = now
 				// The hook's stderr is the ring text, so a failure stays

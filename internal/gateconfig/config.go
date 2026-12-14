@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 const maxPolicyBytes = 1 << 20
@@ -72,12 +73,12 @@ func RootAtPath(root string, verify func(*fsq.DeliveryRoot) error) (gate.Policy,
 // Queue-root policy requires the inherited session pin; root is absent only
 // when no queue pin remains. The installer handed the receiver its native home.
 func ForHook(home string) (gate.Policy, error) {
-	root := strings.TrimSpace(os.Getenv("AM_ROOT"))
+	root := strings.TrimSpace(os.Getenv(sessionpin.EnvRoot))
 	if root == "" {
 		if err := sessionguard.VerifyEnvPin(""); err != nil {
 			return gate.Policy{}, err
 		}
-		return NativeAt(home)
+		return nativeAt(home)
 	}
 	return RootAtPath(root, sessionguard.VerifyEnvPinOn)
 }
@@ -91,8 +92,8 @@ func Native() (gate.Policy, error) {
 	return nativeFile(filepath.Join(dir, "one-way-actions.json"))
 }
 
-// NativeAt is Native for a harness receiver that was handed its home.
-func NativeAt(home string) (gate.Policy, error) {
+// nativeAt is Native for a harness receiver that was handed its home.
+func nativeAt(home string) (gate.Policy, error) {
 	return nativeFile(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
 }
 

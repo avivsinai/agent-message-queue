@@ -21,6 +21,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
 
+const externalTestMergeCommand = "gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+
 type externalGateProofFixture struct {
 	home, cwd, dir, agent string
 	queueRoot             string
@@ -30,23 +32,7 @@ type externalGateProofFixture struct {
 
 func newExternalGateProofFixture(t *testing.T) *externalGateProofFixture {
 	t.Helper()
-	home, cwd := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("AM_ROOT", "")
-	t.Setenv("AM_ME", "")
-	for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv(binding.EnvPath, "")
-	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":true}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	home, cwd := gateApprovalDirs(t)
 	if err := binding.WriteNamed(binding.Binding{Name: "gate-external-e2e", Carrier: binding.CarrierNative, Harness: "claude",
 		Root: t.TempDir(), Target: "fixture-target", NativeSession: "gate-external-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
 		t.Fatal(err)
@@ -78,6 +64,9 @@ func newExternalGateProofFixture(t *testing.T) *externalGateProofFixture {
 
 func (f *externalGateProofFixture) call(t *testing.T, callID, command, event string) (string, string) {
 	t.Helper()
+	if command == "gh pr merge 42" {
+		command = externalTestMergeCommand
+	}
 	raw, err := json.Marshal(map[string]any{
 		"hook_event_name": event, "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": f.cwd,
 		"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": command},
@@ -376,7 +365,7 @@ func TestClaudeGateExternalApprovalChangedInputKeepsOriginalApprovalPending(t *t
 	f := newExternalGateProofFixture(t)
 	request, opened := f.start(t)
 	f.answer(t, f.signedAnswer(t, request, opened, f.owner, dialog.ExternalCommand(opened), time.Now(), time.Now()))
-	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 43", "PreToolUse"); decision != "deny" || !strings.Contains(reason, request.ID) {
+	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 43 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567", "PreToolUse"); decision != "deny" || !strings.Contains(reason, request.ID) {
 		t.Fatalf("changed input = %q, reason %q", decision, reason)
 	}
 	requireExternalPending(t, f)
@@ -429,7 +418,7 @@ func TestClaudeGateExternalApprovalInterruptDoesNotReleaseRetry(t *testing.T) {
 	}
 	raw, err := json.Marshal(map[string]any{
 		"hook_event_name": "PostToolUseFailure", "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": f.cwd,
-		"tool_use_id": "toolu_external_2", "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}, "is_interrupt": true,
+		"tool_use_id": "toolu_external_2", "tool_name": "Bash", "tool_input": map[string]any{"command": externalTestMergeCommand}, "is_interrupt": true,
 	})
 	if err != nil {
 		t.Fatal(err)

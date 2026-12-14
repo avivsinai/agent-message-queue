@@ -15,7 +15,7 @@ import (
 // the .1 archive path un-writable (a directory in its place).
 func TestAppendRotationFailureIsTypedAndRecordPersists(t *testing.T) {
 	root := t.TempDir()
-	writer := NewWriterWithMaxBytes(root, "codex", 400)
+	writer := newWriterWithMaxBytes(root, "codex", 400)
 	sabotageRotation(t, root, writer)
 	dir := filepath.Join(root, "agents", "codex", "receipts")
 
@@ -109,7 +109,7 @@ func sabotageRotation(t *testing.T, root string, writer *Writer) (rotatedPath st
 // its size cap.
 func TestTransitionRotationFailureAdvancesLifecycle(t *testing.T) {
 	root := t.TempDir()
-	writer := NewWriterWithMaxBytes(root, "codex", 400)
+	writer := newWriterWithMaxBytes(root, "codex", 400)
 	rotated := sabotageRotation(t, root, writer)
 
 	lifecycle, err := writer.Begin([]string{"msg-transition-rotation"}, "inject-via")

@@ -885,7 +885,7 @@ func statWatchDirs(base string) (map[string]dirStat, time.Time, bool) {
 		return st, true
 	}
 	statRoot := func(root string) bool {
-		agentsDir := filepath.Join(root, "agents")
+		agentsDir := fsq.AgentsRoot(root)
 		st, ok := recordStat(agentsDir, true)
 		if !ok {
 			return false
@@ -914,8 +914,14 @@ func statWatchDirs(base string) (map[string]dirStat, time.Time, bool) {
 			if ast.ModTime().After(maxMtime) {
 				maxMtime = ast.ModTime()
 			}
-			for _, sub := range []string{"inbox", "inbox/new", "inbox/cur", "outbox", "outbox/sent"} {
-				if _, ok := recordStat(filepath.Join(agentPath, sub), true); !ok {
+			for _, path := range []string{
+				fsq.AgentInbox(root, entry.Name()),
+				fsq.AgentInboxNew(root, entry.Name()),
+				fsq.AgentInboxCur(root, entry.Name()),
+				fsq.AgentOutbox(root, entry.Name()),
+				fsq.AgentOutboxSent(root, entry.Name()),
+			} {
+				if _, ok := recordStat(path, true); !ok {
 					return false
 				}
 			}

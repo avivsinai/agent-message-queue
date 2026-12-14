@@ -44,7 +44,13 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		err = fmt.Errorf("tool input exceeds 1 MiB")
 	}
 	var in permissionInput
+	var scope *gateScope
+	var facts gate.Facts
+	matched := false
 	writeDecision := func(result gate.Result) int {
+		if matched && !selfTest && scope != nil && (result.Decision == gate.Ask || result.Decision == gate.Deny) {
+			recordGateLearning(scope, data, result, learningProjectRoot(facts.Repository, in.Cwd))
+		}
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)
 		}
@@ -77,7 +83,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if !policy.Enabled {
 		return 0
 	}
-	scope, err := openGateScope(home, in.SessionID)
+	scope, err = openGateScope(home, in.SessionID)
 	if err != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate scope: " + err.Error()})
 	}
@@ -85,7 +91,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if scope.readErr != nil {
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
 	}
-	facts, err := gateHookFacts(in)
+	facts, err = gateHookFacts(in, scope.policy, scope.factScope())
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()}
 		return writeDecision(result)
@@ -102,6 +108,15 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return writeDecision(gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
 	}
 	result, _ := gate.Decide(scope.policy, facts)
+	matched = true
+	if result.PullRequestHeadError != "" {
+		return writeDecision(result)
+	}
+	if result.PullRequest != nil {
+		facts.PullRequestTarget = result.PullRequest.Target
+		facts.PullRequestRepo = result.PullRequest.Repo
+		facts.PullRequestHead = result.PullRequest.Head
+	}
 	if result.Decision == gate.Allow {
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)
@@ -124,7 +139,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 			return writeDecision(gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})
 		}
 		call.OwnerPubKey, call.AgentPubKey = owner, agent
-		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in))
+		verifier := externalBindingVerifier(scope, in, externalApprovalVerifier(home, in, result.Detail))
 		auth, authErr = scope.Store().PrepareExternal(call, now, verifier)
 	} else {
 		auth, authErr = actiongate.NewEngine(scope.Store(), scope.actor).Authorize(call, now)
@@ -140,7 +155,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return 0
 	}
 	if auth.Decision == gate.Ask && external {
-		return writeDecision(requestExternalGate(scope, in, auth, time.Now()))
+		return writeDecision(requestExternalGate(scope, in, auth, result.Detail, time.Now()))
 	}
 	if auth.Decision == gate.Ask && !gate.PermissionModeAsks(in.PermissionMode) {
 		return writeDecision(denyNoPromptGate(scope, in, auth, time.Now()))
@@ -189,18 +204,17 @@ func recordExternalRefusal(in permissionInput, auth actiongate.Authorization, no
 	}
 }
 
-func gateHookFacts(in permissionInput) (gate.Facts, error) {
+func gateHookFacts(in permissionInput, policy gate.Policy, queueScope gatefacts.QueueScope) (gate.Facts, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	repository, err := gatefacts.Discover(ctx, in.Cwd)
-	if err != nil {
-		return gate.Facts{}, err
-	}
 	facts := gate.Facts{
 		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
-		Repository: repository,
+	}
+	facts, err := gatefacts.DiscoverForCall(ctx, policy, facts, queueScope)
+	if err != nil {
+		return gate.Facts{}, err
 	}
 	return gatefacts.ResolveDirectories(facts), nil
 }

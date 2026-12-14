@@ -117,10 +117,10 @@ func Project(root *fsq.DeliveryRoot, namespace, id string) (Record, Lifecycle, e
 	return record, lifecycle, err
 }
 
-// ProjectAll reads one header-filtered history snapshot, then projects every
+// projectAll reads one header-filtered history snapshot, then projects every
 // original owner instruction or capture. Per-record failures set Projection.Err;
 // only a whole-history scan failure returns an error.
-func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
+func projectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	history, err := scanInstructionHistory(root)
 	if err != nil {
 		return nil, err
@@ -232,7 +232,7 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err != nil {
 			return err
 		}
-		outbox := filepath.Join("agents", action.Actor, "outbox", "sent")
+		outbox := fsq.MailboxRootRelativePath(action.Actor, fsq.MailboxOutboxSent)
 		if action.Actor != thread.HumanHandle {
 			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
 				return err

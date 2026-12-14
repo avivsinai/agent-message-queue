@@ -280,7 +280,7 @@ func assertDoesNotAdoptParentLiveRoot(t *testing.T, parent, parentMail, nested s
 	if err == nil || GetExitCode(err) != ExitContextMismatch {
 		t.Fatalf("resolveEnvConfigWithSource err = %v, want context mismatch", err)
 	}
-	if !strings.Contains(err.Error(), nested) {
+	if !strings.Contains(err.Error(), canonicalDiagnosticPath(nested)) {
 		t.Fatalf("refusal must name the nested worktree %s: %v", nested, err)
 	}
 	if strings.Contains(err.Error(), parentMail) {

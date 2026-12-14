@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -97,17 +98,17 @@ func TestMergedPRReviewSuppressesNudgeAndNotifiesRequester(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	mergeSHA := strings.Repeat("b", 40)
 
-	ask := requestMessage("req-merged", format.KindReviewRequest, "p2p/amit__claude", "amit", []string{"claude"}, "s1", now.Add(-3*time.Hour))
-	ask.Root = "/base/s1"
-	ask.Copies = []MessageCopy{{Root: "/base/s1", Session: "s1", Agents: []string{"amit", "claude"}}}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := requestMessageAtRoot(requestMessage("req-merged", format.KindReviewRequest, "p2p/amit__claude", "amit", []string{"claude"}, "s1", now.Add(-3*time.Hour)), root)
 	ask.Context = map[string]any{
 		format.HandoffKey: map[string]any{"commit": head, "reviewer": "claude@s1"},
 		format.TaskRefKey: "agent-message-queue-zfuj",
 	}
 	// An unrelated done todo from the same requester must not become requester-settleable.
-	doneTodo := requestMessage("todo-done", format.KindTodo, "p2p/amit__claude", "amit", []string{"claude"}, "s1", now.Add(-2*time.Hour))
-	doneTodo.Root = "/base/s1"
-	doneTodo.Copies = []MessageCopy{{Root: "/base/s1", Session: "s1", Agents: []string{"amit", "claude"}}}
+	doneTodo := requestMessageAtRoot(requestMessage("todo-done", format.KindTodo, "p2p/amit__claude", "amit", []string{"claude"}, "s1", now.Add(-2*time.Hour)), root)
 	doneTodo.Context = map[string]any{format.TaskRefKey: "agent-message-queue-other"}
 
 	pr := mergedReviewFixturePR("example/project", 2268, head, mergeSHA, "main", "main", true, mergedAt, true)
@@ -138,7 +139,7 @@ func TestMergedPRReviewSuppressesNudgeAndNotifiesRequester(t *testing.T) {
 	}
 
 	view := s.RequestView(now)
-	selected := SettledRequests(view, "amit", "s1", "/base/s1", nil)
+	selected := SettledRequests(view, "amit", "s1", root, nil)
 	var sawReview, sawTodo bool
 	for _, cand := range selected {
 		switch cand.Request.Message.ID {
@@ -307,10 +308,11 @@ func TestMergedPRReviewKeepsOlderHeadAndUnverifiedMergesOpen(t *testing.T) {
 			if len(recipients) == 0 {
 				recipients = []string{"claude"}
 			}
-			agents := append([]string{"amit"}, recipients...)
-			ask := requestMessage("req-2268", format.KindReviewRequest, "work/zfuj", "amit", recipients, "s1", now.Add(-3*time.Hour))
-			ask.Root = "/base/s1"
-			ask.Copies = []MessageCopy{{Root: "/base/s1", Session: "s1", Agents: agents}}
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := requestMessageAtRoot(requestMessage("req-2268", format.KindReviewRequest, "work/zfuj", "amit", recipients, "s1", now.Add(-3*time.Hour)), root)
 			handoff := map[string]any{"commit": tc.reqCommit, "reviewer": "claude@s1"}
 			if tc.reqPR != "" {
 				handoff["pull_request"] = tc.reqPR
@@ -352,7 +354,7 @@ func TestMergedPRReviewKeepsOlderHeadAndUnverifiedMergesOpen(t *testing.T) {
 			if len(view.Recent) != 1 || view.Recent[0].StaleResolved != tc.wantStaleResolved {
 				t.Fatalf("RequestView StaleResolved = %+v, want %v", view.Recent, tc.wantStaleResolved)
 			}
-			selected := SettledRequests(view, "amit", "s1", "/base/s1", nil)
+			selected := SettledRequests(view, "amit", "s1", root, nil)
 			executable := false
 			for _, cand := range selected {
 				if !cand.NotYours && cand.Settlement != nil && cand.Settlement.Requester == "amit" {

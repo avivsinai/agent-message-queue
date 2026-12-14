@@ -29,8 +29,9 @@ func MoveNewToCur(root *DeliveryRoot, agent, filename string) error {
 	if err := root.VerifyBase(); err != nil {
 		return err
 	}
-	newPath := filepath.Join("agents", agent, "inbox", "new", filename)
-	curDir := filepath.Join("agents", agent, "inbox", "cur")
+	newDir := MailboxRootRelativePath(agent, MailboxInboxNew)
+	newPath := filepath.Join(newDir, filename)
+	curDir := MailboxRootRelativePath(agent, MailboxInboxCur)
 	curPath := filepath.Join(curDir, filename)
 	if err := root.root.MkdirAll(curDir, 0o700); err != nil {
 		return err

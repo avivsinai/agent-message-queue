@@ -74,8 +74,9 @@ func TestPublicErrorSnapshotRejectsNearMissAllowlistValues(t *testing.T) {
 		{Name: "codex-goals", Result: Result{ReadFailed: true, Detail: "format goals_private.sqlite not supported"}},
 		{Name: "board-capacity", Result: Result{ReadFailed: true, Detail: "board snapshot capacity reached; ingestion stopped /private/board"}},
 	}}}
+	state = withLabelKeySnapshot(state, testLabelKey)
 	got := publicErrorSnapshot(state)
-	want := []string{"Claude home " + ClaudeHomeGapRef(home) + " unavailable", genericSourceFailure, genericSourceFailure + "; " + genericSourceFailure}
+	want := []string{"Claude home " + ClaudeHomeGapRef(testLabelKey, home) + " unavailable", genericSourceFailure, genericSourceFailure + "; " + genericSourceFailure}
 	for i := range got.Input.Results {
 		if got.Input.Results[i].Result.Detail != want[i] {
 			t.Errorf("%s detail = %q, want %q", got.Input.Results[i].Name, got.Input.Results[i].Result.Detail, want[i])

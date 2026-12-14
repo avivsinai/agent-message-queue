@@ -105,6 +105,8 @@ type dialogState struct {
 	// its directories are not read again until one of them changes or the
 	// entry is due.
 	quiet map[string]dialogQuiet
+	// tombstoneFailed holds each dialog whose failed write was logged.
+	tombstoneFailed map[string]bool
 	// quit closes when the dialog worker stops; nil outside it.
 	quit <-chan struct{}
 	// release drops the dialog lead; nil when not held.
@@ -428,6 +430,10 @@ func (s *Agent) dropGoneDialogs(served map[string]bool, now time.Time) (waiting 
 			waiting = true
 			continue
 		}
+		if err := s.tombstoneDialogPosts(name, now); err != nil {
+			waiting = true
+			continue
+		}
 		_ = os.RemoveAll(dir)
 		_ = os.RemoveAll(s.dialogPostDir(name))
 	}
@@ -474,8 +480,12 @@ func (s *Agent) keepHistory(name, dir, id string) bool {
 			}
 		}
 	}
+	kind := ""
+	if req.ID != "" && (req.Kind == dialog.HistoryKindQuestion || req.Kind == dialog.HistoryKindPermission) {
+		kind = req.Kind
+	}
 	return dialog.AppendHistory(dialog.HistoryEntry{
-		ID: id, Binding: name, Harness: req.Harness, Tool: tool,
+		ID: id, Binding: name, Kind: kind, Harness: req.Harness, Tool: tool,
 		OpenedAt: req.OpenedAt, At: res.At, Outcome: res.Outcome, By: res.By, Label: label,
 	}) == nil
 }
@@ -511,6 +521,51 @@ func seamsLeft(dir string, now time.Time) bool {
 	return true
 }
 
+func (s *Agent) writeDialogOrphanTombstone(name, id, event string, now time.Time) error {
+	err := s.writeOrphanTombstone(filepath.Join(s.stateDir, "dialogs", orphanTombstoneDir), "dialog", event, now)
+	key := name + "/" + id
+	if err == nil {
+		delete(s.dialogs.tombstoneFailed, key)
+		return nil
+	}
+	if !s.dialogs.tombstoneFailed[key] {
+		fmt.Fprintf(os.Stderr, "machine agent: could not write orphan tombstone for dialog %q: %q\n", id, err.Error())
+		if s.dialogs.tombstoneFailed == nil {
+			s.dialogs.tombstoneFailed = map[string]bool{}
+		}
+		s.dialogs.tombstoneFailed[key] = true
+	}
+	return err
+}
+
+func (s *Agent) tombstoneDialogPosts(name string, now time.Time) error {
+	for _, folder := range []string{s.dialogPostDir(name), filepath.Join(s.dialogPostDir(name), "done")} {
+		entries, err := os.ReadDir(folder)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			id, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || !entry.Type().IsRegular() {
+				continue
+			}
+			postPath := filepath.Join(folder, entry.Name())
+			post, found := readDialogPost(postPath)
+			if !found {
+				fmt.Fprintf(os.Stderr, "machine agent: removed unreadable dialog post %q; replies in its thread will not be refused\n", postPath)
+				continue
+			}
+			if err := s.writeDialogOrphanTombstone(name, id, post.Event, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // pruneDialogs removes the files of each dialog resolved more than
 // dialogKeep ago, the request first, so it never reads as open again. due
 // is when the next kept dialog is to be removed; it is now when one could
@@ -533,6 +588,17 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 			continue
 		}
 		if !s.keepHistory(name, dir, id) {
+			due = now
+			continue
+		}
+		event := ""
+		for _, path := range []string{filepath.Join(s.dialogPostDir(name), e.Name()), filepath.Join(s.dialogPostDir(name), "done", e.Name())} {
+			if post, found := readDialogPost(path); found {
+				event = post.Event
+				break
+			}
+		}
+		if err := s.writeDialogOrphanTombstone(name, id, event, now); err != nil {
 			due = now
 			continue
 		}
@@ -875,10 +941,12 @@ type ownerMsg struct {
 
 // The kinds of owner decision, as a claim records them.
 const (
-	decidedAsk     = "ask"
-	decidedMirror  = "mirror"
-	decidedCommand = "command"
-	decidedDialog  = "dialog"
+	decidedAsk          = "ask"
+	decidedMirror       = "mirror"
+	decidedMirrorPeople = "mirror_people"
+	decidedCommand      = "command"
+	decidedDialog       = "dialog"
+	decidedOrphan       = "orphan"
 )
 
 // decision is an owner message handled outside the session's turn queue.
@@ -895,21 +963,34 @@ type decision struct {
 	// An answer to a dialog in dir.
 	dir    string
 	answer dialog.Answer
+	// A reply whose root exists but whose destination cannot be proven.
+	orphan    nostr.Event
+	orphanErr error
 }
 
-// decideOwner reads m as an ask answer, a mirror switch, a slash command or a
-// dialog answer, and returns the first that applies. ok is false when m
-// is none of them: it is a message for the session.
+// decideOwner reads a referenced reply as a readable ask, orphan refusal,
+// mirror switch or slash command before trying a dialog answer. Thus a slash
+// command is never taken as a dialog answer. ok is false for ordinary input.
 func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
-	// A reply in the thread of an ask post answers that ask, whatever its words.
+	// A reply in the thread of a readable ask post answers that ask.
 	if d, ok := s.askReplyOf(m); ok {
+		if d.kind == decidedOrphan {
+			if dir, answer, ok := s.dialogReplyOf(m); ok {
+				return decision{kind: decidedDialog, dir: dir, answer: answer}, true
+			}
+		}
+		return d, true
+	}
+	if d, ok := s.orphanReplyOf(m); ok {
 		return d, true
 	}
 	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
 		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
 	}
-	// The owner's slash command is typed into the terminal; while a dialog
-	// is open it waits, so it is never taken as an answer.
+	if s.legacyMirrorPeopleOf(m) {
+		return decision{kind: decidedMirrorPeople}, true
+	}
+	// A slash command keeps its priority over a free-text dialog, tagged or not.
 	if cmd, ok := s.ownerCommandOf(m); ok {
 		return decision{kind: decidedCommand, cmd: cmd}, true
 	}
@@ -924,11 +1005,21 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 func (s *Agent) act(channel string, d decision) (string, error) {
 	switch d.kind {
 	case decidedAsk:
-		return d.ask.deliver()
+		return s.deliverAsk(d.ask)
 	case decidedMirror:
 		return setMirror(d.name, d.mode, d.at), nil
+	case decidedMirrorPeople:
+		return mirrorPeopleReply, nil
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
+	case decidedOrphan:
+		reason := orphanReplyReason
+		if d.orphanErr != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: %s: %q\n", d.orphan.ID.Hex(), reason, d.orphanErr.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "machine agent: owner reply %s not delivered: %s\n", d.orphan.ID.Hex(), reason)
+		}
+		return orphanReplyAckReason(d.orphan.Content, reason), nil
 	}
 	ack, _, err := writeAnswer(d.dir, d.answer)
 	if err == nil {

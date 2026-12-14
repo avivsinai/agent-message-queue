@@ -130,7 +130,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 		t.Fatalf("request count = %d", requestCount(model))
 	}
 	// A path-free public message key resolves to its exact private source key.
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: publicMessageKey(ask.Key)}); err != nil {
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: model.PublicMessageKey(ask.Key)}); err != nil {
 		t.Fatal(err)
 	}
 	// Wave1 review: one message may support independent outcomes. Record the
@@ -169,7 +169,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 			t.Fatal("attachment removed another task binding")
 		}
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: publicMessageKey(ask.Key)}); err != nil {
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: model.PublicMessageKey(ask.Key)}); err != nil {
 		t.Fatal(err)
 	}
 	// Review of owner writer retirement: Apply itself must reject move; the
@@ -1106,7 +1106,7 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 			t.Fatalf("closed live bead epic count = %+v, want Of=1 Done=1", card.Epic)
 		}
 	}
-	problems, err := CheckDispatch(model, DefaultConfig(), now, false)
+	problems, err := checkDispatch(model, DefaultConfig(), now, false)
 	if err != nil {
 		t.Fatal(err)
 	}

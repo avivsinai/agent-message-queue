@@ -137,6 +137,25 @@ func readLedger(path string) (facts []Fact, torn bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	return decodeLedger(raw)
+}
+
+// SettledLedger checks retained evidence without attempting receive recovery.
+func SettledLedger(id ID, raw []byte) bool {
+	facts, torn, err := decodeLedger(raw)
+	if err != nil || torn || len(facts) == 0 {
+		return false
+	}
+	for _, fact := range facts {
+		if fact.ID != id || fact.Peer != facts[0].Peer || fact.State == StateUncertain {
+			return false
+		}
+	}
+	state := foldState(facts)
+	return state == StatePublished || state == StateDiscard
+}
+
+func decodeLedger(raw []byte) (facts []Fact, torn bool, err error) {
 	off := 0
 	for off < len(raw) {
 		if len(raw)-off < 8 {

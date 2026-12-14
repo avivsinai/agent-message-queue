@@ -160,6 +160,8 @@ func TestSessionTrustCoversResumeInputAfterFreshLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Review found that adding a mailbox revoked trust for unchanged seats.
+			request.Config.External = []string{"observer"}
 			resumeTrust, err := request.planTrust(Plan{Version: PlanVersion, Agents: []AgentPlan{resumed}})
 			if err != nil {
 				t.Fatalf("fresh session trust does not cover resume: %v", err)

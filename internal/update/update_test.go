@@ -46,16 +46,16 @@ func TestIsUnpublishedTestVersion(t *testing.T) {
 }
 
 func TestIsUpdateAvailableRejectsUnpublishedLatest(t *testing.T) {
-	if !IsUpdateAvailable("v0.70.0", "v0.73.0") {
+	if !isUpdateAvailable("v0.70.0", "v0.73.0") {
 		t.Fatal("published newer latest must still be advertised")
 	}
-	if IsUpdateAvailable("v0.70.0", "v9.9.9") {
+	if isUpdateAvailable("v0.70.0", "v9.9.9") {
 		t.Fatal("sentinel 9.9.9 must not be advertised; CompareVersions would treat it as newer")
 	}
-	if IsUpdateAvailable("v0.70.0", "9.9.9") {
+	if isUpdateAvailable("v0.70.0", "9.9.9") {
 		t.Fatal("bare sentinel 9.9.9 must not be advertised")
 	}
-	if IsUpdateAvailable("v0.70.0", "v0.0.0-test") {
+	if isUpdateAvailable("v0.70.0", "v0.0.0-test") {
 		t.Fatal("documented test latest 0.0.0-test must not be advertised")
 	}
 }
@@ -167,9 +167,9 @@ func TestNotifierRefreshLatestDoesNotPersistOrAdvertiseSentinel(t *testing.T) {
 		},
 	}
 	n.refreshLatest(context.Background(), cachePath, "v0.70.0", false)
-	cache, err := LoadCache(cachePath)
+	cache, err := loadCache(cachePath)
 	if err != nil {
-		t.Fatalf("LoadCache: %v", err)
+		t.Fatalf("loadCache: %v", err)
 	}
 	if cache != nil {
 		t.Fatalf("cache = %#v, want sentinel omitted from latest", cache)
@@ -192,9 +192,9 @@ func TestNotifierRefreshLatestPersistsPublishedVersion(t *testing.T) {
 		},
 	}
 	n.refreshLatest(context.Background(), cachePath, "v0.70.0", false)
-	cache, err := LoadCache(cachePath)
+	cache, err := loadCache(cachePath)
 	if err != nil {
-		t.Fatalf("LoadCache: %v", err)
+		t.Fatalf("loadCache: %v", err)
 	}
 	if cache == nil || cache.LatestVersion != "v0.73.0" || !cache.CheckedAt.Equal(now) {
 		t.Fatalf("cache = %#v, want latest v0.73.0", cache)
@@ -283,9 +283,9 @@ efgh5678 amq_0.1.0_linux_amd64.tar.gz
 
 `) // trailing newline
 
-	checksums, err := ParseChecksums(data)
+	checksums, err := parseChecksums(data)
 	if err != nil {
-		t.Fatalf("ParseChecksums: %v", err)
+		t.Fatalf("parseChecksums: %v", err)
 	}
 	if checksums["amq_0.1.0_darwin_arm64.tar.gz"] != "abcd1234" {
 		t.Fatalf("checksum mismatch for darwin asset")
@@ -304,6 +304,7 @@ func TestAssetNameForCompanions(t *testing.T) {
 		{"amq-keepalive", "darwin", "amq-keepalive_0.1.0_darwin_arm64.tar.gz"},
 		{"amq-bridge", "linux", "amq-bridge_0.1.0_linux_amd64.tar.gz"},
 		{"amq-acp", "darwin", "amq-acp_0.1.0_darwin_arm64.tar.gz"},
+		{"amq-zap", "linux", "amq-zap_0.1.0_linux_amd64.tar.gz"},
 	}
 	for _, tc := range cases {
 		name, err := AssetNameFor(tc.binary, "v0.1.0", tc.goos, "arm64")
@@ -415,8 +416,8 @@ func TestClassifyInstallAgainstPrefixesFindsAnyCellar(t *testing.T) {
 	first := t.TempDir()
 	second := t.TempDir()
 	path := filepath.Join(second, "Cellar", "amq", "0.73.0", "bin", "amq")
-	if got := ClassifyInstallAgainstPrefixes(path, []string{first, second}); got != InstallHomebrew {
-		t.Fatalf("ClassifyInstallAgainstPrefixes(%q)=%v want %v", path, got, InstallHomebrew)
+	if got := classifyInstallAgainstPrefixes(path, []string{first, second}); got != InstallHomebrew {
+		t.Fatalf("classifyInstallAgainstPrefixes(%q)=%v want %v", path, got, InstallHomebrew)
 	}
 }
 
@@ -585,9 +586,9 @@ func TestSaveCacheWritesToIsolatedDefaultPath(t *testing.T) {
 	if err := SaveCache(path, want); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	got, err := LoadCache(path)
+	got, err := loadCache(path)
 	if err != nil {
-		t.Fatalf("LoadCache: %v", err)
+		t.Fatalf("loadCache: %v", err)
 	}
 	if got == nil || !got.CheckedAt.Equal(want.CheckedAt) || got.LatestVersion != want.LatestVersion {
 		t.Fatalf("cache = %#v want %#v", got, want)
@@ -619,7 +620,7 @@ func TestNotifierWaitLetsRefreshLandWithinBudget(t *testing.T) {
 		},
 	}
 	n.Start(context.Background())(time.Second)
-	cache, err := LoadCache(cachePath)
+	cache, err := loadCache(cachePath)
 	if err != nil || cache == nil || cache.LatestVersion != "v0.73.0" {
 		t.Fatalf("cache after wait = %#v, %v; want v0.73.0", cache, err)
 	}

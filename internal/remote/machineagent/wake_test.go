@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
 
 // pacedPasses runs pass in a worker paced by wake until the test ends; each pass's pace arrives on the result.
@@ -113,6 +114,9 @@ func TestMirrorWorkerWakesOnAFinishedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeChannel(t, s, b, machineChanA)
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
 	passes := pacedPasses(t, s, newWakeup("mirror", 50*time.Millisecond, time.Hour), s.mirrorTick)
 	settled(t, passes)
 
@@ -160,6 +164,9 @@ func TestMirrorWorkerWakesOnANewTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeChannel(t, s, b, machineChanA)
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
 	passes := pacedPasses(t, s, newWakeup("mirror", 50*time.Millisecond, time.Hour), s.mirrorTick)
 	settled(t, passes)
 

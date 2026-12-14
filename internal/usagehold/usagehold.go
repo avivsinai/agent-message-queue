@@ -42,14 +42,14 @@ func Conflicts(a, b usage.Account) bool {
 	return a.Provider == b.Provider && a.Home == b.Home
 }
 
-// HeldUntil is the earliest time at now a dispatch keyed k may be
+// heldUntil is the earliest time at now a dispatch keyed k may be
 // reserved. An unfinished attempt holds through its deadline plus its
 // interval, so a crashed or paused dispatch still spends its interval; a
 // finished one holds for its interval after completion, or for its failure
 // hold if longer, counted over the home's consecutive failures. When a finished attempt's times disagree, its completion counts from
 // the later of its finish and its deadline. An attempt reserved in the
 // future holds nothing.
-func HeldUntil(attempts []usage.Attempt, k usage.Account, now time.Time, rules Rules) time.Time {
+func heldUntil(attempts []usage.Attempt, k usage.Account, now time.Time, rules Rules) time.Time {
 	var conflicting []usage.Attempt
 	for _, a := range attempts {
 		if Conflicts(a.Key, k) && !future(a, now) {
@@ -125,7 +125,7 @@ func Next(provider string, homes []string, attempts []usage.Attempt, now time.Ti
 	var bestAt time.Time
 	for _, h := range homes {
 		k := usage.Account{Provider: provider, Home: h}
-		if now.Before(HeldUntil(attempts, k, now, rules)) {
+		if now.Before(heldUntil(attempts, k, now, rules)) {
 			continue
 		}
 		var last time.Time

@@ -117,7 +117,7 @@ type bridgeTurn struct {
 var errClaimed = errors.New("the request's receipt already exists")
 
 func bridgePath(me string, parts ...string) string {
-	return filepath.Join(append([]string{"agents", me, "extensions", extensionLayer}, parts...)...)
+	return filepath.Join(append([]string{fsq.AgentBase("", me), "extensions", extensionLayer}, parts...)...)
 }
 
 func isTerminal(event string) bool {
@@ -374,7 +374,7 @@ func (h *Host) cancelRequested(root *fsq.DeliveryRoot, ref string) bool {
 // inboxBusy reports whether a peer message waits in the inbox. A file the
 // host leaves in place does not count.
 func (h *Host) inboxBusy(root *fsq.DeliveryRoot) bool {
-	entries, err := root.ReadDir(filepath.Join("agents", h.cfg.Me, "inbox", "new"))
+	entries, err := root.ReadDir(fsq.MailboxRootRelativePath(h.cfg.Me, fsq.MailboxInboxNew))
 	if err != nil {
 		return false
 	}
@@ -541,6 +541,7 @@ func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, o
 	r := dialog.Request{
 		ID:       dialog.NewID(),
 		Harness:  "acp",
+		Kind:     dialog.HistoryKindPermission,
 		Session:  sessionID,
 		Tool:     toolTitle(req.ToolCall),
 		Text:     cutUTF8(approvalPrompt(req.ToolCall), maxPrompt),

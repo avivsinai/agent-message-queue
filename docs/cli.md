@@ -30,6 +30,7 @@ options not repeated here.
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
 - [amq upgrade](#amq-upgrade)
+- [amq zap](#amq-zap)
 - [amq env](#amq-env)
 - [amq coop](#amq-coop)
 - [amq swarm](#amq-swarm)
@@ -133,6 +134,7 @@ Commands:
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
   upgrade      Upgrade amq to the latest release
+  zap          Move an environment to another host and back
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
@@ -171,6 +173,8 @@ Exit codes:
 Use "amq <command> --help" for more information about a command.
 Use "amq-zap slot add --root R --control C" to register a queue family.
 Use "amq-zap pause|status|resume --root R" to control writes to that family.
+Use "amq-zap root export|import --root B FILE" to save or stage a paused family offline.
+Use "amq-zap root discard --root B --digest HASH" to discard only the staged copy.
 ```
 
 ## amq init
@@ -213,6 +217,8 @@ Options:
         Apply only when the recomputed preview matches this digest
   -default-session string
         Default session name
+  -external string
+        Comma-separated mailbox handles that launch never opens
   -fleet string
         Fleet file, in the format of .amq/launch.json, to check, preview, and write as this project's declaration
   -json
@@ -257,7 +263,7 @@ Options:
   -json
         Emit JSON output
   -launcher string
-        Launcher backend (auto or commands) (default "auto")
+        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
   -placement string
@@ -1092,8 +1098,21 @@ If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.
 
 Options:
   -all
-        Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch)
+        Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap)
   -y    Run the package-manager delegate without an AMQ confirmation; the manager may still prompt
+```
+
+## amq zap
+
+```text
+$ amq zap --help
+Usage:
+  amq zap ARGS...
+
+Run the amq-zap companion with ARGS unchanged. The companion is resolved next
+to the running amq executable first, then on PATH.
+
+Use "amq-zap --help" for companion commands and options.
 ```
 
 ## amq env
@@ -1258,7 +1277,7 @@ Use "amq peer <subcommand> --help" for details.
 ```text
 $ amq who --help
 Usage:
-  amq who [options]
+  amq who [--session <name>] [options]
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
@@ -1270,6 +1289,8 @@ Options:
         Agent handle (or AM_ME)
   -root string
         Root directory for the queue (default ".agent-mail")
+  -session string
+        Show only the named session
   -strict
         Error on unknown handles (default: send and reply warn)
 ```
@@ -1729,8 +1750,9 @@ Without --stale-resolved, send one decision labelled settled-through from me to 
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
 Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.
-This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
+This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason. Withdrawal bodies include the reason; chat-settlement markers keep it in context only; thread and trace display it.
 Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.
+An owner terminal can settle one question owed to user with --me user --requester <handle> --thread <id> --superseded-by <owner-message-id> --reason <text>. The owner message must be newer than the question and addressed to the requester. The marker records context.settled_in_chat; board and Buzz show 'settled in chat', and a late plain Buzz reply keeps main's answer-linked closing reply.
 Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.
 
 Options:
@@ -1759,7 +1781,7 @@ Options:
   -strict
         Error on unknown handles (default: send and reply warn)
   -superseded-by string
-        Newer request replacing the selected request
+        Newer request or owner chat message replacing the selected request
   -thread string
         Restrict to one thread id
   -yes
@@ -3090,7 +3112,7 @@ Options:
   -json
         Emit JSON output
   -launcher string
-        Launcher backend (auto or commands) (default "auto")
+        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
   -me string
         Agent handle (or AM_ME)
   -placement string

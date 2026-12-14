@@ -124,7 +124,7 @@ func TestStoreGrantKeepsTheNewerGrant(t *testing.T) {
 	}
 	// The floor is the newest grant's time and outlives its clear: a grant
 	// issued between the two is refused after the newer one ended.
-	if err := ClearGrant(stateDir, "l", "b", b.Digest); err != nil {
+	if err := clearGrant(stateDir, "l", "b", b.Digest); err != nil {
 		t.Fatal(err)
 	}
 	c := StoredGrant{Digest: "sha256:cc", Binding: "b", Generation: gen, IssuedAt: "2026-11-22T10:00:10Z", NotAfter: "2026-11-22T11:00:10Z"}

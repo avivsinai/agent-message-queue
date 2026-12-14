@@ -90,9 +90,9 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	return lookup(root, namespace, id, false)
 }
 
-// LookupSent accepts only the immutable record in the owner's outbox/sent.
+// lookupSent accepts only the immutable record in the owner's outbox/sent.
 // Inbox copies cannot establish that the owner originated the message.
-func LookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
+func lookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	return lookup(root, namespace, id, true)
 }
 
@@ -139,7 +139,7 @@ func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (t
 		leaves = []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
 	}
 	for _, leaf := range leaves {
-		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
+		path := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, leaf), id+".md")
 		h, err := format.ReadHeaderFileRoot(root, path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

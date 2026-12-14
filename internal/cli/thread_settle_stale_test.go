@@ -190,6 +190,55 @@ func TestThreadSettleStaleSettlementHonorsSourcePin(t *testing.T) {
 	}
 }
 
+// The delivery guard compares physical roots, never path spelling or a
+// prefix. A later reply error is separate from this guard's root decision.
+func TestDeliverStaleSettlementRootIdentity(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "root")
+	prefix := root + "-suffix"
+	for _, dir := range []string{root, prefix} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name      string
+		caller    string
+		wantMatch bool
+	}{
+		{name: "prefix-only sibling", caller: prefix},
+		{name: "unresolvable root", caller: filepath.Join(base, "missing")},
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Logf("symlink row unavailable: %v", err)
+	} else {
+		tests = append(tests, struct {
+			name      string
+			caller    string
+			wantMatch bool
+		}{name: "raw symlinked root", caller: alias, wantMatch: true})
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := deliverStaleSettlement(&commonFlags{Root: test.caller}, &board.Settlement{Root: root, OwedBy: "worker", RequestID: "not-present"})
+			mismatch := err != nil && strings.Contains(err.Error(), "differs from caller root")
+			if test.wantMatch {
+				if mismatch {
+					t.Fatalf("same physical root refused: %v", err)
+				}
+				return
+			}
+			if GetExitCode(err) != ExitContextMismatch || !mismatch {
+				t.Fatalf("caller root guard error = %v (exit %d)", err, GetExitCode(err))
+			}
+		})
+	}
+}
+
 // Review PR #2088: a base/session pin matching an explicit child root is a
 // valid source. It selects only the child's exact participants for writes.
 func TestThreadSettleStaleResolvedAcceptsPinnedChild(t *testing.T) {
@@ -308,11 +357,18 @@ func publishStaleSettleBoard(t *testing.T, root string, requests []struct{ from,
 
 func publishStaleSettleBoardAt(t *testing.T, root string, requests []struct{ from, to, thread, bead, subject string }, localSession, otherSession string, now time.Time) board.Store {
 	t.Helper()
+	scanRoot := root
 	boardRoot := root
 	if localSession != "" {
 		boardRoot = baseRootOf(root)
 	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = resolvedRoot
 	store := staleBoardStore(t, boardRoot)
+	boardRoot = store.BaseRoot
 	if requests != nil {
 		if err := store.Init(context.Background()); err != nil {
 			t.Fatal(err)
@@ -330,13 +386,13 @@ func publishStaleSettleBoardAt(t *testing.T, root string, requests []struct{ fro
 		{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "demo-remote"}, Title: "Other-session work", State: board.StateDone, UpdatedAt: now},
 	}
 	acquisition := board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Known: map[string]string{"demo-done": "closed", "demo-live": "in_progress", "demo-other": "closed", "demo-remote": "closed"}, Results: []board.NamedResult{
-		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{BaseRoot: root, Sessions: []board.SessionInfo{{Name: otherSession, Path: filepath.Join(baseRootOf(root), otherSession)}}}}},
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{BaseRoot: root, Sessions: []board.SessionInfo{{Name: otherSession, Path: filepath.Join(boardRoot, otherSession)}}}}},
 		{Name: "beads", Result: board.Result{Status: board.StatusOK, Namespace: filepath.Join(root, ".beads"), ObservedAt: now, Items: facts}},
 	}}}
-	scan := threadOpenScanRoot(root)
+	scan := threadOpenScanRoot(scanRoot)
 	roots := []thread.ScanRoot{scan}
 	if otherSession != "" {
-		roots = append(roots, thread.ScanRoot{Root: filepath.Join(baseRootOf(root), otherSession), Session: otherSession})
+		roots = append(roots, thread.ScanRoot{Root: filepath.Join(boardRoot, otherSession), Session: otherSession})
 	}
 	result, err := thread.CollectAll(roots, now.Add(-336*time.Hour), nil, nil)
 	if err != nil {
@@ -347,12 +403,12 @@ func publishStaleSettleBoardAt(t *testing.T, root string, requests []struct{ fro
 		atRoot := root
 		if entry.Thread == "work/other-session" {
 			session = otherSession
-			atRoot = filepath.Join(baseRootOf(root), otherSession)
+			atRoot = filepath.Join(boardRoot, otherSession)
 		}
 		for _, occurrence := range entry.Occurrences {
 			if occurrence.Session == otherSession {
 				session = otherSession
-				atRoot = filepath.Join(baseRootOf(root), otherSession)
+				atRoot = filepath.Join(boardRoot, otherSession)
 			}
 		}
 		copies := []board.MessageCopy{}
@@ -555,6 +611,7 @@ func TestThreadSettleStaleResolvedAllowsRequesterForMergedReviewOnly(t *testing.
 
 	now := time.Now().UTC()
 	store := staleBoardStore(t, root)
+	root = store.BaseRoot
 	if err := store.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -112,6 +112,15 @@ Floor sits under More. More also lists each declared team by session. `/<token>/
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
 
+The Team page also shows a read-only chart from the same team records and
+seat projection. One recorded coordinator sits above every open team.
+Each team puts consultants beside its declared lead, with coders below. Missing
+or ambiguous coordinators and leads, undeclared roles, and empty teams are
+named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
+Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
+the Inbox view. The same nested list works at desktop and phone widths,
+without execution controls or another data read.
+
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
@@ -326,8 +335,11 @@ marked overdue. A bead shows its `bd show` command.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
-("read by `<handle>` at `<time>`" or "delivered, not read yet"). A row
-counted here never counts in Needs you, the Inbox headline, or mail.
+("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
+settled by `amq thread settle --superseded-by <owner-message-id>` instead
+shows `settled in chat` and links the cited newer owner message; it is not
+an answer and has no delivery receipt. A row counted here never counts in
+Needs you, the Inbox headline, or mail.
 
 `Decided without you` lists two-way-door decisions an agent made on its
 own inside `decided_window` (default 24 h). The owner can overrule with
@@ -744,7 +756,9 @@ user's home print as `provider@~/relative`; other homes print as
 `provider@container:<opaque>`. The board falls back to the opaque alias when
 the home-relative form does not round-trip through settings. Both forms are
 accepted and declare the same account without publishing its absolute path.
-A declared
+Opaque aliases are scoped to this install's `board-label-key`. An alias from
+an older, pre-keyed board version is ignored with a non-fatal migration notice
+that names the current replacement. A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged
@@ -1294,6 +1308,34 @@ root contains identical IDs from two sessions. A matching reviewed event and
 task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
 
+### Ask routes
+
+`ask_routes` counts owner questions sent through AMQ and retained, resolved
+question dialogs left in chat, per session and seat. `amq_questions` uses the question's
+creation time and the sender's routing evidence, not a recipient copy's session;
+`dialog_questions` uses the dialog's resolution time. New history records have a
+typed `question` or `permission` kind. Pi Buzz action-gate dialogs and the trust
+prompt declare permission. Terminal prompts mirrored to Buzz, including terminal
+action-gate and granted-task approvals, stay untyped. Permissions are excluded. Older records
+without a kind, including pre-upgrade free-text-only evidence, add to
+`unknown_kind_dialogs`, never questions. History readers replace unrecognized kinds
+with unknown.
+Exact bindings and ready conversation records join a dialog to its seat. Pi uses
+its seat root before endpoint filtering. An ambiguous, reused, or proven on-board
+retired binding keeps its count with `seat_unresolved: true`, even when its old
+seat is live again. AMQ never guesses from display text. Dialogs outside the
+board roots are skipped. Invalid names and names without usable root evidence
+are reported only as `invalid binding` or `binding unavailable`.
+Unreadable history leaves the rest of retro intact and sets `dialog_unavailable`
+with a fixed, path-free `dialog_unavailable_cause`.
+`ask_route_facts` reports unavailable counts, dialog retention lower bounds,
+`amq_lower_bound` for incomplete, pruned, or absent AMQ history, malformed lines,
+and undated or unattributed AMQ questions. Any rotated dialog history makes dialog
+counts lower bounds. Text prints `at least` on each lower-bound count and cleans
+terminal control characters from seat labels. The report contains counts and typed identities
+only, never message bodies or dialog prompts. Comparison JSON names the rows
+`current_ask_routes` and `previous_ask_routes` and reads history once.
+
 ### Delivery outcomes
 
 Retro JSON includes a versioned `delivery` report. Its `since` and `until`
@@ -1560,7 +1602,9 @@ the base with an opaque reference before `#`, so delivery copies share one
 ref. Message namespaces, roots and copy roots use opaque references too.
 Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
 standing-order withdrawal actions resolve these public keys against the
-private exact keys; legacy raw keys still work. Source anchors use their own
+private exact keys; exact private raw keys still work. A retired unsalted
+public key is refused with a command that prints its current keyed form.
+Source anchors use their own
 source path's basename, such as `beads:beads.db:task-1`, and resolve through
 `--task`. Printed thread and settlement commands route through
 `amq env --session` and the project identity check, not a raw queue root;
@@ -1676,8 +1720,17 @@ transcript paths, per-file model stops, usage-listing IDs and raw roster working
 directories; the private board snapshot retains the evidence needed for Floor
 attribution, retry decisions and launch identity joins.
 Native container IDs in items, source facts, catalogue facts and related records
-are `container:<12 hex>` references. The hash input is `container`, the source
-kind and the raw ID, separated by NUL bytes. Native namespaces become
+are `container:<12 hex>` references. Random native UUID container references
+and usage account keys retain their source-qualified SHA-256 form.
+Path-derived Codex and Claude home/list namespaces, AMQ roots, message keys,
+duplicate-worktree suffixes and machine-history project IDs use HMAC-SHA-256
+with domain separation instead. The key is 32 random bytes in
+`~/.amq/board-label-key`, created once under a lock with mode `0600` and a
+private `0700` parent on Unix. It never enters public output or bridge
+payloads, and labels are scoped to one install. A corrupt, unsafe, unreadable
+or replaced key stops the board; there is no unsalted fallback. Losing the key
+rotates labels. Raw private records remain readable, but old HMAC values
+cannot be recovered. Native namespaces become
 `<source>:<opaque ID>`, without a config home. Claude namespace hashes cover
 the complete home/list key, so equal list IDs in different homes stay distinct;
 the container reference still hashes the raw list ID. Aliases and admission
@@ -1685,8 +1738,9 @@ anchors have the form `<source>:<opaque ID>:<task ID>`. Alias slices are copied 
 private task joins and source evidence stay raw.
 The work-item ID itself is unchanged. A previously saved Claude alias with a
 raw list ID or Codex alias with a raw goal namespace reports `task not found`
-from `--task`. Use the `task-...` card ID or the new public alias printed by
-the board. Without these keys, the
+from `--task`. A retired unsalted public alias reports the exact `amq-board
+catalogue` command for finding its current keyed form. Use the
+`task-...` card ID or the new public alias printed by the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
@@ -1892,6 +1946,27 @@ With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
 
+### Blocking-question popup
+
+On macOS, set `"notifications":{"popup":"blocking"}` in the user file
+`~/.amq/board.json` to show one modal popup at a time for new blocking owner
+questions. The default is `off`. A question gets one popup while the watch
+runs, including when the dialog closes without a pick. The dialog gives up
+after 10 minutes; the question stays open on the board and the phone.
+Turning the setting off cancels the active dialog and clears pending popups.
+
+| Question | Buttons |
+| --- | --- |
+| One or two options, no one-way door | `Open board`, then the exact option labels |
+| More than two options, no options, or a one-way door | `Open board` only |
+
+`Open board` is always the default button, so Return cannot accidentally
+answer a question. It opens the live board for this project and sends no
+reply. An option pick uses the same freshness, owner-environment, route and
+current-option checks as a board answer. The popup does not bypass one-way
+door sign-off or any mailbox guard. Popup failures are logged and do not stop
+source refreshes.
+
 Reads never fork a source pass. An explicit update or a command read whose
 confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's
 added directory watch reacts to it while the root is reachable. This request
@@ -1936,6 +2011,8 @@ Install resolves the login route without the shell's AMQ pins, prints the
 session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
+The service PATH is the install command's PATH, with the installed binary's
+directory first and duplicate directories removed. Reinstalling refreshes it.
 
 `--serve` installs a second unit running `amq-board serve` with the same
 working directory and session. A plain reinstall refreshes an existing
@@ -1949,7 +2026,8 @@ its listener handover.
 
 - On macOS the agents end in `amq-board.HASH.plist` and
   `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
-  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
+  `HASH` remains the unsalted store digest, so the service identity does not
+  rotate when `board-label-key` is lost. The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
   and watch output; the page uses `serve.log` beside it. Each has one rotated
   copy and holds at most 1 MiB.
 - On Linux the units end in `amq-board-HASH.service` and

@@ -14,9 +14,10 @@ import (
 
 // Config is persisted to meta/config.json and captures the initial setup.
 type Config struct {
-	Version    int      `json:"version"`
-	CreatedUTC string   `json:"created_utc"`
-	Agents     []string `json:"agents"`
+	Version    int       `json:"version"`
+	CreatedUTC string    `json:"created_utc"`
+	Agents     []string  `json:"agents"`
+	SendPeers  SendPeers `json:"send_peers,omitempty"`
 }
 
 // WriteConfig writes <root>/meta/config.json (path), taking the same config
@@ -73,6 +74,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.SendPeers.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -308,6 +312,9 @@ func MarshalPreservingUnknowns(original []byte, cfg Config) ([]byte, error) {
 // re-emitted as their original raw JSON. Keys come out sorted (map
 // marshalling), which is deterministic across writers.
 func marshalConfigPreservingUnknowns(original []byte, cfg Config) ([]byte, error) {
+	if err := cfg.SendPeers.Validate(); err != nil {
+		return nil, err
+	}
 	var raw map[string]json.RawMessage
 	if len(original) > 0 {
 		if err := json.Unmarshal(original, &raw); err != nil {

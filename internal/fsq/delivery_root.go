@@ -533,35 +533,49 @@ func (r *DeliveryRoot) EnsureRootDirs() error {
 // EnsureAgentDirs creates one agent's mailbox layout through the pinned root
 // capability.
 func (r *DeliveryRoot) EnsureAgentDirs(agent string) error {
-	if err := ValidateHandle(agent); err != nil {
-		return err
-	}
-	if err := r.VerifyBase(); err != nil {
-		return err
-	}
-	dirs := make([]string, 0, len(requiredMailboxLeaves))
-	for _, leaf := range requiredMailboxLeaves {
-		dirs = append(dirs, MailboxRootRelativePath(agent, leaf))
-	}
-	return r.mkdirAllSynced(syncIfCreated, dirs...)
+	return r.ensureAgentDirs(agent, syncIfCreated)
 }
 
-// EnsureAgentDirsSynced is EnsureAgentDirs for a caller about to publish the
-// mailbox: it re-syncs the whole ancestor chain even when every directory
-// already exists, because an earlier call may have created a level and died
-// before syncing it. Use it before a roster write names the handle.
+// EnsureAgentDirsSynced re-syncs all ancestors before publishing a mailbox,
+// even on retry after an interruption between creation and sync.
 func (r *DeliveryRoot) EnsureAgentDirsSynced(agent string) error {
-	if err := ValidateHandle(agent); err != nil {
+	return r.ensureAgentDirs(agent, syncAlways)
+}
+
+func (r *DeliveryRoot) ensureAgentDirs(agent string, mode durability) error {
+	dirs, err := r.mailboxDirs("", agent)
+	if err != nil {
 		return err
 	}
-	if err := r.VerifyBase(); err != nil {
+	return r.mkdirAllSynced(mode, dirs...)
+}
+
+// EnsureAgentDirsTransfer provisions only the prepared mailbox while the
+// destination holds its control lock and the transfer fence is closed.
+// Ordinary writers must use EnsureAgentDirs or EnsureAgentDirsSynced.
+func (r *DeliveryRoot) EnsureAgentDirsTransfer(session, agent string) error {
+	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session) || session == "threads") {
+		return fmt.Errorf("invalid mailbox session %q", session)
+	}
+	dirs, err := r.mailboxDirs(session, agent)
+	if err != nil {
 		return err
+	}
+	return r.mkdirAllSyncedHeld(syncAlways, dirs...)
+}
+
+func (r *DeliveryRoot) mailboxDirs(session, agent string) ([]string, error) {
+	if err := ValidateHandle(agent); err != nil {
+		return nil, err
+	}
+	if err := r.VerifyBase(); err != nil {
+		return nil, err
 	}
 	dirs := make([]string, 0, len(requiredMailboxLeaves))
 	for _, leaf := range requiredMailboxLeaves {
-		dirs = append(dirs, MailboxRootRelativePath(agent, leaf))
+		dirs = append(dirs, filepath.Join(session, MailboxRootRelativePath(agent, leaf)))
 	}
-	return r.mkdirAllSynced(syncAlways, dirs...)
+	return dirs, nil
 }
 
 // EnsureAgentDir creates exactly one mailbox leaf for an agent through the
@@ -710,6 +724,10 @@ func (r *DeliveryRoot) mkdirAllSynced(mode durability, dirs ...string) error {
 		return guardErr
 	}
 	defer release()
+	return r.mkdirAllSyncedHeld(mode, dirs...)
+}
+
+func (r *DeliveryRoot) mkdirAllSyncedHeld(mode durability, dirs ...string) error {
 	created := false
 	for _, dir := range dirs {
 		made, err := r.mkdirHeld(dir)
@@ -811,6 +829,12 @@ func (r *DeliveryRoot) mkdirHeld(dir string) (created bool, err error) {
 // path already exists. Callers that treat existence as idempotence must check
 // os.ErrExist rather than replacing the file.
 func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.FileMode) error {
+	return r.CreateExclusiveStream(relPath, perm, func(w io.Writer) error { return writeAll(w, data) })
+}
+
+// CreateExclusiveStream streams and syncs a new file below the pinned root.
+// As with CreateExclusiveFile, the caller owns parent directory sync.
+func (r *DeliveryRoot) CreateExclusiveStream(relPath string, perm os.FileMode, write func(io.Writer) error) error {
 	release, guardErr := zapfence.Guard(r.queueBase())
 	if guardErr != nil {
 		return guardErr
@@ -825,7 +849,7 @@ func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.
 			return err
 		}
 	}
-	return r.writeAndSync(relPath, data, perm)
+	return r.writeStreamAndSync(relPath, perm, write)
 }
 
 func (r *DeliveryRoot) writeAndSync(name string, data []byte, perm os.FileMode) (err error) {
@@ -899,6 +923,20 @@ func (r *DeliveryRoot) WriteFileAtomicStream(dir, filename string, perm os.FileM
 		return "", err
 	}
 	return r.replaceInExistingDir(dir, filename, perm, write)
+}
+
+// IsAtomicWriteTempName reports a private staging name for finalName.
+func IsAtomicWriteTempName(name, finalName string) bool {
+	prefix := "." + finalName + ".tmp-"
+	if !strings.HasPrefix(name, prefix) || len(name) == len(prefix) {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, prefix) {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
@@ -1274,7 +1312,7 @@ func (r *DeliveryRoot) RemoveDLQEnvelopeLock(agent, filename string) error {
 	if err := ValidateMessageFilename(filename); err != nil {
 		return err
 	}
-	err := r.Remove(filepath.Join("agents", agent, "dlq", "locks", filename+".lock"))
+	err := r.Remove(filepath.Join(MailboxRootRelativePath(agent, MailboxDLQLocks), filename+".lock"))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -1301,7 +1339,7 @@ func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*Deli
 		return fmt.Errorf("DLQ envelope lock callback is nil")
 	}
 	return r.WithPinnedBatch(func(batch *DeliveryRoot) error {
-		lockDir := filepath.Join("agents", agent, "dlq", "locks")
+		lockDir := MailboxRootRelativePath(agent, MailboxDLQLocks)
 		if err := batch.root.MkdirAll(lockDir, 0o700); err != nil {
 			return fmt.Errorf("prepare DLQ envelope lock directory: %w", err)
 		}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"net"
 	"net/http"
@@ -592,7 +593,7 @@ func (c *common) linkRoots() ([]string, error) {
 		return nil, err
 	}
 	roots := []string{m}
-	if am := os.Getenv("AM_ROOT"); am != "" && filepath.IsAbs(am) && !sameRoot(am, m) {
+	if am := os.Getenv(sessionpin.EnvRoot); am != "" && filepath.IsAbs(am) && !sameRoot(am, m) {
 		roots = append(roots, am)
 	}
 	return roots, nil
@@ -804,7 +805,7 @@ func linkAdd(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe)
 	if m, err := binding.MachineRoot(); err == nil {
 		others = append(others, m)
 	}
-	if am := os.Getenv("AM_ROOT"); am != "" && filepath.IsAbs(am) {
+	if am := os.Getenv(sessionpin.EnvRoot); am != "" && filepath.IsAbs(am) {
 		others = append(others, am)
 	}
 	for _, other := range others {

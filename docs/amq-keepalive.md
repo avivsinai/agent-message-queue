@@ -234,6 +234,10 @@ wake.
 amq-keepalive uninstall
 ```
 
+`install-launchd` preserves the install command's `PATH`, puts the installed
+binary's directory first, and removes duplicate directories. Reinstalling
+refreshes the `PATH` so the service finds the same tools as the installer.
+
 `install-launchd` and `uninstall` refuse to overwrite or remove an unrelated
 plist. Custom registry parent permissions are preserved.
 

@@ -264,7 +264,7 @@ type Result struct {
 // until it is trusted.
 const CodexRetrustNote = "Codex runs a new or changed hook only after you trust it in /hooks"
 
-func DefaultScriptPath() (string, error) {
+func defaultScriptPath() (string, error) {
 	home, err := registry.DefaultHome()
 	if err != nil {
 		return "", err
@@ -375,7 +375,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 		return Options{}, fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
 	}
 	if opts.ScriptPath == "" {
-		path, err := DefaultScriptPath()
+		path, err := defaultScriptPath()
 		if err != nil {
 			return Options{}, err
 		}

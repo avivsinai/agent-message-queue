@@ -21,6 +21,10 @@ func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	modelPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name, model string
 		keep        bool
@@ -41,7 +45,7 @@ func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
 				t.Fatalf("prepared request differs: path=%q want=%q keep=%t model=%q", captured.DeclarationPath, path, captured.KeepConversation, captured.Model)
 			}
 			if tt.model != "" {
-				if captured.ModelEdit == nil || captured.ModelEdit.Path != path || captured.ModelEdit.Written {
+				if captured.ModelEdit == nil || captured.ModelEdit.Path != modelPath || captured.ModelEdit.Written {
 					t.Fatalf("model plan = %+v", captured.ModelEdit)
 				}
 				if got := captured.Config.Agents[0].Command; !slices.Equal(got, []string{"claude", "--model", "new-model"}) {

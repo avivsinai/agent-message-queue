@@ -52,7 +52,7 @@ func (s Snapshot) ViewContext(ctx context.Context) Snapshot {
 	if s.evidence != nil {
 		publicKeys := s.evidence.publicKeys
 		if publicKeys == nil {
-			publicKeys = publicMessageKeyIndex(s.Messages)
+			publicKeys = publicMessageKeyIndex(s.Messages, s.labelKey)
 		}
 		s.evidence = newMessageSource(ctx, s.evidence.store)
 		s.evidence.publicKeys = publicKeys

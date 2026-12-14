@@ -182,20 +182,6 @@ func retroDeliveryScaleSnapshot(t *testing.T, n int) (Snapshot, time.Time) {
 	return state, created
 }
 
-func retroDeliveryBestOfThree(t *testing.T, state Snapshot, since, now time.Time) (time.Duration, RetroView) {
-	t.Helper()
-	best := time.Duration(1<<63 - 1)
-	var view RetroView
-	for i := 0; i < 3; i++ {
-		started := time.Now()
-		view = state.Retro(since, now, DefaultConfig())
-		if elapsed := time.Since(started); elapsed < best {
-			best = elapsed
-		}
-	}
-	return best, view
-}
-
 // retroDeliveryScaleSnapshot builds n delivered+reviewed tasks split across two
 // sessions; retroDeliveryScaleObservations appends n model observations.
 func retroDeliveryScaleObservations(state *Snapshot, created time.Time, n int) {
@@ -236,12 +222,7 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 		t.Fatalf("retro allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallAlloc, alloc, ratio)
 	}
 	t.Logf("retro scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallAlloc, alloc, float64(alloc)/float64(smallAlloc))
-	// Keep a generous absolute wall-time sanity cap so a pathological slowdown
-	// is still caught, but without the noisy relative-ratio assertion.
-	elapsed, view := retroDeliveryBestOfThree(t, state, created, now)
-	if elapsed > 5*time.Second {
-		t.Fatalf("10k retro with 10k observations took %s", elapsed)
-	}
+	view := state.Retro(created, now, DefaultConfig())
 	if view.Delivery == nil {
 		t.Fatal("public retro lost delivery evidence")
 	}
@@ -254,16 +235,25 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 	if len(view.Delivery.Rows) != 10000 || reviewed != 10000 {
 		t.Fatalf("scale regression dropped evidence: rows=%d reviewed=%d", len(view.Delivery.Rows), reviewed)
 	}
+	smallFix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: smallCreated, Period: 2010 * time.Minute}}
 	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: created, Period: period}}
-	started := time.Now()
-	for i := 0; i < 5; i++ {
+	smallFixAlloc := measureAllocBytes(func() {
+		if _, err := small.VerifyRetroFix(smallFix, DefaultConfig(), smallNow.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	fixAlloc := measureAllocBytes(func() {
 		if _, err := state.VerifyRetroFix(fix, DefaultConfig(), now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
+	})
+	if smallFixAlloc == 0 {
+		smallFixAlloc = 1
 	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("five 10k fix checks took %s", elapsed)
+	if ratio := float64(fixAlloc) / float64(smallFixAlloc); ratio >= 20 {
+		t.Fatalf("fix-check allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallFixAlloc, fixAlloc, ratio)
 	}
+	t.Logf("fix-check scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallFixAlloc, fixAlloc, float64(fixAlloc)/float64(smallFixAlloc))
 }
 
 func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {

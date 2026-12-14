@@ -1444,7 +1444,13 @@ func previewStaticCommand(plan AgentPlan) *PrepareCommand {
 			}
 		}
 	}
-	return &PrepareCommand{Argv: argv, Cwd: plan.Cwd, EnvOverlay: cloneEnv(plan.EnvOverlay)}
+	environment := cloneEnv(plan.EnvOverlay)
+	for _, key := range plan.ConversationEnv {
+		if environment[key] == plan.ConversationID {
+			environment[key] = "${conversation_id}"
+		}
+	}
+	return &PrepareCommand{Argv: argv, Cwd: plan.Cwd, EnvOverlay: environment}
 }
 
 func prepareRebindActions(binding *BindingRecord, observation prepareBindingObservation, boundDetect DetectResult, selectedBackend, selectedProfile, hostIdentity string) []PrepareRequiredAction {
@@ -1472,10 +1478,15 @@ func prepareRebindActions(binding *BindingRecord, observation prepareBindingObse
 }
 
 func prepareBindingForeign(binding BindingRecord, detect DetectResult, hostIdentity string) bool {
-	if hostIdentity == "" || detect.InstanceIdentity == "" {
+	if detect.InstanceIdentity == "" {
 		return true
 	}
-	if binding.HostIdentity != hostIdentity {
+	current := detect.hostIdentity()
+	// The binding and an explicit request identity are checked independently.
+	if compareHostIdentity(binding.HostIdentity, current) != identityMatch {
+		return true
+	}
+	if hostIdentity != "" && compareHostIdentity(hostIdentity, current) != identityMatch {
 		return true
 	}
 	return binding.InstanceIdentity != detect.InstanceIdentity

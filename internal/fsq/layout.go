@@ -57,14 +57,20 @@ func validateLegacyInspectableHandle(agent string) error {
 type MailboxLeaf string
 
 const (
-	MailboxInboxTmp   MailboxLeaf = "inbox/tmp"
-	MailboxInboxNew   MailboxLeaf = "inbox/new"
-	MailboxInboxCur   MailboxLeaf = "inbox/cur"
-	MailboxOutboxSent MailboxLeaf = "outbox/sent"
-	MailboxDLQTmp     MailboxLeaf = "dlq/tmp"
-	MailboxDLQNew     MailboxLeaf = "dlq/new"
-	MailboxDLQCur     MailboxLeaf = "dlq/cur"
-	MailboxReceipts   MailboxLeaf = "receipts"
+	MailboxInboxTmp    MailboxLeaf = "inbox/tmp"
+	MailboxInboxNew    MailboxLeaf = "inbox/new"
+	MailboxInboxCur    MailboxLeaf = "inbox/cur"
+	MailboxOutboxSent  MailboxLeaf = "outbox/sent"
+	MailboxDLQTmp      MailboxLeaf = "dlq/tmp"
+	MailboxDLQNew      MailboxLeaf = "dlq/new"
+	MailboxDLQCur      MailboxLeaf = "dlq/cur"
+	MailboxReceipts    MailboxLeaf = "receipts"
+	MailboxAckSent     MailboxLeaf = "acks/sent"
+	MailboxAckReceived MailboxLeaf = "acks/received"
+	// MailboxDLQLocks holds advisory-lock files. Purge removes one lock only
+	// after its envelope is gone; routine delivery never creates this leaf.
+	MailboxDLQLocks        MailboxLeaf = "dlq/locks"
+	MailboxReceiptsPending MailboxLeaf = "receipts-pending"
 	// MailboxFollowUps holds a sender's follow-up timers. It is created on
 	// first use and is not part of the required layout: a mailbox without it
 	// is complete.
@@ -178,8 +184,12 @@ func MailboxRootRelativePath(agent string, leaf MailboxLeaf) string {
 
 // Path helpers for standard mailbox directories.
 
+func AgentsRoot(root string) string {
+	return filepath.Join(root, "agents")
+}
+
 func AgentBase(root, agent string) string {
-	return filepath.Join(root, "agents", agent)
+	return filepath.Join(AgentsRoot(root), agent)
 }
 
 // AgentRemoteFiles holds the files an agent fetched for a remote prompt,
@@ -187,6 +197,14 @@ func AgentBase(root, agent string) string {
 // removes them by age and size like read mail.
 func AgentRemoteFiles(root, agent string) string {
 	return filepath.Join(AgentBase(root, agent), "remote-files")
+}
+
+func AgentInbox(root, agent string) string {
+	return filepath.Join(AgentBase(root, agent), "inbox")
+}
+
+func AgentOutbox(root, agent string) string {
+	return filepath.Join(AgentBase(root, agent), "outbox")
 }
 
 func AgentInboxTmp(root, agent string) string {
@@ -365,6 +383,10 @@ type MailboxInventory struct {
 	AgentsState        MailboxPathState
 	AgentsIssue        string
 	RepairAuthorized   bool
+	// AuditNote records that part of the audit did not run on this platform
+	// (for example the per-directory mode audit). It is informational only and
+	// never changes a mailbox or check status.
+	AuditNote string
 }
 
 type MailboxRepairFailure struct {
@@ -659,6 +681,7 @@ func inspectMailboxLayoutCapability(rootCap *layoutDirCapability, cfg mailboxAct
 		ActiveConfigIssue:  configIssue,
 		ConfiguredAgents:   append([]string(nil), cfg.Agents...),
 		RepairAuthorized:   configStatus == "ok",
+		AuditNote:          mailboxModeAuditNote,
 	}
 
 	configured := make(map[string]bool, len(cfg.Agents))

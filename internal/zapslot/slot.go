@@ -1,0 +1,288 @@
+// Package zapslot owns the host-local registry of transferable environments.
+package zapslot
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+)
+
+const SlotFilename = "slot.json"
+
+var (
+	ErrExists = errors.New("SLOT_EXISTS: environment is already registered on this host")
+	ErrMoved  = errors.New("SLOT_MOVED: registered root identity does not match")
+)
+
+type Slot struct {
+	Version      int       `json:"version"`
+	Env          string    `json:"env"`
+	Root         string    `json:"root"`
+	RootIdentity string    `json:"root_identity"`
+	Workspace    string    `json:"workspace"`
+	Control      string    `json:"control"`
+	PeerHostID   string    `json:"peer_host_id"`
+	Incarnation  string    `json:"incarnation"`
+	Created      time.Time `json:"created"`
+}
+
+type indexEntry struct {
+	// Retired reserves a fork's former name without exposing it as a live slot.
+	Retired bool   `json:"retired,omitempty"`
+	Version int    `json:"version"`
+	Env     string `json:"env"`
+	Control string `json:"control"`
+}
+
+func validate(s Slot) error {
+	for _, path := range []string{s.Root, s.Workspace, s.Control} {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil || resolved != path {
+			return errors.New("SLOT_INVALID: root, workspace and control must be existing canonical paths")
+		}
+	}
+	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
+		s.RootIdentity == "" || !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.Control) ||
+		bridge.ValidateHost(s.PeerHostID) != nil || len(s.Incarnation) != 32 ||
+		strings.Trim(s.Incarnation, "0123456789abcdef") != "" || s.Created.IsZero() {
+		return fmt.Errorf("SLOT_INVALID: version=%d env=%q root=%q identity=%t workspace=%q control=%q peer=%q incarnation=%q created=%v",
+			s.Version, s.Env, s.Root, s.RootIdentity != "", s.Workspace, s.Control, s.PeerHostID, s.Incarnation, s.Created)
+	}
+	return nil
+}
+
+func decode(data []byte, value any) error {
+	if format.RejectDuplicateJSONKeysFold(data, "") != nil {
+		return errors.New("SLOT_INVALID: duplicate JSON key")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(value) != nil {
+		return errors.New("SLOT_INVALID: malformed JSON")
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("SLOT_INVALID: trailing JSON value")
+	}
+	return nil
+}
+
+func readIndex(env string) (indexEntry, error) {
+	raw, present, err := amqhome.ReadZapSlotIndex(env)
+	if !present {
+		if err != nil {
+			return indexEntry{}, err
+		}
+		return indexEntry{}, os.ErrNotExist
+	}
+	if err != nil {
+		return indexEntry{}, err
+	}
+	var entry indexEntry
+	if err := decode(raw, &entry); err != nil || entry.Version != 1 || entry.Env != env || !filepath.IsAbs(entry.Control) {
+		return indexEntry{}, errors.New("SLOT_INVALID: index does not match environment")
+	}
+	return entry, nil
+}
+
+// Load resolves the index and verifies both the binding and root identity.
+func Load(env string) (Slot, error) {
+	entry, err := readIndex(env)
+	if err != nil {
+		return Slot{}, err
+	}
+	if entry.Retired {
+		return Slot{}, zaptx.ErrSuperseded
+	}
+	s, err := loadControl(entry.Control)
+	if err != nil {
+		return Slot{}, err
+	}
+	if s.Env != env || s.Control != entry.Control {
+		return Slot{}, errors.New("SLOT_INVALID: index and slot disagree")
+	}
+	identity, err := fsq.StableTreeIdentity(s.Root)
+	if err != nil {
+		return Slot{}, err
+	}
+	if !fsq.SamePersistedTreeIdentity(identity, s.RootIdentity) {
+		return Slot{}, ErrMoved
+	}
+	_, marker, err := zapgate.Status(s.Root)
+	if err != nil {
+		return Slot{}, err
+	}
+	if marker.Control != s.Control || marker.Env != s.Env || marker.Incarnation != s.Incarnation {
+		return Slot{}, errors.New("SLOT_INVALID: slot and gate binding disagree")
+	}
+	return s, nil
+}
+
+func loadControl(control string) (Slot, error) {
+	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(control, SlotFilename), 64*1024)
+	if err != nil {
+		return Slot{}, err
+	}
+	var s Slot
+	if err := decode(raw, &s); err != nil || validate(s) != nil {
+		return Slot{}, errors.New("SLOT_INVALID: malformed slot record")
+	}
+	return s, nil
+}
+
+// List returns registered environments in stable name order.
+func List() ([]Slot, error) {
+	dir, exists, err := amqhome.ZapSlotsDir()
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return []Slot{}, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []Slot{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []Slot{}
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		env, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || fsq.ValidateHandle(env) != nil {
+			return nil, errors.New("SLOT_INVALID: unexpected index filename")
+		}
+		s, err := Load(env)
+		if errors.Is(err, zaptx.ErrSuperseded) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Env < out[j].Env })
+	return out, nil
+}
+
+func publishIndex(env, control string, retired bool) error {
+	entry, err := json.Marshal(indexEntry{Version: 1, Env: env, Control: control, Retired: retired})
+	if err != nil {
+		return err
+	}
+	return amqhome.WriteZapSlotIndex(env, entry)
+}
+
+// Add writes the slot before the binding commit and its index afterward,
+// under the environment and gate control locks. A retry recovers the durable
+// identity from an exact interrupted reservation, not fresh CLI-generated
+// incarnation or timestamp values.
+func Add(s Slot) error {
+	if err := validate(s); err != nil {
+		return err
+	}
+	return amqhome.LockZapSlot(s.Env, func() error {
+		if _, err := readIndex(s.Env); err == nil {
+			return ErrExists
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		writeIndex := func() error { return publishIndex(s.Env, s.Control, false) }
+		prepare := func(m zapgate.Marker) error {
+			if m.RootPath != s.Root || m.RootToken != s.RootIdentity || m.Control != s.Control {
+				return errors.New("SLOT_INVALID: canonical gate and slot records disagree")
+			}
+			_, err := fsq.WriteStateFile(s.Control, SlotFilename, raw, 0600)
+			return err
+		}
+		err = zapgate.SlotAddWithPublication(s.Root, s.Control, s.Env, s.Incarnation, &zapgate.SlotPublication{
+			Prepare: prepare,
+			Publish: func(zapgate.Marker) error { return writeIndex() },
+		})
+		if !errors.Is(err, zapgate.ErrAlreadyBound) {
+			return err
+		}
+		// An interrupted publication already has its durable slot and binding.
+		// Reuse that identity and refuse a different operator reservation.
+		// Revalidate every fact under the control lock before publishing.
+		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
+			g, marker, statusErr := zapgate.Status(s.Root)
+			if statusErr != nil || g.Env != s.Env || marker.Control != s.Control ||
+				marker.RootPath != s.Root || marker.RootToken != s.RootIdentity {
+				return err
+			}
+			current, loadErr := loadControl(s.Control)
+			stable := current
+			stable.Incarnation, stable.Created = s.Incarnation, s.Created
+			if loadErr != nil || stable != s || g.Incarnation != current.Incarnation {
+				return errors.New("SLOT_INVALID: incomplete registration has a different or missing slot record")
+			}
+			return writeIndex()
+		})
+	})
+}
+
+// Remove removes only the registry records. The root and gate history stay.
+func Remove(env string) error {
+	return amqhome.LockZapSlot(env, func() error {
+		s, err := Load(env)
+		if err != nil {
+			return err
+		}
+		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
+			current, err := loadControl(s.Control)
+			if err != nil || current != s {
+				return errors.New("SLOT_INVALID: slot changed during removal")
+			}
+			entry, err := readIndex(env)
+			if err != nil || entry.Control != s.Control {
+				return errors.New("SLOT_INVALID: index changed during removal")
+			}
+			g, marker, err := zapgate.Status(s.Root)
+			if err != nil {
+				return err
+			}
+			if g.State != zapgate.StateOpen {
+				return errors.New("SLOT_NOT_REMOVABLE: gate must be open")
+			}
+			if _, err := zaptx.Observe(marker, g); err != nil {
+				return fmt.Errorf("SLOT_NOT_REMOVABLE: a transaction is in flight or its journal is unreadable: %w", err)
+			}
+			if err := amqhome.RemoveZapSlotIndex(env); err != nil {
+				return err
+			}
+			index, err := amqhome.ZapSlotIndex(env)
+			if err != nil {
+				return err
+			}
+			if err := fsq.SyncDir(filepath.Dir(index)); err != nil {
+				return err
+			}
+			if err := os.Remove(filepath.Join(s.Control, SlotFilename)); err != nil {
+				return err
+			}
+			return fsq.SyncDir(s.Control)
+		})
+	})
+}

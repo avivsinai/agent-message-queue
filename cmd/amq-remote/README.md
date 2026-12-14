@@ -64,7 +64,7 @@ amq-remote detach --self | --name NAME | --all
 amq-remote bindings
 amq-remote dialogs [--days N | --open] [--json]
 amq-remote channel reset NAME
-amq-remote mirror on|off|people|status --self | --name NAME
+amq-remote mirror on|off|status --self | --name NAME
 amq-remote link add NAME URL --code CODE
 amq-remote link keys add NAME --code CODE
 amq-remote link local-key NAME
@@ -135,8 +135,8 @@ commands that take it are listed under [Common flags](#common). `serve` and
 ## Status line
 
 `amq-remote statusline` prints one status-line segment for a session bound
-to Buzz: `📡 buzz`, `📡 buzz (mirror off)` or `📡 buzz (mirror people)`
-when that mirror mode is selected. It prints nothing for an unknown session,
+to Buzz: `📡 buzz` for the default agent-to-human mode (mirror off) or
+`📡 buzz (mirror on)` for remote control. It prints nothing for an unknown session,
 an ended or detached binding,
 or any error, and always exits 0, so a status line never shows an error. It
 reads only the binding files: no network, no process scan, no lock, no write.
@@ -458,8 +458,8 @@ It has its own key, a grant the owner signs, and connects
 directly to the relay. The owner reads and writes in the Buzz app. No Buzz
 desktop app is needed. For each session that attaches it makes a private
 channel, adds the owner as an admin and mentions them, and posts that
-session's approval dialogs and its mirror. An owner's message in that
-channel reaches the session. Until the session answers, the channel shows
+session's approval dialogs. After `mirror on`, it also posts the session's
+mirror. An owner's message in that channel reaches the session. Until the session answers, the channel shows
 the agent as working (a Buzz typing pulse every 3 seconds, for at most
 30 minutes).
 
@@ -679,10 +679,14 @@ service runs. A temporary build (`go run`) is refused. The service restarts
 `up` for the same root while the service runs exits 6, and while a manual `up`
 runs, the service retries every 10 s and takes over when it stops.
 
-`amq-remote service status` reports the root the installed unit runs and its
-state: `current` (the unit install would write now), `stale` (another
-`amq-remote` binary: install again), `other_root`, or `missing`; and whether
-its process runs now. `amq-remote service uninstall` stops the service and
+Install preserves the installing command's `PATH`, with the installed binary's
+directory first and duplicates removed. Reinstalling refreshes it. Entries
+containing a newline or another control character are omitted with a warning.
+
+`amq-remote service status` reports the root the installed unit runs, its
+stored service `PATH`, and its state: `current` (the unit install would write
+now, apart from the stored `PATH`), `stale` (another `amq-remote` binary:
+install again), `other_root`, or `missing`; and whether its process runs now. `amq-remote service uninstall` stops the service and
 removes its unit; when the stop fails (no login session to reach), it still
 removes the unit and says that the running endpoint stops at logout. Neither
 command changes a unit it did not write. `doctor` names `service install` when
@@ -866,13 +870,7 @@ check. When the
 post is still not confirmed after 10 minutes, or the relay refused it, the
 machine agent sends the handle one message from `amq-remote` labelled
 `post-uncertain`. An answer of unknown outcome may still arrive late; a refused
-one will not. A second
-`amq reply` to the same message is dropped. If the owner still needs the
-answer, send it, starting with "May be a repeat:", as
-`amq send --to user --kind question` (see
-[Requests to the owner](#requests-to-the-owner)). Do not close that request:
-only open requests are posted, so one closed before it is posted is never
-shown. The owner's reply closes it.
+one will not.
 
 For a Codex mailbox session, attach first checks whether the app-server daemon
 has its thread loaded. Otherwise it records the nearest invoking ancestor whose
@@ -1351,8 +1349,11 @@ always and deny accepts only a number as an approval, and a dialog that asks
 for text takes any reply. The first answer
 wins, in Buzz or in the terminal, and
 the message is edited with the outcome. A Claude Code question with one
-single-select question shows its choices; a reply with the number, or with
-other text, is the answer. A question with more than one part, a multi-select
+single-select question shows its choices; a reply with ASCII digits and an
+optional trailing dot picks that number. Other text is the answer only when
+the dialog accepts free text. An unreadable unrelated owner-question record
+does not intercept a dialog thread reply. Expired unreadable question records
+are pruned by file time. A question with more than one part, a multi-select
 question and a plan approval show their text and are answered in the terminal.
 
 Once the Claude hook is installed, every Claude Code session on the machine
@@ -1408,9 +1409,48 @@ and its default or reply time, if set. Reply in the thread of that post to
 send the agent an AMQ reply from `user`. The agent can keep working while
 the request is open.
 
+A question with a valid `context.decision` also shows its numbered options,
+any summaries, the recommended option, and its reason. Reply with a number or
+an option label. Label matching ignores case and Unicode normalization
+differences when the match is unique. The AMQ answer carries the exact canonical
+label and a digest of the question text shown in the post. Unknown text,
+an invalid number, a changed post, or a second pick is refused without an AMQ
+answer. Before accepting a pick, the agent rechecks that the original question
+is still open and that the saved ordered options and reply destination match
+it. Unreadable or ambiguous question state is refused, not treated as session
+input. An exact retry of the same signed event writes nothing new. A question
+without a valid decision keeps free-text replies. A numeric-looking label,
+a summary with a control character, or a decision post over the text bound
+uses the plain-question form instead. New sends and replies reject summary
+control characters; older messages remain readable. A terminal answer marks
+the record `closing` before the post edit, so a later phone reply cannot add
+a second answer while the edit is retried.
+
 The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
-`→ Answered` for another AMQ answer from the owner, `→ Closed by <handle>`
-when the requester closes it, or `→ Expired` after 14 days.
+`→ Answered` for another AMQ answer from the owner, `→ settled in chat`
+when an owner settlement cites a newer owner message, `→ Closed by <handle>`
+when the requester closes it, or `→ Expired` after 14 days. A reply to a
+closed plain question keeps main's answer-linked closing reply. A closed
+decision question stays `Already answered`.
+Buzz answers and `amq thread settle` owner withdrawals share one bounded
+root lock. Other AMQ replies do not take that lock. The single host-local
+`meta/reply.lock` bounds lock files at one per queue root, and lock waits are
+bounded at five seconds. Unreadable live question state gets a typed refusal.
+An absent question counts as closed, but an unreadable target with no valid
+copy refuses without publishing. If the lock is unavailable, a plain reply
+falls back to exact ordinary mail, while a decision reply refuses as busy
+without a claim or answer.
+
+Pruning an ask or dialog leaves a 30-day tombstone with its event id, kind
+and pruning time, but no words. A reply to an unexpired tombstone, a resolved
+dialog awaiting pruning, or an unreadable or stale-signed ask record is an orphan. It never runs a command,
+answers a dialog, or becomes session input. The owner gets one not-delivered
+acknowledgement with an 80-rune excerpt and a reason. The `Owner` handler gives
+that acknowledgement even without an active route; machine subscriptions still
+include only active routes. The event log records only the event id and reason.
+A signed-event retry writes no second acknowledgement. Other thread replies
+keep their normal session and command paths. A tombstone older than 30 days,
+or a record pruned before this change, also keeps those normal paths.
 
 Reactions do not answer these requests. Each post belongs to the requesting
 session's channel. There is no machine-wide channel, and requests from other
@@ -1419,9 +1459,10 @@ sessions or native bindings stay on the AMQ board.
 
 ### Turns in the session's channel
 
-The machine agent's channel of a Claude, Codex or pi session also shows each
-turn of the session, wherever it started: the terminal, the desktop app, a
-Buzz message, a peer session or a background task. One message shows one
+The machine agent's channel of a Claude, Codex or pi session shows approval
+dialogs by default. After `mirror on` it also shows each turn of the session,
+wherever it started: the terminal, the desktop app, a Buzz message, a peer
+session or a background task. One message shows one
 turn. It appears when the model first answers and shows `… running` with the
 tools used so far. While the turn runs it is updated at most every 30 s
 while what it shows changes (new tools or an interrupt; elapsed time alone is
@@ -1471,27 +1512,26 @@ long stop the newest turn is shown with the number of turns left out. Each
 turn is posted at most once, as one signed event; a post whose outcome is
 unknown is sent again only as that same event.
 
-An owner message in the channel that is exactly `mirror off`, `mirror on`
-or `mirror people` (case ignored) switches this for that session and is not
-delivered to it.
+An owner message in the channel that is exactly `mirror off` or `mirror on`
+(case ignored) switches this for that session and is not delivered to it.
 The switch counts only as its signed event, fetched from the relay and
 signed by the owner's key; with no verified event it does not apply, and the
 channel gets one line saying why. A switch signed before the decision that
 set the mirror as it is does not apply.
-`amq-remote mirror on|off|people|status --self` (or `--name NAME`) is the
-same switch from the session's terminal, and always applies. While it is off,
-turns that end are not shown later. A turn that runs when the mirror is turned
-off ends its message with `■ ended (mirror off)`, and that message is not
-updated again. People mode shows only turns a person typed into the session,
-including slash commands, images, pasted text and shell commands. It suppresses
-AMQ doorbells, background tasks, other sessions and teammates, scheduled tasks,
-and Buzz turns. Auto-continuations are skipped because the fold does not carry
-the earlier turn's cause. Turns that ended while suppressed are not posted
-after switching to `on`; a turn still running at that switch can post at its
-end. The default is `on`. The mode belongs to the binding name: when the
-session ends or detaches, its mirror state is removed but its mode is kept,
-so a session that attaches again under the same name (a restart) is in the
-mode it was in.
+`amq-remote mirror on|off|status --self` (or `--name NAME`) is the same
+switch from the session's terminal, and always applies. Agent-to-human is
+the default: the mirror is off, so the owner gets the agent's questions,
+results and blockers, and approval dialogs, without every turn. `mirror on`
+opts into full remote control: every turn is mirrored. While off, turns that
+end are not shown later; a turn still running at that switch can post at its
+end. A turn that runs when the mirror is turned off ends its message with
+`■ ended (mirror off)`, and that message is not updated again.
+
+A binding with no stored mode starts off; an explicit `on` or `off` choice
+is kept. A legacy `people` marker reads as off and is removed at the next
+mode write. The mode belongs to the binding name: when the session ends or
+detaches, its mirror state is removed but its mode is kept, so a session
+that attaches again under the same name (a restart) is in the mode it was in.
 
 Codex needs no hook: Codex approvals reach Buzz only for a session on the
 Codex app-server (`codex app-server daemon start`, then `codex --remote

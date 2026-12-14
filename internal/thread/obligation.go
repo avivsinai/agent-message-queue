@@ -106,6 +106,12 @@ type Obligation struct {
 // may act for an owner by exact reference.
 const HumanHandle = "user"
 
+// OwnerCarrierHandle identifies a mailbox that carries owner prompts and replies.
+const (
+	BuzzCarrierHandle   = "buzz"
+	RemoteCarrierHandle = "amq-remote"
+)
+
 // Open reports whether the obligation is still owed: neither closed nor
 // created before the cutoff.
 func (ob *Obligation) Open() bool {

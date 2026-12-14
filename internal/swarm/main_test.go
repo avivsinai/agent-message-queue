@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 // TestMain keeps the teams and tasks directories under the temp HOME each
@@ -13,7 +13,7 @@ import (
 // each test's temp root.
 func TestMain(m *testing.M) {
 	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
-	for _, name := range []string{sessionguard.EnvRoot, sessionguard.EnvBaseRoot, sessionguard.EnvSession, sessionguard.EnvRootID, sessionguard.EnvBaseRootID} {
+	for _, name := range []string{sessionpin.EnvRoot, sessionpin.EnvBaseRoot, sessionpin.EnvSession, sessionpin.EnvRootID, sessionpin.EnvBaseRootID} {
 		_ = os.Unsetenv(name)
 	}
 	os.Exit(m.Run())

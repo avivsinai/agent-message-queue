@@ -2,6 +2,7 @@ package board
 
 import (
 	"html"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,8 +28,19 @@ func requestMessage(id, kind, thread, from string, to []string, session string, 
 	return Message{Namespace: "/base", Key: "/base#" + id, Root: root, Session: session, Copies: []MessageCopy{{Root: root, Session: session, Agents: append([]string{from}, to...)}}, ID: id, Thread: thread, From: from, To: to, Subject: "subject " + id, Kind: kind, Body: "body " + id, Created: at.Format(time.RFC3339Nano), Refs: refs, EvidenceHash: digestValue(id)}
 }
 
+func requestMessageAtRoot(message Message, root string) Message {
+	message.Namespace = filepath.Dir(root)
+	message.Key = message.Namespace + "#" + message.ID
+	message.Root = root
+	for i := range message.Copies {
+		message.Copies[i].Root = root
+	}
+	return message
+}
+
 func requestSnapshot(messages ...Message) Snapshot {
 	s := Snapshot{
+		labelKey:  testLabelKey,
 		ProjectID: "project-test",
 		Input:     Input{Dir: "/work", Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, AMQ: &AMQContext{Project: "proj"}}}, {Name: "amq-history", Result: Result{Status: StatusOK}}}},
 		Tasks:     map[string]Task{},
@@ -40,6 +52,27 @@ func requestSnapshot(messages ...Message) Snapshot {
 		s.Messages[m.Key] = m
 	}
 	return s
+}
+
+func TestRequestEvidenceDigestKeyedOnlyForPathEvidence(t *testing.T) {
+	absolute := requestMessage("absolute", "todo", "work", "lead", []string{"worker"}, "s1", requestNow)
+	first := requestSnapshot(absolute).RequestView(requestNow).Recent[0].EvidenceDigest
+	otherState := requestSnapshot(absolute)
+	otherState.labelKey = []byte("abcdef0123456789abcdef0123456789")
+	second := otherState.RequestView(requestNow).Recent[0].EvidenceDigest
+	if first == second {
+		t.Fatal("path-bearing request evidence ignored the install key")
+	}
+	relative := requestMessage("relative", "todo", "work", "lead", []string{"worker"}, "s1", requestNow)
+	relative.Namespace, relative.Key, relative.Root = "base", "base#relative", "base/s1"
+	relative.Copies = []MessageCopy{{Root: "base/s1", Session: "s1", Agents: []string{"lead", "worker"}}}
+	legacyFirst := requestSnapshot(relative).RequestView(requestNow).Recent[0].EvidenceDigest
+	otherState = requestSnapshot(relative)
+	otherState.labelKey = []byte("abcdef0123456789abcdef0123456789")
+	legacySecond := otherState.RequestView(requestNow).Recent[0].EvidenceDigest
+	if legacyFirst != legacySecond {
+		t.Fatal("relative-only request evidence changed with the install key")
+	}
 }
 
 func TestRequestScopeNeedsTheRootThatNamesTheHandle(t *testing.T) {
@@ -145,7 +178,7 @@ func TestAnsweredOwnerLeavesOnlyWorkersObligation(t *testing.T) {
 	q.ReplyBy = requestNow.Format(time.RFC3339)
 	answer := requestMessage("answer", "answer", "work", reservedHuman, []string{"lead"}, "s1", requestNow, q.ID)
 	m := requestSnapshot(q, answer).Project(DefaultConfig(), requestNow, "test")
-	if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(q.Key) || m.Asks[0].Owner != (Participant{Session: "s1", Handle: "worker"}) || !m.Requests.Recent[0].Open {
+	if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(q.Key, testLabelKey) || m.Asks[0].Owner != (Participant{Session: "s1", Handle: "worker"}) || !m.Requests.Recent[0].Open {
 		t.Fatalf("asks = %+v, request open = %v", m.Asks, m.Requests.Recent[0].Open)
 	}
 	for _, panel := range renderedOwnerPanels(t, m) {
@@ -262,7 +295,11 @@ func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
 // Field: obligations for a closed bead or merged PR were triaged by hand.
 // The reduced obligation and evidence, not prose, produce a one-request command.
 func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
-	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-60*24*time.Hour))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	routed := requestMessageAtRoot(requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-60*24*time.Hour)), root)
 	s := requestSnapshot(routed)
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Fact: Item{State: StateDone}}
 	view := s.RequestView(requestNow)
@@ -270,14 +307,14 @@ func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
 	if r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.Settlement == nil || r.Settlement.RequestID != routed.ID {
 		t.Fatalf("older resolved request = %+v", r)
 	}
-	selected := SettledRequests(view, "reviewer", "s1", "/base/s1", nil)
+	selected := SettledRequests(view, "reviewer", "s1", root, nil)
 	if len(selected) != 1 || selected[0].NotYours || selected[0].Settlement == nil {
 		t.Fatalf("exact local settlement selection = %+v", selected)
 	}
-	if got := SettledRequests(view, "reviewer", "", "/base/s1", nil); len(got) != 1 || !got[0].NotYours || got[0].Settlement == nil {
+	if got := SettledRequests(view, "reviewer", "", root, nil); len(got) != 1 || !got[0].NotYours || got[0].Settlement == nil {
 		t.Fatalf("base seat inherited child authority: %+v", got)
 	}
-	done := requestMessage("done", "status", routed.Thread, "reviewer", []string{"builder"}, "s1", requestNow, routed.ID)
+	done := requestMessageAtRoot(requestMessage("done", "status", routed.Thread, "reviewer", []string{"builder"}, "s1", requestNow, routed.ID), root)
 	done.Labels = []string{"done"}
 	done.Notify = format.NotifyPassive
 	after := requestSnapshot(routed, done)

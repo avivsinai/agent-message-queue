@@ -440,14 +440,14 @@ func rejectDuplicateKeys(data []byte, path string, fold bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	policy := jsonkeys.JSONKeyPolicy{Path: path, ObjectOnly: true}
 	if fold {
-		policy.FoldKey = FoldJSONKey
+		policy.FoldKey = foldJSONKey
 	}
 	return jsonkeys.WalkJSONKeys(dec, policy)
 }
 
-// FoldJSONKey returns the Unicode simple-fold identity used by encoding/json's
+// foldJSONKey returns the Unicode simple-fold identity used by encoding/json's
 // struct field matching. Equal-fold keys have the same result.
-func FoldJSONKey(key string) string {
+func foldJSONKey(key string) string {
 	var folded strings.Builder
 	folded.Grow(len(key))
 	for _, r := range key {
@@ -505,6 +505,21 @@ func ParseDecision(context map[string]any) (Decision, bool, error) {
 		return Decision{}, true, err
 	}
 	return d, true, nil
+}
+
+// ValidateDecisionForWrite applies the rules that cannot be imposed on old
+// messages at read time. Other decision validation remains in ParseDecision.
+func ValidateDecisionForWrite(context map[string]any) error {
+	decision, ok, err := ParseDecision(context)
+	if err != nil || !ok {
+		return err
+	}
+	for i, option := range decision.Options {
+		if strings.ContainsFunc(option.Summary, IsControl) {
+			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)
+		}
+	}
+	return nil
 }
 
 func (d Decision) validate() error {

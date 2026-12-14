@@ -216,8 +216,8 @@ func TestManagedLaunchWarningSkipsProjectExecutables(t *testing.T) {
 	}
 	output := captureWakeStderr(t, func() {
 		warnShadowedHarness(selected, selected, &launch.ExecutionTicket{
-			ProjectRoot: project, Provider: launch.CodexProvider,
-			ProviderExecutable: selected, ProviderExecutableIdentity: identity,
+			ProjectRoot: canonicalDiagnosticPath(project), Provider: launch.CodexProvider,
+			ProviderExecutable: canonicalDiagnosticPath(selected), ProviderExecutableIdentity: identity,
 		})
 	})
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {

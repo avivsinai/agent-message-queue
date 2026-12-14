@@ -99,7 +99,7 @@ func TestCheck(t *testing.T) {
 				todo := requestMessage("owner-todo", "todo", "other", "reviewer", []string{reservedHuman}, "s1", now.Add(-2*time.Hour))
 				todo.ReplyBy = ask.ReplyBy
 				m = requestSnapshot(ask, todo).Project(DefaultConfig(), now, "test")
-				if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(todo.Key) || m.Requests.Older[0].Open {
+				if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(todo.Key, testLabelKey) || m.Requests.Older[0].Open {
 					t.Fatalf("asks = %+v, older = %+v", m.Asks, m.Requests.Older)
 				}
 				m.PublishedAt = now
@@ -825,7 +825,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 
 	// A local dispatch lead selects the coordinated work thread: neither a
 	// direct bead claim nor this machine's absolute tracker path leaks out.
-	problems, err = CheckDispatch(checkModel, DefaultConfig(), now, true)
+	problems, err = checkDispatch(checkModel, DefaultConfig(), now, true)
 	if err != nil || len(problems) != 1 || !strings.Contains(problems[0].Text, "Run `amq dispatch next`") || strings.Contains(problems[0].Text, wantSeatCmd) || strings.Contains(problems[0].Text, dbPath) {
 		t.Fatalf("configured idle-seat dispatch remedy = %+v, err=%v", problems, err)
 	}
@@ -859,7 +859,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		if len(roleModel.Stations) != 1 || roleModel.Stations[0].Role != row.role {
 			t.Fatalf("role %q did not reach Station: %+v", row.role, roleModel.Stations)
 		}
-		roleProblems, err := CheckDispatch(roleModel, DefaultConfig(), now, true)
+		roleProblems, err := checkDispatch(roleModel, DefaultConfig(), now, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -909,7 +909,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if heldCard == nil || heldCard.Stage != StageInReview || len(heldModel.Stations) != 1 || heldModel.Stations[0].Now == nil {
 		t.Fatalf("in-review projection = %+v, stations=%+v", heldCard, heldModel.Stations)
 	}
-	problems, err = CheckDispatch(heldModel, DefaultConfig(), now, true)
+	problems, err = checkDispatch(heldModel, DefaultConfig(), now, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -943,7 +943,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if blockedCard == nil || blockedCard.Stage != StageBlocked || len(blockedModel.Stations) != 1 || len(blockedModel.Stations[0].Now) != 1 || blockedModel.Stations[0].Now[0] != "bead:demo-blocked" {
 		t.Fatalf("blocked projection = %+v, stations=%+v", blockedCard, blockedModel.Stations)
 	}
-	problems, err = CheckDispatch(blockedModel, DefaultConfig(), now, true)
+	problems, err = checkDispatch(blockedModel, DefaultConfig(), now, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1099,7 +1099,7 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 	if len(idleModel.Stations) != 2 || idleModel.Stations[0].State != StationWorking || idleModel.Stations[1].State != StationWorking {
 		t.Fatalf("stations = %+v, want both StationWorking", idleModel.Stations)
 	}
-	problems, err := CheckDispatch(idleModel, DefaultConfig(), now, true)
+	problems, err := checkDispatch(idleModel, DefaultConfig(), now, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,14 +1109,14 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 
 	// 10m silent (< 15m ready_grace): neither builder gets a pull.
 	recentModel := makeSnap(10*time.Minute, false).ProjectCheck(DefaultConfig(), now, Freshness{})
-	if problems, err := CheckDispatch(recentModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+	if problems, err := checkDispatch(recentModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
 		t.Fatalf("10m recent working builders = %+v, err=%v, want none", problems, err)
 	}
 
 	// 18m silent with an in-progress card: neither idle_seat_ready_work nor
 	// in_progress_not_worked fires (liveness_window remains 30m).
 	activeModel := makeSnap(18*time.Minute, true).ProjectCheck(DefaultConfig(), now, Freshness{})
-	if problems, err := CheckDispatch(activeModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+	if problems, err := checkDispatch(activeModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
 		t.Fatalf("18m in-progress working builder = %+v, err=%v, want none", problems, err)
 	}
 
@@ -1126,7 +1126,7 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 	uncountedSnap.Input.Results[1].Result.Roster[0].Counted = false
 	uncountedSnap.Input.Results[1].Result.Roster[0].CountError = "permission denied"
 	uncountedModel := uncountedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
-	if problems, err := CheckDispatch(uncountedModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+	if problems, err := checkDispatch(uncountedModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
 		t.Fatalf("18m uncounted working builder = %+v, err=%v, want none", problems, err)
 	}
 }

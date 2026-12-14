@@ -157,34 +157,34 @@ func MintGeneration(stateDir, link string, bindings ...string) error {
 	return err
 }
 
-// ClearGrant removes the binding's stored grant when its digest is digest,
+// clearGrant removes the binding's stored grant when its digest is digest,
 // and keeps the binding's generation and issued floor: the grant ended (it
 // expired, or the link's key list is not the one it was accepted under) and
 // stays ended, also after a restart, since StoreGrant refuses it. A
 // clear only lowers authority, so it proceeds without an advisory file
 // lock. A removed link has nothing to clear.
-func ClearGrant(stateDir, link, binding, digest string) error {
-	_, err := clearGrant(stateDir, link, binding, digest)
+func clearGrant(stateDir, link, binding, digest string) error {
+	_, err := clearGrantExact(stateDir, link, binding, digest)
 	return err
 }
 
-// RevokeGrant removes the binding's stored grant when its digest is digest,
-// as ClearGrant does, and reports whether it removed it. The digest is
+// revokeGrant removes the binding's stored grant when its digest is digest,
+// as clearGrant does, and reports whether it removed it. The digest is
 // compared and the grant cleared under the lock StoreGrant takes, so a
 // grant stored meanwhile is never the one removed. Without an advisory file
 // lock it refuses: the comparison must exclude a concurrent store.
-func RevokeGrant(stateDir, link, binding, digest string) (bool, error) {
+func revokeGrant(stateDir, link, binding, digest string) (bool, error) {
 	if !lock.AdvisoryLockAvailable() {
 		return false, errors.New("refusing to revoke a named grant without an advisory file lock")
 	}
-	return clearGrant(stateDir, link, binding, digest)
+	return clearGrantExact(stateDir, link, binding, digest)
 }
 
-// clearGrant is the exact clear: it removes the binding's stored grant only
+// clearGrantExact is the exact clear: it removes the binding's stored grant only
 // when its digest is digest, keeps every other value of the file, and
 // reports whether it changed the record. A link that does not exist has
 // nothing to clear; a failed write is an error, whatever its cause.
-func clearGrant(stateDir, link, binding, digest string) (bool, error) {
+func clearGrantExact(stateDir, link, binding, digest string) (bool, error) {
 	changed := false
 	var writeErr error
 	err := withGrants(stateDir, link, func() error {
@@ -267,11 +267,11 @@ type GrantStore interface {
 	// returns the new value (MintGeneration).
 	Mint(binding string) (string, error)
 	// Clear removes the binding's stored grant with that digest and keeps
-	// its generation (ClearGrant).
+	// its generation (clearGrant).
 	Clear(binding, digest string) error
 	// Revoke removes the binding's stored grant with that digest under the
 	// store's lock, keeps its generation and issued floor, and reports
-	// whether it removed it (RevokeGrant).
+	// whether it removed it (revokeGrant).
 	Revoke(binding, digest string) (bool, error)
 }
 
@@ -289,11 +289,11 @@ func (f fileGrants) Generation(binding string) (string, error) {
 func (f fileGrants) Store(sg StoredGrant) error { return StoreGrant(f.stateDir, f.link, sg) }
 
 func (f fileGrants) Clear(binding, digest string) error {
-	return ClearGrant(f.stateDir, f.link, binding, digest)
+	return clearGrant(f.stateDir, f.link, binding, digest)
 }
 
 func (f fileGrants) Revoke(binding, digest string) (bool, error) {
-	return RevokeGrant(f.stateDir, f.link, binding, digest)
+	return revokeGrant(f.stateDir, f.link, binding, digest)
 }
 
 func (f fileGrants) Mint(binding string) (string, error) {

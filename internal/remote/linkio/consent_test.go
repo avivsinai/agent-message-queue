@@ -242,7 +242,7 @@ func TestRefusedConsentDocumentsAreRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, _ := b64.DecodeString(r.DocumentB64)
-		if _, err := DecodeConsent(doc); err == nil {
+		if _, err := decodeConsent(doc); err == nil {
 			t.Errorf("%s: decoded, want refused", filepath.Base(p))
 		}
 	}

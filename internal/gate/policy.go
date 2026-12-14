@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -39,18 +40,41 @@ type PushTarget struct {
 	Branch string `json:"branch,omitempty"`
 }
 
+type CheckoutKind string
+
+const (
+	CheckoutUnknown CheckoutKind = "unknown"
+	CheckoutPrimary CheckoutKind = "primary"
+	CheckoutLinked  CheckoutKind = "linked"
+)
+
+type SeatPresence string
+
+const (
+	SeatsUnknown SeatPresence = "unknown"
+	SeatsPresent SeatPresence = "present"
+	SeatsAbsent  SeatPresence = "absent"
+)
+
 // Repository contains verified repository and working-directory facts discovered by the adapter.
 type Repository struct {
-	Worktree         string              `json:"worktree,omitempty"`
-	ResolvedWorktree string              `json:"resolved_worktree,omitempty"`
-	Remotes          map[string]string   `json:"remotes,omitempty"`
-	PushRemotes      map[string][]string `json:"push_remotes,omitempty"`
-	DefaultBranches  map[string]string   `json:"default_branches,omitempty"`
-	RemotePushRefs   map[string]bool     `json:"remote_push_refs,omitempty"`
-	PushTarget       PushTarget          `json:"push_target,omitempty"`
-	CurrentBranch    string              `json:"current_branch,omitempty"`
-	Tags             map[string]bool     `json:"tags,omitempty"`
-	TagsComplete     bool                `json:"tags_complete,omitempty"`
+	Worktree            string              `json:"worktree,omitempty"`
+	ResolvedWorktree    string              `json:"resolved_worktree,omitempty"`
+	CommonDir           string              `json:"common_dir,omitempty"`
+	GitIdentityResolved bool                `json:"git_identity_resolved,omitempty"`
+	NotGitRepository    bool                `json:"not_git_repository,omitempty"`
+	Remotes             map[string]string   `json:"remotes,omitempty"`
+	PushRemotes         map[string][]string `json:"push_remotes,omitempty"`
+	DefaultBranches     map[string]string   `json:"default_branches,omitempty"`
+	RemotePushRefs      map[string]bool     `json:"remote_push_refs,omitempty"`
+	PushTarget          PushTarget          `json:"push_target,omitempty"`
+	CurrentBranch       string              `json:"current_branch,omitempty"`
+	Tags                map[string]bool     `json:"tags,omitempty"`
+	TagsComplete        bool                `json:"tags_complete,omitempty"`
+	// BranchWorktrees is empty for non-push calls, keeping unrelated worktree
+	// changes out of those calls' approval fingerprints.
+	BranchWorktrees         map[string][]string `json:"branch_worktrees,omitempty"`
+	BranchWorktreesComplete bool                `json:"branch_worktrees_complete,omitempty"`
 }
 
 // ResolvedDirectory preserves both bash's logical path and the filesystem's
@@ -70,16 +94,33 @@ type Facts struct {
 	ToolName            string
 	ToolInput           json.RawMessage
 	Repository          Repository
+	Checkout            CheckoutKind
+	Seats               SeatPresence
+	PullRequestTarget   string
+	PullRequestRepo     string
+	PullRequestHead     string
 	ResolvedDirectories map[string]ResolvedDirectory
+}
+
+// PullRequestMerge identifies the owner-visible target and head enforced by
+// GitHub's --match-head-commit flag.
+type PullRequestMerge struct {
+	Target      string `json:"target,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	Head        string `json:"head"`
+	DisableAuto bool   `json:"disable_auto,omitempty"`
 }
 
 // Result explains why a call is allowed, asked, or denied.
 type Result struct {
-	Decision     string `json:"decision"`
-	Action       string `json:"action,omitempty"`
-	Target       string `json:"target,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	DisplayInput string `json:"display_input,omitempty"`
+	Decision             string            `json:"decision"`
+	Action               string            `json:"action,omitempty"`
+	Target               string            `json:"target,omitempty"`
+	Reason               string            `json:"reason,omitempty"`
+	DisplayInput         string            `json:"display_input,omitempty"`
+	Detail               string            `json:"detail,omitempty"`
+	PullRequest          *PullRequestMerge `json:"-"`
+	PullRequestHeadError string            `json:"-"`
 }
 
 // Normalize validates configuration without reading or changing its source.
@@ -135,7 +176,21 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		return Result{Decision: Allow}, nil
 	}
 	detail := actionDetail(match.action, facts.ToolInput)
-	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
+	if match.detail != "" {
+		detail += "; " + match.detail
+	}
+	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput), Detail: Redact(match.detail)}
+	if match.pullRequestMerges > 0 {
+		unverified := slices.Contains(strings.Split(match.action, ","), "unverified_shell")
+		if match.pullRequestMerges != 1 || match.pullRequest == nil || unverified ||
+			!match.pullRequest.DisableAuto && !ValidPullRequestHead(match.pullRequest.Head) {
+			result.Decision = Deny
+			result.Reason = "gh pr merge requires one checked command with no redirections, a literal PR URL or PR number with literal HOST/OWNER/REPO, and exactly one --match-head-commit with a 40-character lowercase commit SHA; retry with the PR's current head"
+			result.PullRequestHeadError = result.Reason
+			return result, nil
+		}
+		result.PullRequest = match.pullRequest
+	}
 	switch facts.OwnerChannel {
 	case "terminal", "buzz":
 		return result, nil
@@ -146,7 +201,11 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 }
 
-type match struct{ action, target string }
+type match struct {
+	action, target, detail string
+	pullRequest            *PullRequestMerge
+	pullRequestMerges      int
+}
 
 func actionDetail(action string, input json.RawMessage) string {
 	var fields struct {

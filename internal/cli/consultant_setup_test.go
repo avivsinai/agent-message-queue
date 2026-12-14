@@ -11,6 +11,19 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
+func setConsultantFixtureLead(t *testing.T, project string, cfg *launch.ProjectConfig) {
+	t.Helper()
+	dir := filepath.Join(project, ".amq", "roles")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := []byte(`{"schema":1,"command":["claude"],"adapter":"claude"}`)
+	if err := os.WriteFile(filepath.Join(dir, "lead.json"), role, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents[0] = launch.ProjectAgentConfig{Handle: cfg.Agents[0].Handle, Role: "lead", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled}
+}
+
 func TestSetupRerunExistingProjectPreservesConsultantDeclaration(t *testing.T) {
 	testSetupRerunPreservesConsultantDeclaration(t, false)
 }
@@ -35,6 +48,7 @@ func TestSetupRerunProvisionsEveryNumberedConsultantMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	setConsultantFixtureLead(t, project, &cfg)
 	cfg.Consultants = []launch.ProjectConsultantConfig{
 		{N: 1, Program: "codex", Model: "gpt-5"},
 		{N: 2, Program: "codex", Model: "gpt-5"},
@@ -127,6 +141,7 @@ func testSetupRerunPreservesConsultantDeclaration(t *testing.T, fleet bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			setConsultantFixtureLead(t, project, &cfg)
 			cfg.Consultants = []launch.ProjectConsultantConfig{{N: 1, Program: "codex", Model: "gpt-5", Effort: "xhigh"}}
 			declaration, err := launch.MarshalProjectConfig(cfg)
 			if err != nil {

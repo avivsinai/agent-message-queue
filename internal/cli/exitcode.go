@@ -17,6 +17,7 @@ const (
 
 type (
 	SessionContextError = exitcode.SessionContextError
+	SilentExitError     = exitcode.SilentExitError
 	ExitCodeError       = exitcode.ExitCodeError
 )
 

@@ -283,8 +283,7 @@ func Digest(payload []byte) string {
 
 // lookupInBox stats one mailbox box for the deterministic transfer filename.
 // Any stat error other than not-exist is propagated as evidence failure.
-func lookupInBox(root *fsq.DeliveryRoot, agent, box, filename string) (present bool, evidenceErr bool) {
-	path := filepath.Join("agents", agent, "inbox", box, filename)
+func lookupInBox(root *fsq.DeliveryRoot, path string) (present bool, evidenceErr bool) {
 	_, err := root.Stat(path)
 	if err == nil {
 		return true, false
@@ -305,8 +304,8 @@ func lookupInBox(root *fsq.DeliveryRoot, agent, box, filename string) (present b
 // (internal/fsq/dlq.go moveInboxMessageToDLQ), so the transfer filename is
 // never the DLQ filename.
 func scanDLQForOriginalPath(root *fsq.DeliveryRoot, agent, filename, wantDigest string) (found bool, path string, occupied bool, evidenceErr bool) {
-	for _, box := range []string{"new", "cur"} {
-		dir := filepath.Join("agents", agent, "dlq", box)
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxDLQNew, fsq.MailboxDLQCur} {
+		dir := fsq.MailboxRootRelativePath(agent, leaf)
 		entries, err := root.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -364,9 +363,9 @@ func publicationEvidencePath(root *fsq.DeliveryRoot, localAgent, sourceHost, tra
 // belongs to a different (possibly pre-ledger) payload.
 func publicationEvidence(root *fsq.DeliveryRoot, localAgent, sourceHost, transferID, wantDigest string) (found bool, path string, occupied bool, evidenceErr bool) {
 	filename := TransferFilename(sourceHost, transferID)
-	for _, box := range []string{"new", "cur"} {
-		rel := filepath.Join("agents", localAgent, "inbox", box, filename)
-		present, errFlag := lookupInBox(root, localAgent, box, filename)
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
+		rel := filepath.Join(fsq.MailboxRootRelativePath(localAgent, leaf), filename)
+		present, errFlag := lookupInBox(root, rel)
 		if errFlag {
 			return false, "", false, true
 		}

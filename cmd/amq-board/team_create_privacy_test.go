@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -111,12 +112,26 @@ func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[st
 	}
 }
 
-func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
+func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
 	t.Helper()
 	boardExe := filepath.Join(t.TempDir(), "amq-board")
-	build := exec.Command("go", "build", "-o", boardExe, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build board CLI: %v: %s", err, output)
+	build := exec.CommandContext(ctx, "go", "build", "-o", boardExe, ".")
+	build.WaitDelay = time.Second
+	output, err := build.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return boardExe, output, fmt.Errorf("build board CLI: %w", ctxErr)
+	}
+	if err != nil {
+		return boardExe, output, fmt.Errorf("build board CLI: %w", err)
+	}
+	return boardExe, output, nil
+}
+
+func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) (map[string][]byte, error) {
+	t.Helper()
+	boardExe, output, err := buildTeamBoardCLI(ctx, t)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, output)
 	}
 	runner := f.env.Run.(execRunner)
 	bin := t.TempDir()
@@ -130,7 +145,7 @@ func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
 	}
 	run := func(args ...string) []byte {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, boardExe, args...)
 		cmd.Dir = f.base
@@ -151,7 +166,7 @@ func teamBoardCLIFaces(t *testing.T, f teamRealCLIFixture) map[string][]byte {
 		faces["cli/"+view+"/text"] = run("--view", view)
 		faces["cli/"+view+"/json"] = run("--view", view, "--json")
 	}
-	return faces
+	return faces, nil
 }
 
 func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken string, live *board.Live) map[string][]byte {
@@ -186,17 +201,21 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 	return faces
 }
 
-func collectTeamCreatePublicFaces(t *testing.T, f teamRealCLIFixture, client *http.Client, serverURL, readToken string, live *board.Live, responses map[string][]byte) map[string][]byte {
+func collectTeamCreatePublicFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture, client *http.Client, serverURL, readToken string, live *board.Live, responses map[string][]byte) (map[string][]byte, error) {
 	t.Helper()
 	faces := map[string][]byte{}
 	for name, data := range responses {
 		faces[name] = data
 	}
-	for name, data := range teamBoardCLIFaces(t, f) {
+	cliFaces, err := teamBoardCLIFaces(ctx, t, f)
+	if err != nil {
+		return nil, fmt.Errorf("collect CLI faces: %w", err)
+	}
+	for name, data := range cliFaces {
 		faces[name] = data
 	}
 	for name, data := range teamServedFaces(t, client, serverURL, readToken, live) {
 		faces[name] = data
 	}
-	return faces
+	return faces, nil
 }

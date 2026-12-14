@@ -58,7 +58,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap
 make test           # go test ./...
 make fmt            # gofmt -w
 make vet            # go vet
@@ -95,7 +95,7 @@ checks production imports across build targets.
 | Layer | Responsibility and packages |
 | --- | --- |
 | Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
-| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
 | Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
@@ -181,6 +181,7 @@ Mailbox layout:
   [amq-remote](cmd/amq-remote/README.md),
   [amq-acp](cmd/amq-acp/README.md),
   [amq-board](cmd/amq-board/README.md),
+  [amq-zap](cmd/amq-zap/README.md),
   [team records](internal/team/README.md), and
   [amq-chatwatch](cmd/amq-chatwatch/README.md).
 

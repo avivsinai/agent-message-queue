@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -356,6 +357,12 @@ func rootOf(m Message, handle string, skip *string) (string, bool) {
 	return session, found == 1
 }
 
+// MessageSender returns the sender scope using the same routing evidence as
+// request attribution. A recipient copy's session is not sender evidence.
+func (s Snapshot) MessageSender(m Message) (Participant, bool) {
+	return requestIndex{s: s, project: s.configuredProject()}.senderOf(m)
+}
+
 // senderOf is the sender's scope. AMQ stamps reply_to (handle@session) on a
 // send from a session to another root and reply_project on a cross-project
 // send; otherwise the sender is the agent of the one copy root that names it.
@@ -588,7 +595,13 @@ func (x requestIndex) digest(r Request) string {
 		Omitted    int
 	}{recipients, tasks, x.s.Dismissed[m.Key], x.s.ActionCancelled[m.Key], x.coverage.Complete, x.coverage.Omitted})
 	h.Write(tail[1:])
-	return hex.EncodeToString(h.Sum(nil))
+	rawDigest := hex.EncodeToString(h.Sum(nil))
+	for key, message := range x.s.Messages {
+		if filepath.IsAbs(key) || filepath.IsAbs(message.Namespace) || filepath.IsAbs(message.Root) {
+			return publicRequestEvidenceDigest(x.s.labelKey, rawDigest)
+		}
+	}
+	return rawDigest
 }
 
 // Bare task references belong to the sender's project. Only a local request

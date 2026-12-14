@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
 var launchdLabelPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+$`)
@@ -46,7 +48,7 @@ func DefaultPlistPath(label string) (string, error) {
 	return filepath.Join(home, "Library", "LaunchAgents", label+".plist"), nil
 }
 
-func DefaultLogPaths(label string) (stdoutPath, stderrPath string, err error) {
+func defaultLogPaths(label string) (stdoutPath, stderrPath string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", err
@@ -68,7 +70,7 @@ func validateLaunchdLabel(label string) error {
 	return nil
 }
 
-func ResolveExecutable(path string) (string, error) {
+func resolveExecutable(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("executable path is required")
 	}
@@ -99,7 +101,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 	if opts.BinaryPath == "" {
 		return Options{}, errors.New("binary path is required")
 	}
-	binary, err := ResolveExecutable(opts.BinaryPath)
+	binary, err := resolveExecutable(opts.BinaryPath)
 	if err != nil {
 		return Options{}, fmt.Errorf("resolve binary path: %w", err)
 	}
@@ -108,7 +110,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 	if opts.AMQPath == "" {
 		opts.AMQPath = "amq"
 	}
-	amqPath, err := ResolveExecutable(opts.AMQPath)
+	amqPath, err := resolveExecutable(opts.AMQPath)
 	if err != nil {
 		return Options{}, fmt.Errorf("resolve amq path: %w", err)
 	}
@@ -135,7 +137,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 		opts.PlistPath = path
 	}
 	if opts.StdoutPath == "" || opts.StderrPath == "" {
-		stdoutPath, stderrPath, err := DefaultLogPaths(opts.Label)
+		stdoutPath, stderrPath, err := defaultLogPaths(opts.Label)
 		if err != nil {
 			return Options{}, err
 		}
@@ -206,7 +208,7 @@ type Installed struct {
 // options: someone changed it by hand or another version wrote it. Writing
 // it again would drop that change.
 func (installed Installed) Edited() bool {
-	return !bytes.Equal(BuildPlist(installed.Options), installed.raw)
+	return !bytes.Equal(buildPlist(installed.Options, installed.PATH), installed.raw)
 }
 
 // ReadInstalled reads the plist at path. It refuses a plist that Install did
@@ -286,6 +288,10 @@ func Uninstall(ctx context.Context, label string, plistPath string, unload bool)
 }
 
 func BuildPlist(opts Options) []byte {
+	return buildPlist(opts, loginservice.PATH(opts.BinaryPath))
+}
+
+func buildPlist(opts Options, path string) []byte {
 	args := []string{
 		opts.BinaryPath,
 		"supervise",
@@ -306,7 +312,7 @@ func BuildPlist(opts Options) []byte {
 	writeKeyString(&buf, "StandardOutPath", opts.StdoutPath)
 	writeKeyString(&buf, "StandardErrorPath", opts.StderrPath)
 	writeKeyDict(&buf, "EnvironmentVariables", map[string]string{
-		"PATH": "/Applications/cmux.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH": path,
 	})
 	buf.WriteString("</dict>\n")
 	buf.WriteString("</plist>\n")

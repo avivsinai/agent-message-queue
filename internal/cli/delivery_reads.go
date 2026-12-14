@@ -17,9 +17,9 @@ var errMessageNotFound = errors.New("message not found")
 
 func requireMailboxDeliveryRoot(root *fsq.DeliveryRoot, displayRoot, me string) error {
 	for _, dir := range []string{
-		filepath.Join("agents", me, "inbox", "new"),
-		filepath.Join("agents", me, "inbox", "cur"),
-		filepath.Join("agents", me, "dlq", "new"),
+		fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew),
+		fsq.MailboxRootRelativePath(me, fsq.MailboxInboxCur),
+		fsq.MailboxRootRelativePath(me, fsq.MailboxDLQNew),
 	} {
 		info, err := root.Stat(dir)
 		if err != nil {
@@ -36,7 +36,7 @@ func requireMailboxDeliveryRoot(root *fsq.DeliveryRoot, displayRoot, me string) 
 }
 
 func deliveryAgentExists(root *fsq.DeliveryRoot, agent string) bool {
-	info, err := root.Stat(filepath.Join("agents", agent))
+	info, err := root.Stat(fsq.AgentBase("", agent))
 	return err == nil && info.IsDir()
 }
 
@@ -48,14 +48,14 @@ func findMessageDeliveryRoot(root *fsq.DeliveryRoot, agent, filename string, inc
 		path string
 		box  string
 	}{
-		{path: filepath.Join("agents", agent, "inbox", "new", filename), box: fsq.BoxNew},
-		{path: filepath.Join("agents", agent, "inbox", "cur", filename), box: fsq.BoxCur},
+		{path: filepath.Join(fsq.MailboxRootRelativePath(agent, fsq.MailboxInboxNew), filename), box: fsq.BoxNew},
+		{path: filepath.Join(fsq.MailboxRootRelativePath(agent, fsq.MailboxInboxCur), filename), box: fsq.BoxCur},
 	}
 	if includeSent {
 		candidates = append(candidates, struct {
 			path string
 			box  string
-		}{path: filepath.Join("agents", agent, "outbox", "sent", filename), box: "sent"})
+		}{path: filepath.Join(fsq.MailboxRootRelativePath(agent, fsq.MailboxOutboxSent), filename), box: "sent"})
 	}
 	for _, candidate := range candidates {
 		if _, err := root.Stat(candidate.path); err == nil {

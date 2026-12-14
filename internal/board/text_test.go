@@ -193,10 +193,10 @@ func TestTextStartsWithSnapshotAge(t *testing.T) {
 	if strings.HasPrefix(out.String(), "STALE") {
 		t.Fatalf("false verdict printed a line: %q", out.String())
 	}
-	if err := CheckFreshness(Snapshot{PublishedAt: now}, DefaultConfig(), now); err != nil {
+	if err := checkFreshness(Snapshot{PublishedAt: now}, DefaultConfig(), now); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckFreshness(Snapshot{PublishedAt: now}, DefaultConfig(), now.Add(-time.Second)); err != nil {
+	if err := checkFreshness(Snapshot{PublishedAt: now}, DefaultConfig(), now.Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 }

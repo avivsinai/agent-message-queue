@@ -12,11 +12,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // LocalCarrier is the carrier handle of a prompt that did not come from the
 // owner's Buzz message, such as a local request or a machine agent notice.
-const LocalCarrier = "amq-remote"
+const LocalCarrier = thread.RemoteCarrierHandle
 
 // Prompt is one prompt for an AMQ handle: the handle it goes to, the
 // inbox the handle answers (From), and the exact thread, subject, labels and
@@ -200,8 +201,8 @@ func (e *notDeliveredError) Error() string { return e.reason }
 func InboxHasMessage(root *fsq.DeliveryRoot, handle, messageID string) (bool, error) {
 	name := messageID + ".md"
 	for _, rel := range []string{
-		filepath.Join("agents", handle, "inbox", "new", name),
-		filepath.Join("agents", handle, "inbox", "cur", name),
+		filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxInboxNew), name),
+		filepath.Join(fsq.MailboxRootRelativePath(handle, fsq.MailboxInboxCur), name),
 	} {
 		msg, err := format.ReadMessageFileRoot(root, rel)
 		if err == nil {

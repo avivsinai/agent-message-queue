@@ -119,8 +119,8 @@ func setRetryState(env *DLQEnvelope, state string) {
 
 var readRandom = rand.Read
 
-// GenerateDLQID creates a unique ID for a DLQ envelope.
-func GenerateDLQID() (string, error) {
+// generateDLQID creates a unique ID for a DLQ envelope.
+func generateDLQID() (string, error) {
 	b := make([]byte, 6)
 	if _, err := readRandom(b); err != nil {
 		return "", err
@@ -186,7 +186,7 @@ func MoveClaimedCurToDLQ(
 	if err := root.VerifyBase(); err != nil {
 		return "", err
 	}
-	wantFinalPath := root.displayPath(filepath.Join("agents", agent, "inbox", "cur", filename))
+	wantFinalPath := root.displayPath(filepath.Join(MailboxRootRelativePath(agent, MailboxInboxCur), filename))
 	if committedClaim.Recipient != agent ||
 		filepath.Clean(committedClaim.FinalPath) != filepath.Clean(wantFinalPath) {
 		return "", fmt.Errorf(
@@ -272,7 +272,7 @@ func moveInboxMessageToDLQ(root *DeliveryRoot, agent, readDir, envelopeSourceDir
 		return "", fmt.Errorf("read original: %w", err)
 	}
 
-	dlqID, err := GenerateDLQID()
+	dlqID, err := generateDLQID()
 	if err != nil {
 		return "", fmt.Errorf("generate dlq id: %w", err)
 	}
@@ -336,8 +336,8 @@ func moveInboxMessageToDLQ(root *DeliveryRoot, agent, readDir, envelopeSourceDir
 func syncInboxClaimDirs(root *DeliveryRoot, agent string) error {
 	var syncErr error
 	for _, dir := range []string{
-		filepath.Join("agents", agent, "inbox", "new"),
-		filepath.Join("agents", agent, "inbox", "cur"),
+		MailboxRootRelativePath(agent, MailboxInboxNew),
+		MailboxRootRelativePath(agent, MailboxInboxCur),
 	} {
 		if err := root.syncDir(dir); err != nil {
 			syncErr = errors.Join(syncErr, fmt.Errorf("resync %s: %w", dir, err))
@@ -349,9 +349,9 @@ func syncInboxClaimDirs(root *DeliveryRoot, agent string) error {
 func inboxSourceDir(agent, sourceDir string) (string, error) {
 	switch sourceDir {
 	case BoxNew:
-		return filepath.Join("agents", agent, "inbox", "new"), nil
+		return MailboxRootRelativePath(agent, MailboxInboxNew), nil
 	case BoxCur:
-		return filepath.Join("agents", agent, "inbox", "cur"), nil
+		return MailboxRootRelativePath(agent, MailboxInboxCur), nil
 	default:
 		return "", fmt.Errorf("unsupported inbox source dir %q", sourceDir)
 	}
@@ -362,8 +362,8 @@ func deliverToDLQ(root *DeliveryRoot, agent, filename string, data []byte) (stri
 	if err := root.VerifyBase(); err != nil {
 		return "", err
 	}
-	tmpDir := filepath.Join("agents", agent, "dlq", "tmp")
-	newDir := filepath.Join("agents", agent, "dlq", "new")
+	tmpDir := MailboxRootRelativePath(agent, MailboxDLQTmp)
+	newDir := MailboxRootRelativePath(agent, MailboxDLQNew)
 
 	// syncAlways: the caller removes the inbox source once this returns, so
 	// the dlq tree must be durable before that removal can be.
@@ -406,7 +406,7 @@ func ReadDLQEnvelope(root *DeliveryRoot, path string) (*DLQEnvelope, []byte, err
 		return nil, nil, err
 	}
 
-	envelope, body, err := parseDLQMessage(data)
+	envelope, _, body, err := DecodeDLQEnvelope(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -424,8 +424,8 @@ func requireDLQEnvelopePresent(root *DeliveryRoot, agent, filename string) error
 	if err := ValidateMessageFilename(filename); err != nil {
 		return err
 	}
-	for _, box := range []string{BoxNew, BoxCur} {
-		_, err := root.Lstat(filepath.Join("agents", agent, "dlq", box, filename))
+	for _, leaf := range []MailboxLeaf{MailboxDLQNew, MailboxDLQCur} {
+		_, err := root.Lstat(filepath.Join(MailboxRootRelativePath(agent, leaf), filename))
 		if err == nil {
 			return nil
 		}
@@ -522,8 +522,12 @@ func retryFromDLQLocked(root *DeliveryRoot, agent, dlqFilename string, force boo
 	// as well as new prevents a partial DLQ transition from being retried into a
 	// duplicate inbox/new copy while the claimed source remains recoverable.
 	originalPresentBox := ""
-	for _, box := range []string{BoxNew, BoxCur} {
-		path := filepath.Join("agents", agent, "inbox", box, envelope.OriginalFile)
+	for _, item := range []struct {
+		box  string
+		leaf MailboxLeaf
+	}{{BoxNew, MailboxInboxNew}, {BoxCur, MailboxInboxCur}} {
+		box := item.box
+		path := filepath.Join(MailboxRootRelativePath(agent, item.leaf), envelope.OriginalFile)
 		if _, err := root.Stat(path); err == nil {
 			originalPresentBox = box
 			break
@@ -585,7 +589,7 @@ func retryFromDLQLocked(root *DeliveryRoot, agent, dlqFilename string, force boo
 		return err
 	}
 	// The envelope now lives in cur, even when the source was dlq/new.
-	dlqPath = filepath.Join("agents", agent, "dlq", BoxCur, dlqFilename)
+	dlqPath = filepath.Join(MailboxRootRelativePath(agent, MailboxDLQCur), dlqFilename)
 	box = BoxCur
 
 	// Deliver original content back to inbox only after the DLQ state transition
@@ -641,7 +645,7 @@ func retryFromDLQLocked(root *DeliveryRoot, agent, dlqFilename string, force boo
 }
 
 func updateRetriedDLQEnvelope(root *DeliveryRoot, agent, dlqFilename, dlqPath, box string, updatedData []byte) error {
-	curDir := filepath.Join("agents", agent, "dlq", "cur")
+	curDir := MailboxRootRelativePath(agent, MailboxDLQCur)
 	if err := root.mkdirAllSynced(syncAlways, curDir); err != nil {
 		return fmt.Errorf("prepare dlq envelope cur dir: %w", err)
 	}
@@ -678,13 +682,13 @@ func FindDLQMessage(root *DeliveryRoot, agent, filename string) (string, string,
 	if err := ValidateMessageFilename(filename); err != nil {
 		return "", "", err
 	}
-	curPath := filepath.Join("agents", agent, "dlq", "cur", filename)
+	curPath := filepath.Join(MailboxRootRelativePath(agent, MailboxDLQCur), filename)
 	if _, err := root.Stat(curPath); err == nil {
 		return curPath, BoxCur, nil
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", "", err
 	}
-	newPath := filepath.Join("agents", agent, "dlq", "new", filename)
+	newPath := filepath.Join(MailboxRootRelativePath(agent, MailboxDLQNew), filename)
 	if _, err := root.Stat(newPath); err == nil {
 		return newPath, BoxNew, nil
 	} else if err != nil && !os.IsNotExist(err) {
@@ -702,8 +706,8 @@ func moveDLQNewToCurLocked(root *DeliveryRoot, agent, filename string) error {
 	if err := root.VerifyBase(); err != nil {
 		return err
 	}
-	newPath := filepath.Join("agents", agent, "dlq", "new", filename)
-	curDir := filepath.Join("agents", agent, "dlq", "cur")
+	newPath := filepath.Join(MailboxRootRelativePath(agent, MailboxDLQNew), filename)
+	curDir := MailboxRootRelativePath(agent, MailboxDLQCur)
 	curPath := filepath.Join(curDir, filename)
 	if err := root.mkdirAllSynced(syncAlways, curDir); err != nil {
 		return err
@@ -741,14 +745,14 @@ func moveDLQNewToCurLocked(root *DeliveryRoot, agent, filename string) error {
 // must hold the per-envelope lock. It returns true when it observed and
 // reconciled both boxes; cur-only and new-only states are left untouched.
 func reconcileDLQCurAuthorityLocked(root *DeliveryRoot, agent, filename string) (bool, error) {
-	newPath := filepath.Join("agents", agent, "dlq", "new", filename)
+	newPath := filepath.Join(MailboxRootRelativePath(agent, MailboxDLQNew), filename)
 	if _, err := root.root.Lstat(newPath); err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	curDir := filepath.Join("agents", agent, "dlq", "cur")
+	curDir := MailboxRootRelativePath(agent, MailboxDLQCur)
 	curPath := filepath.Join(curDir, filename)
 	curInfo, err := root.root.Lstat(curPath)
 	if err != nil {
@@ -785,7 +789,7 @@ func reconcileDLQCurAuthorityLocked(root *DeliveryRoot, agent, filename string) 
 }
 
 func recoverPendingInboxTmp(root *DeliveryRoot, agent, filename string, want []byte) (bool, error) {
-	tmpDir := filepath.Join("agents", agent, "inbox", "tmp")
+	tmpDir := MailboxRootRelativePath(agent, MailboxInboxTmp)
 	entries, err := root.ReadDir(tmpDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -813,7 +817,7 @@ func recoverPendingInboxTmp(root *DeliveryRoot, agent, filename string, want []b
 		return false, nil
 	}
 
-	newDir := filepath.Join("agents", agent, "inbox", "new")
+	newDir := MailboxRootRelativePath(agent, MailboxInboxNew)
 	newPath := filepath.Join(newDir, filename)
 	if err := root.publishTmpNoReplace(match, newPath, want); err != nil {
 		return false, fmt.Errorf("complete retained inbox tmp: %w", err)
@@ -840,17 +844,17 @@ func serializeDLQMessage(env DLQEnvelope, originalContent []byte) ([]byte, error
 	return []byte(buf.String()), nil
 }
 
-// parseDLQMessage parses a DLQ file into envelope and original content.
-func parseDLQMessage(data []byte) (*DLQEnvelope, []byte, error) {
+// DecodeDLQEnvelope returns the envelope, raw header for strict validation, and body.
+func DecodeDLQEnvelope(data []byte) (*DLQEnvelope, []byte, []byte, error) {
 	// Normalize CRLF to LF for cross-platform compatibility
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	if !bytes.HasPrefix(data, []byte("---\n")) {
-		return nil, nil, fmt.Errorf("missing frontmatter start")
+		return nil, nil, nil, fmt.Errorf("missing frontmatter start")
 	}
 	rest := data[4:]
 	endIdx := bytes.Index(rest, []byte("\n---\n"))
 	if endIdx < 0 {
-		return nil, nil, fmt.Errorf("missing frontmatter end")
+		return nil, nil, nil, fmt.Errorf("missing frontmatter end")
 	}
 
 	headerJSON := rest[:endIdx]
@@ -858,11 +862,11 @@ func parseDLQMessage(data []byte) (*DLQEnvelope, []byte, error) {
 
 	var env DLQEnvelope
 	if err := json.Unmarshal(headerJSON, &env); err != nil {
-		return nil, nil, fmt.Errorf("parse envelope: %w", err)
+		return nil, nil, nil, fmt.Errorf("parse envelope: %w", err)
 	}
 	if err := normalizeRetryState(&env); err != nil {
-		return nil, nil, fmt.Errorf("normalize retry state: %w", err)
+		return nil, nil, nil, fmt.Errorf("normalize retry state: %w", err)
 	}
 
-	return &env, body, nil
+	return &env, headerJSON, body, nil
 }

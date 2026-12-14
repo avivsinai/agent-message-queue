@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -289,7 +288,7 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	// The sender's outbox copy is written after delivery: the opposite order
 	// would record a send that never happened.
 	// It is an audit record in the source root.
-	outboxDir := filepath.Join("agents", m.me, "outbox", "sent")
+	outboxDir := fsq.MailboxRootRelativePath(m.me, fsq.MailboxOutboxSent)
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
 	}

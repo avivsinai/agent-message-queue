@@ -108,6 +108,14 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err := zapFetchBundle(ctx, repoRoot, staging, bundle, manifest); err != nil {
 		return nil, rollback(err)
 	}
+	// Bind the manifest to the fetched bundle before any worktree is built:
+	// the index and head each staged worktree restores must be exactly the
+	// objects the bundle carried, not an unrelated object the destination
+	// already holds. Without this check a crafted manifest could name any
+	// tree already in the destination and have read-tree install it.
+	if err := zapVerifyBundledRefs(ctx, repoRoot, tx, manifest); err != nil {
+		return nil, rollback(err)
+	}
 	for _, entry := range picked {
 		stage := filepath.Join(staging, entry.ID)
 		if err := zapBuildStagedWorktree(ctx, repoRoot, stage, tx, entry, sidecars); err != nil {
@@ -457,6 +465,64 @@ func zapFetchBundle(ctx context.Context, repoRoot, staging string, bundle []byte
 	}
 	if _, err := runZapGit(ctx, repoRoot, fetchArgs...); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot fetch the bundle refs: %v", err)
+	}
+	return nil
+}
+
+// zapVerifyBundledRefs binds the manifest to the bundle that was just
+// fetched. For every worktree entry it requires that the transaction head
+// ref resolves to entry.HeadOID and is a commit, and the transaction index
+// ref resolves to entry.IndexTree and is a tree. A mismatch means the
+// manifest names an object the bundle did not carry (or of the wrong type),
+// so the destination must refuse before building any worktree. One bounded
+// `git cat-file --batch-check` reads every ref in a single Git invocation.
+func zapVerifyBundledRefs(ctx context.Context, repoRoot, tx string, manifest *ZapWorktreeManifest) error {
+	type want struct {
+		ref, oid, kind, path string
+	}
+	// cat-file --batch-check echoes one output line per input line, in input
+	// order, and prints only "<oid> <type>" for a resolvable ref (the ref name
+	// is not echoed). Track the expected value positionally.
+	var wants []want
+	var stdin strings.Builder
+	for _, entry := range manifest.Worktrees {
+		for _, r := range []want{
+			{zapRefHead(tx, entry.ID), entry.HeadOID, "commit", entry.Path},
+			{zapRefIndex(tx, entry.ID), entry.IndexTree, "tree", entry.Path},
+		} {
+			wants = append(wants, r)
+			stdin.WriteString(r.ref + "\n")
+		}
+	}
+	out, err := runZapGitStdin(ctx, repoRoot, nil, []byte(stdin.String()), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return zapRefuse("DIGEST_MISMATCH", "cannot resolve the bundled head and index refs: %v", err)
+	}
+	lines := make([]string, 0, len(wants))
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	if len(lines) != len(wants) {
+		return zapRefuse("DIGEST_MISMATCH", "the bundled ref check returned %d results for %d refs", len(lines), len(wants))
+	}
+	for i, w := range wants {
+		line := lines[i]
+		if strings.HasSuffix(line, " missing") {
+			return zapRefuse("DIGEST_MISMATCH", "the bundled ref %s for worktree %s is missing from the destination", w.ref, w.path)
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return zapRefuse("DIGEST_MISMATCH", "the bundled ref %s for worktree %s is unresolvable: %q", w.ref, w.path, line)
+		}
+		oid, kind := fields[0], fields[1]
+		if kind != w.kind {
+			return zapRefuse("DIGEST_MISMATCH", "the bundled ref %s for worktree %s is a %s, expected a %s", w.ref, w.path, kind, w.kind)
+		}
+		if oid != w.oid {
+			return zapRefuse("DIGEST_MISMATCH", "the bundled ref %s for worktree %s resolves to %s, but the manifest records %s", w.ref, w.path, oid, w.oid)
+		}
 	}
 	return nil
 }

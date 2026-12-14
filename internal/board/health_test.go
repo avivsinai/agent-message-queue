@@ -100,7 +100,7 @@ func TestStalePageClaimsNoHealth(t *testing.T) {
 // A stale model whose publication is still inside the freshness window
 // never claims health either: the stale mark was decided when the model
 // was built, so a nil freshness error inside the stale branch becomes a
-// stale error. Regression: CheckFreshness returned nil and the line said
+// stale error. Regression: checkFreshness returned nil and the line said
 // "Fleet: no problems" from stale data.
 func TestStaleInsideWindowClaimsNoHealth(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -130,7 +130,7 @@ func TestStaleInsideWindowClaimsNoHealth(t *testing.T) {
 func TestRefusedCheckClaimsNotKnown(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	m := healthFixture(now)
-	m.PublishedAt = time.Time{} // CheckFreshness refuses a zero publication
+	m.PublishedAt = time.Time{} // checkFreshness refuses a zero publication
 	var page strings.Builder
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)

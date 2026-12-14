@@ -57,6 +57,38 @@ with consultant history exists. After an ordinary launch without consultants
 closes, its close record has no consultant history; a later declaration can
 issue `n: 1` again even if an old mailbox remains.
 
+### Consultant message peers
+
+When consultants are declared, setup reads `.amqrc` `dispatch.lead`. If that
+is unset, it requires exactly one agent with the explicit `lead` role. Setup
+writes `send_peers` to the root `meta/config.json`:
+
+```json
+{
+  "send_peers": {
+    "collab-consultant-2": ["collab-lead"]
+  }
+}
+```
+
+A listed handle may exchange messages only with its listed peers. The human
+owner and self-addressed notices are exempt. The `buzz` and `amq-remote`
+owner carriers are exempt only as recipients, so consultants can answer the
+owner without letting another seat claim a carrier identity. Send, reply, handoff, and direct settlement check both the claimed
+sender and the process-pinned sender, so a consultant cannot claim another
+handle to bypass its rule. A restricted sender with `AM_ME` unset is refused
+even when `--me` names an allowed peer. This is a routing guard for cooperative
+agents, not an identity boundary: `AM_ME` is set by the process itself and can
+be scrubbed by a hostile process.
+
+Unlisted handles and legacy configs without `send_peers` are unchanged.
+Unreadable rosters keep the existing contract: strict sends refuse, while
+non-strict sends warn and continue. A present but invalid `send_peers` rule
+fails closed in both modes. Setup repairs invalid old rules and removes the
+key when no consultants remain. Restricted pairs and the self exemption are
+project-local: a same-named seat in another project cannot use them. Remote
+`--host` sends are not checked.
+
 With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
 the top row and all consultants share the remaining 30% equally. Coders share
 the row below. A detached consultant tmux session uses the caller's terminal
@@ -146,9 +178,9 @@ each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
 
-At startup, `amq-board sync --watch` sets a 56 MiB soft limit on memory
-managed by the Go runtime. Set `GOMEMLIMIT` in the watch process environment
-to choose a different limit. The runtime can exceed a soft limit to make
+By default, `amq-board sync --watch` uses the Go runtime's memory settings.
+To set a soft memory limit, set `GOMEMLIMIT` in the watch process environment
+before startup. The runtime can exceed a soft limit to make
 progress on large inputs.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
@@ -171,6 +203,9 @@ to refresh the granted tool profiles and the default profile.
   `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. Changing it live
   would let a running process disagree with the claim that other processes
   verify, so it needs a restart through the owning terminal or supervisor.
+  `~/.amq/board-label-key` is also fixed identity: each board process loads it
+  once, and a replacement or loss stops the next store read or commit. Restart
+  with one stable key; do not replace it while the board is running.
 
 A start has no last good value. A start or resume that finds a refused user
 file runs without that layer, so a refused file never blocks a start or a
@@ -209,6 +244,22 @@ read and write:
 - A file or directory that fails a check is refused, not repaired.
 - A missing `~/.amq/wake.settings` always means no machine layer, even when
   `~/.amq` fails the checks.
+
+## Board blocking-question popup
+
+The user file `~/.amq/board.json` owns local popup behavior. Project
+configuration cannot enable it. The running `amq-board sync --watch` reloads
+the setting; a refused edit keeps the last good value.
+
+| Setting | Values | Behavior |
+| --- | --- | --- |
+| `notifications.popup` | `off` (default), `blocking` | On macOS, show one popup at a time for new blocking owner questions; other platforms show none. |
+
+A non-door question with one or two options has `Open board` plus those
+options. Every other question has only `Open board`. `Open board` is always
+the default button and never answers. Dialogs give up after 10 minutes, and
+option picks use the normal guarded board answer path. Turning popups off
+cancels the active dialog and clears pending popups.
 
 ## Usage state
 

@@ -96,7 +96,7 @@ func runWatch(args []string) error {
 		return err
 	}
 
-	inboxNew := filepath.Join("agents", common.Me, "inbox", "new")
+	inboxNew := fsq.MailboxRootRelativePath(common.Me, fsq.MailboxInboxNew)
 	inboxNewDisplay := deliveryRoot.DisplayPath(inboxNew)
 	revalidateContext := func() error {
 		if err := guardMailboxContext("watch", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {

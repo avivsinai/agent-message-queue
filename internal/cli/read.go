@@ -210,7 +210,7 @@ func moveReadFailureToDLQ(root *fsq.DeliveryRoot, me, filename, fallbackID, reas
 			return nil, nil
 		}
 		if errors.As(transitionErr, &committed) {
-			expectedCur := root.DisplayPath(filepath.Join("agents", me, "inbox", "cur", filename))
+			expectedCur := root.DisplayPath(filepath.Join(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxCur), filename))
 			if filepath.Clean(committed.FinalPath) != filepath.Clean(expectedCur) {
 				return nil, transitionErr
 			}

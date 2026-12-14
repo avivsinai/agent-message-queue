@@ -46,15 +46,15 @@ type SeatDisposition struct {
 	StartMode  string
 }
 
-func EligibleToKeep(facts SeatFacts) bool {
+func eligibleToKeep(facts SeatFacts) bool {
 	return facts.Managed && facts.Owned && facts.Attached && facts.Live &&
 		facts.Inspect == InspectPresent && facts.ProfileMatch && !facts.Foreign && !facts.Stale && !facts.Missing
 }
 
-// ClassifyLiveSeats applies the cohort rule as a pure function: any refused
+// classifyLiveSeats applies the cohort rule as a pure function: any refused
 // live seat turns remaining missing seats into cohort_refused; if every live
 // seat is kept, missing seats are created.
-func ClassifyLiveSeats(roster []SeatFacts) []SeatDisposition {
+func classifyLiveSeats(roster []SeatFacts) []SeatDisposition {
 	rows := make([]SeatDisposition, 0, len(roster))
 	refused := false
 	for _, facts := range roster {
@@ -79,7 +79,7 @@ func ClassifyLiveSeats(roster []SeatFacts) []SeatDisposition {
 }
 
 func classifyOneLiveSeat(facts SeatFacts) SeatDisposition {
-	if EligibleToKeep(facts) {
+	if eligibleToKeep(facts) {
 		if facts.OnLive == OnLiveKeep {
 			return SeatDisposition{Handle: facts.Handle, Decision: SeatKept, StartMode: StartModeResumed}
 		}
@@ -137,8 +137,11 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 	if err != nil {
 		return nil, false, ReasonLiveParticipantRefused
 	}
-	foreign := request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity
 	detect := backend.Detect()
+	currentHost := detect.hostIdentity()
+	bindingForeign := compareHostIdentity(binding.HostIdentity, currentHost) != identityMatch
+	requestForeign := request.HostIdentity != "" && compareHostIdentity(request.HostIdentity, currentHost) != identityMatch
+	foreign := bindingForeign || requestForeign
 	if detect.InstanceIdentity != "" && binding.InstanceIdentity != detect.InstanceIdentity {
 		foreign = true
 	}
@@ -154,7 +157,7 @@ func reconcileLiveSeats(request ReconcileRequest, binding BindingRecord) ([]Seat
 			Handle: cfg.Handle, Runnable: true, OnLive: request.OnLive[cfg.Handle],
 		})
 	}
-	seats := ClassifyLiveSeats(seatFactsFromBinding(participants, &binding, inspection.Status, detect.Profile.Identity(), foreign))
+	seats := classifyLiveSeats(seatFactsFromBinding(participants, &binding, inspection.Status, detect.Profile.Identity(), foreign))
 	kept, created := 0, 0
 	reason := ""
 	for _, seat := range seats {

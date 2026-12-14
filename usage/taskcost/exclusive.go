@@ -48,10 +48,10 @@ type intervalEndpoint struct {
 	delta int
 }
 
-// ExclusiveIntervals derives one task from the same per-seat index as
+// exclusiveIntervals derives one task from the same per-seat index as
 // ExclusiveIntervalsByTask. Input order does not matter and the input slice is
 // not mutated.
-func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
+func exclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
 	if taskID == "" {
 		return IntervalResult{StartUnknown: true}
 	}

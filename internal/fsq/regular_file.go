@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // OpenRegularNoFollow opens path only if it is a regular file and not a symlink.
@@ -59,6 +60,9 @@ func validateRegularNoFollowFile(path string, info os.FileInfo) error {
 // FIFO, directory or other non-regular file.
 var ErrNotRegularFile = errors.New("not a regular file")
 
+// ErrTooLarge marks a bounded-read size refusal separately from I/O failures.
+var ErrTooLarge = errors.New("too large")
+
 // OpenRegularNoFollowBounded opens path for reading only if it is a regular
 // file, never through a symlink at the last path component (symlinks in the
 // parent directories are followed):
@@ -89,7 +93,7 @@ func OpenRegularNoFollowBounded(path string, max int64) (*os.File, os.FileInfo, 
 		return nil, nil, fmt.Errorf("%s: %w (mode %s); refusing", path, ErrNotRegularFile, info.Mode())
 	}
 	if max > 0 && info.Size() > max {
-		return nil, nil, fmt.Errorf("%s: %d bytes exceeds %d; refusing", path, info.Size(), max)
+		return nil, nil, fmt.Errorf("%s: %d bytes exceeds %d; refusing: %w", path, info.Size(), max, ErrTooLarge)
 	}
 	if afterRegularLstatForTest != nil {
 		afterRegularLstatForTest(path)
@@ -109,7 +113,7 @@ func OpenRegularNoFollowBounded(path string, max int64) (*os.File, os.FileInfo, 
 	}
 	if max > 0 && openedInfo.Size() > max {
 		_ = file.Close()
-		return nil, nil, fmt.Errorf("%s: %d bytes exceeds %d; refusing", path, openedInfo.Size(), max)
+		return nil, nil, fmt.Errorf("%s: %d bytes exceeds %d; refusing: %w", path, openedInfo.Size(), max, ErrTooLarge)
 	}
 	return file, openedInfo, nil
 }
@@ -142,9 +146,22 @@ func ReadRegularNoFollowBounded(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(buf.Len()) > max {
-		return nil, fmt.Errorf("%s: larger than %d bytes after read; refusing", path, max)
+		return nil, fmt.Errorf("%s: larger than %d bytes after read; refusing: %w", path, max, ErrTooLarge)
 	}
 	return buf.Bytes(), nil
+}
+
+// IsCreateNewTempName reports the private staging name used by CreateNewFile.
+func IsCreateNewTempName(name string) bool {
+	if !strings.HasPrefix(name, ".tmp-") {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, ".tmp-") {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return len(name) > len(".tmp-")
 }
 
 // CreateNewFile publishes data at path only if nothing is there yet, with

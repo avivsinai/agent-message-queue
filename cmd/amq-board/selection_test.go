@@ -16,7 +16,7 @@ import (
 func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
 	t.Parallel()
 	record := board.Message{
-		ID: "untitled", Key: "/base#untitled", Kind: format.KindDecision,
+		ID: "untitled", Key: "base#untitled", Kind: format.KindDecision,
 		From: "lead", Created: "2026-11-01T12:00:00Z",
 		Body: "Choice without a subject",
 		Context: map[string]any{"decision": map[string]any{
