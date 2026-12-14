@@ -5,6 +5,9 @@
     "Snapshot.AwayPeriods"
   ],
   "paths": {
+    "InboxTriage.Label": true,
+    "InboxTriage.LookFor": true,
+    "InboxTriage.URL": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.CostKind": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Reason": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Status": true,

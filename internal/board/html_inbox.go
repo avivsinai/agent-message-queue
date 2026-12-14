@@ -115,6 +115,8 @@ type pageInboxItem struct {
 	QuestionKey, GateKey, CheckThread          string
 	GateExternal                               bool
 	ID, Prefix, Title, Summary                 string
+	LookFor, Effort                            string
+	Links                                      []format.Link
 	Kind, From                                 string
 	Age, AgeAt                                 string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
@@ -328,7 +330,7 @@ func (p pageInbox) link(id string) string {
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
-	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
+	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door)}
 	if it.question != nil && it.Read != nil {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
@@ -439,4 +441,17 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Commands = append(pi.Commands, *it.Read)
 	}
 	return pi
+}
+
+func triageEffortWords(effort string) string {
+	switch effort {
+	case "glance":
+		return "about 1 min"
+	case "minutes":
+		return "about 5 min"
+	case "deep":
+		return "15 min or more"
+	default:
+		return ""
+	}
 }

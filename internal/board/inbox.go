@@ -27,6 +27,9 @@ type OwnerItem struct {
 	Bead           string             `json:"bead,omitempty"`
 	Title          string             `json:"title"`
 	Summary        string             `json:"summary,omitempty"`
+	LookFor        string             `json:"look_for,omitempty"`
+	Effort         string             `json:"effort,omitempty"`
+	Links          []format.Link      `json:"links,omitempty"`
 	From           string             `json:"from,omitempty"`
 	Since          time.Time          `json:"since"`
 	ReplyBy        *time.Time         `json:"reply_by,omitempty"`
@@ -202,6 +205,13 @@ type Inbox struct {
 func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+	// Triage is independent of the decision: an invalid stored block hides
+	// only its facts, while the question and its answer remain available.
+	if message.ContextError == "" {
+		if triage, _, err := format.ParseTriage(message.Context); err == nil {
+			it.LookFor, it.Effort, it.Links = triage.LookFor, triage.Effort, triage.Links
+		}
+	}
 	if isOwnerAuditQuestion(message) {
 		batch, authorized := s.authorizedOwnerAuditQuestion(message)
 		var review *Message
