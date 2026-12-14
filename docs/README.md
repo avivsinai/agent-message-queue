@@ -43,6 +43,7 @@ syntax comes from the [generated CLI reference](cli.md).
   [golden fixtures](../testdata/link/README.md).
 - [Board guide](../cmd/amq-board/README.md) — publish a fleet board, read its
   views, and run the owner's local corrections.
+- [Zap guide](../cmd/amq-zap/README.md#move-a-project-to-another-host) — move a queue and Git worktrees between hosts.
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
 - [Chat watch companion](chat-watch.md) — deliver selected conversation

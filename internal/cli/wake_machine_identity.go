@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/machineid"
 )
 
 // currentWakeMachineID returns a stable identity for this machine, cached for
@@ -13,7 +14,7 @@ import (
 // no stable identity is available and callers must fall back to weaker
 // same-machine signals. Overridable for tests.
 var currentWakeMachineID = sync.OnceValue(func() string {
-	return readWakeMachineIDPlatform()
+	return machineid.ID()
 })
 
 // currentWakeBootID reports the boot identity of the running system, empty

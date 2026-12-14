@@ -191,9 +191,9 @@ Configuration is an owner-terminal operation and refuses an agent session.
 Lifecycle actions are retained by filename and message ID, and history
 cleanup's real prune accepts only its previewed evidence paths.
 
-At startup, `amq-board sync --watch` sets a 56 MiB soft limit on memory
-managed by the Go runtime. Set `GOMEMLIMIT` in the watch process environment
-to choose a different limit. The runtime can exceed a soft limit to make
+By default, `amq-board sync --watch` uses the Go runtime's memory settings.
+To set a soft memory limit, set `GOMEMLIMIT` in the watch process environment
+before startup. The runtime can exceed a soft limit to make
 progress on large inputs.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info

@@ -304,6 +304,13 @@ func runOpsChecksWithSchema(
 		if hint != nil {
 			result.Hints = append(result.Hints, *hint)
 		}
+		if agent.Identity != nil && agent.Identity.Harness == harness.Pi && agent.PiBridge == "" &&
+			inspectWakePiBridgeLiveness(root, handle, now).State != piBridgeLivenessLive && roster.For(root, "").Declares(handle) {
+			if notice := launch.PiBridgeNotice(root, handle); notice != "" {
+				agent.PiBridge = "not_loaded"
+				result.Hints = append(result.Hints, opsHint{Code: "pi_bridge_not_loaded", Status: "warn", Message: fmt.Sprintf("seat %s: %s%s", handle, notice, launch.PiBridgeRemedy(cliVersion))})
+			}
+		}
 		opsFollowUps(&agent, root, now)
 		agent.NotificationAttempts, err = readOpsNotificationAttempts(root, handle)
 		if err != nil {
