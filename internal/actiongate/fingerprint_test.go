@@ -71,6 +71,9 @@ func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
 		"pull request repo": func(_ *gate.Policy, _ *string, f *gate.Facts) {
 			f.PullRequestRepo = "github.com/example/other"
 		},
+		"pull request host": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestRepo = "ghe.example.com/example/project"
+		},
 		"pull request head": func(_ *gate.Policy, _ *string, f *gate.Facts) {
 			f.PullRequestHead = "1111111111111111111111111111111111111111"
 		},

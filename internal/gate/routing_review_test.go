@@ -30,6 +30,10 @@ func TestForgeAliasesExtensionsAndUnknownCommandsAsk(t *testing.T) {
 		{`gh -R o/r pr view merge`, "repository_routing_change"},
 		{`gh -R "$R" pr view 42`, "repository_routing_change"},
 		{`gh -R o/r pr create --fill`, "repository_routing_change"},
+		{`gh -R o/r pr close 12`, "repository_routing_change"},
+		{`gh "$X" list --search merge`, "unverified_shell"},
+		{`gh pr $V list --search merge`, "unverified_shell"},
+		{`glab mr -R $R merge 1`, "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))

@@ -590,6 +590,10 @@ func validPullRequestHost(host string) bool {
 	if len(host) > 253 {
 		return false
 	}
+	// gh rewrites upper case, www. and github.com subdomains to another host.
+	if host != strings.ToLower(host) || strings.HasPrefix(host, "www.") || host != "github.com" && strings.HasSuffix(host, ".github.com") {
+		return false
+	}
 	labels := strings.Split(host, ".")
 	if len(labels) < 2 {
 		return false
@@ -799,7 +803,7 @@ func forge(words []string) []match {
 			lead++
 		}
 		if lead > 1 && lead < len(words) && words[lead] == "pr" {
-			if out := forge(slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])); len(out) > 0 {
+			if out := forge(slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])); slices.ContainsFunc(out, func(item match) bool { return item.pullRequest != nil }) {
 				return out
 			}
 			return []match{{action: "repository_routing_change", target: target}}
@@ -1941,11 +1945,25 @@ func toolMatch(pattern, tool string) bool {
 }
 
 // dynamicPullRequestRepo keeps an opaque pre-verb repository an ordinary
-// unverified ask, but denies it when the visible verb is merge.
+// unverified ask, but denies a gh command whose visible verb is merge.
 func dynamicPullRequestRepo(rest []string, target string) []match {
 	out := []match{{action: "unverified_shell", target: target}}
-	if slices.Contains(rest, "merge") {
-		out = append(out, match{action: "pr_merge", target: target, pullRequest: &PullRequestMerge{}})
+	if !strings.HasPrefix(target, "gh ") {
+		return out
+	}
+	for index := 0; index < len(rest); index++ {
+		word := rest[index]
+		switch {
+		case shellOpaque(word):
+		case word == "-R" || word == "--repo":
+			index++
+		case strings.HasPrefix(word, "-R") || strings.HasPrefix(word, "--repo="):
+		default:
+			if word == "merge" {
+				out = append(out, match{action: "pr_merge", target: target, pullRequest: &PullRequestMerge{}})
+			}
+			return out
+		}
 	}
 	return out
 }

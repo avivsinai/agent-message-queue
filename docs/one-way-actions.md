@@ -69,7 +69,9 @@ approved does not count as a decision or a channel.
 
 A GitHub pull-request merge must select one literal PR number with a literal
 host-qualified `HOST/OWNER/REPO` through `--repo`, or one strict HTTPS PR URL.
-Host-relative repository names are denied. Dynamic targets and repositories are
+Host-relative repository names are denied. Hosts are canonical lowercase names;
+uppercase, `www.github.com`, and GitHub subdomains are denied, while enterprise
+hosts are preserved. Dynamic targets and repositories are
 denied, including repository flags before `merge`. A merge must also include
 `--match-head-commit` with exactly one 40-character lowercase commit SHA.
 Unquoted shell expansions, shell comments, non-shell whitespace, brace

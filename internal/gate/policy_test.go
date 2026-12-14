@@ -101,6 +101,7 @@ func TestPullRequestMergeBindsHeadFlag(t *testing.T) {
 		{name: "false disable auto value", command: "gh pr merge 42 --repo github.com/example/project --disable-auto=false --match-head-commit " + testPullRequestHead, repo: "github.com/example/project"},
 		{name: "global repo before group", command: "gh -R github.com/example/project pr merge 42 --match-head-commit " + testPullRequestHead, repo: "github.com/example/project"},
 		{name: "host-qualified numeric selector", command: "gh pr merge 42 --repo github.com/example/project --match-head-commit " + testPullRequestHead, repo: "github.com/example/project"},
+		{name: "enterprise host preserved", command: "gh pr merge 42 --repo ghe.example.com/example/project --match-head-commit " + testPullRequestHead, repo: "ghe.example.com/example/project"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
@@ -168,6 +169,10 @@ func TestPullRequestMergeRejectsMissingOrInvalidHead(t *testing.T) {
 		{name: "shell home repo", command: "gh pr merge 12 --repo ~/r --match-head-commit " + testPullRequestHead},
 		{name: "URL userinfo repo", command: "gh pr merge https://github.com@evil.example/o/r/pull/12 --match-head-commit " + testPullRequestHead},
 		{name: "host-relative repo", command: "gh pr merge 42 --repo example/project --match-head-commit " + testPullRequestHead},
+		{name: "uppercase GitHub host", command: "gh pr merge 42 --repo GitHub.com/example/project --match-head-commit " + testPullRequestHead},
+		{name: "www GitHub host", command: "gh pr merge 42 --repo www.github.com/example/project --match-head-commit " + testPullRequestHead},
+		{name: "GitHub API host", command: "gh pr merge 42 --repo api.github.com/example/project --match-head-commit " + testPullRequestHead},
+		{name: "URL repo host mismatch", command: "gh pr merge https://github.com/example/project/pull/42 --repo ghe.example.com/example/project --match-head-commit " + testPullRequestHead},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(test.command))
