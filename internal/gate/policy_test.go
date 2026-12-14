@@ -202,6 +202,10 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"glab mr -R ex/p note 42 -m x", "external_message"},
 		{"glab mr comment 42 -m x", "external_message"},
 		{"glab mr -R ex/p comment 42 -m x", "external_message"},
+		// #2525 review: older glab has no guaranteed read-only note listing syntax.
+		{"glab mr note list 42", "external_message"},
+		{"glab mr comment list 42", "external_message"},
+		{"glab mr note list 42 --help", "external_message"},
 		{"glab mr delete 42", "mr_delete"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
@@ -222,7 +226,7 @@ func TestForgeReviewWithoutBodyKeepsOrdinaryHandling(t *testing.T) {
 		"gh pr review 42 -- --body literal",
 		"glab mr update --help",
 		"glab mr note --help",
-		"glab mr note list 42",
+		"glab mr comment --help",
 	} {
 		t.Run(command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(command))

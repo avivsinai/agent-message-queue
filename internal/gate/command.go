@@ -640,8 +640,7 @@ repoFlags:
 		return forgeReview(words[verbIndex+1:], target)
 	}
 	if unit == "glab" && noun == "mr" && (verb == "note" || verb == "comment") {
-		args := words[verbIndex+1:]
-		if len(args) > 0 && args[0] == "list" || forgeHelp(args) {
+		if forgeHelp(words[verbIndex+1:]) {
 			return nil
 		}
 		return []match{{action: "external_message", target: target}}
@@ -1326,38 +1325,49 @@ func normalizeConfigPath(path string) string {
 	return cases.Fold().String(strings.Join(parts, "/"))
 }
 
-func gitPathRemainder(path, marker string) (string, bool) {
-	index := strings.Index(path, marker)
-	if index < 0 || index > 0 && path[index-1] != '/' {
-		return "", false
+func gitConfigPath(path string) bool {
+	parts := strings.Split(path, "/")
+	for index, part := range parts {
+		if part != ".git" || index+1 >= len(parts) {
+			continue
+		}
+		rest := parts[index+1:]
+		if rest[len(rest)-1] == "config.worktree" {
+			return true
+		}
+		switch rest[0] {
+		case "config":
+			if len(rest) == 1 {
+				return true
+			}
+		case "hooks":
+			if len(rest) > 1 {
+				return true
+			}
+		case "modules":
+			if gitModuleConfigPath(rest[1:]) {
+				return true
+			}
+		case "worktrees":
+			if len(rest) > 1 && (rest[len(rest)-1] == "config" || rest[len(rest)-1] == "config.worktree") {
+				return true
+			}
+		}
 	}
-	return path[index+len(marker):], true
+	return parts[len(parts)-1] == ".gitconfig" ||
+		len(parts) >= 3 && parts[len(parts)-3] == ".config" && parts[len(parts)-2] == "git" && parts[len(parts)-1] == "config"
 }
 
-func gitConfigPath(path string) bool {
-	gitMetadata := strings.HasPrefix(path, ".git/") || strings.Contains(path, "/.git/")
-	if remainder, ok := gitPathRemainder(path, ".git/modules/"); ok {
-		if strings.HasSuffix(remainder, "/config") {
+func gitModuleConfigPath(parts []string) bool {
+	if len(parts) >= 2 && parts[len(parts)-1] == "config" {
+		return true
+	}
+	for index, part := range parts {
+		if index > 0 && part == "hooks" && index+1 < len(parts) {
 			return true
 		}
-		if index := strings.LastIndex(remainder, "/hooks/"); index >= 0 && index+len("/hooks/") < len(remainder) {
-			return true
-		}
 	}
-	if remainder, ok := gitPathRemainder(path, ".git/hooks/"); ok && remainder != "" {
-		return true
-	}
-	if path == ".git/config" || strings.HasSuffix(path, "/.git/config") ||
-		path == ".git/config.worktree" || strings.HasSuffix(path, "/.git/config.worktree") ||
-		(path == "config.worktree" || strings.HasSuffix(path, "/config.worktree")) && gitMetadata {
-		return true
-	}
-	linked := strings.HasPrefix(path, ".git/worktrees/") || strings.Contains(path, "/.git/worktrees/")
-	if linked && (path == "config" || strings.HasSuffix(path, "/config")) {
-		return true
-	}
-	return path == ".gitconfig" || strings.HasSuffix(path, "/.gitconfig") ||
-		path == ".config/git/config" || strings.HasSuffix(path, "/.config/git/config")
+	return false
 }
 
 func agentConfigPath(path string) bool {

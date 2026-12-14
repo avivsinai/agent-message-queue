@@ -77,6 +77,10 @@ func TestGitConfigFileWritesAsk(t *testing.T) {
 		{"Write", ".git/conﬁg", ""},
 		{"Write", "config", "/home/example/repo/.git"},
 		{"Write", "config", `C:\repo\.git`},
+		// #2525 review: normalize before walking complete path components.
+		{"Edit", "a/../.git/hooks/pre-commit", ""},
+		{"Write", "a/../.git/modules/cache/config", ""},
+		{"Write", "a/../.git/worktrees/feature/config", ""},
 	} {
 		t.Run(tc.tool+" "+tc.cwd+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path, "old_string": "remote", "new_string": "changed"})
@@ -169,6 +173,10 @@ func TestOrdinaryFileEditsKeepOrdinaryHandling(t *testing.T) {
 			"notes.txt", ".github/workflows/ci.yml", ".gitignore", "README.md",
 			".claude/settings.toml", ".claude/settings.json.backup", ".claude/mysettings.json",
 			".claude/nested/settings.json", ".codex/other.toml", ".codex/nested/config.toml",
+			// #2525 review: protected names must be complete components.
+			".git/hooks-backup/pre-commit", ".git/modules-backup/cache/config",
+			"project/.git/modules/cache/config.txt", "project/.git/hooks-extra/pre-commit",
+			"project/.git/modules/cache/hooks-extra/pre-commit", "project/.git/modules/hooks/pre-commit",
 		} {
 			input, _ := json.Marshal(map[string]string{"file_path": path})
 			facts := actionFacts("")

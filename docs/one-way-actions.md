@@ -374,7 +374,8 @@ reopens, and write-method API calls ask. `gh pr ready` and `gh pr edit` ask.
 Any non-help `glab mr update` asks as an edit, and `glab mr delete` asks.
 A non-approve `gh pr review` with `--body` or `--body-file` asks; the same
 review without a body keeps ordinary handling. `glab mr note` and its
-`comment` alias ask as external messages, except for `note list` and help.
+`comment` alias ask as external messages. Only a sole `-h` or `--help` is
+read-only; listing forms also ask because installed glab versions differ.
 API data flags (`-f`, `-F`,
 `--field`, `--raw-field`, `--input`) imply POST without an explicit method.
 GET, HEAD, and OPTIONS keep ordinary harness handling; other, missing, or
