@@ -70,24 +70,31 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, command))
 		return event, nil
 	}
-	raw, err := json.Marshal(payload.ToolInput)
-	if err != nil {
-		return Event{}, fmt.Errorf("permission tool input: %w", err)
+	analysisText := ""
+	found := false
+	for _, key := range []string{"command", "file_path", "url", "pattern", "path", "query", "prompt"} {
+		if text, ok := payload.ToolInput[key].(string); ok {
+			analysisText = text
+			found = true
+			break
+		}
 	}
-	// Raw values are analysis-only. Stored shapes never retain arbitrary input.
-	event.Shape = nonBashShape(payload.ToolName, payload.ToolInput)
-	event.setAnalysis(analyzeCommand(event.Tool, string(raw), event.Reason, ""))
+	if !found {
+		raw, err := json.Marshal(payload.ToolInput)
+		if err != nil {
+			return Event{}, fmt.Errorf("permission tool input: %w", err)
+		}
+		analysisText = string(raw)
+	}
+	// Stored shapes never retain arbitrary input values.
+	event.Shape = nonBashShape(payload.ToolName)
+	event.setAnalysis(analyzeCommand(event.Tool, analysisText, event.Reason, ""))
 	return event, nil
 }
 
-func nonBashShape(tool string, input map[string]any) string {
+func nonBashShape(tool string) string {
 	switch tool {
-	case "Write":
-		if path, ok := input["file_path"].(string); ok {
-			return Redact(path)
-		}
-		return "Write ***"
-	case "Read", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Glob", "Grep", "Task":
+	case "Write", "Read", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Glob", "Grep", "Task":
 		return tool + " ***"
 	default:
 		return "***"

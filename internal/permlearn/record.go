@@ -166,7 +166,7 @@ func RecordEvent(root *fsq.DeliveryRoot, event Event) ([]PatternKey, error) {
 			source = SourceDenied
 		}
 		record, exists := state.Records[key]
-		if exists && record.Event.Shape == "" && record.Event.Reason == "" &&
+		if exists && len(state.Records) < maxRecordedPatterns && record.Event.Shape == "" && record.Event.Reason == "" &&
 			containsSource(record.Sources, source) && event.At.UTC().Sub(record.LastSeen) < repeatWriteInterval {
 			return false, nil
 		}

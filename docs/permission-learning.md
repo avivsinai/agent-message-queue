@@ -7,9 +7,8 @@ project label is display metadata, not identity. Prompt and denial are sources
 on the same record, not separate keys. The same command in another project has
 a different key because its settings can differ.
 
-Non-Bash tools use fixed allowlisted shapes. `Write` may retain `file_path`;
-other input values are analysis-only and are not stored. Unknown tools store no
-raw input values.
+Non-Bash tools use fixed allowlisted shapes. Tool input values are
+analysis-only and are not stored. Unknown tools store no raw input values.
 
 Permission learning asks once about each new pattern and remembers the first verified answer.
 It does **not** apply that answer. It does not add an allow rule, change Claude

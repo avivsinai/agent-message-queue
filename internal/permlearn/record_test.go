@@ -140,7 +140,7 @@ func TestRecordEventNonBashStoresOnlyAllowlistedShape(t *testing.T) {
 	}{
 		{name: "unknown notebook", tool: "NotebookWrite", input: map[string]any{"path": 42, "content": secret}, wantShape: "***"},
 		{name: "unknown string values", tool: "CustomTool", input: map[string]any{"path": "/raw/" + secret}, wantShape: "***"},
-		{name: "write path", tool: "Write", input: map[string]any{"file_path": "notes/report.md", "content": secret}, wantShape: "notes/report.md"},
+		{name: "write shape", tool: "Write", input: map[string]any{"file_path": "notes/report.md", "content": secret}, wantShape: "Write ***"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload, err := json.Marshal(map[string]any{"hook_event_name": "PermissionRequest", "tool_name": tc.tool, "tool_input": tc.input})
@@ -270,29 +270,12 @@ func TestRecordEventDropsOldestAtCap(t *testing.T) {
 	if _, err := root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hot.At = t0.Add(time.Minute)
-	if _, err := RecordEvent(root, hot); err != nil {
-		t.Fatal(err)
-	}
-	state, err = readRecordedState(root)
-	if err != nil || !state.Records[hotKey].LastSeen.Equal(t0) {
-		t.Fatalf("recent repeat at cap rewrote LastSeen: %+v, %v", state.Records[hotKey], err)
-	}
-	hot.Denied = true
-	hot.At = t0.Add(2 * time.Minute)
-	if _, err := RecordEvent(root, hot); err != nil {
-		t.Fatal(err)
-	}
-	state, err = readRecordedState(root)
-	if err != nil || !state.Records[hotKey].LastSeen.Equal(hot.At) || !containsSource(state.Records[hotKey].Sources, SourceDenied) {
-		t.Fatalf("source change at cap was not recorded: %+v, %v", state.Records[hotKey], err)
-	}
-	hot.At = t0.Add(25 * time.Hour)
+	hot.At = t0.Add(23 * time.Hour)
 	if _, err := RecordEvent(root, hot); err != nil {
 		t.Fatal(err)
 	}
 	newEvent := recordedEvent(t, "new-project")
-	newEvent.At = t0.Add(25*time.Hour + 30*time.Minute)
+	newEvent.At = t0.Add(23*time.Hour + 30*time.Minute)
 	if _, err := RecordEvent(root, newEvent); err != nil {
 		t.Fatal(err)
 	}
