@@ -130,6 +130,16 @@ func ParseTriage(context map[string]any) (t Triage, present bool, err error) {
 	return t, true, nil
 }
 
+// Host is the host and port of a link that ParseTriage accepted. A reader
+// shows it beside the label, so a label cannot pass for another site.
+func (l Link) Host() string {
+	u, err := url.Parse(l.URL)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
 func validateTriageLink(raw string) error {
 	if raw == "" {
 		return fmt.Errorf("want a non-empty URL")
