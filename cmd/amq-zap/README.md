@@ -16,7 +16,8 @@ amq-zap worktree import --repo DIR [--worktree ID ...] [--at ID=PATH ...] FILE
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. An empty selection selects every registered worktree. Export
+artifact path. zap moves linked worktrees; the main checkout stays and is the
+anchor. An empty selection selects every registered worktree. Export
 prints each worktree's id next to its path; on import, `--worktree` selects
 ids or recorded paths, and `--at ID=PATH` places a worktree at a different
 repository-relative path than the one it was recorded under. The import
@@ -221,7 +222,7 @@ a repository with a linked worktree at `trees/app` can declare this scope.
   "env": "demo",
   "root": ".agent-mail",
   "sessions": [],
-  "repositories": [{"id": "app", "worktrees": ["trees/app"]}],
+  "repositories": [{"id": "app", "anchor": ".", "worktrees": ["trees/app"]}],
   "seats": ["builder"],
   "tracker": {"kind": "none", "remote": ""}
 }
