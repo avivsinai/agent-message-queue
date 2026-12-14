@@ -397,7 +397,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return memoProvider{External: e, memo: memo}
 	}
 	projectID := state.ProjectID
-	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	acquisition := acquireBoard(ctx, store.LabelEnv(newEnv(dir, runner)), cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
@@ -481,7 +481,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
+	message := flags.String("message", "", "key the board prints (<ref>#id); an exact private root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
 	home := flags.String("home", "", "canonical native home or opaque container reference")
 	list := flags.String("list", "", "exact native task list ID or opaque container reference")
@@ -502,7 +502,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); a legacy root#id also works\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); an exact private root#id also works\n", kind)
 			return exitUsage
 		}
 	}
@@ -513,7 +513,12 @@ func runOwner(kind string, args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	store, err := resolveStore(ctx, newEnv(dir, execRunner{}))
+	var store board.Store
+	if kind == "catalogue" {
+		store, err = resolveStore(ctx, newEnv(dir, execRunner{}))
+	} else {
+		store, err = resolveOwnerStore(ctx, newEnv(dir, execRunner{}))
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return exitcode.GetExitCode(err)

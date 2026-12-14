@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.272.0](https://github.com/avivsinai/agent-message-queue/compare/v0.271.0...v0.272.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **board:** report a failed owner validation instead of 'identity changed' ([#2497](https://github.com/avivsinai/agent-message-queue/issues/2497)) ([4b97d6e](https://github.com/avivsinai/agent-message-queue/commit/4b97d6e80560f446fa22642cbc0b6516dd1c67d5))
+* **zap:** allow verified Remote login services on idle project transfers ([#2521](https://github.com/avivsinai/agent-message-queue/issues/2521)) ([cc401c6](https://github.com/avivsinai/agent-message-queue/commit/cc401c68fb844d28cf53faa6e55f09e9c51f01c4))
+
+## [0.271.0](https://github.com/avivsinai/agent-message-queue/compare/v0.270.0...v0.271.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **board:** read Codex goals when an empty WAL has no shared-memory file ([#2518](https://github.com/avivsinai/agent-message-queue/issues/2518)) ([430f5e9](https://github.com/avivsinai/agent-message-queue/commit/430f5e988a4f60ef2b816c37ce8f94cfaf3d63e9))
+* **zap:** provision mailboxes before opening a transferred project ([#2519](https://github.com/avivsinai/agent-message-queue/issues/2519)) ([f226ae7](https://github.com/avivsinai/agent-message-queue/commit/f226ae7d9306d203f4df30e8f590839a7bcf5dba))
+
+
+### Performance Improvements
+
+* **board:** bound the watcher’s retained thread prefixes ([#2517](https://github.com/avivsinai/agent-message-queue/issues/2517)) ([bf7a8d7](https://github.com/avivsinai/agent-message-queue/commit/bf7a8d7fcd8c35ac2a83ed79689b2fe70a0d8de3))
+
 ## [0.270.0](https://github.com/avivsinai/agent-message-queue/compare/v0.269.0...v0.270.0) (2026-12-14)
 
 

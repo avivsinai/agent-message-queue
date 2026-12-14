@@ -72,7 +72,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		return p, err
 	}
 	if !history.Fenced {
-		if err := zapprocess.CheckWriters(ctx, slot.Created); err != nil {
+		if err := zapprocess.CheckWriters(ctx, slot.Root, slot.Created); err != nil {
 			return p, err
 		}
 	}

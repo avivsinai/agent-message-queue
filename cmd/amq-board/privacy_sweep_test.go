@@ -88,10 +88,27 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f.env = f.store.LabelEnv(f.env)
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	home := os.Getenv("HOME")
+	packageHome := os.Getenv("HOME")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostID, err := os.ReadFile(filepath.Join(packageHome, ".amq", "board-host-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-host-id"), hostID, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	privateHome := filepath.Join(f.projectDir, "private-owner-home")
 	if err := os.MkdirAll(privateHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -239,7 +256,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	boundResult.Coverage.Unresolved++
-	boundResult.Coverage.Detail = strings.TrimPrefix(board.UnboundClaudeListGap(claudeHome, unboundList)+"; "+boundResult.Coverage.Detail, "; ")
+	boundResult.Coverage.Detail = strings.TrimPrefix(board.UnboundClaudeListGap(testLabelKey, claudeHome, unboundList)+"; "+boundResult.Coverage.Detail, "; ")
 	boundResult.NativeScopes[board.ClaudeListKey(claudeHome, unboundList)] = board.NativeScope{Complete: false}
 	boundResult.UnboundClaudeLists = []board.ClaudeUnboundList{{Home: claudeHome, List: unboundList}}
 	acquisition := board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input, Messages: messages, Evidence: evidence, AnswerReceipts: receipts}
@@ -595,12 +612,28 @@ func (p privacySweep) run(t *testing.T, args ...string) []byte {
 	return out
 }
 
+func (p privacySweep) commandEnvironment(args []string) []string {
+	if len(args) > 0 {
+		switch args[0] {
+		case "attach", "detach", "cancel", "reopen", "dismiss", "bind-claude-list", "unbind-claude-list":
+			environment := slices.Clone(p.env)
+			for i, entry := range environment {
+				if strings.HasPrefix(entry, "AM_ROOT=") {
+					environment[i] = "AM_ROOT=" + p.store.BaseRoot
+				}
+			}
+			return environment
+		}
+	}
+	return p.env
+}
+
 func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]byte, int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.exe, args...)
-	cmd.Dir, cmd.Env = p.dir, p.env
+	cmd.Dir, cmd.Env = p.dir, p.commandEnvironment(args)
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	code := 0
@@ -1004,7 +1037,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, sweep.exe, args...)
-			cmd.Dir, cmd.Env = dir, sweep.env
+			cmd.Dir, cmd.Env = dir, sweep.commandEnvironment(args)
 			out, err := cmd.CombinedOutput()
 			if ctx.Err() != nil {
 				t.Fatalf("amq-board %s exceeded its round-trip bound", args)

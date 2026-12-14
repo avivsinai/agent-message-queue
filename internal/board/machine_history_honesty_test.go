@@ -83,7 +83,8 @@ func TestMachineHistoryPriceLabels(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	unpriced := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{{Time: now, Model: "demo", Harness: "pi",
-		Counts: usage.Counts{In: 20_800, Unpriced: 20_800}}}}, completeHistoryPass(now), now, "7d", nil, TeamView{}, "")
+		Counts: usage.Counts{In: 20_800, Unpriced: 20_800}}}}, completeHistoryPass(now), now, "7d", nil, TeamView{}, "", testLabelKey)
+
 	page := buildMachineHistoryPage(Model{MachineHistory: &unpriced})
 	if page.Total != "No price" || page.Unpriced != "21k tokens with no price" || strings.Contains(page.Total, "$0.00") {
 		t.Fatalf("unpriced-only headline = %q, no-price note = %q", page.Total, page.Unpriced)

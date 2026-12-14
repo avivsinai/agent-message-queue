@@ -203,6 +203,9 @@ to refresh the granted tool profiles and the default profile.
   `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. Changing it live
   would let a running process disagree with the claim that other processes
   verify, so it needs a restart through the owning terminal or supervisor.
+  `~/.amq/board-label-key` is also fixed identity: each board process loads it
+  once, and a replacement or loss stops the next store read or commit. Restart
+  with one stable key; do not replace it while the board is running.
 
 A start has no last good value. A start or resume that finds a refused user
 file runs without that layer, so a refused file never blocks a start or a

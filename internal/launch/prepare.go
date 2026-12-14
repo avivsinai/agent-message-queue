@@ -1444,7 +1444,13 @@ func previewStaticCommand(plan AgentPlan) *PrepareCommand {
 			}
 		}
 	}
-	return &PrepareCommand{Argv: argv, Cwd: plan.Cwd, EnvOverlay: cloneEnv(plan.EnvOverlay)}
+	environment := cloneEnv(plan.EnvOverlay)
+	for _, key := range plan.ConversationEnv {
+		if environment[key] == plan.ConversationID {
+			environment[key] = "${conversation_id}"
+		}
+	}
+	return &PrepareCommand{Argv: argv, Cwd: plan.Cwd, EnvOverlay: environment}
 }
 
 func prepareRebindActions(binding *BindingRecord, observation prepareBindingObservation, boundDetect DetectResult, selectedBackend, selectedProfile, hostIdentity string) []PrepareRequiredAction {
