@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -47,6 +48,55 @@ func readPruneBytes(t *testing.T, root *fsq.DeliveryRoot, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestPruneUnreadableOwnerHistoryStopsBeforeDelete(t *testing.T) {
+	root, cfg, input, inbox, sent, _ := duplicatePruneFixture(t)
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew)
+	if _, err := root.WriteFileAtomic(dir, "unreadable-reference.md", []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if err == nil {
+		t.Error("retention proceeded with an incomplete reference set")
+	}
+	if len(paths) != 0 {
+		t.Errorf("uncertain retention reported deleted paths: %v", paths)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Errorf("uncertain references allowed deletion of %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneRejectsCopyThatDiffersFromVerifiedOwnerEvidence(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	message, err := format.ReadMessageFileRoot(root, sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.From = "alice"
+	foreign, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), foreign, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if err == nil {
+		t.Error("retention accepted a copy that disagrees with verified owner evidence")
+	}
+	if len(paths) != 0 {
+		t.Errorf("mismatched group reported deleted paths: %v", paths)
+	}
+	if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
+		t.Error("verified owner evidence was deleted or changed")
+	}
+	if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, foreign) {
+		t.Error("mismatched inbox copy was deleted or changed")
+	}
 }
 
 func TestPruneChangedSecondCopyRestoresFirstCopy(t *testing.T) {

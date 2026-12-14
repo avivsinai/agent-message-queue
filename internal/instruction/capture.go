@@ -486,6 +486,10 @@ func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.
 				// parent replacement before any plan can be used.
 				header, err := format.ReadHeaderFile(filepath.Join(directory.Base(), name))
 				if err != nil {
+					select {
+					case errCh <- fmt.Errorf("read owner history header %s: %w", filepath.Join(dir, name), err):
+					default:
+					}
 					continue
 				}
 				results[i] = result{file: pruneEvidenceFile{id: header.ID, path: filepath.Join(dir, name), header: header}, ok: true}
@@ -554,6 +558,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	seen := map[string]bool{}
 	var candidates []Record
 	candidatesByID := map[string]Record{}
+	captureHeadersByID := map[string]format.Header{}
 	sentDir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	for i, f := range all {
 		if i%64 == 0 && !deadline.IsZero() && time.Now().After(deadline) {
@@ -581,6 +586,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		}
 		candidates = append(candidates, r)
 		candidatesByID[r.MessageID] = r
+		captureHeadersByID[r.MessageID] = msg.Header
 		at, err := time.Parse(time.RFC3339Nano, r.Created)
 		if err == nil && at.Add(time.Duration(cfg.MaxAgeSeconds)*time.Second).Before(now) {
 			expired[r.MessageID] = true
@@ -630,6 +636,9 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		if f.id == newID || !removeIDs[f.id] || approved != nil && !approved[f.path] {
 			continue
 		}
+		// Every physical copy must match the complete verified owner-sent
+		// message, not merely its own header and a same-shaped body.
+		f.header = captureHeadersByID[f.id]
 		f.words = candidatesByID[f.id].Words
 		selected = append(selected, f)
 	}
