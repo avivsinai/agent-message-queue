@@ -1877,6 +1877,7 @@ func pathOperations(command string, depth int) (operations []PathOperation) {
 }
 
 func directoryOperand(part []string) (string, bool, bool) {
+	part = withoutRedirections(part)
 	for index := 1; index < len(part); index++ {
 		word := part[index]
 		if word == "--" {
@@ -1894,6 +1895,40 @@ func directoryOperand(part []string) (string, bool, bool) {
 		return word, true, true
 	}
 	return "", false, true
+}
+
+// withoutRedirections drops literal redirections such as >/dev/null and
+// 2> log, which splitCommands marks with opaqueArgument. The same marker also
+// stands for unusual whitespace, so a target with another marker or a ..
+// segment stays and counts as an operand.
+func withoutRedirections(words []string) []string {
+	literal := func(word string) bool {
+		if strings.ContainsAny(word, "\x00\x02\x03\x04(") {
+			return false
+		}
+		for _, segment := range strings.FieldsFunc(word, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if segment == ".." {
+				return false
+			}
+		}
+		return true
+	}
+	out := make([]string, 0, len(words))
+	for index := 0; index < len(words); index++ {
+		operator, target, found := strings.Cut(words[index], opaqueArgument)
+		target = strings.TrimLeft(target, opaqueArgument)
+		if !found || strings.Trim(operator, "0123456789") != "" || !literal(target) {
+			out = append(out, words[index])
+			continue
+		}
+		if target == "" && index+1 < len(words) {
+			if !literal(words[index+1]) {
+				return append(out, words[index:]...)
+			}
+			index++
+		}
+	}
+	return out
 }
 
 func deletionOperands(paths []string) []string {
