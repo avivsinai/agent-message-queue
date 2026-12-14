@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -435,6 +437,60 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	}
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("seat actor delivered %d owner answers", got)
+	}
+}
+
+func TestOwnerAnswerReportsValidatorFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake validator")
+	}
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+	for _, tc := range []struct{ name, mode, want string }{
+		{name: "subprocess failure", mode: "fail", want: "AMQ validation command failed"},
+		{name: "real identity mismatch", mode: "mismatch", want: "owner mailbox identity changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			dir := t.TempDir()
+			arm, count, mode := filepath.Join(dir, "arm"), filepath.Join(dir, "count"), filepath.Join(dir, "mode")
+			real := buildAnswerCLI(t)
+			wrapper := filepath.Join(dir, "amq")
+			script := "#!/bin/sh\n" +
+				"if [ \"$1\" != env ] || [ ! -f " + shellQuote(arm) + " ]; then exec " + shellQuote(real) + " \"$@\"; fi\n" +
+				"count=$(cat " + shellQuote(count) + " 2>/dev/null || printf 0)\n" +
+				"count=$((count + 1))\n" +
+				"printf '%s' \"$count\" > " + shellQuote(count) + "\n" +
+				"if [ \"$count\" -ne 5 ]; then exec " + shellQuote(real) + " \"$@\"; fi\n" +
+				"if [ \"$(cat " + shellQuote(mode) + ")\" = fail ]; then printf 'validator exploded\\n' >&2; exit 23; fi\n" +
+				shellQuote(real) + " \"$@\" | sed -E 's/\"root_id\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"root_id\":\"different\"/'\n"
+			if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f := newAnswerFixture(t, wrapper, "")
+			state, err := f.store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, body := range map[string]string{arm: "", count: "0", mode: tc.mode} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := submitAnswer(t.Context(), f.store, f.env, state, board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}, func(context.Context) bool { return true })
+			if !strings.Contains(result.Reason, tc.want) || tc.mode == "fail" && strings.Contains(result.Reason, "validator exploded") {
+				t.Fatalf("validator result = %+v; want %q", result, tc.want)
+			}
+			if tc.mode == "fail" && !strings.Contains(logs.String(), "validator exploded") {
+				t.Fatalf("private validation log lost the diagnostic: %q", logs.String())
+			}
+			if got := len(f.answers(t)); got != 0 {
+				t.Fatalf("validator refusal delivered %d answers", got)
+			}
+		})
 	}
 }
 

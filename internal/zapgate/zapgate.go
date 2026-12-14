@@ -905,19 +905,12 @@ func withLockedFamily(root string, transfer bool, run func(*fsq.DeliveryRoot, *f
 	if err != nil || control != m.Control {
 		return fmt.Errorf("UNSUPPORTED_STATE: keep the physical control and queue directories separate")
 	}
-	pin := func(path string) (*fsq.DeliveryRoot, error) {
-		id, err := fsq.SnapshotDeliveryRoot(path)
-		if err != nil {
-			return nil, err
-		}
-		return fsq.OpenDeliveryRoot(path, id)
-	}
-	b, err := pin(base)
+	b, err := pinFamilyDirectory(base)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = b.Close() }()
-	c, err := pin(control)
+	c, err := pinFamilyDirectory(control)
 	if err != nil {
 		return err
 	}
@@ -1023,4 +1016,47 @@ func CheckOutside(dir string, excluded ...os.FileInfo) error {
 		}
 		dir = parent
 	}
+}
+
+func pinFamilyDirectory(path string) (*fsq.DeliveryRoot, error) {
+	id, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	return fsq.OpenDeliveryRoot(path, id)
+}
+
+// ProbeIdle checks lifetime leases and routed writes without creating files
+// or waiting. This is a snapshot. The transfer fence takes both locks again.
+func ProbeIdle(root string) error {
+	_, m, err := Status(root)
+	if err != nil {
+		return err
+	}
+	for _, item := range []struct{ dir, name string }{
+		{m.RootPath, filepath.Join("meta", WritersLockName)},
+		{m.Control, AdmissionLockName},
+	} {
+		dir, err := pinFamilyDirectory(item.dir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = dir.Close() }()
+		f, info, err := dir.OpenRegularNoFollow(item.name)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if !fsq.SingleLink(info) {
+			return fmt.Errorf("UNSUPPORTED_STATE: aliased lock %s", item.name)
+		}
+		ok, err := lock.TryLock(f)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return writersActive(m.RootPath)
+		}
+	}
+	return VerifyBinding(m.RootPath, m)
 }
