@@ -12,7 +12,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
-	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
@@ -46,7 +45,7 @@ func openGateScope(home, session string) (*gateScope, error) {
 		}
 	}
 	if queue {
-		if name, err := dialog.FindMailboxBinding(rootPath, actor, session); err != nil {
+		if name, err := LearningQuestionMailbox(home, rootPath, actor, session); err != nil {
 			return nil, err
 		} else if name != "" {
 			phone = true

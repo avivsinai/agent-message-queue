@@ -7,7 +7,19 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
+
+// LearningQuestionMailbox returns the verified phone target only when the
+// complete current hook group and a live mailbox binding are both present.
+// Publication and status use this one predicate so a partial installation
+// cannot produce a second owner question.
+func LearningQuestionMailbox(home, rootPath, actor, session string) (string, error) {
+	if rootPath == "" || actor == "" || !InstalledGateLearningHook(home) {
+		return "", nil
+	}
+	return dialog.FindMailboxBinding(rootPath, actor, session)
+}
 
 func runGateDeniedHook(home string, data []byte, in permissionInput) int {
 	if in.ToolName == "" || in.Cwd == "" {

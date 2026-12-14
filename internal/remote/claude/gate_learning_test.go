@@ -178,7 +178,7 @@ func TestGateLearningUnboundQueueRecordsWithoutPublishing(t *testing.T) {
 }
 
 func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
-	for _, mode := range []string{"unbound", "mailbox", "native", "mailbox-other-root"} {
+	for _, mode := range []string{"unbound", "mailbox", "mailbox-partial-hooks", "native", "mailbox-other-root"} {
 		t.Run(mode, func(t *testing.T) {
 			home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -195,12 +195,44 @@ func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 			}
 			t.Setenv("AM_ROOT", queue)
 			t.Setenv("AM_ME", "agent")
+			settings := SettingsPath(home)
+			if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(settings, []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(home, "amq-remote")
+			if err := os.WriteFile(bin, []byte("fixture"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := OptInGateHook(home, settings, bin); err != nil || !changed {
+				t.Fatalf("install gate = %t, %v", changed, err)
+			}
+			if mode == "mailbox-partial-hooks" {
+				raw, err := os.ReadFile(settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var document map[string]any
+				if err := json.Unmarshal(raw, &document); err != nil {
+					t.Fatal(err)
+				}
+				delete(document["hooks"].(map[string]any), "PermissionDenied")
+				raw, err = json.Marshal(document)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(settings, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			holder, err := launch.HolderOf(os.Getpid())
 			if err != nil {
 				t.Skip("no process identity on this platform")
 			}
 			switch mode {
-			case "mailbox":
+			case "mailbox", "mailbox-partial-hooks":
 				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
 			case "mailbox-other-root":
 				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: t.TempDir(), Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
