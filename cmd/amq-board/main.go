@@ -262,6 +262,11 @@ func loadConfigFiles(dir, home string) (board.FileConfig, []string) {
 		return cfg, append(warnings, "no home directory: usage not read")
 	}
 	st, err := boardusage.LoadSettings(userPath, home)
+	if err == nil {
+		var deprecations []string
+		deprecations, err = board.RetireLegacyAccountHomeAliases(userPath, &st)
+		cfg.Deprecations = append(cfg.Deprecations, deprecations...)
+	}
 	warnings = append(warnings, st.Warnings...)
 	if err != nil {
 		warnings = append(warnings, "usage not read: "+err.Error())
@@ -417,7 +422,7 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 	rep := read(cfg, env.Now(), roots, mapping)
 	observations := rep.ModelObservations(mapping)
 	if limits != nil {
-		rep = board.WithPlanLimits(rep, <-limits, env.Now())
+		rep = board.WithPlanLimits(env.LabelKey, rep, <-limits, env.Now())
 	}
 	return board.WithUsageModelObservations(m, rep, mapping, observations)
 }

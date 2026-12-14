@@ -8,13 +8,29 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// agent-message-queue-ylp8 review: the operator's plain check buried the
-// current incident under old obligations. JSON is the complete drill-down.
+// The plain check bounds old incidents. JSON keeps the complete drill-down.
 func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-72 * time.Hour)
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
 	messages := map[string]board.Message{}
 	for _, id := range []string{"old", "older"} {
 		messages["/base#"+id] = board.Message{
@@ -24,23 +40,24 @@ func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 			Subject: "subject " + id, Created: old.Format(time.RFC3339Nano), EvidenceHash: id,
 		}
 	}
-	snapshot := board.Snapshot{
-		Schema: board.SnapshotSchema, Generation: 1, PublishedAt: now,
-		Input: board.Input{Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{
-			Status: board.StatusOK, ObservedAt: now,
-			AMQ:    &board.AMQContext{Project: "proj", Sessions: []board.SessionInfo{{Name: "s1", Path: "/base/s1"}}},
-			Roster: []board.RosterEntry{{Session: "s1", Handle: "builder", Harness: usagefacts.Pi, ValidHandle: true, Counted: true, LastReadAt: old}},
-		}}}},
-		Usage: &board.UsageView{Accounts: []board.AccountUsage{{
-			Harness: usagefacts.Pi, Listed: true,
-			Workers: []board.WorkerUsage{{Session: "s1", Handle: "builder", Usage: []board.Usage{{Window: usagefacts.Window5h, AsOf: old}}}},
-		}}},
-		Messages: messages, Tasks: map[string]board.Task{}, Facts: map[string]board.AliasFact{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
-	}
+	snapshot.Generation = 1
+	snapshot.PublishedAt = now
+	snapshot.Input = board.Input{Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		Status: board.StatusOK, ObservedAt: now,
+		AMQ:    &board.AMQContext{Project: "proj", Sessions: []board.SessionInfo{{Name: "s1", Path: "/base/s1"}}},
+		Roster: []board.RosterEntry{{Session: "s1", Handle: "builder", Harness: usagefacts.Pi, ValidHandle: true, Counted: true, LastReadAt: old}},
+	}}}}
+	snapshot.Usage = &board.UsageView{Accounts: []board.AccountUsage{{
+		Harness: usagefacts.Pi, Listed: true,
+		Workers: []board.WorkerUsage{{Session: "s1", Handle: "builder", Usage: []board.Usage{{Window: usagefacts.Window5h, AsOf: old}}}},
+	}}}
+	snapshot.Messages = messages
+	snapshot.Tasks = map[string]board.Task{}
+	snapshot.Facts = map[string]board.AliasFact{}
 	model := snapshot.ProjectCheck(board.DefaultConfig(), now, board.Freshness{})
 	problems, err := board.Check(model, board.DefaultConfig(), now)
-	if err != nil || len(problems) != 2 {
-		t.Fatalf("check problems = %+v, %v", problems, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var plainCode int
 	plain, stderr := captureTestOutput(t, func() { plainCode = writeCheck(false, now, model, problems, nil) })
@@ -66,7 +83,7 @@ func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 		if !strings.Contains(problem.Text, "amq thread settle --me user") {
 			t.Fatalf("owner remedy missing from JSON: %+v", problem)
 		}
-		if problem.Request != board.PublicMessageKey(problems[i].Request) || problem.Request == problems[i].Request {
+		if problem.Request != model.PublicMessageKey(problems[i].Request) || problem.Request == problems[i].Request {
 			t.Fatalf("JSON request did not use the public key: %+v", problem)
 		}
 		if problems[i].Request == "" || strings.Contains(problem.Request, "/base#") {

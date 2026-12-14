@@ -21,7 +21,7 @@ func TestPlanLimitsPreservesPiHomeEvidence(t *testing.T) {
 		Harness: usage.Pi, Home: "/pi", Provider: "pi",
 		Listed: true, ListedIDs: []string{"s1"}, Limits: limits,
 	}}}
-	got := WithPlanLimits(empty, facts.Result{}, now)
+	got := WithPlanLimits(testLabelKey, empty, facts.Result{}, now)
 	if len(got.Accounts) != 1 || !got.Accounts[0].Listed || !slices.Equal(got.Accounts[0].ListedIDs, []string{"s1"}) || len(got.Accounts[0].Limits) != 1 {
 		t.Fatalf("empty pi home was dropped: %+v", got.Accounts)
 	}
@@ -35,7 +35,7 @@ func TestPlanLimitsPreservesPiHomeEvidence(t *testing.T) {
 			{Harness: usage.Pi, ID: "two", Provider: "anthropic", FilePath: "/pi/two.jsonl"},
 		},
 	}
-	got = WithPlanLimits(usage.Report{Accounts: []usage.Account{home}}, facts.Result{}, now)
+	got = WithPlanLimits(testLabelKey, usage.Report{Accounts: []usage.Account{home}}, facts.Result{}, now)
 	if len(got.Accounts) != 2 {
 		t.Fatalf("pi split accounts = %+v", got.Accounts)
 	}
@@ -76,7 +76,7 @@ func TestPlanLimitsKeepsIdentityEvidenceInsideItsHome(t *testing.T) {
 	a1 := usage.Account{Harness: usage.Claude, Home: home1, Provider: "anthropic", RemoteKey: "a", Sessions: []usage.Session{session(home1, "one.jsonl", "a", now.Add(-time.Minute))}}
 	a2 := usage.Account{Harness: usage.Claude, Home: home2, Provider: "anthropic", RemoteKey: "a", Listed: true, ListedIDs: []string{"a-two"}, Detail: "a-home", Sessions: []usage.Session{session(home2, "two.jsonl", "a", now.Add(-2*time.Hour))}}
 	b := usage.Account{Harness: usage.Claude, Home: home2, Provider: "anthropic", RemoteKey: "b", Listed: true, ListedIDs: []string{"b-two"}, Detail: "b-home", Sessions: []usage.Session{session(home2, "three.jsonl", "b", now.Add(-time.Hour))}}
-	got := WithPlanLimits(usage.Report{Accounts: []usage.Account{a1, a2, b}}, facts.Result{}, now)
+	got := WithPlanLimits(testLabelKey, usage.Report{Accounts: []usage.Account{a1, a2, b}}, facts.Result{}, now)
 	seen := map[string]bool{}
 	for _, a := range got.Accounts {
 		if !a.Listed || len(a.ListedIDs) != 1 {

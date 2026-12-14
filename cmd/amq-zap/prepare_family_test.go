@@ -243,6 +243,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	}
 	sort.Slice(expectedWorktrees, func(i, j int) bool { return expectedWorktrees[i].Target < expectedWorktrees[j].Target })
 	expectedPlan := zaptx.Plan{Digest: id.Digest, Entries: expectedRootEntries, Epoch: id.Epoch, Nonce: id.Nonce, Tx: id.Tx, Version: zaptx.PlanVersion, Worktrees: expectedWorktrees}
+	expectedPlan.Mailboxes = []zaptx.PlanMailbox{{Agent: "alice"}, {Agent: "alice", Session: "child"}}
 	expectedBytes, err := zaptx.MarshalPlan(expectedPlan)
 	if err != nil {
 		t.Fatal(err)

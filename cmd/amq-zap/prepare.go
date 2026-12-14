@@ -239,6 +239,13 @@ func buildRootPlan(b, c *fsq.DeliveryRoot, id prepareIdentity, parked, incoming 
 		Entries: []zaptx.PlanEntry{},
 	}
 
+	for _, family := range incoming.Roots {
+		_, session, _ := strings.Cut(family.Key, "/")
+		for _, agent := range family.Mailboxes {
+			plan.Mailboxes = append(plan.Mailboxes, zaptx.PlanMailbox{Agent: agent, Session: session})
+		}
+	}
+
 	for _, target := range ordered {
 		if err := checkTargetSafety(target); err != nil {
 			return nil, err

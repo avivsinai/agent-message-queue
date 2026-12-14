@@ -584,9 +584,9 @@ func TestNotifyNearCapOncePerAccountAndReset(t *testing.T) {
 	var account string
 	var percent float64
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
-		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
+		return withTestLabelKeyModel(Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
 			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
-		}}}}
+		}}}})
 	}
 	observe := func(key string, used float64, want int) {
 		t.Helper()
@@ -1562,6 +1562,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		}
 	}
 	model := Model{
+		labelKey: testLabelKey,
 		Schema:   Schema,
 		Dir:      "/work/demo",
 		openWork: asks,
@@ -1609,7 +1610,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatalf("check JSON missing full open request count: %s", jsonText)
 	}
 	for i := 1; i <= 18; i++ {
-		if key := publicMessageKey(fmt.Sprintf("/base#req-%02d", i)); !strings.Contains(jsonText, key) {
+		if key := publicMessageKey(fmt.Sprintf("/base#req-%02d", i), testLabelKey); !strings.Contains(jsonText, key) {
 			t.Fatalf("check JSON missing %s", key)
 		}
 	}
