@@ -203,6 +203,7 @@ func TestThreadSettleAllRequestersIsDryRunUntilYes(t *testing.T) {
 		t.Fatalf("dry run wrote a withdrawal: %d files, %v", len(files), err)
 	}
 
+	setOptionalEnv(t, envMe, "", false)
 	written, errout := captureOutput(t, func() error {
 		return runThread([]string{"settle", "--root", root, "--me", "user", "--owed-by", "beta", "--all-requesters", "--yes", "--reason", "seat retired"})
 	})
@@ -313,6 +314,12 @@ func TestThreadSettleOwnerProofRejectsAgentSession(t *testing.T) {
 			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "old-work", "--kind", "todo", "--body", "old request", "--json")
 			successor := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "new-work", "--kind", "todo", "--body", "new request", "--json")
 			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "old-work", "--superseded-by", successor["id"].(string), "--reason", "work moved"}
+		}},
+		{name: "chat settlement", setup: func(t *testing.T) (string, []string) {
+			root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
+			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--thread", "choose", "--kind", "question", "--body", "Which path?", "--json")
+			chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "choose", "--superseded-by", chat["id"].(string), "--reason", "answered in the terminal"}
 		}},
 		{name: "withdraw", setup: func(t *testing.T) (string, []string) {
 			root, _ := buildOwnerWithdrawalFixture(t)

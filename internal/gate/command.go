@@ -109,6 +109,9 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			out = append(out, forge(part)...)
 		case "git":
 			command := parseGit(part)
+			if shared, ok := sharedCheckoutMatch(command, facts); ok {
+				out = append(out, shared)
+			}
 			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
 				out = append(out, match{action: "unverified_git_context", target: "git"})
 			}
@@ -175,13 +178,28 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if !hasCode && nonFileCodeInput(part) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
+			interpreterFacts := facts
+			interpreterFacts.Checkout = CheckoutUnknown
 			var nested []match
 			for _, script := range payloads {
-				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
+				nested = append(nested, classifyInline(script, part[0], depth, policy, interpreterFacts)...)
 			}
 			out = append(out, nested...)
-			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
-				out = append(out, match{action: "unverified_shell", target: part[0]})
+			if hasCode && len(nested) == 0 {
+				for _, script := range payloads {
+					if command, ok := sharedCheckoutText(script); ok && facts.Seats != SeatsAbsent {
+						if !command.globalsSafe {
+							out = append(out, match{action: "unverified_git_context", target: "git"})
+							continue
+						}
+						if result, matched := sharedCheckoutMatch(command, interpreterFacts); matched {
+							out = append(out, result)
+						}
+					}
+				}
+				if relevantText(strings.Join(payloads, "\n")) {
+					out = append(out, match{action: "unverified_shell", target: part[0]})
+				}
 			}
 		default:
 			if containsGatedProgram(part[1:]) {
@@ -318,6 +336,39 @@ func parseGit(words []string) gitCommand {
 			return gitCommand{name: "help", globalsSafe: true}
 		default:
 			command.globalsSafe = false
+			return command
+		}
+	}
+	return command
+}
+
+// parseGitText recovers a covered verb after Git global options for opaque
+// interpreter payloads. It never marks those globals safe.
+func parseGitText(words []string) gitCommand {
+	command := parseGit(words)
+	if command.name != "" || command.globalsSafe {
+		return command
+	}
+	for index := 1; index < len(words); index++ {
+		word := words[index]
+		if !strings.HasPrefix(word, "-") {
+			command.name, command.args = word, words[index+1:]
+			return command
+		}
+		switch {
+		case word == "-P" || word == "--no-pager" || word == "--":
+			continue
+		case word == "-C" || word == "-c" || word == "--git-dir" || word == "--work-tree" || word == "--namespace" || word == "--exec-path":
+			index++
+		case strings.HasPrefix(word, "--git-dir=") || strings.HasPrefix(word, "--work-tree=") || strings.HasPrefix(word, "--namespace=") || strings.HasPrefix(word, "--exec-path="):
+			continue
+		default:
+			for next := index + 1; next < len(words); next++ {
+				if sharedCheckoutVerbName(words[next]) {
+					command.name, command.args = words[next], words[next+1:]
+					return command
+				}
+			}
 			return command
 		}
 	}
@@ -864,8 +915,23 @@ func knownWorktreeVerb(verb string) bool {
 	return false
 }
 
+type cleanOptions struct {
+	destructive, dryRun, force, interactive, unknown, unverified bool
+}
+
 func destructiveClean(args []string) string {
-	destructive, dryRun := false, false
+	options := parseCleanOptions(args)
+	if options.unverified {
+		return "unverified_shell"
+	}
+	if options.destructive && !options.dryRun {
+		return "clean_destructive"
+	}
+	return ""
+}
+
+func parseCleanOptions(args []string) cleanOptions {
+	var options cleanOptions
 	for index := 0; index < len(args); index++ {
 		word := args[index]
 		if word == "--" {
@@ -873,64 +939,81 @@ func destructiveClean(args []string) string {
 		}
 		if strings.HasPrefix(word, "--no-") {
 			if shellOpaque(word) {
-				return "unverified_shell"
+				options.unverified = true
 			}
-			dryRun = false
+			options.destructive = true
+			options.dryRun = false
 			continue
 		}
 		if longOption(word, "--dry-run") {
-			dryRun = true
+			options.dryRun = true
+			continue
+		}
+		if longOption(word, "--force") {
+			options.force = true
+			continue
+		}
+		if longOption(word, "--interactive") {
+			options.interactive = true
 			continue
 		}
 		if longOption(word, "--exclude") {
 			if index+1 < len(args) {
 				index++
 				if splittingExpansion(args[index]) {
-					return "unverified_shell"
+					options.unverified = true
 				}
 			}
 			continue
 		}
 		if strings.HasPrefix(word, "--exclude=") {
 			if splittingExpansion(word) {
-				return "unverified_shell"
+				options.unverified = true
 			}
 			continue
 		}
-		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
-			return "unverified_shell"
+		if strings.HasPrefix(word, "--") {
+			options.destructive, options.unknown = true, true
+			continue
 		}
-		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
+		if shellOpaque(word) && (len(word) < 2 || word[0] != '-' || word[1] == '-') {
+			options.unverified = true
+		}
+		if len(word) < 2 || word[0] != '-' {
+			options.destructive = true
 			continue
 		}
 	short:
 		for offset := 1; offset < len(word); offset++ {
 			if shellMarker(word[offset]) {
-				return "unverified_shell"
+				options.unverified = true
 			}
 			switch word[offset] {
 			case 'n':
-				dryRun = true
+				options.dryRun = true
 			case 'd', 'x', 'X':
-				destructive = true
+				options.destructive = true
+			case 'f':
+				options.force = true
+			case 'i':
+				options.interactive = true
 			case 'e':
 				if splittingExpansion(word[offset+1:]) {
-					return "unverified_shell"
+					options.unverified = true
 				}
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
 					if splittingExpansion(args[index]) {
-						return "unverified_shell"
+						options.unverified = true
 					}
 				}
 				break short
+			default:
+				options.destructive, options.unknown = true, true
 			}
 		}
 	}
-	if destructive && !dryRun {
-		return "clean_destructive"
-	}
-	return ""
+	return options
 }
 
 func gitRoutingChanges(command gitCommand) []match {
@@ -1540,20 +1623,43 @@ func externalWrite(tool string) bool {
 	return false
 }
 
-func relevantText(command string) bool {
-	command = strings.Map(func(char rune) rune {
-		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,[]{}()", char) {
-			return ' '
+func sharedCheckoutText(command string) (gitCommand, bool) {
+	fields := commandTextFields(command)
+	for index := 0; index < len(fields); index++ {
+		if program(fields[index]) != "git" {
+			continue
 		}
-		return char
-	}, command)
-	command = " " + strings.Join(strings.Fields(command), " ") + " "
+		end := index + 1
+		for end < len(fields) && program(fields[end]) != "git" {
+			end++
+		}
+		parsed := parseGitText(fields[index:end])
+		if sharedCheckoutVerb(parsed) {
+			return parsed, true
+		}
+		index = end - 1
+	}
+	return gitCommand{}, false
+}
+
+func relevantText(command string) bool {
+	command = " " + strings.Join(commandTextFields(command), " ") + " "
 	for _, value := range []string{"gh pr", "glab mr", "gh api", "glab api", "gh release", "glab release", "git push", "git branch", "git clean", "git worktree", " rm ", "curl ", "wget ", "slack", "webhook"} {
 		if strings.Contains(command, value) {
 			return true
 		}
 	}
 	return false
+}
+
+func commandTextFields(command string) []string {
+	command = strings.Map(func(char rune) rune {
+		if unicode.IsSpace(char) || strings.ContainsRune("\"'`,;[]{}()&|<>", char) {
+			return ' '
+		}
+		return char
+	}, command)
+	return strings.Fields(command)
 }
 
 // SHORTCUT: inspect at most 64 shell substitutions per simple command; more

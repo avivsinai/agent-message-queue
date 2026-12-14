@@ -179,10 +179,10 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 			return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
 		}
 	}
-	// Terminal results remain replayable, but an agent-started board cannot
-	// reserve, recover, or dispatch new owner authority.
-	if reason := ownerWriteRefusal(env); reason != "" {
-		return refuse(reason)
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := refuse(reason)
+		result.MarkOwnerIdentityRefusal()
+		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")

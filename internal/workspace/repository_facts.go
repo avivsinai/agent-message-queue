@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,28 +124,54 @@ func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error
 	return facts, nil
 }
 
+// RegisteredWorktreeFacts is one immutable view of Git's worktree registry.
+// BranchWorktrees contains claims from other worktrees only.
+type RegisteredWorktreeFacts struct {
+	Primary         string
+	Worktrees       []string
+	BranchWorktrees map[string][]string
+}
+
+// DiscoverRegisteredWorktreeFacts reads the registry once for all gate facts.
+func DiscoverRegisteredWorktreeFacts(ctx context.Context, currentWorktree string) (RegisteredWorktreeFacts, error) {
+	records, err := worktreeRegistry(ctx, currentWorktree)
+	if err != nil {
+		return RegisteredWorktreeFacts{}, err
+	}
+	if len(records) == 0 || records[0].Path == "" {
+		return RegisteredWorktreeFacts{}, fmt.Errorf("worktree_identity_unreadable: primary checkout is absent")
+	}
+	facts := RegisteredWorktreeFacts{
+		Primary: canonicalAuditPath(records[0].Path), Worktrees: []string{}, BranchWorktrees: map[string][]string{},
+	}
+	current := canonicalAuditPath(currentWorktree)
+	for _, record := range records {
+		if record.Path == "" {
+			continue
+		}
+		path := canonicalAuditPath(record.Path)
+		facts.Worktrees = append(facts.Worktrees, path)
+		branch, ok := strings.CutPrefix(record.Branch, "refs/heads/")
+		if !ok || branch == "" || path == current {
+			continue
+		}
+		facts.BranchWorktrees[branch] = append(facts.BranchWorktrees[branch], path)
+	}
+	for _, paths := range facts.BranchWorktrees {
+		sort.Strings(paths)
+	}
+	return facts, nil
+}
+
 // DiscoverBranchWorktrees returns other worktrees' checked-out branches.
 // The caller decides when this extra Git read is needed. A read failure returns
 // no claims; the false completeness bit makes the gate ask instead of allowing.
 func DiscoverBranchWorktrees(ctx context.Context, currentWorktree string) (map[string][]string, bool) {
-	records, err := worktreeRegistry(ctx, currentWorktree)
+	facts, err := DiscoverRegisteredWorktreeFacts(ctx, currentWorktree)
 	if err != nil {
 		return nil, false
 	}
-	current := canonicalAuditPath(currentWorktree)
-	claims := map[string][]string{}
-	for _, record := range records {
-		branch, ok := strings.CutPrefix(record.Branch, "refs/heads/")
-		path := canonicalAuditPath(record.Path)
-		if !ok || branch == "" || path == current {
-			continue
-		}
-		claims[branch] = append(claims[branch], path)
-	}
-	for _, paths := range claims {
-		sort.Strings(paths)
-	}
-	return claims, true
+	return facts.BranchWorktrees, true
 }
 
 func gitNotRepository(cwd string, err error) bool {

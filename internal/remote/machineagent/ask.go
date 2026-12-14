@@ -394,6 +394,9 @@ func askOutcome(ob *thread.Obligation) string {
 	if ob == nil || ob.Expired || ob.ClosedBy == nil {
 		return "→ Expired"
 	}
+	if _, ok := thread.ChatSettlementID(ob.ClosedBy); ok {
+		return "→ settled in chat"
+	}
 	if ob.ClosedBy.From == thread.HumanHandle {
 		if slices.Contains(ob.ClosedBy.Labels, "buzz") {
 			return "→ Answered (Buzz)"
@@ -603,13 +606,103 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	return decision{kind: decidedAsk, ask: a}, true
 }
 
+// deliveryStateError distinguishes an unreadable target from an absent or
+// closed one. Unrelated unreadable headers stay tolerated.
+func (a askReply) deliveryStateError(now time.Time) error {
+	var targetErr error
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root, Agents: []string{thread.HumanHandle, a.post.From}}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, err error) error {
+		if filepath.Base(path) == a.id+".md" {
+			targetErr = err
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read request state: %w", err)
+	}
+	for _, ob := range reduced.Obligations {
+		if ob.Opener.ID != a.id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) ||
+			ob.Requester != (thread.Participant{Handle: a.post.From}) {
+			continue
+		}
+		return nil
+	}
+	if targetErr != nil {
+		return fmt.Errorf("read target opener %s: %w", a.id, targetErr)
+	}
+	return nil
+}
+
+// askDeliveryLockedHook is a crash-point seam for lock-order tests.
+// Production leaves it empty.
+var askDeliveryLockedHook = func() {}
+
 func (s *Agent) deliverAsk(a askReply) (string, error) {
 	if a.refusal != "" {
 		return a.refusal, nil
 	}
-	if a.post.Decision == nil && a.post.QuestionDigest == "" {
-		return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+	decision := a.post.Decision != nil || a.post.QuestionDigest != ""
+	identity, err := fsq.SnapshotDeliveryRoot(a.post.Root)
+	if err != nil {
+		if decision {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+			return "Answer not sent: the live question state is unreadable. Answer in the terminal.", nil
+		}
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
 	}
+	root, err := fsq.OpenDeliveryRoot(a.post.Root, identity)
+	if err != nil {
+		if decision {
+			fmt.Fprintf(os.Stderr, "machine agent: ask %s delivery root unavailable: %v\n", a.id, err)
+			return "Answer not sent: the live question state is unreadable. Answer in the terminal.", nil
+		}
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	defer func() { _ = root.Close() }()
+	ack := ""
+	err = thread.WithObligationReplyLock(root, a.id, func() error {
+		askDeliveryLockedHook()
+		if decision {
+			ack, err = s.deliverDecisionAskLocked(a)
+		} else {
+			ack, err = s.deliverPlainAskLocked(a, root)
+		}
+		return err
+	})
+	var lockFailure *thread.ObligationReplyLockError
+	var lockTimeout *thread.ObligationReplyLockTimeoutError
+	if errors.As(err, &lockFailure) || errors.As(err, &lockTimeout) {
+		if decision {
+			return "Answer not sent: the question is busy. Answer in the terminal.", nil
+		}
+		return publishOrdinaryAsk(a, root, "Delivered as an ordinary message; reply lock unavailable.")
+	}
+	return ack, err
+}
+
+func (s *Agent) deliverPlainAskLocked(a askReply, root *fsq.DeliveryRoot) (string, error) {
+	stateErr := a.deliveryStateError(time.Now())
+	if stateErr != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable: %v\n", a.id, stateErr)
+		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", stateErr
+	}
+	return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+}
+
+func publishOrdinaryAsk(a askReply, root *fsq.DeliveryRoot, ack string) (string, error) {
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err == nil {
+		err = mailprompt.Publish(root, id, now, mailprompt.Prompt{To: a.post.From, From: thread.HumanHandle,
+			Thread: a.post.Thread, Subject: "Buzz message", Kind: format.KindStatus,
+			Labels: []string{"buzz", "nostr:" + a.event.ID.Hex()}, Context: eventContext(a.event), Body: a.text})
+	}
+	if err != nil {
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	return ack, nil
+}
+
+func (s *Agent) deliverDecisionAskLocked(a askReply) (string, error) {
 	s.asks.mu.Lock()
 	defer s.asks.mu.Unlock()
 	fresh, found, err := readAskPost(a.dir, a.id)
@@ -683,8 +776,7 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 }
 
 func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
-	// SHORTCUT: CLI settlement has no shared question lock, so a terminal
-	// answer can land after this rescan. Take that lock here when it exists.
+	// The caller holds the root reply lock across this check and publication.
 	roots := []thread.ScanRoot{{Root: record.Root, Agents: []string{thread.HumanHandle, record.From}}}
 	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
 	if err != nil {

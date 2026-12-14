@@ -1823,8 +1823,9 @@ Without --stale-resolved, send one decision labelled settled-through from me to 
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
 Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.
-This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
+This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason. Withdrawal bodies include the reason; chat-settlement markers keep it in context only; thread and trace display it.
 Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.
+An owner terminal can settle one question owed to user with --me user --requester <handle> --thread <id> --superseded-by <owner-message-id> --reason <text>. The owner message must be newer than the question and addressed to the requester. The marker records context.settled_in_chat; board and Buzz show 'settled in chat', and a late plain Buzz reply keeps main's answer-linked closing reply.
 Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.
 
 Options:
@@ -1853,7 +1854,7 @@ Options:
   -strict
         Error on unknown handles (default: send and reply warn)
   -superseded-by string
-        Newer request replacing the selected request
+        Newer request or owner chat message replacing the selected request
   -thread string
         Restrict to one thread id
   -yes
