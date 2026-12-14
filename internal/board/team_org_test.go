@@ -295,15 +295,24 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	writeTeamRecordAt(t, root, "omega", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, root, "psi", "", "2026-12-01T09:00:00Z")
 	setTeamRecordState(t, root, "psi", "closed")
+	writeTeamRecordAt(t, root, "tau", "", "2026-12-01T09:00:00Z")
+	setTeamRecordState(t, root, "tau", "closed")
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	if err := os.WriteFile(filepath.Join(root, "extensions", "amq-team", "teams", "broken.json"), []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m := Model{
 		BaseRoot: root, GeneratedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Config: DefaultConfig(),
 		Roster: []RosterSession{
 			{Session: "omega", Agents: []RosterAgent{
 				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
 				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-unmeasured"}},
 			}},
 			{Session: "psi", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "psi", Handle: "psi-lead"}}}},
+			{Session: "tau", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "tau", Handle: "tau-unmeasured"}}}},
+			{Session: "sigma", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "sigma", Handle: "sigma-unmeasured"}}}},
+			{Session: "broken", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "broken", Handle: "broken-unmeasured"}}}},
 			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder"}}}},
 			{Session: "rho", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "rho", Handle: "rho-lead"}}}},
 		},
@@ -325,28 +334,49 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 	for _, session := range m.TeamPage.Sessions {
 		sessionNames = append(sessionNames, session.Session)
 	}
-	if strings.Join(sessionNames, ",") != "alpha,omega" {
-		t.Fatalf("open, closed, and record-less role-less sessions = %v", sessionNames)
+	if strings.Join(sessionNames, ",") != "alpha,omega,broken" {
+		t.Fatalf("open, closed, unreadable, and record-less role-less sessions = %v", sessionNames)
+	}
+	for _, session := range m.TeamPage.Sessions {
+		if session.Session == "broken" && (!session.RecordReadError || len(session.Agents) != 0) {
+			t.Fatalf("unreadable record gained a seat or lost its read error: %+v", session)
+		}
 	}
 	if m.TeamPage.Org == nil {
 		t.Fatal("open role-less records have no chart")
 	}
 	var team *TeamOrgTeam
 	for i := range m.TeamPage.Org.Teams {
-		if m.TeamPage.Org.Teams[i].Session == "psi" {
+		switch m.TeamPage.Org.Teams[i].Session {
+		case "psi":
 			t.Fatal("closed role-less record entered Team chart")
+		case "tau":
+			t.Fatal("unmeasured seat with a closed record entered Team chart")
+		case "sigma":
+			t.Fatal("unmeasured seat without a record entered Team chart")
 		}
 		if m.TeamPage.Org.Teams[i].Session == "omega" {
 			team = &m.TeamPage.Org.Teams[i]
 		}
 	}
-	if team == nil || team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 2 || len(team.Coders) != 0 {
+	if team == nil || team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 3 || len(team.Coders) != 0 {
 		t.Fatalf("role-less team classification = %+v", team)
 	}
 	for _, seat := range team.Others {
+		if seat.Handle == "omega-unmeasured" {
+			if seat.Target != "" {
+				t.Fatalf("unmeasured role-less seat acquired a station target = %+v", seat)
+			}
+			continue
+		}
 		if seat.Target != stationPlateID("omega", seat.Handle) {
 			t.Fatalf("role-less seat target = %+v", seat)
 		}
+	}
+	var text strings.Builder
+	writeTeam(&text, m.TeamPage)
+	if !strings.Contains(text.String(), "role not declared: omega-unmeasured") {
+		t.Fatalf("recorded seat is missing its Role not declared group: %s", text.String())
 	}
 	m.LaunchSessions = []SessionInfo{{Name: "psi", Agents: []string{"psi-lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}}}
 	m.Conversations = []Conversation{{Session: "psi", Handle: "psi-lead", ID: "saved-psi", Source: "launch", State: "ready"}}
