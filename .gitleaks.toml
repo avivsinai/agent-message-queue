@@ -19,4 +19,6 @@ regexes = [
   '''"device_key":\s*"MCowBQYDK2VwAyEA[A-Za-z0-9_-]{43}"''',
   '''MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9_-]{86}''',
   '''"authenticator_data":\s*"[A-Za-z0-9_-]{50}"''',
+  # a parameter list, not a secret
+  '''func \(p \*passkeyPage\) finish\(clientB64, attestationB64, authenticatorB64, signatureB64 string\) error \{''',
 ]
