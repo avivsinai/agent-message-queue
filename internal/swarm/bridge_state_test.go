@@ -384,8 +384,31 @@ func TestBridgePendingByteBudgetLargeBaselineStaysLinear(t *testing.T) {
 	if allocations > 250000 {
 		t.Fatalf("large baseline save used %.0f allocations, want at most 250000", allocations)
 	}
-	if len(store.pending) != 0 || store.dropped != 1000 {
-		t.Fatalf("pending = %d, dropped = %d; want all unaffordable pending events dropped", len(store.pending), store.dropped)
+	if len(store.pending) != 1000 || store.dropped != 0 {
+		t.Fatalf("pending = %d, dropped = %d; want the independent pending budget to keep all 1000", len(store.pending), store.dropped)
+	}
+}
+
+// PR #2463 review: a 3 MiB baseline does not consume the independent pending budget.
+func TestBridgeLargeBaselineKeepsSmallPending(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := map[string]string{"one": TaskStatusInProgress + ":" + strings.Repeat("x", 3<<20)}
+	store.pending = []BridgeEvent{{Type: "task_completed", TaskID: "one", Title: "small completion", Status: TaskStatusCompleted}}
+	store.save(baseline, map[string]bool{})
+	if store.dirty {
+		t.Fatal("combined checkpoint within 4 MiB did not save")
+	}
+	reopened, _, _, resume, err := openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("reload large baseline: resume = %v, err = %v", resume, err)
+	}
+	if len(reopened.pending) != 1 || reopened.dropped != 0 || reopened.pending[0].TaskID != "one" {
+		t.Fatalf("reloaded pending = %#v, dropped = %d; want one small completion and no drops", reopened.pending, reopened.dropped)
 	}
 }
 
@@ -406,6 +429,7 @@ func TestBridgeOversizedBaselinePreservesPreviousCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline := map[string]string{"one": TaskStatusInProgress + ":" + strings.Repeat("x", maxBridgeStateBytes)}
+	store.pending = []BridgeEvent{{Type: "task_completed", TaskID: "one", Status: TaskStatusCompleted}}
 	log := stderrForTest(t, func() { store.save(baseline, map[string]bool{}) })
 	if !strings.Contains(log, "over the 4194304-byte limit; old checkpoint preserved") {
 		t.Fatalf("oversized save log = %q, want the limit and preservation reason", log)
@@ -419,6 +443,9 @@ func TestBridgeOversizedBaselinePreservesPreviousCheckpoint(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatal("oversized baseline replaced the previous readable checkpoint")
+	}
+	if len(store.pending) != 1 || store.dropped != 0 {
+		t.Fatalf("unsavable baseline lost bounded pending state: pending = %d, dropped = %d", len(store.pending), store.dropped)
 	}
 }
 

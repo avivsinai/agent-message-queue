@@ -126,19 +126,11 @@ func (s *bridgeStateStore) resetNotice(cfg BridgeConfig, details string) {
 	}
 }
 
-// fitPending uses compact-JSON sizes so one baseline encode and one encode per
-// pending event replace a full-state encode per dropped event. The base uses
-// the largest possible drop count, whose extra digits keep the estimate safe.
-func (s *bridgeStateStore) fitPending(lastStates map[string]string, lastDepsSatisfied map[string]bool) error {
-	base, err := json.Marshal(bridgeStateFile{
-		Version: bridgeStateVersion, Identity: s.identity,
-		LastStates: maps.Clone(lastStates), LastDepsSatisfied: maps.Clone(lastDepsSatisfied),
-		DroppedEvents: s.dropped + len(s.pending),
-	})
-	if err != nil {
-		return err
-	}
-	available := maxPendingEventBytes - 1 - len(base) // one byte for the final newline
+// fitPending applies the pending-only byte budget. The baseline does not
+// consume it; save applies the separate limit to the combined checkpoint.
+func (s *bridgeStateStore) fitPending() error {
+	available := maxPendingEventBytes
+	var err error
 	encoded := make([][]byte, len(s.pending))
 	for i, event := range s.pending {
 		encoded[i], err = json.Marshal(event)
@@ -183,7 +175,7 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 		s.pending = append([]BridgeEvent(nil), s.pending[excess:]...)
 		s.dropped += excess
 	}
-	err := s.fitPending(lastStates, lastDepsSatisfied)
+	err := s.fitPending()
 	if s.dropped > droppedBefore {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
 	}
