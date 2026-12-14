@@ -693,18 +693,45 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	if approved != nil {
 		approvedGroups := map[string]bool{}
 		groupErrors := map[string]error{}
+		selectedPaths := map[string]bool{}
 		for _, f := range selected {
+			selectedPaths[f.path] = true
 			approval, ok := approved[f.path]
 			if !ok {
 				continue
 			}
 			approvedGroups[f.id] = true
 			switch {
-			case approval.SHA256 == "" || approval.FileIdentity == "":
-				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention path %s has no byte or file identity proof", f.path))
+			case approval.RecordID == "" || approval.SHA256 == "" || approval.FileIdentity == "":
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention path %s has no record, byte, or file identity proof", f.path))
+			case approval.RecordID != f.id:
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention record changed at %s", f.path))
 			case approval.SHA256 != Digest(string(f.raw)):
 				groupErrors[f.id] = errors.Join(groupErrors[f.id], fmt.Errorf("approved retention bytes changed at %s", f.path))
 			}
+		}
+		var missing []CapturePruneApproval
+		for path, approval := range approved {
+			if !selectedPaths[path] {
+				approval.Path = path
+				missing = append(missing, approval)
+			}
+		}
+		slices.SortFunc(missing, func(a, b CapturePruneApproval) int {
+			if delta := strings.Compare(a.RecordID, b.RecordID); delta != 0 {
+				return delta
+			}
+			return strings.Compare(a.Path, b.Path)
+		})
+		for _, approval := range missing {
+			id := approval.RecordID
+			if id == "" {
+				id = strings.TrimSuffix(filepath.Base(approval.Path), ".md")
+				groupErrors[id] = errors.Join(groupErrors[id], fmt.Errorf("approved retention path %s has no record identity", approval.Path))
+			}
+			approvedGroups[id] = true
+			groupErrors[id] = errors.Join(groupErrors[id], fmt.Errorf("approved retention path %s no longer verifies", approval.Path))
+			selected = append(selected, pruneEvidenceFile{id: id, path: approval.Path})
 		}
 		for i := range selected {
 			f := &selected[i]

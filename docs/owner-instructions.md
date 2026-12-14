@@ -100,8 +100,9 @@ to the paths selected by its preview. The preview binds each approved path
 to its verified bytes and physical file identity. Execution revalidates the
 complete current copy group against that approved plan. An added, changed,
 replaced, unapproved, or unverifiable copy keeps that whole group and reports
-a per-group error; an independent approved group can still be removed.
-Pruning validates and stages the complete
+a per-group error; an independent approved group can still be removed. An
+unreadable copy stops the whole retention run before deletion, as described
+above. Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then
 removes it. Capture writes and verifies owner input before a separate,
 best-effort batch. It prunes one record ID per lock hold and repeats fresh

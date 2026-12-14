@@ -19,6 +19,7 @@ import (
 // path-only approval.
 type CapturePruneApproval struct {
 	Path         string
+	RecordID     string
 	SHA256       string
 	FileIdentity string
 }
@@ -47,10 +48,11 @@ func PlanCapturePruning(root *fsq.DeliveryRoot, now time.Time) ([]CapturePruneAp
 			if err != nil {
 				return err
 			}
-			raw, _, err := format.ReadMessageBytesRoot(root, relative)
+			raw, message, err := format.ReadMessageBytesRoot(root, relative)
 			if err != nil {
 				return err
 			}
+			approval.RecordID = message.Header.ID
 			after, err := directory.Stat(name)
 			if err != nil {
 				return err
