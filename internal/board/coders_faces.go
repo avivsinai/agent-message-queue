@@ -436,6 +436,11 @@ func coderModelChoices(teams TeamView) map[string][]string {
 	return choices
 }
 
+// nonCoderSeat reports a declared role that is not a coder, lead or coordinator.
+func nonCoderSeat(role string) bool {
+	return role != "" && role != "lead" && role != "coordinator" && !teamCoder(role)
+}
+
 func coderModels(rows []CoderRow, teams TeamView, usageBySeat map[usage.RosterKey][]ModelUsage) []CoderModel {
 	used := map[string]int{}
 	for _, row := range rows {
@@ -445,7 +450,7 @@ func coderModels(rows []CoderRow, teams TeamView, usageBySeat map[usage.RosterKe
 	nonCoordinatorAliases := map[string]bool{}
 	for _, team := range teams.Sessions {
 		for _, seat := range team.Agents {
-			if seat.Model != "" && (teamCoder(seat.Role) || seat.Role == "lead") {
+			if seat.Model != "" && seat.Role != "coordinator" && !nonCoderSeat(seat.Role) {
 				nonCoordinatorAliases[seat.Model] = true
 			}
 		}
@@ -454,7 +459,7 @@ func coderModels(rows []CoderRow, teams TeamView, usageBySeat map[usage.RosterKe
 	seen := map[string]bool{}
 	for _, team := range teams.Sessions {
 		for _, seat := range team.Agents {
-			if seat.Model == "" || (!teamCoder(seat.Role) && seat.Role != "lead") || seen[seat.Model] || !nonCoordinatorAliases[seat.Model] {
+			if seat.Model == "" || nonCoderSeat(seat.Role) || seen[seat.Model] || !nonCoordinatorAliases[seat.Model] {
 				continue
 			}
 			seen[seat.Model] = true
@@ -463,7 +468,7 @@ func coderModels(rows []CoderRow, teams TeamView, usageBySeat map[usage.RosterKe
 			var windows [2]Usage
 			for _, teamWithAlias := range teams.Sessions {
 				for _, member := range teamWithAlias.Agents {
-					if member.Model != seat.Model || (!teamCoder(member.Role) && member.Role != "lead") {
+					if member.Model != seat.Model || nonCoderSeat(member.Role) {
 						continue
 					}
 					key := usage.RosterKey{Session: member.Session, Handle: member.Handle}

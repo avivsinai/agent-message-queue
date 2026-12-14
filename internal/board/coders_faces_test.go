@@ -115,21 +115,25 @@ func codersFixture(t *testing.T) (Model, map[string]Message) {
 
 func TestCodersUseDeclaredAliasesAndActualPerSeatModels(t *testing.T) {
 	model, messages := codersFixture(t)
-	model.Roster[0].Agents = append(model.Roster[0].Agents, RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-consultant-1", Role: "consultant", Model: "consultant-only"}})
+	model.Roster[0].Agents = append(model.Roster[0].Agents,
+		RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-consultant-1", Role: "consultant", Model: "consultant-only"}},
+		RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-roleless-1", Model: "roleless-only"}},
+	)
+	model.Stations = append(model.Stations, Station{Session: "alpha", Handle: "alpha-roleless-1", State: StationUnknown})
 	view := readCoders(model, readTeam(model.Roster, model.Stations, model.Usage), messages)
 	sentAt := model.GeneratedAt.Add(-20 * time.Minute).In(time.Local).Format("15:04")
-	if len(view.Rows) != 7 || len(view.Models) != 3 {
-		t.Fatalf("view has %d rows and %d models, want 7 and 3", len(view.Rows), len(view.Models))
+	if len(view.Rows) != 8 || len(view.Models) != 4 {
+		t.Fatalf("view has %d rows and %d models, want 8 and 4", len(view.Rows), len(view.Models))
 	}
 	handles := make([]string, len(view.Rows))
 	states := make([]string, len(view.Rows))
 	for i, row := range view.Rows {
 		handles[i], states[i] = row.Handle, row.State
 	}
-	if !slices.Equal(handles, []string{"coder-one", "coder-two", "coder-five", "coder-six", "coder-seven", "coder-four", "coder-three"}) {
+	if !slices.Equal(handles, []string{"coder-one", "coder-two", "coder-five", "coder-six", "coder-seven", "alpha-roleless-1", "coder-four", "coder-three"}) {
 		t.Fatalf("declared coder roles = %v", handles)
 	}
-	if !slices.Equal(states, []string{"running", "waits for you", "on", "unknown", "unknown", "off", "finished"}) {
+	if !slices.Equal(states, []string{"running", "waits for you", "on", "unknown", "unknown", "unknown", "off", "finished"}) {
 		t.Fatalf("states = %v", states)
 	}
 	row := view.Rows[0]
@@ -142,7 +146,10 @@ func TestCodersUseDeclaredAliasesAndActualPerSeatModels(t *testing.T) {
 	if !slices.Equal(row.ModelChoices, []string{"fast", "slow", "unused-model"}) || !row.CanChangeModel() {
 		t.Fatalf("consultant changed coder model controls = %+v", row)
 	}
-	fast, slow, unused := view.Models[1], view.Models[2], view.Models[0]
+	fast, slow, unused := view.Models[1], view.Models[3], view.Models[0]
+	if roleless := view.Models[2]; roleless.Alias != "roleless-only" || roleless.Used != 1 {
+		t.Fatalf("roleless alias left the model table: %+v", roleless)
+	}
 	if fast.Alias != "fast" || fast.Used != 4 || fast.Cost5h == nil || *fast.Cost5h != 4 || fast.Cost7d == nil || *fast.Cost7d != 5 || fast.Unpriced5h != 768 || fast.Unpriced7d != 768 || !fast.Partial5h || !fast.Partial7d {
 		t.Fatalf("fast aggregate = %+v", fast)
 	}
