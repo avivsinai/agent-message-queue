@@ -211,10 +211,6 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AMQ_TEST_TEAM_CONTROL") == "1" {
 		os.Exit(m.Run())
 	}
-	// The actual test runner starts without the caller's owner identity.
-	for _, name := range boardOwnerIdentityEnvironment {
-		_ = os.Unsetenv(name)
-	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
 	realHome, err := os.UserHomeDir()
@@ -230,6 +226,12 @@ func TestMain(m *testing.M) {
 	// environment. Tests that need a different home set their own serially.
 	amqTestBuildEnv = os.Environ()
 	testenv.RunWithPrivateHomeAndSetup(m, func() {
+		// The real test runner starts without owner identity. Clear the
+		// private queue pins too; owner-action fixtures must look like a
+		// plain owner terminal, while AMQ_GLOBAL_ROOT stays isolated.
+		for _, name := range boardOwnerIdentityEnvironment {
+			_ = os.Unsetenv(name)
+		}
 		home, err := os.UserHomeDir()
 		if err != nil {
 			panic(err)
