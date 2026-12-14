@@ -14,6 +14,7 @@ import (
 func modelHistoryFixture(t *testing.T) (Snapshot, time.Time) {
 	t.Helper()
 	state, created := modelAttributionFixture(t, nil, time.Time{})
+	state.labelKey = testLabelKey
 	repo := filepath.Join(filepath.Dir(state.BaseRoot), "beta-repo")
 	record := team.Record{
 		Schema: 1, Name: "beta", Repo: repo, Session: "beta", State: "open",

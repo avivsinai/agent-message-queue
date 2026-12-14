@@ -17,7 +17,7 @@ const Schema = "amq/board/v3"
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
 	m = publicPathModel(m)
-	m.Usage = publicUsageView(m.Usage)
+	m.Usage = publicUsageView(m.labelKey, m.Usage)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
 }
@@ -120,6 +120,7 @@ type Model struct {
 	Stale               bool   `json:"stale"`
 	PublishedAgeSeconds int64  `json:"published_age_seconds"`
 	Config              Config `json:"-"`
+	labelKey            []byte
 	freshness           Freshness
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
@@ -251,6 +252,7 @@ type SourceView struct {
 	Version            string    `json:"version,omitempty"`
 	unboundClaudeLists []ClaudeUnboundList
 	baseRoot           string
+	labelKey           []byte
 }
 
 // ColumnView is one attention column.
