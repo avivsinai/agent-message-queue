@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -419,19 +420,22 @@ type directPairTime struct {
 	at   time.Time
 }
 
+// HistoryThread supplies the indexed fields again on every dirty pass.
+// Retain only the envelope remainder and the proof needed to reuse it.
 type reductionMessage struct {
-	Namespace                                   string
-	Copies                                      []MessageCopy
-	Key, Root, Session, ID, Thread, From        string
-	To                                          []string
-	Subject, Kind, Priority, ReplyBy, NewsBy    string
-	Labels, Refs                                []string
-	ReplyTo, ReplyProject, FromProject          string
-	HandoffJSON, DecisionJSON                   []byte
-	TaskRef, DispatchFinish, DispatchPR         string
-	SettledFor                                  string
-	HasDecision                                 bool
-	Notify, ContextError, Created, EvidenceHash string
+	Key                                string
+	metaHash                           uint64
+	To, Labels, Refs                   []string
+	Subject, Priority, ReplyBy, NewsBy string
+	ReplyTo, ReplyProject, FromProject string
+	Notify, ContextError               string
+	context                            *reductionFields
+}
+
+type reductionFields struct {
+	HandoffJSON, DecisionJSON                       []byte
+	TaskRef, DispatchFinish, DispatchPR, SettledFor string
+	HasDecision                                     bool
 }
 
 func reductionContext(context map[string]any) map[string]any {
@@ -451,14 +455,17 @@ func reductionContext(context map[string]any) map[string]any {
 }
 
 func newReductionMessage(m Message) reductionMessage {
-	r := reductionMessage{
-		Namespace: m.Namespace, Copies: m.Copies, Key: m.Key, Root: m.Root,
-		Session: m.Session, ID: m.ID, Thread: m.Thread, From: m.From, To: m.To,
-		Subject: m.Subject, Kind: m.Kind, Priority: m.Priority, ReplyBy: m.ReplyBy,
-		NewsBy: m.NewsBy, Labels: m.Labels, Refs: m.Refs, ReplyTo: m.ReplyTo,
-		ReplyProject: m.ReplyProject, FromProject: m.FromProject, Notify: m.Notify,
-		ContextError: m.ContextError, Created: m.Created, EvidenceHash: m.EvidenceHash,
+	cached := reductionMessage{
+		Key: m.Key, metaHash: hashMessageMeta(m), To: m.To, Labels: m.Labels, Refs: m.Refs,
+		Subject: m.Subject, Priority: m.Priority, ReplyBy: m.ReplyBy, NewsBy: m.NewsBy,
+		ReplyTo: m.ReplyTo, ReplyProject: m.ReplyProject, FromProject: m.FromProject,
+		Notify: m.Notify, ContextError: m.ContextError,
 	}
+	if len(m.Context) == 0 {
+		return cached
+	}
+	r := &reductionFields{}
+	cached.context = r
 	if raw, ok := m.Context[format.HandoffKey]; ok {
 		r.HandoffJSON, _ = json.Marshal(raw)
 	}
@@ -470,17 +477,21 @@ func newReductionMessage(m Message) reductionMessage {
 		r.DecisionJSON, _ = json.Marshal(raw)
 		r.HasDecision = true
 	}
-	return r
+	return cached
 }
 
-func (r reductionMessage) message() Message {
-	m := Message{Namespace: r.Namespace, Copies: r.Copies, Key: r.Key, Root: r.Root,
-		Session: r.Session, ID: r.ID, Thread: r.Thread, From: r.From, To: r.To,
-		Subject: r.Subject, Kind: r.Kind, Priority: r.Priority, ReplyBy: r.ReplyBy,
-		NewsBy: r.NewsBy, Labels: r.Labels, Refs: r.Refs, ReplyTo: r.ReplyTo,
-		ReplyProject: r.ReplyProject, FromProject: r.FromProject,
-		Notify: r.Notify, ContextError: r.ContextError, Created: r.Created,
-		EvidenceHash: r.EvidenceHash}
+func (cached reductionMessage) message(meta Message) Message {
+	m := Message{Namespace: meta.Namespace, Copies: meta.Copies, Key: meta.Key, Root: meta.Root,
+		Session: meta.Session, ID: meta.ID, Thread: meta.Thread, From: meta.From, To: cached.To,
+		Subject: cached.Subject, Kind: meta.Kind, Priority: cached.Priority, ReplyBy: cached.ReplyBy,
+		NewsBy: cached.NewsBy, Labels: cached.Labels, Refs: cached.Refs, ReplyTo: cached.ReplyTo,
+		ReplyProject: cached.ReplyProject, FromProject: cached.FromProject,
+		Notify: cached.Notify, ContextError: cached.ContextError, Created: meta.Created,
+		EvidenceHash: meta.EvidenceHash}
+	r := cached.context
+	if r == nil {
+		return m
+	}
 	if len(r.HandoffJSON) > 0 || r.TaskRef != "" || r.DispatchFinish != "" || r.DispatchPR != "" || r.SettledFor != "" || r.HasDecision {
 		m.Context = map[string]any{}
 	}
@@ -511,10 +522,40 @@ func (r reductionMessage) message() Message {
 	return m
 }
 
+// Only the optional replay data competes for this per-watcher budget.
+// Fingerprints, component links and reduced answers survive eviction.
+const reductionPrefixBudget = 6 << 20
+
+type threadLoad struct {
+	msgs     []Message
+	fp       threadFingerprint
+	verified *cachedThread
+}
+
+// Charge backing storage as well as the headers in the reductionMessage
+// array. Count shared strings in full so sharing never buys extra capacity.
+func (m reductionMessage) payloadBytes() int64 {
+	n := int64(len(m.Key) + len(m.Subject) + len(m.Priority) + len(m.ReplyBy) + len(m.NewsBy) +
+		len(m.ReplyTo) + len(m.ReplyProject) + len(m.FromProject) + len(m.Notify) + len(m.ContextError))
+	for _, values := range [][]string{m.To, m.Labels, m.Refs} {
+		n += int64(cap(values)) * int64(unsafe.Sizeof(""))
+		for _, value := range values {
+			n += int64(len(value))
+		}
+	}
+	if r := m.context; r != nil {
+		n += int64(unsafe.Sizeof(*r)) + int64(cap(r.HandoffJSON)+cap(r.DecisionJSON)) +
+			int64(len(r.TaskRef)+len(r.DispatchFinish)+len(r.DispatchPR)+len(r.SettledFor))
+	}
+	return n
+}
+
 type cachedThread struct {
 	fp            threadFingerprint
 	seenStamp     uint64
 	messages      []reductionMessage
+	prefixBytes   int64
+	reducedAt     uint64
 	openObs       []cachedOpenOb
 	answeredDoors []string
 	withdrawnPRs  []string
@@ -524,12 +565,84 @@ type cachedThread struct {
 	directMax     []directPairTime
 }
 
+// Reuse only the prefix that matched every ordered key and metadata hash.
+// The previous publication still owns its array until this pass commits.
+func (l *threadLoad) prefix(budget int64) ([]reductionMessage, int64) {
+	var prior []reductionMessage
+	var size int64
+	if l.verified != nil {
+		prior, size = l.verified.messages, l.verified.prefixBytes
+	}
+	size += int64(len(l.msgs)-len(prior)) * int64(unsafe.Sizeof(reductionMessage{}))
+	if size > budget {
+		return nil, 0
+	}
+	if len(l.msgs) == len(prior) {
+		return prior, size
+	}
+	rows := make([]reductionMessage, len(l.msgs))
+	copy(rows, prior)
+	for i := len(prior); i < len(rows); i++ {
+		rows[i] = newReductionMessage(l.msgs[i])
+		size += rows[i].payloadBytes()
+		if size > budget {
+			return nil, 0
+		}
+	}
+	return rows, size
+}
+
+// Admit whole threads after reduction, newest use first. On a cold pass
+// message IDs (timestamp first) order the candidates across namespaces.
+func (o *ObligationState) retainPrefixes(loads map[threadKey]*threadLoad) {
+	type candidate struct {
+		ct      *cachedThread
+		load    *threadLoad
+		lastKey string
+	}
+	candidates := make([]candidate, 0, len(o.threads))
+	for tk, ct := range o.threads {
+		load := loads[tk]
+		var key string
+		switch {
+		case load != nil && len(load.msgs) > 0:
+			key = load.msgs[len(load.msgs)-1].Key
+		case len(ct.messages) > 0:
+			key = ct.messages[len(ct.messages)-1].Key
+		default:
+			continue
+		}
+		candidates = append(candidates, candidate{ct, load, key})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.ct.reducedAt != b.ct.reducedAt {
+			return a.ct.reducedAt > b.ct.reducedAt
+		}
+		_, ai := splitWatchKey(a.lastKey)
+		_, bi := splitWatchKey(b.lastKey)
+		if ai != bi {
+			return ai > bi
+		}
+		return a.lastKey > b.lastKey
+	})
+	left := int64(reductionPrefixBudget)
+	for _, c := range candidates {
+		ct := c.ct
+		if c.load != nil {
+			ct.messages, ct.prefixBytes = c.load.prefix(left)
+		} else if ct.prefixBytes > left {
+			ct.messages, ct.prefixBytes = nil, 0
+		}
+		left -= ct.prefixBytes
+	}
+}
+
 // ObligationState caches per-thread reduced obligations and answered doors
 // across watch passes without retaining a HistoryReader or Snapshot.
 // Quiet passes evaluate deadlines over only the retained open obligations.
-// Dirty passes retain reduced envelopes and apply only records after their
-// verified immutable prefix. A changed prefix forces a full reload. A timeout
-// retains complete applied components for the next pass.
+// A changed or evicted prefix forces a full verified reload on dirty passes.
+// A failed pass leaves the previous publication and its prefixes intact.
 type ObligationState struct {
 	initialized      bool
 	lastGen          uint64
@@ -788,10 +901,6 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 		return threadKey{}, false
 	}
 
-	type threadLoad struct {
-		msgs []Message
-		fp   threadFingerprint
-	}
 	loads := map[threadKey]*threadLoad{}
 	loadThread := func(tk threadKey) ([]Message, threadFingerprint, error) {
 		if loaded := loads[tk]; loaded != nil {
@@ -800,50 +909,43 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 		if hr != nil {
 			var keys []string
 			var fp threadFingerprint
-			appendOnly := false
-			prefixCount := 0
-			if ct := o.threads[tk]; ct != nil && len(ct.messages) > 0 {
-				appendOnly = true
+			var prefix []reductionMessage
+			if ct := o.threads[tk]; ct != nil {
+				prefix = ct.messages
 			}
+			var reused []Message
 			hr.HistoryThread(tk.thread, func(m Message) bool {
-				if m.Namespace == tk.namespace {
-					keys = append(keys, m.Key)
-					fp.add(hashMessageMeta(m))
-					if appendOnly {
-						ct := o.threads[tk]
-						if prefixCount < len(ct.messages) {
-							expected := ct.messages[prefixCount]
-							if m.Key != expected.Key || hashMessageMeta(m) != hashReductionMessageMeta(expected) {
-								appendOnly = false
-							}
-							prefixCount++
-						}
+				if m.Namespace != tk.namespace {
+					return true
+				}
+				i := len(keys)
+				keys = append(keys, m.Key)
+				hash := hashMessageMeta(m)
+				fp.add(hash)
+				if i < len(prefix) && i == len(reused) && m.Key == prefix[i].Key && hash == prefix[i].metaHash {
+					if i == 0 {
+						reused = make([]Message, 0, len(prefix)+1)
 					}
+					reused = append(reused, prefix[i].message(m))
 				}
 				return true
 			})
 			loaded := &threadLoad{fp: fp}
-			if ct := o.threads[tk]; ct != nil && len(ct.messages) > 0 && (!appendOnly || prefixCount != len(ct.messages)) {
+			if len(prefix) != len(reused) {
 				log.Printf("amq-board: history prefix changed for %s; reloading thread", tk.thread)
-			}
-			if appendOnly {
-				ct := o.threads[tk]
-				if prefixCount == len(ct.messages) {
-					loaded.msgs = make([]Message, len(ct.messages))
-					for i := range ct.messages {
-						loaded.msgs[i] = ct.messages[i].message()
+			} else if len(prefix) > 0 {
+				loaded.verified = o.threads[tk]
+				loaded.msgs = reused
+				loads[tk] = loaded
+				for _, key := range keys[len(prefix):] {
+					m, err := loadHistoryEnvelope(ctx, hr, key)
+					if err != nil {
+						return loaded.msgs, fp, err
 					}
-					loads[tk] = loaded
-					for _, key := range keys[prefixCount:] {
-						m, err := loadHistoryEnvelope(ctx, hr, key)
-						if err != nil {
-							return loaded.msgs, fp, err
-						}
-						m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
-						loaded.msgs = append(loaded.msgs, m)
-					}
-					return loaded.msgs, fp, nil
+					m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
+					loaded.msgs = append(loaded.msgs, m)
 				}
+				return loaded.msgs, fp, nil
 			}
 			loads[tk] = loaded
 			msgs := make([]Message, len(keys))
@@ -1215,6 +1317,9 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 	}
 
 	recomputeLatestDirect()
+	if hr != nil && o.heldCollector == nil {
+		o.retainPrefixes(loads)
+	}
 
 	o.recordMeta(s, project, prunedFP, cutoff)
 	open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
@@ -1436,14 +1541,10 @@ func (o *ObligationState) reduceComponent(
 				directSlice = append(directSlice, directPairTime{pair: pair, at: at})
 			}
 		}
-		reduced := make([]reductionMessage, len(msgs))
-		for i := range msgs {
-			reduced[i] = newReductionMessage(msgs[i])
-		}
 		ct := &cachedThread{
 			fp:            loadedFP[tk],
 			seenStamp:     o.stamp,
-			messages:      reduced,
+			reducedAt:     o.stamp,
 			extRefs:       extRefs,
 			reviewRefs:    reviewRefs,
 			prevComponent: prevComp,
@@ -1830,47 +1931,6 @@ func hashMessageMeta(m Message) uint64 {
 			h = fnvAddString(h, ref)
 		}
 		for _, lbl := range m.Labels {
-			h = fnvAddString(h, lbl)
-		}
-	}
-	return h
-}
-
-func hashReductionMessageMeta(r reductionMessage) uint64 {
-	h := uint64(fnvOffset64)
-	h = fnvAddString(h, r.Key)
-	h = fnvAddString(h, r.EvidenceHash)
-	h = fnvAddString(h, r.Root)
-	h = fnvAddString(h, r.Session)
-	h = fnvAddString(h, r.Created)
-	for i := range r.Copies {
-		h = fnvAddString(h, r.Copies[i].Root)
-		h = fnvAddString(h, r.Copies[i].Session)
-		for _, a := range r.Copies[i].Agents {
-			h = fnvAddString(h, a)
-		}
-		h ^= 0xfe
-		h *= fnvPrime64
-	}
-	if r.EvidenceHash == "" {
-		h = fnvAddString(h, r.ID)
-		h = fnvAddString(h, r.Thread)
-		h = fnvAddString(h, r.Kind)
-		h = fnvAddString(h, r.From)
-		h = fnvAddString(h, r.Subject)
-		h = fnvAddString(h, r.ReplyBy)
-		h = fnvAddString(h, r.NewsBy)
-		h = fnvAddString(h, r.ReplyTo)
-		h = fnvAddString(h, r.ReplyProject)
-		h = fnvAddString(h, r.FromProject)
-		h = fnvAddString(h, r.ContextError)
-		for _, to := range r.To {
-			h = fnvAddString(h, to)
-		}
-		for _, ref := range r.Refs {
-			h = fnvAddString(h, ref)
-		}
-		for _, lbl := range r.Labels {
 			h = fnvAddString(h, lbl)
 		}
 	}

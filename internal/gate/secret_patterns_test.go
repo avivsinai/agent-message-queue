@@ -1,10 +1,63 @@
 package gate
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
+
+func TestRedactJSONSecretValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{name: "double-quoted body", input: `curl -d "{\"password\":\"V\"}"`, want: `curl -d "{\"password\":\"***\"}"`},
+		{name: "single-quoted shell body", input: `curl -d '{"password":"V"}'`, want: `curl -d '{"password":"***"}'`},
+		{name: "spaces after colon", input: `curl -d '{"password": "V"}'`, want: `curl -d '{"password": "***"}'`},
+		{name: "truncated value", input: `-d '{"password":"V`, want: `-d '{"password":"***`},
+		{name: "numeric value", input: `{"password":12345}`, want: `{"password":***}`},
+		{name: "numeric PIN", input: `{"pin":1234}`, want: `{"pin":***}`},
+		{name: "escaped quote in raw value", input: `{"password":"ab\"cd"}`, want: `{"password":"***"}`},
+		{name: "escaped quote in truncated raw value", input: `{"password":"ab\"cd`, want: `{"password":"***`},
+		{name: "escaped quote in shell value", input: `-d "{\"password\":\"a\\\"b\"}"`, want: `-d "{\"password\":\"***\"}"`},
+		{name: "array value", input: `{"token":["V"]}`, want: `{"token":[***]}`},
+		{name: "nested structured values", input: `curl -d '{"token":["V",{"x":"]"}],"password":{"nested":"V"}}'`, want: `curl -d '{"token":[***],"password":{***}}'`},
+		{name: "text before skipped key", input: `rm -rf ~/x; curl -d '{"user":"u","password":"V","token":["W"]}' https://h`, want: `rm -rf ~/x; curl -d '{"user":"u","password":"***","token":[***]}' https://h`},
+		{name: "escaped quote before brace", input: `curl -d "{\"password\":\"a\\\"}V\"}" X`, want: `curl -d "{\"password\":\"***\"}" X`},
+		{name: "dash key", input: `{"X-Auth-Token":"V"}`, want: `{"X-Auth-Token":"***"}`},
+		{name: "escaped composite with trailing text", input: `curl -d "{\"token\":[\"a\\\"]V\"]}" X`, want: `curl -d "{\"token\":[***]}" X`},
+		{name: "digit prefix command key", input: `{"2fa_token":"V"}`, want: `{"2fa_token":"***"}`},
+		{name: "Unicode escape in key", input: `{"\u0070assword":"V"}`, want: `{"\u0070assword":"***"}`},
+		{name: "mixed-case Unicode escape in key", input: `{"\u0050AssWord":"V"}`, want: `{"\u0050AssWord":"***"}`},
+		{name: "shell-escaped Unicode key", input: `curl -d "{\"pass\\u0077ord\":\"V\"}" x`, want: `curl -d "{\"pass\\u0077ord\":\"***\"}" x`},
+		{name: "legacy compact key names", input: `{"privatekey":"V","PrivateKey":"V","accesskey":"V","AccessKey":"V","sessionKey":"V","stripe_apikey":"V","x-apikey":"V"}`, want: `{"privatekey":"***","PrivateKey":"***","accesskey":"***","AccessKey":"***","sessionKey":"***","stripe_apikey":"***","x-apikey":"***"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Redact(tc.input); got != tc.want {
+				t.Errorf("Redact() = %q, want %q", got, tc.want)
+			}
+			if got := RedactSharedSecrets(tc.input, "***"); got != tc.want {
+				t.Errorf("RedactSharedSecrets() = %q, want %q", got, tc.want)
+			}
+			if kind, line, ok := FindSharedSecret(tc.input); !ok || kind != "JSON secret" || line != 1 {
+				t.Errorf("FindSharedSecret() = %q, %d, %v; want JSON secret, 1, true", kind, line, ok)
+			}
+		})
+	}
+}
+
+func TestDisplayToolInputRedactsCompoundSecretKeys(t *testing.T) {
+	display := DisplayToolInput(json.RawMessage(`{"db_admin_password":"V","github_api_token":"V","2fa_token":"V","db.admin_password":"V","privatekey":"V","PrivateKey":"V","accesskey":"V","AccessKey":"V","sessionKey":"V","stripe_apikey":"V","x-apikey":"V"}`))
+	if strings.Contains(display, `"V"`) {
+		t.Fatalf("compound secret-key values reached display: %q", display)
+	}
+	for _, key := range []string{"db_admin_password", "github_api_token", "2fa_token", "db.admin_password", "privatekey", "PrivateKey", "accesskey", "AccessKey", "sessionKey", "stripe_apikey", "x-apikey"} {
+		if !strings.Contains(display, key) {
+			t.Fatalf("display lost key %q: %q", key, display)
+		}
+	}
+}
 
 func TestFindSharedSecret(t *testing.T) {
 	privateKey := "-----BEGIN " + "PRIVATE KEY-----\nvalue\n-----END " + "PRIVATE KEY-----"

@@ -126,6 +126,11 @@ func TestProjectConfigWithoutResumeInputKeepsRosterDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Review found that adding a mailbox invalidated the recovery journal.
+	cfg.External = []string{"observer"}
+	if changed, err := projectConfigDigest(cfg); err != nil || changed != digest {
+		t.Fatalf("external mailbox changed roster digest: %s, %v", changed, err)
+	}
 	const beforeResumeInput = "dd418c193ad5872a12151c5d3c24b7da3fd2c9ba39f7db8d71fa899453828a59"
 	if digest != beforeResumeInput {
 		t.Fatalf("roster digest = %s, want pre-resume-input digest %s", digest, beforeResumeInput)

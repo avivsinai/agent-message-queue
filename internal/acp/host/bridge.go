@@ -541,6 +541,7 @@ func (h *Host) askOwner(turn *turnCollect, req permissionRequest) (chosen int, o
 	r := dialog.Request{
 		ID:       dialog.NewID(),
 		Harness:  "acp",
+		Kind:     dialog.HistoryKindPermission,
 		Session:  sessionID,
 		Tool:     toolTitle(req.ToolCall),
 		Text:     cutUTF8(approvalPrompt(req.ToolCall), maxPrompt),
