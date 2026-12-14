@@ -184,6 +184,7 @@ func (p pageData) HasView(id string) bool {
 // --json and model.json, so the page size does not grow with history.
 type pageModel struct {
 	Newteam     NewTeamView       `json:"newteam"`
+	Inbox       pageOwnerInbox    `json:"inbox"`
 	TeamOrg     *TeamOrgPage      `json:"team_org,omitempty"`
 	Dir         string            `json:"dir"`
 	GeneratedAt time.Time         `json:"generated_at"`
@@ -192,6 +193,17 @@ type pageModel struct {
 	Generation  uint64            `json:"generation,omitempty"`
 	Redirects   map[string]string `json:"redirects"`
 	Catalogue   []pageTask        `json:"catalogue"`
+}
+
+type pageOwnerInbox struct {
+	Count   int               `json:"count"`
+	Notices []pageOwnerNotice `json:"notices,omitempty"`
+}
+
+type pageOwnerNotice struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Link  string `json:"link"`
 }
 
 type pageTask struct {
@@ -217,7 +229,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster), TeamOrg: m.TeamPage.Org}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster), TeamOrg: m.TeamPage.Org, Inbox: buildPageOwnerInbox(m.Inbox, m.GeneratedAt)}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
@@ -234,6 +246,22 @@ func buildPageModel(m Model) pageModel {
 		}
 	}
 	return pm
+}
+
+func buildPageOwnerInbox(inbox Inbox, now time.Time) pageOwnerInbox {
+	rendered := buildInboxPage(inbox, now)
+	out := pageOwnerInbox{Count: rendered.Count}
+	for _, item := range inbox.Items {
+		if !item.Blocking {
+			continue
+		}
+		title := cleanTitle(item.Title)
+		if title == "" {
+			title = clean(item.ID)
+		}
+		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Title: title, Link: "#" + rendered.link(item.ID)})
+	}
+	return out
 }
 
 // pageGap is one source the view rests on that is not fully read: its name,
