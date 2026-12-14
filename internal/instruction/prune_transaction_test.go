@@ -50,6 +50,54 @@ func readPruneBytes(t *testing.T, root *fsq.DeliveryRoot, path string) []byte {
 	return data
 }
 
+func writePruneReference(t *testing.T, root *fsq.DeliveryRoot, id, reference string) {
+	t.Helper()
+	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
+		From: "lead", To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		Kind: format.KindDecision, Created: "2026-01-02T03:04:05Z", Refs: []string{reference}}, Body: "reference"}
+	data, err := msg.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew)
+	if _, err := root.WriteFileAtomic(dir, id+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPruneVanishedOwnerHistoryEntryStopsBeforeDelete(t *testing.T) {
+	root, cfg, input, inbox, sent, _ := duplicatePruneFixture(t)
+	writePruneReference(t, root, "reference-a", input.EventID)
+	writePruneReference(t, root, "vanishing-entry", "")
+	inboxDir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew)
+	oldHook := pruneEvidenceReadDirHook
+	removed := false
+	pruneEvidenceReadDirHook = func(directory *fsq.DeliveryRoot) {
+		if directory.Base() == filepath.Join(root.Base(), inboxDir) && !removed {
+			removed = true
+			if err := directory.Remove("vanishing-entry.md"); err != nil {
+				t.Errorf("remove listed entry: %v", err)
+			}
+		}
+	}
+	t.Cleanup(func() { pruneEvidenceReadDirHook = oldHook })
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if !removed {
+		t.Fatal("fixture did not remove the listed entry")
+	}
+	if err == nil {
+		t.Error("retention discarded a folder after a listed entry vanished")
+	}
+	if len(paths) != 0 {
+		t.Errorf("vanished entry allowed deleted paths: %v", paths)
+	}
+	for _, path := range []string{inbox, sent} {
+		if _, err := root.Stat(path); err != nil {
+			t.Errorf("vanished entry allowed deletion of referenced evidence %s: %v", path, err)
+		}
+	}
+}
+
 func TestPruneUnreadableOwnerHistoryStopsBeforeDelete(t *testing.T) {
 	root, cfg, input, inbox, sent, _ := duplicatePruneFixture(t)
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew)
@@ -96,6 +144,30 @@ func TestPruneRejectsCopyThatDiffersFromVerifiedOwnerEvidence(t *testing.T) {
 	}
 	if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, foreign) {
 		t.Error("mismatched inbox copy was deleted or changed")
+	}
+}
+
+func TestPruneRejectsByteDifferentCopyWithSameMessage(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	altered := bytes.Replace(original, []byte("{"), []byte("{\n  \"x-extra\": true,"), 1)
+	if bytes.Equal(altered, original) {
+		t.Fatal("fixture did not change the encoded bytes")
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), altered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if err == nil {
+		t.Error("retention accepted a byte-different copy of verified evidence")
+	}
+	if len(paths) != 0 {
+		t.Errorf("byte-different group reported deleted paths: %v", paths)
+	}
+	if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
+		t.Error("verified owner bytes were deleted or changed")
+	}
+	if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, altered) {
+		t.Error("byte-different inbox copy was deleted or changed")
 	}
 }
 
@@ -266,17 +338,17 @@ func TestPruneCrashStagingConflictKeepsBothCopies(t *testing.T) {
 	if err != nil || !result.Captured {
 		t.Fatalf("capture after recovery conflict = %#v, %v", result, err)
 	}
-	if _, err := root.Stat(sent); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expired original was not pruned after conflict recovery: %v", err)
+	// A conflict that differs from the verified original keeps the whole group.
+	for _, path := range []string{sent, conflict} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("conflicting group was not preserved: %v", err)
+		}
 	}
-	if _, err := root.Stat(conflict); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("parked conflict survived its expired record: %v", err)
+	if count, err := CountPruneConflicts(root); err != nil || count != 1 {
+		t.Fatalf("conflict count after refused pruning = %d, %v", count, err)
 	}
-	if count, err := CountPruneConflicts(root); err != nil || count != 0 {
-		t.Fatalf("conflict count after pruning = %d, %v", count, err)
-	}
-	if got := strings.Count(logs.String(), "\n"); got != 2 {
-		t.Fatalf("conflict park and removal should log once each, got %d lines", got)
+	if strings.Contains(logs.String(), "retention pruned conflict") {
+		t.Fatalf("conflicting group was reported as removed: %q", logs.String())
 	}
 }
 

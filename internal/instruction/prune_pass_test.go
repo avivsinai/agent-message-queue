@@ -281,6 +281,41 @@ func writeExpiredPruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg Capture
 	return path
 }
 
+func TestPruneReferenceProtectsParkedConflict(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	conflict := writeExpiredPruneConflict(t, root, cfg, "referenced-parked-conflict", input.ObservedAt.Add(-time.Hour))
+	writePruneReference(t, root, "parked-conflict-reference", "referenced-parked-conflict")
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt, "", false, nil)
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("referenced conflict retention = %v, %v", paths, err)
+	}
+	if _, err := root.Stat(conflict); err != nil {
+		t.Fatalf("reference did not protect parked conflict: %v", err)
+	}
+}
+
+func TestPruneConflictMustMatchVerifiedRecord(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, cfg, "verified-with-conflict", old)
+	conflict := writeExpiredPruneConflict(t, root, cfg, "verified-with-conflict", old)
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "verified-with-conflict.md")
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt, "", false, nil)
+	if err == nil {
+		t.Error("conflicting copy was deleted with its verified record")
+	}
+	if len(paths) != 0 {
+		t.Errorf("conflicting group reported deleted paths: %v", paths)
+	}
+	for _, path := range []string{visible, conflict} {
+		if _, err := root.Stat(path); err != nil {
+			t.Errorf("conflicting group did not preserve %s: %v", path, err)
+		}
+	}
+}
+
 func TestPruneConflictPreviewRequiresProofAndCapturingSeat(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1

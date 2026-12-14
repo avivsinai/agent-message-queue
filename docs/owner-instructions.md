@@ -86,8 +86,11 @@ Raw evidence uses per-seat retention bounds. `--max-records` defaults to 256
 and accepts 1–256. `--max-age` defaults to 168h and accepts whole seconds from
 1s to one year. Capture and approved history cleanup can remove only complete,
 re-checked, verified, unpromoted, unreferenced raw evidence. References linked
-by lifecycle messages protect evidence. Unknown, unreadable, unverified,
-conflicting, or referenced records remain. Every lifecycle action is also
+by lifecycle messages protect evidence. Unknown, unverified, conflicting, or
+referenced records remain. An unreadable owner-history record stops the
+retention pass before any deletion, and the error names its path. During
+`amq cleanup --history-*`, that failure also stops the command's temporary-file
+cleanup. Every lifecycle action is also
 protected by its message ID and filename. Real history deletion is restricted
 to the paths selected by its preview. Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then

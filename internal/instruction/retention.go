@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -111,33 +110,43 @@ func CaptureHistoryIDs(root *fsq.DeliveryRoot) (map[string]bool, map[string]bool
 	keepIDs, keepFiles := map[string]bool{}, map[string]bool{}
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
-		entries, err := root.ReadDir(dir)
+		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
+			entries, err := directory.ReadDir(".")
+			if err != nil {
+				return err
+			}
+			results, err := readOwnerHistoryHeaders(directory, dir, entries, time.Time{})
+			if err != nil {
+				return err
+			}
+			for _, result := range results {
+				name := filepath.Base(result.file.path)
+				fileID := strings.TrimSuffix(name, ".md")
+				if result.unreadable {
+					keepIDs[fileID], keepFiles[name] = true, true
+					continue
+				}
+				if !result.ok {
+					continue
+				}
+				header := result.file.header
+				_, flagged := header.Context[CaptureContext]
+				_, lifecycle := header.Context[LifecycleContext]
+				if lifecycle {
+					keepFiles[name] = true
+					keepIDs[header.ID] = true
+				}
+				if header.From == thread.HumanHandle && flagged {
+					keepIDs[fileID], keepIDs[header.ID] = true, true
+				}
+			}
+			return nil
+		}, strings.Split(dir, string(filepath.Separator))...)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, nil, err
-		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
-				continue
-			}
-			fileID := strings.TrimSuffix(name, ".md")
-			msg, err := format.ReadMessageFileRoot(root, filepath.Join(dir, name))
-			if err != nil {
-				keepIDs[fileID], keepFiles[fileID+".md"] = true, true
-				continue
-			}
-			_, flagged := msg.Header.Context[CaptureContext]
-			_, lifecycle := msg.Header.Context[LifecycleContext]
-			if lifecycle {
-				keepFiles[fileID+".md"] = true
-				keepIDs[msg.Header.ID] = true
-			}
-			if msg.Header.From == thread.HumanHandle && flagged {
-				keepIDs[fileID], keepIDs[msg.Header.ID] = true, true
-			}
 		}
 	}
 	return keepIDs, keepFiles, nil

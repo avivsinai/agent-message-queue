@@ -33,6 +33,7 @@ type pruneEvidenceFile struct {
 	id, path string
 	header   format.Header
 	words    string
+	raw      []byte
 	original os.FileInfo
 }
 
@@ -199,7 +200,7 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 				return err
 			}
 			f.original = info
-			return unchangedEvidenceFile(directory, name, f.header, f.words, info)
+			return unchangedEvidenceFile(directory, name, f.header, f.words, f.raw, info)
 		})
 		if err != nil {
 			return paths, err
@@ -285,7 +286,7 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 	for _, f := range staged {
 		stage := pruneStageName(filepath.Base(f.path))
 		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
-			return unchangedEvidenceFile(directory, stage, f.header, f.words, f.original)
+			return unchangedEvidenceFile(directory, stage, f.header, f.words, f.raw, f.original)
 		})
 		if err != nil {
 			return rollback(staged, err)

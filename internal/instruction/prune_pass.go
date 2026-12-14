@@ -178,7 +178,7 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 	return nil
 }
 
-func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs map[string]bool, newID string, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
+func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
 	var selected []pruneEvidenceFile
 	err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, _ os.FileInfo) error {
 		if !deadline.IsZero() && time.Now().After(deadline) {
@@ -194,7 +194,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			return nil
 		}
 		record, err := terminalCaptureRecord(root, msg)
-		if err != nil || record.Capture.Source.Seat != cfg.Seat || record.MessageID == newID {
+		if err != nil || record.Capture.Source.Seat != cfg.Seat || record.MessageID == newID || protected[record.MessageID] {
 			return nil
 		}
 		created, err := time.Parse(time.RFC3339Nano, record.Created)
@@ -205,7 +205,12 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		if !removeIDs[record.MessageID] && !expired || approved != nil && !approved[path] {
 			return nil
 		}
-		selected = append(selected, pruneEvidenceFile{id: record.MessageID, path: path, header: msg.Header, words: msg.Body})
+		expected := pruneEvidenceFile{header: msg.Header, words: msg.Body}
+		if verified, ok := verifiedByID[record.MessageID]; ok {
+			expected = verified
+		}
+		expected.id, expected.path = record.MessageID, path
+		selected = append(selected, expected)
 		return nil
 	})
 	return selected, err

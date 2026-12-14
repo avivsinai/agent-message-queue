@@ -85,7 +85,7 @@ func TestDeleteTimeRechecksBodyHeaderAndFileIdentity(t *testing.T) {
 				identity = other
 			}
 			err = withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
-				return unchangedEvidenceFile(directory, input.EventID+".md", header, body, identity)
+				return unchangedEvidenceFile(directory, input.EventID+".md", header, body, nil, identity)
 			}, "agents", thread.HumanHandle, "outbox", "sent")
 			if err == nil {
 				t.Fatal("changed delete candidate passed revalidation")

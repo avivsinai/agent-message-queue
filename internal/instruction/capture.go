@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -427,7 +428,13 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 // unchangedEvidenceFile compares the complete record and the file identity
 // after the original stat and read. A replacement retaining size or mtime does
 // not pass. History cleanup calls this for the original and staged decisions.
-func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHeader format.Header, expectedBody string, original os.FileInfo) error {
+func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHeader format.Header, expectedBody string, expectedRaw []byte, original os.FileInfo) error {
+	if expectedRaw != nil {
+		raw, err := directory.ReadRegularNoFollow(name)
+		if err != nil || !bytes.Equal(raw, expectedRaw) {
+			return fmt.Errorf("retention evidence bytes changed before removal")
+		}
+	}
 	msg, err := format.ReadMessageFileRoot(directory, name)
 	if err != nil || !reflect.DeepEqual(msg.Header, expectedHeader) || msg.Body != expectedBody {
 		return fmt.Errorf("retention evidence changed before removal")
@@ -455,12 +462,19 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 
 const prunePlanWorkers = 16
 
-func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.DirEntry, deadline time.Time) ([]pruneEvidenceFile, error) {
-	type result struct {
-		file pruneEvidenceFile
-		ok   bool
-	}
-	results := make([]result, len(entries))
+// pruneEvidenceReadDirHook is a named fault-injection seam for a directory
+// entry that disappears between listing and reading. Production leaves it nil.
+var pruneEvidenceReadDirHook func(directory *fsq.DeliveryRoot)
+
+type ownerHistoryHeaderResult struct {
+	file       pruneEvidenceFile
+	err        error
+	ok         bool
+	unreadable bool
+}
+
+func readOwnerHistoryHeaders(directory *fsq.DeliveryRoot, dir string, entries []os.DirEntry, deadline time.Time) ([]ownerHistoryHeaderResult, error) {
+	results := make([]ownerHistoryHeaderResult, len(entries))
 	jobs := make(chan int)
 	errCh := make(chan error, 1)
 	workers := min(prunePlanWorkers, len(entries))
@@ -481,18 +495,16 @@ func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.
 				if entries[i].IsDir() || !strings.HasSuffix(name, ".md") || strings.HasPrefix(name, ".") {
 					continue
 				}
+				path := filepath.Join(dir, name)
 				// withCapturePath pins the parent before this batch. Nofollow
 				// opens avoid per-file root stats; VerifyBase below rejects a
-				// parent replacement before any plan can be used.
+				// parent replacement before any result can be used.
 				header, err := format.ReadHeaderFile(filepath.Join(directory.Base(), name))
 				if err != nil {
-					select {
-					case errCh <- fmt.Errorf("read owner history header %s: %w", filepath.Join(dir, name), err):
-					default:
-					}
+					results[i] = ownerHistoryHeaderResult{file: pruneEvidenceFile{id: strings.TrimSuffix(name, ".md"), path: path}, err: fmt.Errorf("read owner history header %s: %w", path, err), unreadable: true}
 					continue
 				}
-				results[i] = result{file: pruneEvidenceFile{id: header.ID, path: filepath.Join(dir, name), header: header}, ok: true}
+				results[i] = ownerHistoryHeaderResult{file: pruneEvidenceFile{id: header.ID, path: path, header: header}, ok: true}
 			}
 		}()
 	}
@@ -509,8 +521,19 @@ func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.
 		return nil, err
 	default:
 	}
+	return results, nil
+}
+
+func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.DirEntry, deadline time.Time) ([]pruneEvidenceFile, error) {
+	results, err := readOwnerHistoryHeaders(directory, dir, entries, deadline)
+	if err != nil {
+		return nil, err
+	}
 	files := make([]pruneEvidenceFile, 0, len(results))
 	for _, result := range results {
+		if result.unreadable {
+			return nil, result.err
+		}
 		if result.ok {
 			files = append(files, result.file)
 		}
@@ -531,11 +554,17 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
 			entries, err := directory.ReadDir(".")
 			if err != nil {
-				return err
+				return fmt.Errorf("read owner history directory %s: %v", dir, err)
+			}
+			if pruneEvidenceReadDirHook != nil {
+				pruneEvidenceReadDirHook(directory)
 			}
 			files, err := readPruneEvidenceDir(directory, dir, entries, deadline)
+			if err != nil {
+				return fmt.Errorf("read owner history files in %s: %v", dir, err)
+			}
 			all = append(all, files...)
-			return err
+			return nil
 		}, strings.Split(dir, string(filepath.Separator))...)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -557,8 +586,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	surviving := 0
 	seen := map[string]bool{}
 	var candidates []Record
-	candidatesByID := map[string]Record{}
-	captureHeadersByID := map[string]format.Header{}
+	verifiedByID := map[string]pruneEvidenceFile{}
 	sentDir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	for i, f := range all {
 		if i%64 == 0 && !deadline.IsZero() && time.Now().After(deadline) {
@@ -573,7 +601,11 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			continue
 		}
 		seen[f.id] = true
-		msg, err := format.ReadMessageFileRoot(root, f.path)
+		raw, err := root.ReadRegularNoFollow(f.path)
+		if err != nil || len(raw) > format.MaxMessageSize {
+			continue
+		}
+		msg, err := format.ParseMessage(raw)
 		if err != nil {
 			continue
 		}
@@ -585,8 +617,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			continue
 		}
 		candidates = append(candidates, r)
-		candidatesByID[r.MessageID] = r
-		captureHeadersByID[r.MessageID] = msg.Header
+		verifiedByID[r.MessageID] = pruneEvidenceFile{header: msg.Header, words: r.Words, raw: raw}
 		at, err := time.Parse(time.RFC3339Nano, r.Created)
 		if err == nil && at.Add(time.Duration(cfg.MaxAgeSeconds)*time.Second).Before(now) {
 			expired[r.MessageID] = true
@@ -638,11 +669,13 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		}
 		// Every physical copy must match the complete verified owner-sent
 		// message, not merely its own header and a same-shaped body.
-		f.header = captureHeadersByID[f.id]
-		f.words = candidatesByID[f.id].Words
+		verified := verifiedByID[f.id]
+		f.header = verified.header
+		f.words = verified.words
+		f.raw = verified.raw
 		selected = append(selected, f)
 	}
-	conflicts, err := selectPruneConflicts(root, cfg, now, removeIDs, newID, approved, deadline)
+	conflicts, err := selectPruneConflicts(root, cfg, now, removeIDs, protected, verifiedByID, newID, approved, deadline)
 	if err != nil {
 		return nil, err
 	}
