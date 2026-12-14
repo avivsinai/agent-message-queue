@@ -1556,7 +1556,8 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
 	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
+	lifecycleSame := held.HasInstructionLifecycle() == hasInstructionLifecycleMessages(a.Messages)
+	if fresh != nil && lifecycleSame && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}

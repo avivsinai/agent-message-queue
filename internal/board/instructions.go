@@ -14,8 +14,25 @@ const ownerInstructionOverdueAfter = 24 * time.Hour
 // HasInstructionLifecycle reports whether the held publication contains an
 // action that can make an owner instruction visible. Captures alone cannot.
 func (s Snapshot) HasInstructionLifecycle() bool {
-	for _, message := range s.Messages {
-		if _, found := message.Context[instruction.LifecycleContext]; found {
+	found := false
+	s.HistoryRange(func(message Message) bool {
+		if hasInstructionLifecycle(message) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func hasInstructionLifecycle(message Message) bool {
+	_, found := message.Context[instruction.LifecycleContext]
+	return found
+}
+
+func hasInstructionLifecycleMessages(messages []Message) bool {
+	for _, message := range messages {
+		if hasInstructionLifecycle(message) {
 			return true
 		}
 	}

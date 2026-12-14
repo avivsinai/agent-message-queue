@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+func TestInstructionLifecycleEvidenceSurvivesPrune(t *testing.T) {
+	s := Snapshot{Messages: map[string]Message{
+		"action": {Key: "action", Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}},
+		"plain":  {Key: "plain"},
+	}}
+	held := s.heldMessages()
+	action := s.Messages["action"]
+	reduced := newReductionMessage(action).message(action)
+	if !s.HasInstructionLifecycle() || !held["action"] || held["plain"] || !hasInstructionLifecycle(reduced) {
+		t.Fatalf("lifecycle evidence was not retained: held=%v, reduced=%#v", held, reduced.Context)
+	}
+}
+
 func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	const hostile = "REASON\r\x1b[2J\x1b[31mFORGED \u202eevil<script>"
