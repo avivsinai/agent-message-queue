@@ -606,27 +606,33 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	return decision{kind: decidedAsk, ask: a}, true
 }
 
-// closedForDelivery re-reads the obligation before publishing. The done
-// folder is only a cache: a settlement can land between askTick and a reply.
-func (a askReply) closedForDelivery(now time.Time) (bool, error) {
+// deliveryStateError distinguishes an unreadable target from an absent or
+// closed one. Unrelated unreadable headers stay tolerated.
+func (a askReply) deliveryStateError(now time.Time) error {
 	if a.done {
-		return true, nil
+		return nil
 	}
-	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root, Agents: []string{thread.HumanHandle, a.post.From}}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	var targetErr error
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Root: a.post.Root, Agents: []string{thread.HumanHandle, a.post.From}}}, now.Add(-thread.DefaultObligationMaxAge), func(path string, err error) error {
+		if filepath.Base(path) == a.id+".md" {
+			targetErr = err
+		}
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("read request state: %w", err)
+		return fmt.Errorf("read request state: %w", err)
 	}
 	for _, ob := range reduced.Obligations {
 		if ob.Opener.ID != a.id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) ||
 			ob.Requester != (thread.Participant{Handle: a.post.From}) {
 			continue
 		}
-		if ob.Open() {
-			return false, nil
-		}
+		return nil
 	}
-	// A missing question counts as closed, as in main's openAskOpener.
-	return true, nil
+	if targetErr != nil {
+		return fmt.Errorf("read target opener %s: %w", a.id, targetErr)
+	}
+	return nil
 }
 
 // askDeliveryLockedHook is a crash-point seam for lock-order tests.
@@ -677,13 +683,10 @@ func (s *Agent) deliverAsk(a askReply) (string, error) {
 }
 
 func (s *Agent) deliverPlainAskLocked(a askReply, root *fsq.DeliveryRoot) (string, error) {
-	closed, stateErr := a.closedForDelivery(time.Now())
+	stateErr := a.deliveryStateError(time.Now())
 	if stateErr != nil {
 		fmt.Fprintf(os.Stderr, "machine agent: ask %s state is unreadable: %v\n", a.id, stateErr)
 		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", stateErr
-	}
-	if closed {
-		return publishOrdinaryAsk(a, root, "Delivered as an ordinary message; request was already closed.")
 	}
 	return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
 }
@@ -819,6 +822,9 @@ func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (str
 	}
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	if a.done {
+		return "Delivered. This request was already closed.", nil
 	}
 	return "Answered.", nil
 }

@@ -621,7 +621,7 @@ func askInboxIDs(t *testing.T, root, requester string) []string {
 	return ids
 }
 
-func assertOrdinaryOwnerMail(t *testing.T, root, requester string, before []string, body, eventID string) {
+func assertClosingOwnerReply(t *testing.T, root, requester string, before []string, body, eventID, openerID string) {
 	t.Helper()
 	after := askInboxIDs(t, root, requester)
 	var added []string
@@ -639,16 +639,17 @@ func assertOrdinaryOwnerMail(t *testing.T, root, requester string, before []stri
 		if err != nil {
 			continue
 		}
-		if m.Header.From != thread.HumanHandle || m.Header.Kind != format.KindStatus || len(m.Header.Refs) != 0 ||
+		if m.Header.From != thread.HumanHandle || m.Header.Kind != format.KindAnswer || !slices.Equal(m.Header.Refs, []string{openerID}) ||
 			m.Body != body+"\n" || !slices.Contains(m.Header.Labels, "nostr:"+eventID) {
-			t.Fatalf("ordinary owner mail = %+v body=%q", m.Header, m.Body)
+			t.Fatalf("closing owner reply = %+v body=%q", m.Header, m.Body)
 		}
 		return
 	}
 	t.Fatalf("new owner mail %s is unreadable", added[0])
 }
 
-func TestLateReplyToSettledAskBecomesOrdinaryMail(t *testing.T) {
+// #2448 review: a closed plain ask keeps main's answer-linked closing reply.
+func TestLateReplyToSettledAskUsesClosingReply(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())
 	posts := f.agentMessages(machineChanA)
@@ -663,8 +664,8 @@ func TestLateReplyToSettledAskBecomesOrdinaryMail(t *testing.T) {
 	t.Cleanup(func() { close(quit); f.s.owners.stop() })
 	evt := f.ownerSignedAt(t, machineChanA, "/merge", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
-	assertOrdinaryOwnerMail(t, root, h.From, before, "/merge", evt.ID.Hex())
-	if got := f.lastAgentPost(machineChanA); got != "Delivered as an ordinary message; request was already closed." {
+	assertClosingOwnerReply(t, root, h.From, before, "/merge", evt.ID.Hex(), h.ID)
+	if got := f.lastAgentPost(machineChanA); got != "Delivered. This request was already closed." {
 		t.Fatalf("acknowledgement = %q", got)
 	}
 	beforeReplay := inboxPrompts(t, root)
@@ -707,7 +708,7 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	a := askReply{post: askPost{Root: rootPath, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created},
 		id: h.ID, text: "inside lock"}
 	text, err := f.s.deliverAsk(a)
-	if err != nil || text != "Delivered as an ordinary message; request was already closed." {
+	if err != nil || text != "Answered." {
 		t.Fatalf("delivery = %q, %v", text, err)
 	}
 	var delivered int
@@ -715,8 +716,8 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 		m, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(rootPath, h.From), id+".md"))
 		if err == nil && m.Body == "inside lock\n" {
 			delivered++
-			if m.Header.Kind != format.KindStatus || len(m.Header.Refs) != 0 {
-				t.Fatalf("late mail is an answer: %+v", m.Header)
+			if m.Header.Kind != format.KindAnswer || !slices.Equal(m.Header.Refs, []string{h.ID}) {
+				t.Fatalf("late reply lost its closing link: %+v", m.Header)
 			}
 		}
 	}
@@ -734,18 +735,34 @@ func TestAskDeliveryChecksStateInsideReplyLock(t *testing.T) {
 	}
 }
 
-// #2448 review: a missing question is closed, so the owner's exact words arrive once.
-func TestAskDeliveryMissingQuestionBecomesOrdinaryMail(t *testing.T) {
+// #2448 review: an absent target is closed and uses the closing reply, not an unreadable refusal.
+func TestAskDeliveryMissingQuestionUsesClosingReply(t *testing.T) {
 	root := t.TempDir()
 	if err := fsq.EnsureAgentDirs(root, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	a := askReply{post: askPost{Root: root, From: "alpha", Thread: "p2p/alpha__user", Kind: format.KindQuestion}, id: "missing", text: "/merge"}
 	text, err := new(Agent).deliverAsk(a)
-	if err != nil || text != "Delivered as an ordinary message; request was already closed." {
+	if err != nil || text != "Answered." {
 		t.Fatalf("delivery with missing question = %q, %v", text, err)
 	}
-	assertOrdinaryOwnerMail(t, root, "alpha", nil, "/merge", a.event.ID.Hex())
+	assertClosingOwnerReply(t, root, "alpha", nil, "/merge", a.event.ID.Hex(), a.id)
+}
+
+// #2448 review: an unreadable target with no valid copy refuses without publishing.
+func TestAskDeliveryUnreadableTargetRefuses(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, thread.HumanHandle), h.ID+".md"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := askReply{post: askPost{Root: root, From: h.From, Thread: h.Thread, Kind: h.Kind, Subject: h.Subject, Created: h.Created}, id: h.ID, text: "/merge"}
+	text, err := f.s.deliverAsk(a)
+	if err == nil || text != "Answer not sent: the live question state is unreadable. Answer in the terminal." {
+		t.Fatalf("delivery with unreadable target = %q, %v", text, err)
+	}
+	if ids := askInboxIDs(t, root, h.From); len(ids) != 0 {
+		t.Fatalf("unreadable target published a reply: %v", ids)
+	}
 }
 
 // #2448 review: a real mailbox read error refuses instead of becoming ordinary mail.

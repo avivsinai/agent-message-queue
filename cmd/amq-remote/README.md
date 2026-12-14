@@ -1430,16 +1430,16 @@ The post gains one outcome line: `→ Answered (Buzz)` for a thread reply,
 `→ Answered` for another AMQ answer from the owner, `→ settled in chat`
 when an owner settlement cites a newer owner message, `→ Closed by <handle>`
 when the requester closes it, or `→ Expired` after 14 days. A reply to a
-closed post is delivered once as ordinary owner mail, with no answer link
-or reply command. Buzz says it was delivered as an ordinary message.
+closed plain question keeps main's answer-linked closing reply. A closed
+decision question stays `Already answered`.
 Buzz answers and `amq thread settle` owner withdrawals share one bounded
 root lock. Other AMQ replies do not take that lock. The single host-local
 `meta/reply.lock` bounds lock files at one per queue root, and lock waits are
 bounded at five seconds. Unreadable live question state gets a typed refusal.
-A closed plain question keeps the ordinary-mail fallback above; a closed
-decision question stays `Already answered`. If the lock is unavailable, a
-plain reply falls back to exact ordinary mail, while a decision reply refuses
-as busy without a claim or answer.
+An absent question counts as closed, but an unreadable target with no valid
+copy refuses without publishing. If the lock is unavailable, a plain reply
+falls back to exact ordinary mail, while a decision reply refuses as busy
+without a claim or answer.
 
 Reactions do not answer these requests. Each post belongs to the requesting
 session's channel. There is no machine-wide channel, and requests from other
