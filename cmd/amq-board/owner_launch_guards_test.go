@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
@@ -18,6 +21,11 @@ func TestOwnerDispatchRefusalReportsValidatorSubprocessFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fake validator")
 	}
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "amq")
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf 'validator exploded\\n' >&2\nexit 23\n"), 0o700); err != nil {
@@ -29,21 +37,29 @@ func TestOwnerDispatchRefusalReportsValidatorSubprocessFailure(t *testing.T) {
 		return err
 	}
 	reason := ownerDispatchRefusal(t.Context(), runner, func(context.Context) bool { return true })
-	if reason == "owner mailbox identity changed" || !strings.Contains(reason, "validator exploded") {
+	if reason != "AMQ validation command failed" || strings.Contains(reason, "validator exploded") {
 		t.Fatalf("validator failure mapped to %q", reason)
+	}
+	if !strings.Contains(logs.String(), "validator exploded") {
+		t.Fatalf("private validation log lost the diagnostic: %q", logs.String())
 	}
 	runner.amqValidate = func(context.Context) error { return errAMQContextChanged }
 	if reason := ownerDispatchRefusal(t.Context(), runner, func(context.Context) bool { return true }); reason != "owner mailbox identity changed" {
 		t.Fatalf("real identity mismatch mapped to %q", reason)
 	}
 	runner.amqValidate = func(context.Context) error { return errors.New("") }
-	if reason := ownerDispatchRefusal(t.Context(), runner, func(context.Context) bool { return true }); reason != "AMQ validation failed" {
+	if reason := ownerDispatchRefusal(t.Context(), runner, func(context.Context) bool { return true }); reason != "AMQ validation command failed" {
 		t.Fatalf("empty validator failure mapped to %q", reason)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if reason := ownerValidationRefusal(ctx, ctx.Err()); reason != "request ended before dispatch" {
 		t.Fatalf("cancelled validation mapped to %q", reason)
+	}
+	deadline, stop := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer stop()
+	if reason := ownerValidationRefusal(deadline, deadline.Err()); reason != "AMQ validation timed out" {
+		t.Fatalf("deadline validation mapped to %q", reason)
 	}
 }
 

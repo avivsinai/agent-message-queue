@@ -150,6 +150,9 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 		}{{env, selectRoute}, {pinned, boardSelection{}}} {
 			actual, err := route.selection.read(ctx, route.env)
 			if err != nil {
+				if exitcode.GetExitCode(err) == exitcode.ExitContextMismatch {
+					return errAMQContextChanged
+				}
 				return err
 			}
 			if !reflect.DeepEqual(actual, initial) {

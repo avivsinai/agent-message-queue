@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,20 +96,21 @@ func allowlistedOwnerArgv(argv []string) bool {
 }
 
 func ownerValidationRefusal(ctx context.Context, err error) string {
+	log.Printf("amq-board: owner validation failed: %q", err)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return "AMQ validation timed out"
+	}
 	if ctx.Err() != nil {
 		return "request ended before dispatch"
 	}
 	if errors.Is(err, errAMQContextChanged) {
 		return "owner mailbox identity changed"
 	}
-	if msg := strings.TrimSpace(err.Error()); msg != "" {
-		return msg
-	}
-	return "AMQ validation failed"
+	return "AMQ validation command failed"
 }
 
 func ownerDispatchRefusal(ctx context.Context, runner execRunner, versionMatches func(context.Context) bool) string {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "request ended before dispatch"
 	}
 	if err := runner.amqValidate(ctx); err != nil {
