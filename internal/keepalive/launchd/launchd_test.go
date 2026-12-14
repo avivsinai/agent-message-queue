@@ -19,6 +19,8 @@ func TestDefaultLabelIsProjectOwned(t *testing.T) {
 }
 
 func TestBuildPlistContainsSupervisorContract(t *testing.T) {
+	// bp1h: the launchd plist must retain valid user tool directories.
+	t.Setenv("PATH", strings.Join([]string{"/site/tools", "/usr/local/bin", "/site/tools", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator)))
 	opts := Options{
 		Label:        "com.example.amq-keepalive",
 		BinaryPath:   "/usr/local/bin/amq-keepalive",
@@ -46,7 +48,7 @@ func TestBuildPlistContainsSupervisorContract(t *testing.T) {
 		"<key>RunAtLoad</key>",
 		"<true/>",
 		"<key>KeepAlive</key>",
-		"/Applications/cmux.app/Contents/Resources/bin:/opt/homebrew/bin",
+		"<string>" + strings.Join([]string{"/usr/local/bin", "/site/tools", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator)) + "</string>",
 	} {
 		if !bytes.Contains(plist, []byte(want)) {
 			t.Fatalf("plist missing %q:\n%s", want, plist)

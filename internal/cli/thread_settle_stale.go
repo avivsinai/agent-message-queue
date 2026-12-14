@@ -204,7 +204,7 @@ func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (
 		return "", UsageError("settlement plan is missing")
 	}
 	finalRoot := absPath(settlement.Root)
-	if finalRoot != absPath(common.Root) {
+	if !sameTreeIdentity(finalRoot, absPath(common.Root)) {
 		return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
 	}
 	actor := settlement.OwedBy

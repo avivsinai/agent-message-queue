@@ -18,19 +18,19 @@ const (
 // UnboundClaudeListGap is the coverage gap of a Claude task list that has
 // tasks and no owner binding. Opaque references let the owner bind the exact
 // private home and list without publishing either machine-local value.
-func UnboundClaudeListGap(home, list string) string {
-	return unboundClaudeListPrefix + ClaudeListGapRef(home, list)
+func UnboundClaudeListGap(labelKey []byte, home, list string) string {
+	return unboundClaudeListPrefix + ClaudeListGapRef(labelKey, home, list)
 }
 
 // ClaudeListGapRef names an exact private Claude home and list in public
 // coverage text without publishing either raw value.
-func ClaudeListGapRef(home, list string) string {
-	return claudeBindingRef(claudeTasksSource, list) + " in " + ClaudeHomeGapRef(home)
+func ClaudeListGapRef(labelKey []byte, home, list string) string {
+	return claudeBindingRef(claudeTasksSource, list) + " in " + ClaudeHomeGapRef(labelKey, home)
 }
 
 // ClaudeHomeGapRef names an exact private Claude home in public coverage text.
-func ClaudeHomeGapRef(home string) string {
-	return claudeBindingRef(claudeHomeRefSource, home)
+func ClaudeHomeGapRef(labelKey []byte, home string) string {
+	return publicClaudeBindingRef(labelKey, claudeHomeRefSource, home)
 }
 
 const legacyClaudePublicDetail = "Claude task detail unavailable"
@@ -91,7 +91,7 @@ func claudeDetailTranslations(s Snapshot) map[string]string {
 		translations[fixed] = fixed
 	}
 	for home := range homes {
-		homeRef := ClaudeHomeGapRef(home)
+		homeRef := ClaudeHomeGapRef(s.labelKey, home)
 		for _, text := range []string{"Claude home " + homeRef + " is absent", "Claude home " + homeRef + " unavailable", "Claude task lists unreadable in " + homeRef} {
 			translations[text] = text
 		}
@@ -99,9 +99,9 @@ func claudeDetailTranslations(s Snapshot) map[string]string {
 		translations["Claude home "+home+" unavailable"] = "Claude home " + homeRef + " unavailable"
 	}
 	for scope := range scopes {
-		listRef := ClaudeListGapRef(scope.home, scope.list)
-		translations[UnboundClaudeListGap(scope.home, scope.list)] = UnboundClaudeListGap(scope.home, scope.list)
-		translations[unboundClaudeListPrefix+scope.list+" in "+scope.home] = UnboundClaudeListGap(scope.home, scope.list)
+		listRef := ClaudeListGapRef(s.labelKey, scope.home, scope.list)
+		translations[UnboundClaudeListGap(s.labelKey, scope.home, scope.list)] = UnboundClaudeListGap(s.labelKey, scope.home, scope.list)
+		translations[unboundClaudeListPrefix+scope.list+" in "+scope.home] = UnboundClaudeListGap(s.labelKey, scope.home, scope.list)
 		for _, prefix := range []string{BoundClaudeListMissingGap, "native list unreadable ", "native task unreadable ", "native task incomplete ", "native task schema unsupported "} {
 			text := prefix + listRef
 			translations[text] = text
@@ -176,7 +176,7 @@ func ownerSteps(s SourceView) (steps []ownerStep, noStep bool) {
 	}
 	known := s.Status == StatusOK
 	for _, unbound := range s.unboundClaudeLists {
-		if action, ok := BindClaudeList(unbound.Home, unbound.List); ok {
+		if action, ok := BindClaudeList(s.labelKey, unbound.Home, unbound.List); ok {
 			action.Command = projectCommand(s.baseRoot, "", "", action.Argv)
 			action.project = true
 			steps = append(steps, ownerStep{Command: &action})

@@ -248,7 +248,7 @@ func collectTrace(root, messageID string) (traceResult, []traceLocatedHeader) {
 // route: the legs a root scan would fill are absent, never no_evidence.
 func collectTraceFrom(root, messageID, sender string) (traceResult, []traceLocatedHeader) {
 	return runTraceCollector(root, messageID, []string{"message", "route"}, func(c *traceCollector) {
-		path := filepath.Join("agents", sender, "outbox", "sent", messageID+".md")
+		path := filepath.Join(fsq.MailboxRootRelativePath(sender, fsq.MailboxOutboxSent), messageID+".md")
 		header, err := c.readHeader(path)
 		switch {
 		case os.IsNotExist(err):
@@ -425,9 +425,9 @@ func (c *traceCollector) scanMessages() {
 func (c *traceCollector) scanDLQ() {
 	for _, agent := range c.agents {
 		for _, box := range []string{"new", "cur"} {
-			dir := filepath.Join("agents", agent, "dlq", "new")
+			dir := fsq.MailboxRootRelativePath(agent, fsq.MailboxDLQNew)
 			if box == "cur" {
-				dir = filepath.Join("agents", agent, "dlq", "cur")
+				dir = fsq.MailboxRootRelativePath(agent, fsq.MailboxDLQCur)
 			}
 			entries, err := c.readDir(dir)
 			if err != nil {
@@ -489,7 +489,7 @@ func (c *traceCollector) scanDLQ() {
 
 func (c *traceCollector) scanReceipts() {
 	for _, agent := range c.agents {
-		dir := filepath.Join("agents", agent, "receipts")
+		dir := fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts)
 		// An unreadable receipts/ is reported, and the owed receipts are
 		// still read: a failed receipt write is exactly when one is owed.
 		entries, err := c.readDir(dir)
@@ -559,7 +559,7 @@ func (c *traceCollector) scanNotificationAttempts() {
 			attempt := attempts[i]
 			c.addEvidence("notification", traceEvidence{
 				Authority:    "notification_attempt",
-				Path:         filepath.ToSlash(filepath.Join("agents", agent, "receipts")),
+				Path:         filepath.ToSlash(fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts)),
 				Agent:        agent,
 				State:        attempt.State,
 				Notification: &attempt,
@@ -577,7 +577,7 @@ func (c *traceCollector) notificationAttemptLedgerPresent(agent string) (bool, e
 		notificationattempt.LogFilename,
 		notificationattempt.LogFilename + notificationattempt.RotatedSuffix,
 	} {
-		path := filepath.Join("agents", agent, "receipts", filename)
+		path := filepath.Join(fsq.MailboxRootRelativePath(agent, fsq.MailboxReceipts), filename)
 		if _, err := c.deliveryRoot.Stat(path); err == nil {
 			return true, nil
 		} else if !os.IsNotExist(err) {
@@ -905,9 +905,9 @@ type traceMessageLocation struct {
 
 func traceMessageLocations(agent string) []traceMessageLocation {
 	return []traceMessageLocation{
-		{area: "inbox", box: "new", dir: filepath.Join("agents", agent, "inbox", "new")},
-		{area: "inbox", box: "cur", dir: filepath.Join("agents", agent, "inbox", "cur")},
-		{area: "outbox", box: "sent", dir: filepath.Join("agents", agent, "outbox", "sent")},
+		{area: "inbox", box: "new", dir: fsq.MailboxRootRelativePath(agent, fsq.MailboxInboxNew)},
+		{area: "inbox", box: "cur", dir: fsq.MailboxRootRelativePath(agent, fsq.MailboxInboxCur)},
+		{area: "outbox", box: "sent", dir: fsq.MailboxRootRelativePath(agent, fsq.MailboxOutboxSent)},
 	}
 }
 

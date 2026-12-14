@@ -168,12 +168,12 @@ func clearGrant(stateDir, link, binding, digest string) error {
 	return err
 }
 
-// RevokeGrant removes the binding's stored grant when its digest is digest,
+// revokeGrant removes the binding's stored grant when its digest is digest,
 // as clearGrant does, and reports whether it removed it. The digest is
 // compared and the grant cleared under the lock StoreGrant takes, so a
 // grant stored meanwhile is never the one removed. Without an advisory file
 // lock it refuses: the comparison must exclude a concurrent store.
-func RevokeGrant(stateDir, link, binding, digest string) (bool, error) {
+func revokeGrant(stateDir, link, binding, digest string) (bool, error) {
 	if !lock.AdvisoryLockAvailable() {
 		return false, errors.New("refusing to revoke a named grant without an advisory file lock")
 	}
@@ -271,7 +271,7 @@ type GrantStore interface {
 	Clear(binding, digest string) error
 	// Revoke removes the binding's stored grant with that digest under the
 	// store's lock, keeps its generation and issued floor, and reports
-	// whether it removed it (RevokeGrant).
+	// whether it removed it (revokeGrant).
 	Revoke(binding, digest string) (bool, error)
 }
 
@@ -293,7 +293,7 @@ func (f fileGrants) Clear(binding, digest string) error {
 }
 
 func (f fileGrants) Revoke(binding, digest string) (bool, error) {
-	return RevokeGrant(f.stateDir, f.link, binding, digest)
+	return revokeGrant(f.stateDir, f.link, binding, digest)
 }
 
 func (f fileGrants) Mint(binding string) (string, error) {

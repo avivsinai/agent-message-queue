@@ -150,6 +150,24 @@ func LoadIdentity(root string) (HostKey, error) {
 	if err != nil {
 		return HostKey{}, fmt.Errorf("bridge identity: %w", err)
 	}
+	return decodeIdentity(fields)
+}
+
+// CheckIdentity validates local credentials without copying them to a snapshot.
+func CheckIdentity(root *fsq.DeliveryRoot) error {
+	raw, err := readPrivateKeyRootFile(root, "bridge/identity")
+	if err != nil {
+		return err
+	}
+	fields, err := parseKeyFields("bridge/identity", raw, "seed")
+	if err != nil {
+		return err
+	}
+	_, err = decodeIdentity(fields)
+	return err
+}
+
+func decodeIdentity(fields map[string]string) (HostKey, error) {
 	seed, err := hex.DecodeString(fields["seed"])
 	if err != nil {
 		return HostKey{}, fmt.Errorf("bridge identity seed: %w", err)

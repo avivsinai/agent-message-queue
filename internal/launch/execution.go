@@ -938,9 +938,9 @@ func compareAndSwapExecutionTicket(root *fsq.DeliveryRoot, lease *Lease, handle 
 	return ticket, nil
 }
 
-// CompareAndSwapExecutionIdentity publishes the provider-owned identity and
+// compareAndSwapExecutionIdentity publishes the provider-owned identity and
 // its immutable evidence in the same pending-to-acquired ticket write.
-func CompareAndSwapExecutionIdentity(root *fsq.DeliveryRoot, lease *Lease, handle, conversationID, evidenceRef string) (ExecutionTicket, error) {
+func compareAndSwapExecutionIdentity(root *fsq.DeliveryRoot, lease *Lease, handle, conversationID, evidenceRef string) (ExecutionTicket, error) {
 	if err := lease.authorizeWrite(root); err != nil {
 		return ExecutionTicket{}, err
 	}
@@ -1206,7 +1206,7 @@ func preparePreSpawnCapture(root *fsq.DeliveryRoot, lease *Lease, ticket Executi
 		if err := callPrepareExecutionHook(hook, "evidence_persisted"); err != nil {
 			return ticket, err
 		}
-		ticket, err = CompareAndSwapExecutionIdentity(root, lease, ticket.Handle, evidence.conversationID, refID)
+		ticket, err = compareAndSwapExecutionIdentity(root, lease, ticket.Handle, evidence.conversationID, refID)
 		if err != nil {
 			return ticket, err
 		}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -28,9 +29,10 @@ type coopWaitEvents struct {
 // is one more file whose directory is watched, filtered to that file, when
 // the directory can be watched. It never fails: a watcher that cannot be set
 // up is no watcher.
-func newCoopWaitEvents(agentDir string, extra ...string) *coopWaitEvents {
+func newCoopWaitEvents(root, agent string, extra ...string) *coopWaitEvents {
+	agentDir := fsq.AgentBase(root, agent)
 	e := &coopWaitEvents{
-		inbox: filepath.Join(agentDir, "inbox", "new"),
+		inbox: fsq.AgentInboxNew(root, agent),
 		names: map[string]bool{},
 	}
 	// The wake's applied record names the channel it published for its

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ var pairStdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd()
 func runPeerPair(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge peer pair", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peer := fs.String("dial", "", "peer host in the operator dial record")
 	allowIn := fs.String("allow-in", "", "local handles this peer may deliver to")
 	remoteAllowIn := fs.String("remote-allow-in", "", "remote handles this host may deliver to")
@@ -333,16 +334,16 @@ func runDialCommand(cfg bridge.DialConfig, remoteArgs []string, stdin []byte) ([
 	if err != nil {
 		return nil, err
 	}
-	defer child.finish(nil, nil)
-	waitErr := waitDialProcess(ctx, child.cmd, child.kill, child.stderrReader, child.stderrDone)
+	defer child.Finish(nil, nil)
+	waitErr := child.Wait(ctx)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		if line := child.stderr.String(); line != "" {
+		if line := child.Stderr(); line != "" {
 			return nil, commandError{code: 4, err: fmt.Errorf("%w: %s", errDialTimeout, line)}
 		}
 		return nil, commandError{code: 4, err: errDialTimeout}
 	}
 	if waitErr != nil {
-		if line := child.stderr.String(); line != "" {
+		if line := child.Stderr(); line != "" {
 			waitErr = fmt.Errorf("remote command failed: %s: %w", line, waitErr)
 		}
 		if mapped, ok := dialChildExitError(waitErr); ok {

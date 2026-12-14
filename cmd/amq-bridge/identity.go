@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"strings"
 
@@ -29,7 +30,7 @@ func runIdentity(args []string) error {
 func runIdentityInit(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge identity init", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	generation := fs.String("generation", defaultKeyGeneration, "host key generation label")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -63,7 +64,7 @@ func runIdentityInit(args []string) error {
 func runIdentityPublic(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge identity public", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

@@ -203,13 +203,14 @@ func TestRunUpgradeAllReplacesPresentCompanionsSkipsMissing(t *testing.T) {
 	if err := os.WriteFile(amqBin, []byte("old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Five companions present next to amq; amq-acp absent.
+	// Leave amq-acp absent to exercise the skip path.
 	keepalive := filepath.Join(binDir, "amq-keepalive")
 	bridge := filepath.Join(binDir, "amq-bridge")
 	remote := filepath.Join(binDir, "amq-remote")
 	ownerSign := filepath.Join(binDir, "amq-owner-sign")
 	board := filepath.Join(binDir, "amq-board")
-	for _, p := range []string{keepalive, bridge, remote, ownerSign, board} {
+	zap := filepath.Join(binDir, "amq-zap")
+	for _, p := range []string{keepalive, bridge, remote, ownerSign, board, zap} {
 		if err := os.WriteFile(p, []byte("old"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +261,7 @@ func TestRunUpgradeAllReplacesPresentCompanionsSkipsMissing(t *testing.T) {
 	}
 	// amq + present non-current companions replaced; amq-acp skipped.
 	want := map[string]bool{amqBin: false}
-	for _, path := range []string{keepalive, remote, ownerSign, board} {
+	for _, path := range []string{keepalive, remote, ownerSign, board, zap} {
 		canonical, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			t.Fatal(err)

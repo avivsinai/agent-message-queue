@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 // runPut queues one locally authored message for a pinned remote peer. Unlike
@@ -80,7 +81,7 @@ func runPut(args []string) error {
 	if _, err := xferv3.ParseHandle(parsed.Header.From); err != nil {
 		return usageError("message from must be a valid local handle: %v", err)
 	}
-	me := strings.TrimSpace(os.Getenv("AM_ME"))
+	me := strings.TrimSpace(os.Getenv(sessionpin.EnvMe))
 	if me != "" && me != parsed.Header.From {
 		return usageError("message from %q does not match AM_ME %q", parsed.Header.From, me)
 	}

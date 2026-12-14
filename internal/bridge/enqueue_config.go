@@ -65,14 +65,14 @@ func LoadEnqueueConfig(path string) (EnqueueConfig, error) {
 		}
 		return EnqueueConfig{}, fmt.Errorf("parse enqueue config trailer: %w", err)
 	}
-	if err := ValidateEnqueueConfig(cfg); err != nil {
+	if err := validateEnqueueConfig(cfg); err != nil {
 		return EnqueueConfig{}, err
 	}
 	return normalizeEnqueueConfig(cfg)
 }
 
-// ValidateEnqueueConfig checks the decoded enqueue configuration.
-func ValidateEnqueueConfig(cfg EnqueueConfig) error {
+// validateEnqueueConfig checks the decoded enqueue configuration.
+func validateEnqueueConfig(cfg EnqueueConfig) error {
 	if strings.TrimSpace(cfg.Root) == "" {
 		return fmt.Errorf("enqueue config root is required")
 	}

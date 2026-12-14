@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 // PermissionRequest hook. Claude Code runs it for every tool permission
@@ -258,6 +259,10 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		asked, isQuestion = singleQuestion(in.ToolInput)
 	}
 	tool := in.ToolName
+	kind := dialog.HistoryKindPermission
+	if in.ToolName == toolAskUserQuestion {
+		kind = dialog.HistoryKindQuestion
+	}
 	if in.ToolName == toolAskUserQuestion || in.ToolName == toolExitPlanMode {
 		tool = ""
 	}
@@ -270,6 +275,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	req := dialog.Request{
 		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: tool,
 		FreeText: isQuestion,
+		Kind:     kind,
 		Text:     text, Complete: complete, Options: options,
 		OpenedAt: opened.UTC(), PID: os.Getpid(),
 		PromptID: dialog.ClaudePromptID(in.SessionID, in.AgentID, in.ToolName, in.ToolUseID),
@@ -535,7 +541,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 // bind writes now, so the machine agent gives the session a channel. With
 // none, "" and the terminal decides.
 func (h permissionHook) dialogName(in permissionInput) (string, error) {
-	seat := Seat{Root: os.Getenv("AM_ROOT"), Handle: os.Getenv("AM_ME"), Session: in.SessionID, Cwd: in.Cwd}
+	seat := Seat{Root: os.Getenv(sessionpin.EnvRoot), Handle: os.Getenv(sessionpin.EnvMe), Session: in.SessionID, Cwd: in.Cwd}
 	if filepath.IsAbs(in.TranscriptPath) {
 		seat.Transcript = filepath.Clean(in.TranscriptPath)
 	}

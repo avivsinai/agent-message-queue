@@ -221,6 +221,11 @@ func Load(path string) (File, error) {
 		}
 		return File{}, fmt.Errorf("read manifest %s: %w", path, err)
 	}
+	return Decode(path, data)
+}
+
+// Decode validates a manifest read through a pinned directory.
+func Decode(path string, data []byte) (File, error) {
 	var f File
 	if err := json.Unmarshal(data, &f); err != nil {
 		return File{}, fmt.Errorf("parse manifest %s: %w", path, err)
@@ -472,17 +477,17 @@ func validateLinks(f File) error {
 			}
 			bound[sh.Binding] = true
 		}
-		if err := ValidLinkEvents(l, f.SchemaVersion); err != nil {
+		if err := validLinkEvents(l, f.SchemaVersion); err != nil {
 			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q: %v", l.Name, err)}
 		}
 	}
 	return nil
 }
 
-// ValidLinkEvents validates a link's events block. When an events block is
+// validLinkEvents validates a link's events block. When an events block is
 // present the file's schema_version must be 3 so an older binary refuses
 // loudly; enabled-with-no-subscriptions is a configuration error.
-func ValidLinkEvents(l Link, schemaVersion int) error {
+func validLinkEvents(l Link, schemaVersion int) error {
 	e := l.Events
 	if e == nil {
 		return nil

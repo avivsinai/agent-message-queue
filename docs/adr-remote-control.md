@@ -199,7 +199,14 @@ channel. No wake and no Stop hook are required.
 the Stop hook on that path.
 
 One machine agent per machine runs inside `amq-remote serve` with its own
-key and one owner-signed grant. It makes each private channel:
+key and one owner-signed grant. A session starts in agent-to-human mode:
+the owner gets the agent's questions, results and blockers, and approval
+dialogs, without every turn. Full remote control (every turn mirrored) is an
+explicit `mirror on` choice. A stored mode survives re-attachment; a binding
+with no stored mode defaults to mirror off. The mode belongs to the binding
+name.
+
+It makes each private channel:
 
 - **Machine agent.** The agent makes a private channel for each live
   session, adds the owner, and mentions them. A session with a mailbox

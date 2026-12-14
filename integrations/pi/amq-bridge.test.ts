@@ -432,6 +432,7 @@ test("an open extension prompt is shown in Buzz as an option-less dialog until i
 		const [file] = fs.readdirSync(path.join(dir, "requests")).filter((f) => f.endsWith(".json"));
 		const request = JSON.parse(fs.readFileSync(path.join(dir, "requests", file), "utf8"));
 		assert.equal(request.harness, "pi");
+		assert.equal(request.kind, undefined);
 		assert.deepEqual(request.options, []);
 		assert.equal(request.text, "Run it? (confirm)");
 		assert.equal(fs.existsSync(path.join(dir, "resolved", file)), false);
@@ -472,6 +473,7 @@ test("an extension's own dialog takes the owner's Buzz answer", async () => {
 		const [file] = fs.readdirSync(path.join(store.dialogs, "requests")).filter((f) => f.endsWith(".json"));
 		const request = JSON.parse(fs.readFileSync(path.join(store.dialogs, "requests", file), "utf8"));
 		assert.equal(request.harness, "pi");
+		assert.equal(request.kind, undefined);
 		assert.equal(request.text, "Deploy?\nto prod");
 		assert.deepEqual(request.options, [
 			{ n: 1, label: "Yes", value: "1" },
@@ -578,13 +580,22 @@ test("an end delivered before its start leaves no hold", async () => {
 // answer lets the session start.
 test("the startup trust prompt holds the wake doorbell until the session starts", async () => {
 	const h = harness();
+	const store = remoteStore(h.root);
 	const agent = path.join(h.dir, "..", "..");
 	fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
 	const marker = path.join(agent, ".wake.dialog");
-	await h.emit("project_trust", { cwd: "/work" });
-	assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).event, "project_trust");
-	await h.start();
-	assert.equal(fs.existsSync(marker), false);
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).event, "project_trust");
+		const requests = path.join(store.dialogs, "requests");
+		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
+		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
+		assert.equal(request.kind, "permission");
+		await h.start();
+		assert.equal(fs.existsSync(marker), false);
+	} finally {
+		store.done();
+	}
 	await h.done();
 });
 
@@ -1815,6 +1826,7 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		await h.waitFor(() => fs.existsSync(requests) && fs.readdirSync(requests).some((name) => name.endsWith(".json")));
 		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
 		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
+		assert.equal(request.kind, "permission");
 		assert.match(request.text, /call-buzz/);
 		assert.match(request.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 		assert.notEqual(request.id, request.prompt_id);

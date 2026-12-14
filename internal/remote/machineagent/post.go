@@ -182,24 +182,20 @@ func (s *Agent) noticeUncertain(eventID string, outcome buzzop.Outcome) error {
 		return err
 	}
 	// Only a post of unknown outcome is sent again (machineRun.replay).
-	fate := "While the outcome is unknown, the machine server sends the same post again, so it may still arrive late. "
-	ask := "If the owner still needs the answer"
+	fate := "not confirmed; it may still arrive."
+	subject := "Buzz reply not confirmed"
 	if outcome != buzzop.Unknown {
-		fate = "It is not sent again, so it will not arrive. "
-		ask = "To reach the owner"
+		fate = "refused by the relay; it will not arrive."
+		subject = "Buzz reply refused"
 	}
 	return publishPromptAt(b.Root, id, now, mailprompt.Prompt{
 		To:      b.Handle,
 		From:    mailprompt.LocalCarrier,
 		Thread:  claim.Thread,
-		Subject: "Buzz reply not confirmed",
+		Subject: subject,
 		Refs:    []string{out.ReplyID},
 		Labels:  []string{"buzz", "post-uncertain", "nostr:" + eventID},
-		Body: fmt.Sprintf("Your reply %s to the owner's Buzz message %s is not confirmed in Buzz: the relay did not confirm the post (outcome %s). "+
-			fate+"A second `amq reply` to that message is dropped.\n\n"+
-			ask+", send the answer as a request that starts with \"May be a repeat:\": `amq send --to user --kind question --body <text>`. "+
-			"Do not close that request yourself: the machine agent posts only open requests, so one closed before it is posted is never shown. The owner's reply closes it.",
-			out.ReplyID, claim.MessageID, outcome),
+		Body:    fmt.Sprintf("Your reply %s to the owner's Buzz message %s was %s", out.ReplyID, claim.MessageID, fate),
 	})
 }
 

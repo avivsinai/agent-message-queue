@@ -62,9 +62,10 @@ func TestCatalogueLabelsBeadPathsWithoutChangingPrivateFacts(t *testing.T) {
 	alias := "beads:" + namespace + ":demo-1"
 	fact := AliasFact{Alias: alias, Fact: Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-1"}, Namespace: namespace, Title: "Work", State: StateActive}}
 	snapshot := Snapshot{
-		Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{AMQ: &AMQContext{Project: "fleet"}}}}},
-		Tasks: map[string]Task{"task-1": {ID: "task-1", Title: "Work", Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias, "/base#legacy-message"}}},
-		Facts: map[string]AliasFact{alias: fact}, Aliases: map[string]string{alias: "task-1"},
+		labelKey: testLabelKey,
+		Input:    Input{Results: []NamedResult{{Name: "amq", Result: Result{AMQ: &AMQContext{Project: "fleet"}}}}},
+		Tasks:    map[string]Task{"task-1": {ID: "task-1", Title: "Work", Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias, "/base#legacy-message"}}},
+		Facts:    map[string]AliasFact{alias: fact}, Aliases: map[string]string{alias: "task-1"},
 	}
 	entries := snapshot.Catalogue()
 	if len(entries) != 1 || entries[0].Authority != "beads:fleet:demo-1" || entries[0].Facts[0].Fact.Namespace != "fleet" {
@@ -73,7 +74,7 @@ func TestCatalogueLabelsBeadPathsWithoutChangingPrivateFacts(t *testing.T) {
 	if got := entries[0].AdmissionAnchors[0]; got != "beads:.beads:demo-1" {
 		t.Fatalf("public admission anchor = %q, want its own source basename", got)
 	}
-	if got := entries[0].AdmissionAnchors[1]; got != publicMessageKey("/base#legacy-message") {
+	if got := entries[0].AdmissionAnchors[1]; got != publicMessageKey("/base#legacy-message", testLabelKey) {
 		t.Fatalf("public legacy message anchor = %q", got)
 	}
 	if snapshot.Tasks["task-1"].AdmissionAnchors[1] != "/base#legacy-message" {
@@ -96,7 +97,7 @@ func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
 		{Path: filepath.Join(home, "other", "worktrees", nativeID)},
 		{Path: filepath.Join(home, "own-wt")},
 	}
-	labelRemovableWorktrees(worktrees)
+	labelRemovableWorktrees(worktrees, testLabelKey)
 	suffixes := make([]string, len(worktrees))
 	for i, worktree := range worktrees {
 		_, suffixes[i], _ = strings.Cut(worktree.Label, " · ")
@@ -105,7 +106,7 @@ func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
 		worktrees[i].RemoveCommand = "remove " + nativeID
 	}
 	model := Model{RemovableWorktrees: worktrees}
-	public := publicPathModel(model)
+	public := publicPathModel(withTestLabelKeyModel(model))
 	for i := range public.RemovableWorktrees[:2] {
 		label := public.RemovableWorktrees[i].Label
 		if strings.Contains(label, nativeID) || strings.Contains(label, "alice") || !strings.HasPrefix(label, "worktrees/"+opaqueContainerRef("cwd", nativeID).String()) {
@@ -121,7 +122,7 @@ func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
 	if got := public.RemovableWorktrees[2].Label; got != "Home/own-wt" {
 		t.Fatalf("home worktree label = %q", got)
 	}
-	twice := publicPathModel(public)
+	twice := publicPathModel(withTestLabelKeyModel(public))
 	for i := range public.RemovableWorktrees {
 		if twice.RemovableWorktrees[i].Label != public.RemovableWorktrees[i].Label || twice.RemovableWorktrees[i].Path != public.RemovableWorktrees[i].Path {
 			t.Fatalf("second projection changed worktree %d: %+v", i, twice.RemovableWorktrees[i])
@@ -261,7 +262,7 @@ func TestPublicProjectionHidesLegacyNativeHomeErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			problemJSON, err := json.Marshal(PublicProblems(problems))
+			problemJSON, err := json.Marshal(PublicProblems(problems, Model{labelKey: testLabelKey}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -297,11 +298,11 @@ func TestCodexGoalsUnsupportedFormatUsesOnlyNumericVersion(t *testing.T) {
 func TestPublicProjectionKeepsOpaqueClaudeDetails(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "private-home")
 	const list = "private-list"
-	listRef := ClaudeListGapRef(home, list)
-	homeRef := ClaudeHomeGapRef(home)
+	listRef := ClaudeListGapRef(testLabelKey, home, list)
+	homeRef := ClaudeHomeGapRef(testLabelKey, home)
 	details := []string{
 		"Claude home " + homeRef + " is absent", "Claude home " + homeRef + " unavailable",
-		"Claude task lists unreadable in " + homeRef, UnboundClaudeListGap(home, list),
+		"Claude task lists unreadable in " + homeRef, UnboundClaudeListGap(testLabelKey, home, list),
 		BoundClaudeListMissingGap + listRef, "native list unreadable " + listRef,
 		"native task unreadable " + listRef, "native task incomplete " + listRef,
 		"native task schema unsupported " + listRef,
@@ -330,7 +331,7 @@ func TestPublicProjectionKeepsNativeSourceFixedText(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.Marshal(PublicProblems(problems))
+		data, err := json.Marshal(PublicProblems(problems, Model{labelKey: testLabelKey}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -459,7 +460,7 @@ func TestPublicProjectionIdempotent(t *testing.T) {
 		{Path: filepath.Join(root, "sessions", nativeID, "worktree"), RemoveCommand: "remove " + nativeID},
 		{Path: filepath.Join(root, ".worktrees", "control"), RemoveCommand: "bad\x1bcommand"},
 	}
-	labelRemovableWorktrees(worktrees)
+	labelRemovableWorktrees(worktrees, testLabelKey)
 	for _, test := range []struct {
 		name, project, dir, namespace string
 	}{
@@ -484,18 +485,19 @@ func TestPublicProjectionIdempotent(t *testing.T) {
 					Accounts: []AccountUsage{{Key: "claude:private", ActiveHomes: []string{root}, Workers: []WorkerUsage{{Session: "seat", Sessions: []string{"native-session"}}}}},
 				},
 			}
+			model = withTestLabelKeyModel(model)
 			raw, err := json.Marshal(model)
 			if err != nil {
 				t.Fatal(err)
 			}
-			projected, err := json.Marshal(publicPathModel(model))
+			projected, err := json.Marshal(publicPathModel(withTestLabelKeyModel(model)))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(raw, projected) {
 				t.Fatalf("second projection changed public JSON:\n%s\n%s", raw, projected)
 			}
-			once := publicPathModel(model)
+			once := publicPathModel(withTestLabelKeyModel(model))
 			for name, got := range map[string]string{
 				"column item":     once.Columns[0].Cards[0].Items[0].Namespace,
 				"historical item": once.Historical[0].Items[0].Namespace,
@@ -511,7 +513,7 @@ func TestPublicProjectionIdempotent(t *testing.T) {
 			if once.Columns[0].Cards[0].Authority != wantAlias || once.Historical[0].Authority != wantAlias || once.Forge[0].Authority != wantAlias || once.Catalogue[0].Authority != wantAlias {
 				t.Errorf("first-pass aliases are not public: %s", raw)
 			}
-			if once.Inbox.Items[0].ID != publicMessageKey(rawKey) || once.Requests.Recent[0].Message.Key != publicMessageKey(rawKey) {
+			if once.Inbox.Items[0].ID != publicMessageKey(rawKey, testLabelKey) || once.Requests.Recent[0].Message.Key != publicMessageKey(rawKey, testLabelKey) {
 				t.Errorf("first-pass message keys are not public: %s", raw)
 			}
 			for _, worktree := range once.RemovableWorktrees {
@@ -532,8 +534,8 @@ func TestPublicProjectionIdempotent(t *testing.T) {
 			if publicActivity.SessionID != "" || publicActivity.SourceGeneration != "" || !reflect.DeepEqual(publicHookActivity(publicActivity), publicActivity) {
 				t.Errorf("hook activity projection is not public and idempotent: %+v", publicActivity)
 			}
-			publicUsage := publicUsageView(model.Usage)
-			if len(publicUsage.ModelStops) != 0 || len(publicUsage.ListedIDs) != 0 || len(publicUsage.Accounts[0].Workers[0].Sessions) != 0 || !reflect.DeepEqual(publicUsageView(publicUsage), publicUsage) {
+			publicUsage := publicUsageView(testLabelKey, model.Usage)
+			if len(publicUsage.ModelStops) != 0 || len(publicUsage.ListedIDs) != 0 || len(publicUsage.Accounts[0].Workers[0].Sessions) != 0 || !reflect.DeepEqual(publicUsageView(testLabelKey, publicUsage), publicUsage) {
 				t.Errorf("usage projection is not public and idempotent: %+v", publicUsage)
 			}
 		})

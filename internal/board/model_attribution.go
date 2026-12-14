@@ -20,6 +20,25 @@ type ModelAttribution struct {
 	RepoLabel string
 }
 
+type modelAttributionContext struct {
+	listing     team.ListResult
+	readErr     error
+	mapping     map[usage.SessionRef]usage.RosterKey
+	started     map[usage.RosterKey]time.Time
+	conflicting map[usage.RosterKey]bool
+}
+
+func (s Snapshot) newModelAttributionContext() modelAttributionContext {
+	started, conflicting := seatStartTimes(s.Input.Results)
+	ctx := modelAttributionContext{
+		mapping: UsageMapping(s.nativeConversations()), started: started, conflicting: conflicting,
+	}
+	if s.BaseRoot != "" {
+		ctx.listing, ctx.readErr = team.ReadAll(s.BaseRoot)
+	}
+	return ctx
+}
+
 func modelSeatDeclarationAt(listing team.ListResult, seat usage.RosterKey, at time.Time) (team.Record, team.Seat, bool, bool) {
 	missingHistory := false
 	for _, record := range listing.Teams {
@@ -54,11 +73,17 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 	if at.IsZero() || s.BaseRoot == "" || seat.Handle == "" {
 		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
 	}
-	listing, err := team.ReadAll(s.BaseRoot)
-	if err != nil {
+	return s.modelAtWithContext(s.newModelAttributionContext(), seat, at)
+}
+
+func (s Snapshot) modelAtWithContext(ctx modelAttributionContext, seat usage.RosterKey, at time.Time) ModelAttribution {
+	if at.IsZero() || s.BaseRoot == "" || seat.Handle == "" {
+		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
+	}
+	if ctx.readErr != nil {
 		return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unavailable"}
 	}
-	record, seatRecord, found, missingHistory := modelSeatDeclarationAt(listing, seat, at)
+	record, seatRecord, found, missingHistory := modelSeatDeclarationAt(ctx.listing, seat, at)
 	if found {
 		repo := record.Repo
 		result := ModelAttribution{
@@ -78,41 +103,39 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 		if s.Usage == nil {
 			return result
 		}
-		return s.confirmModel(result, seat, at, modelDeclarationSince(seatRecord, at, declared))
+		return s.confirmModel(ctx, result, seat, at, modelDeclarationSince(seatRecord, at, declared))
 	}
 	if missingHistory {
 		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
 	}
-	for _, skipped := range listing.Skipped {
+	for _, skipped := range ctx.listing.Skipped {
 		if strings.EqualFold(skipped.Name, seat.Session+".json") {
 			return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unreadable"}
 		}
 	}
-	if declared, since, ok := s.managedLaunchDeclaration(seat, at); ok {
+	if declared, since, ok := s.managedLaunchDeclarationWithStarts(seat, at, ctx.started, ctx.conflicting); ok {
 		result := ModelAttribution{Model: declared, Status: ModelDeclaredUnconfirmed}
 		if s.Usage == nil {
 			return result
 		}
-		return s.confirmModel(result, seat, at, since)
+		return s.confirmModel(ctx, result, seat, at, since)
 	}
 	return ModelAttribution{Status: ModelUnknown, Reason: "seat_not_declared"}
 }
 
-func (s Snapshot) confirmModel(result ModelAttribution, seat usage.RosterKey, at, declaredSince time.Time) ModelAttribution {
-	mapping := UsageMapping(s.nativeConversations())
-	started, conflicting := seatStartTimes(s.Input.Results)
-	if conflicting[seat] {
+func (s Snapshot) confirmModel(ctx modelAttributionContext, result ModelAttribution, seat usage.RosterKey, at, declaredSince time.Time) ModelAttribution {
+	if ctx.conflicting[seat] {
 		return result
 	}
 	earliest := declaredSince
-	if earliest.Before(started[seat]) {
-		earliest = started[seat]
+	if earliest.Before(ctx.started[seat]) {
+		earliest = ctx.started[seat]
 	}
 	var latest time.Time
 	var model string
 	conflictingTime := false
 	for _, observation := range s.ModelObservations {
-		if mapped, ok := mapping[usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}]; !ok || mapped != seat {
+		if mapped, ok := ctx.mapping[usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}]; !ok || mapped != seat {
 			continue
 		}
 		if observation.At.IsZero() || observation.At.After(at) || observation.At.Before(earliest) {
@@ -188,11 +211,10 @@ func seatStartTimes(results []NamedResult) (map[usage.RosterKey]time.Time, map[u
 	return started, conflicting
 }
 
-// managedLaunchDeclaration reads the explicit model published by a managed
-// launch. StartedAt is that launch incarnation's activation bound; roster
-// values are never copied into earlier history.
-func (s Snapshot) managedLaunchDeclaration(seat usage.RosterKey, at time.Time) (string, time.Time, bool) {
-	started, conflicting := seatStartTimes(s.Input.Results)
+// managedLaunchDeclarationWithStarts reads the explicit model published by a
+// managed launch. StartedAt is that launch incarnation's activation bound;
+// roster values are never copied into earlier history.
+func (s Snapshot) managedLaunchDeclarationWithStarts(seat usage.RosterKey, at time.Time, started map[usage.RosterKey]time.Time, conflicting map[usage.RosterKey]bool) (string, time.Time, bool) {
 	if conflicting[seat] {
 		return "", time.Time{}, false
 	}

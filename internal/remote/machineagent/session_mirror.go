@@ -37,7 +37,7 @@ import (
 //	posted/<turn>    the claim of one turn's post, created before the post;
 //	                 a claim with no event id is never posted or edited again
 //	carrier/<msg_id> a frame the native carrier sent (mirror.RecordCarried)
-//	off, people      the owner's selected mirror mode; with switched and
+//	on, off         the owner's selected mirror mode; with switched and
 //	                 switched.lock, kept when the binding ends (ClearState)
 //
 // A post is claimed before it is sent, and an unknown send outcome is never
@@ -199,9 +199,6 @@ type mirrorFile struct {
 	// Gen counts the synced writes of state.json; a progress.json applies
 	// only to the generation it names.
 	Gen int64 `json:"gen,omitempty"`
-	// deferWrites keeps a filtered queue off disk until its discarded-end
-	// watermark can be synced with it. Claims still persist as posts complete.
-	deferWrites bool
 }
 
 // mirrorDurable is the part of a binding's state that is written with a
@@ -362,7 +359,6 @@ func (s *Agent) mirrorBinding(t dialogTarget, b binding.Binding, now time.Time, 
 	}
 	mode := mirror.ModeOf(dir)
 	off := mode == mirror.ModeOff
-	people := mode == mirror.ModePeople
 	prev := s.mirrors.seen[t.name]
 	if !ended && prev.unchanged(t, b, mode) {
 		return true
@@ -411,11 +407,6 @@ func (s *Agent) mirrorBinding(t dialogTarget, b binding.Binding, now time.Time, 
 			waits = true // a lazy record that does not exist yet
 		}
 	}
-	var peopleWatermark int64
-	if people {
-		peopleWatermark = filterPeopleQueue(dir, &st)
-		st.deferWrites = peopleWatermark > st.Watermark
-	}
 	st.Queue = mergeQueue(st.Queue, st.Watermark, func(id string) bool { return mirrorRunning(dir, id) })
 	if off {
 		st.offQueue(st.runningTurn(dir))
@@ -425,15 +416,6 @@ func (s *Agent) mirrorBinding(t dialogTarget, b binding.Binding, now time.Time, 
 	}
 	if !s.mirrorSend(dir, t, b, &st, now) {
 		return false
-	}
-	// A discarded end advances the watermark only after surviving earlier
-	// turns posted; otherwise it would suppress their queued retries too.
-	if st.deferWrites {
-		st.Watermark = max(st.Watermark, peopleWatermark)
-		st.deferWrites = false
-		if writeMirrorFile(dir, &st, true) != nil {
-			return false
-		}
 	}
 	if read != nil && len(st.Queue) == 0 {
 		if s.mirrors.seen == nil {
@@ -539,32 +521,6 @@ func (s *Agent) mirrorRead(dir string, src *mirror.Source, st *mirrorFile, path 
 			return true
 		}
 	}
-}
-
-// filterPeopleQueue removes agent-started events before mergeQueue can evict
-// a person turn at its cap. Existing posts may still edit. It returns the
-// newest discarded end, which mirrorBinding syncs after surviving sends.
-func filterPeopleQueue(dir string, st *mirrorFile) (watermark int64) {
-	kept := st.Queue[:0]
-	for _, ev := range st.Queue {
-		if peopleSkips(dir, ev) {
-			if ev.Kind == mirror.Ended || ev.Kind == mirror.Continued {
-				watermark = max(watermark, ev.Turn.LastTS)
-			}
-			continue
-		}
-		kept = append(kept, ev)
-	}
-	st.Queue = kept
-	return watermark
-}
-
-func peopleSkips(dir string, ev mirror.Event) bool {
-	if ev.Turn.PersonStarted() {
-		return false
-	}
-	return ev.Kind == mirror.Opened || !turnIDRe.MatchString(ev.Turn.ID) ||
-		!mirrorPosted(filepath.Join(dir, "posted", ev.Turn.ID+".json"))
 }
 
 // mergeQueue drops each event at or before the watermark, which is never
@@ -1108,9 +1064,6 @@ func readMirrorState(path string) (mirrorFile, []byte, bool) {
 // mirror is on it would post turns from the off period. Only a tick that
 // folds what it may still post is left unsynced.
 func writeMirrorFile(dir string, st *mirrorFile, discard bool) error {
-	if st.deferWrites && !discard {
-		return nil
-	}
 	// The synced part is compared with what state.json holds on disk, not with
 	// memory: only the file says what survives a crash, and a missing or
 	// unreadable file must force the synced write.
@@ -1136,9 +1089,11 @@ func writeMirrorFile(dir string, st *mirrorFile, discard bool) error {
 
 // Replies to the owner's mirror switch.
 const (
-	mirrorOffReply    = "Mirror off for this session. Type `mirror on` to start it again."
-	mirrorOnReply     = "Mirror on."
-	mirrorPeopleReply = "Mirror people: only person-started turns."
+	mirrorOffReply = "Mirror off for this session. Type `mirror on` to start it again."
+	mirrorOnReply  = "Mirror on."
+	// The legacy people command was removed. It must get an answer, not
+	// become an ordinary prompt for the mirrored agent.
+	mirrorPeopleReply = "People mode was removed. The mirror setting did not change. Use `mirror on` or `mirror off`."
 	// mirrorStaleReply answers a switch signed before the decision that set
 	// the mirror as it is.
 	mirrorStaleReply = "The mirror was not switched: a later decision set it."
@@ -1151,8 +1106,6 @@ func mirrorWord(text string) (mirror.Mode, bool) {
 		return mirror.ModeOff, true
 	case "mirror on":
 		return mirror.ModeOn, true
-	case "mirror people":
-		return mirror.ModePeople, true
 	}
 	return "", false
 }
@@ -1183,6 +1136,20 @@ func (s *Agent) mirrorSwitchOf(m ownerMsg) (name string, mode mirror.Mode, at ti
 	return r.Name, mode, evt.CreatedAt.Time(), true
 }
 
+// legacyMirrorPeopleOf recognizes the removed mode only in the channel of a
+// live mirrored session, so it gets the same scope checks as mirror on/off.
+func (s *Agent) legacyMirrorPeopleOf(m ownerMsg) bool {
+	if m.channel == "" || s.id.Owner == "" || strings.ToLower(dropMentions(m.event.Content)) != "mirror people" || !signedWithin(m.event, time.Time{}, time.Now()) {
+		return false
+	}
+	r, found := s.channelRoute(m.channel)
+	if !found {
+		return false
+	}
+	b, err := binding.ReadNamed(r.Name)
+	return err == nil && mirror.SourceFor(b.Harness) != nil && b.SessionIdentity() == r.Identity && s.live(b)
+}
+
 // setMirror applies the owner's mode decision signed at at, unless a later
 // decision set it, and returns the reply for the owner.
 func setMirror(name string, mode mirror.Mode, at time.Time) string {
@@ -1194,8 +1161,6 @@ func setMirror(name string, mode mirror.Mode, at time.Time) string {
 		return mirrorStaleReply
 	case mode == mirror.ModeOn:
 		return mirrorOnReply
-	case mode == mirror.ModePeople:
-		return mirrorPeopleReply
 	}
 	return mirrorOffReply
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 // gateScope is the authorized root and actor for one hook invocation. A
@@ -32,7 +33,7 @@ type gateScope struct {
 }
 
 func openGateScope(home, session string) (*gateScope, error) {
-	rootPath, actor := strings.TrimSpace(os.Getenv("AM_ROOT")), strings.TrimSpace(os.Getenv("AM_ME"))
+	rootPath, actor := strings.TrimSpace(os.Getenv(sessionpin.EnvRoot)), strings.TrimSpace(os.Getenv(sessionpin.EnvMe))
 	queue := rootPath != "" && actor != ""
 	if !queue {
 		actor = "native"
@@ -162,15 +163,15 @@ func openQueueGateRoot(path string) (*fsq.DeliveryRoot, actiongate.RootScope, er
 		return nil, actiongate.RootScope{}, err
 	}
 	base := root.Base()
-	_, hasSession := os.LookupEnv(sessionguard.EnvSession)
-	_, hasRootID := os.LookupEnv(sessionguard.EnvRootID)
-	_, hasBaseID := os.LookupEnv(sessionguard.EnvBaseRootID)
+	_, hasSession := os.LookupEnv(sessionpin.EnvSession)
+	_, hasRootID := os.LookupEnv(sessionpin.EnvRootID)
+	_, hasBaseID := os.LookupEnv(sessionpin.EnvBaseRootID)
 	if hasSession || hasRootID || hasBaseID {
 		// VerifyEnvPinOn has already authenticated this pin. An ambient base
 		// without session or identity evidence is not queue membership.
-		base = strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRoot))
+		base = strings.TrimSpace(os.Getenv(sessionpin.EnvBaseRoot))
 	}
-	membership, err := actiongate.QueueRootScope(base, strings.TrimSpace(os.Getenv(sessionguard.EnvSession)))
+	membership, err := actiongate.QueueRootScope(base, strings.TrimSpace(os.Getenv(sessionpin.EnvSession)))
 	if err != nil {
 		_ = root.Close()
 		return nil, actiongate.RootScope{}, err

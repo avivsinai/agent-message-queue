@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -43,7 +44,7 @@ func newRealUpWatcher() (*upWatcher, error) {
 func runUp(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge up", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	ensure := fs.Bool("ensure", false, "write the launchd template and exit")
 	ack := fs.Bool("acknowledge-empty-ledger", false, "allow start when mail exists and the v3 ledger is empty")
 	once := fs.Bool("once", false, "run one status tick and exit")
@@ -100,7 +101,7 @@ func runUp(args []string) error {
 func runStatus(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge status", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -118,7 +119,7 @@ func runStatus(args []string) error {
 func runDiscard(args []string) error {
 	fs := flag.NewFlagSet("amq-bridge discard", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peerName := fs.String("peer", "", "peer host")
 	idText := fs.String("id", "", "transfer id")
 	if err := fs.Parse(args); err != nil {

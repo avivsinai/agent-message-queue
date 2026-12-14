@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"io"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ Commands:
                            Report approval dialog history, or open posted remote dialogs (read-only)
   channel reset NAME       Give up session NAME's Buzz channel; the machine
                            agent makes a new one
-  mirror on|off|people|status --self|--name N
+  mirror on|off|status --self|--name N
                            Show or stop each finished turn of a Claude,
                            Codex or pi session in its Buzz channel
   statusline [--session ID] [--plain]
@@ -138,7 +139,7 @@ type common struct {
 // the run's probe, which records the parsed --json value so the result and
 // the error are printed in one mode, and whether the parse stopped at -h.
 func addCommon(fs *flag.FlagSet, probe ...*jsonProbe) *common {
-	c := &common{root: os.Getenv("AM_ROOT")}
+	c := &common{root: os.Getenv(sessionpin.EnvRoot)}
 	fs.Var(&rootValue{c: c}, "root", "AMQ root directory (default AM_ROOT)")
 	addJSONFlag(fs, c, probe...)
 	return c

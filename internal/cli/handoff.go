@@ -425,7 +425,7 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 	if !lock.AdvisoryLockAvailable() {
 		return nil, errors.New("a hand-off needs advisory file locks, which this platform lacks")
 	}
-	file, err := root.OpenLockFile(filepath.Join("agents", me), handoffLockName, 0o600)
+	file, err := root.OpenLockFile(fsq.AgentBase("", me), handoffLockName, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("hand-off lock: %w", err)
 	}
@@ -584,7 +584,7 @@ func (h *handoff) handOff(m1, m2 outgoingMessage) {
 func (h *handoff) reviewerPresenceWarning(m outgoingMessage) string {
 	active := func(handle string) bool {
 		var p presence.Presence
-		data, err := m.deliveryFS.ReadRegularNoFollow(filepath.Join("agents", handle, "presence.json"))
+		data, err := m.deliveryFS.ReadRegularNoFollow(filepath.Join(fsq.AgentBase("", handle), "presence.json"))
 		recent := err == nil && presence.Decode(data, &p) == nil && recentPresence(p.LastSeen)
 		return resolvePresenceSource(m.deliveryRoot, handle, recent) != ""
 	}
@@ -709,7 +709,7 @@ type sentMessage struct {
 // a message in it whose header cannot be read, is an error: that message can
 // be the leg, so the leg is not written.
 func (h *handoff) findSent(root *fsq.DeliveryRoot, match func(format.Header) bool) (sentMessage, bool, error) {
-	dir := filepath.Join("agents", h.me, "outbox", "sent")
+	dir := fsq.MailboxRootRelativePath(h.me, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return sentMessage{}, false, nil

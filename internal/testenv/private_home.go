@@ -18,6 +18,12 @@ const testWalkCeilingEnv = "AMQ_TEST_WALK_CEILING"
 // keep their configured locations. Optional cleanup runs after the tests and
 // before the private tree is removed.
 func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
+	RunWithPrivateHomeAndSetup(m, nil, cleanup...)
+}
+
+// RunWithPrivateHomeAndSetup runs package-specific setup after the private
+// environment is installed and before m.Run.
+func RunWithPrivateHomeAndSetup(m *testing.M, setup func(), cleanup ...func()) {
 	realHome, homeErr := os.UserHomeDir()
 	if homeErr == nil {
 		realHome, homeErr = filepath.Abs(realHome)
@@ -84,6 +90,9 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		}
 	}
 	route.SetTestWalkCeiling(root)
+	if setup != nil {
+		setup()
+	}
 	code := m.Run()
 	for _, fn := range cleanup {
 		fn()

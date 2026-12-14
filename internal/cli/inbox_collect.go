@@ -150,7 +150,7 @@ func claimInboxFilesPinned(
 
 		item, err := readInboxItem(
 			deliveryRoot,
-			filepath.Join("agents", me, "inbox", "cur", filename),
+			filepath.Join(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxCur), filename),
 			filename,
 			includeBody,
 			validator,
@@ -258,7 +258,7 @@ func failedClaimedInboxItem(filename, reason string, err error) inboxItem {
 }
 
 func claimMailboxDirsExist(root *fsq.DeliveryRoot, me string) (bool, error) {
-	for _, dir := range []string{filepath.Join("agents", me, "inbox", "new"), filepath.Join("agents", me, "inbox", "cur")} {
+	for _, dir := range []string{fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew), fsq.MailboxRootRelativePath(me, fsq.MailboxInboxCur)} {
 		info, err := root.Stat(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -344,7 +344,7 @@ func collectInboxItemsPinned(
 		}
 		item, err := readInboxItem(
 			deliveryRoot,
-			filepath.Join("agents", me, "inbox", "new", filename),
+			filepath.Join(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew), filename),
 			filename,
 			includeBody,
 			validator,
@@ -370,7 +370,7 @@ func collectInboxItemsPinned(
 }
 
 func collectInboxFilenames(root *fsq.DeliveryRoot, me string) ([]string, error) {
-	entries, err := root.ReadDir(filepath.Join("agents", me, "inbox", "new"))
+	entries, err := root.ReadDir(fsq.MailboxRootRelativePath(me, fsq.MailboxInboxNew))
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,8 @@ func TestBoardServiceUnit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
 	}
+	// These established byte fixtures cover escaping, not PATH selection.
+	t.Setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 	const dir = `/var/work/board & 50%"`
 	for _, platform := range []string{"darwin", "linux"} {
 		t.Run(platform, func(t *testing.T) {
@@ -207,10 +210,14 @@ func TestBoardServiceStatus(t *testing.T) {
 			code := 0
 			output, stderr := captureTestOutput(t, func() { code = runServiceStatus(true) })
 			var report struct {
-				Routes []struct{ Repository, Route, State, Fix, Eligibility, Detail string } `json:"review_routes"`
+				ServicePath string                                                                `json:"service_path"`
+				Routes      []struct{ Repository, Route, State, Fix, Eligibility, Detail string } `json:"review_routes"`
 			}
 			if err := json.Unmarshal([]byte(output), &report); err != nil || code != 0 || len(report.Routes) != 1 {
 				t.Fatalf("status code %d: %s %s (%v)", code, output, stderr, err)
+			}
+			if tc.state != "missing" && report.ServicePath != st.PathEnv {
+				t.Fatalf("status PATH = %q, want installed PATH %q", report.ServicePath, st.PathEnv)
 			}
 			row := report.Routes[0]
 			if row.Repository != "example/repo" || row.Route != "review/reviewer" || row.State != tc.routeState {
@@ -220,6 +227,62 @@ func TestBoardServiceStatus(t *testing.T) {
 				t.Fatalf("missing route diagnostic = %+v", row)
 			}
 		})
+	}
+}
+
+// bp1h: status ignores the inspecting shell's PATH and reports the unit's PATH.
+func TestBoardServiceStatusUsesInstalledPath(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	dir := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
+	installedPath := filepath.Join(dir, "installed-tools") + string(os.PathListSeparator) + "/usr/bin"
+	t.Setenv("PATH", installedPath)
+	exe := filepath.Join(dir, "amq-board")
+	if err := os.WriteFile(exe, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous, prevRun, prevOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() { serviceExecutable, loginservice.Run, loginservice.RunOutput = previous, prevRun, prevOutput })
+	serviceExecutable = func() (string, error) { return exe, nil }
+	loginservice.Run = func(string, ...string) error { return errors.New("not loaded") }
+	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("not loaded") }
+	u := boardServiceUnit(storeDigest(filepath.Join(dir, "extensions", "board")))
+	configureWatch(&u, dir, exe, "review", "lead", "floor", "")
+	raw, err := u.Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := u.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(dir, "unrelated-tools"))
+	st, err := inspectBoardService(versionRunner{exe: exe})
+	wantPath := filepath.Dir(exe) + string(os.PathListSeparator) + installedPath
+	if err != nil || st.State != "current" || st.PathEnv != wantPath {
+		t.Fatalf("status = %+v, %v; want current with installed PATH %q", st, err, wantPath)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte(wantPath), []byte("/obsolete-tools"))
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err = inspectBoardService(versionRunner{exe: exe})
+	if err != nil || st.State != "current" || st.PathEnv != "/obsolete-tools" {
+		t.Fatalf("status after PATH edit = %+v, %v; PATH must not affect staleness", st, err)
 	}
 }
 

@@ -99,6 +99,32 @@ func TestGateCheckUsesTheNativePolicy(t *testing.T) {
 	}
 }
 
+func TestGateCheckAsksForAddedDefaultRules(t *testing.T) {
+	nativeGatePolicy(t, `{"enabled":true}`)
+	cwd := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		tool   string
+		input  map[string]string
+		action string
+	}{
+		{"ready", "Bash", map[string]string{"command": "gh pr ready 11"}, "pr_ready"},
+		{"edit", "Bash", map[string]string{"command": "gh pr edit 11 --title 'Ready'"}, "pr_edit"},
+		{"review body", "Bash", map[string]string{"command": "gh pr review 11 --comment --body 'needs work'"}, "pr_review"},
+		{"forced worktree removal", "Bash", map[string]string{"command": "git worktree remove --force ../old-seat"}, "worktree_remove_force"},
+		{"recursive clean", "Bash", map[string]string{"command": "git clean -fd -- 'build dir'"}, "clean_destructive"},
+		{"Claude settings", "Edit", map[string]string{"file_path": ".claude/settings.local.json"}, "agent_config_change"},
+		{"Codex config", "Write", map[string]string{"file_path": "/home/example/.codex/config.toml"}, "agent_config_change"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := checkGateForTest(t, gateCall(cwd, tc.tool, tc.input), "terminal")
+			if result.Decision != gate.Ask || result.Action != tc.action {
+				t.Fatalf("gate check = %+v, want %s ask", result, tc.action)
+			}
+		})
+	}
+}
+
 func TestGateCheckEmitsRedactedDisplayInput(t *testing.T) {
 	nativeGatePolicy(t, `{"enabled":true}`)
 	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "GH_TOKEN=fixture-cli-secret gh pr merge 11"}), "terminal")

@@ -3,6 +3,7 @@ package machineagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -178,15 +179,19 @@ func TestUnconfirmedReplyWaitsThenTellsTheAgentOnce(t *testing.T) {
 // agent is told at once, once.
 func TestRefusedReplyIsReportedAtOnce(t *testing.T) {
 	l := newLostReply(t)
-	eventID, _, _ := runOwnerTurn(t, l.f, l.b, "answer", func(string) { l.relay.RejectKind.Store(9) })
+	eventID, prompt, replyID := runOwnerTurn(t, l.f, l.b, "answer", func(string) { l.relay.RejectKind.Store(9) })
 	checkFinalState(t, l.f.s, eventID, finalPostUncertain)
 	n := noticesOf(t, l.b)
 	if len(n) != 1 {
 		t.Fatalf("notices after the turn = %d; want one at once", len(n))
 	}
-	// A refused post is not sent again: the notice must not say it may arrive.
-	if !strings.Contains(n[0].Body, "will not arrive") || strings.Contains(n[0].Body, "may still arrive late") {
-		t.Fatalf("notice body = %q; want it to say the refused reply will not arrive", n[0].Body)
+	// A refused post is not sent again: the notice states only that fact.
+	if n[0].Header.Subject != "Buzz reply refused" {
+		t.Fatalf("notice subject = %q; want Buzz reply refused", n[0].Header.Subject)
+	}
+	wantBody := fmt.Sprintf("Your reply %s to the owner's Buzz message %s was refused by the relay; it will not arrive.\n", replyID, prompt.Header.ID)
+	if n[0].Body != wantBody {
+		t.Fatalf("notice body = %q; want only the delivery fact %q", n[0].Body, wantBody)
 	}
 	l.sweep(t, time.Minute, 2)
 	l.f.s.tellUnconfirmed(eventID, buzzop.Rejected, "a second report")
@@ -205,18 +210,17 @@ func TestRefusedReplyIsReportedAtOnce(t *testing.T) {
 // id to look up.
 func TestUnreportedUncertainMarkerAfterARestart(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		marker  func(json []byte) []byte
-		notices int
-		outcome buzzop.Outcome
+		name   string
+		marker func(json []byte) []byte
+		fate   string
 	}{
-		{"report did not run", func(json []byte) []byte { return json }, 1, buzzop.Rejected},
-		{"damaged", func([]byte) []byte { return []byte("{") }, 1, buzzop.Unknown},
-		{"older build", func([]byte) []byte { return timestampLine() }, 0, ""},
+		{"report did not run", func(json []byte) []byte { return json }, "refused by the relay; it will not arrive."},
+		{"damaged", func([]byte) []byte { return []byte("{") }, "not confirmed; it may still arrive."},
+		{"older build", func([]byte) []byte { return timestampLine() }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLostReply(t)
-			eventID, _, _ := runOwnerTurn(t, l.f, l.b, "answer", func(string) { l.relay.RejectKind.Store(9) })
+			eventID, prompt, replyID := runOwnerTurn(t, l.f, l.b, "answer", func(string) { l.relay.RejectKind.Store(9) })
 			// The state a crash right after recordFinal leaves: the marker,
 			// with no report and no notice.
 			path := l.f.s.finalStatePath(eventID, finalPostUncertain)
@@ -236,12 +240,17 @@ func TestUnreportedUncertainMarkerAfterARestart(t *testing.T) {
 			}
 			l.sweep(t, time.Minute, 2)
 			n := slices.DeleteFunc(noticesOf(t, l.b), func(m format.Message) bool { return told[m.Header.ID] })
-			if len(n) != tc.notices {
-				t.Fatalf("new notices = %d; want %d", len(n), tc.notices)
+			wantNotices := 0
+			if tc.fate != "" {
+				wantNotices = 1
+			}
+			if len(n) != wantNotices {
+				t.Fatalf("new notices = %d; want %d", len(n), wantNotices)
 			}
 			for _, m := range n {
-				if !strings.Contains(m.Body, "(outcome "+string(tc.outcome)+")") {
-					t.Fatalf("notice body = %q; want outcome %s", m.Body, tc.outcome)
+				wantBody := fmt.Sprintf("Your reply %s to the owner's Buzz message %s was %s\n", replyID, prompt.Header.ID, tc.fate)
+				if m.Body != wantBody {
+					t.Fatalf("notice body = %q; want only the delivery fact %q", m.Body, wantBody)
 				}
 			}
 			if got := l.probe.lookups.Load(); got != 0 {

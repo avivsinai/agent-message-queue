@@ -1,10 +1,17 @@
 package launch
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+)
 
 // IdentityEnvKeys are the variables that make up an AMQ participant
 // identity.
-var IdentityEnvKeys = []string{"AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ME", "AM_ROOT_ID", "AM_BASE_ROOT_ID"}
+var IdentityEnvKeys = []string{
+	sessionpin.EnvRoot, sessionpin.EnvBaseRoot, sessionpin.EnvSession,
+	sessionpin.EnvMe, sessionpin.EnvRootID, sessionpin.EnvBaseRootID,
+}
 
 // Identity is an AMQ participant identity: the values of IdentityEnvKeys.
 // A store that records an identity for a harness session embeds it, so the
@@ -31,15 +38,17 @@ func IdentityFromEnv(env []string) Identity {
 		return ""
 	}
 	return Identity{
-		Root: get("AM_ROOT"), BaseRoot: get("AM_BASE_ROOT"), Session: get("AM_SESSION"),
-		Me: get("AM_ME"), RootID: get("AM_ROOT_ID"), BaseRootID: get("AM_BASE_ROOT_ID"),
+		Root: get(sessionpin.EnvRoot), BaseRoot: get(sessionpin.EnvBaseRoot),
+		Session: get(sessionpin.EnvSession), Me: get(sessionpin.EnvMe),
+		RootID: get(sessionpin.EnvRootID), BaseRootID: get(sessionpin.EnvBaseRootID),
 	}
 }
 
 // Env returns the identity as the value of each of IdentityEnvKeys.
 func (id Identity) Env() map[string]string {
 	return map[string]string{
-		"AM_ROOT": id.Root, "AM_BASE_ROOT": id.BaseRoot, "AM_SESSION": id.Session,
-		"AM_ME": id.Me, "AM_ROOT_ID": id.RootID, "AM_BASE_ROOT_ID": id.BaseRootID,
+		sessionpin.EnvRoot: id.Root, sessionpin.EnvBaseRoot: id.BaseRoot,
+		sessionpin.EnvSession: id.Session, sessionpin.EnvMe: id.Me,
+		sessionpin.EnvRootID: id.RootID, sessionpin.EnvBaseRootID: id.BaseRootID,
 	}
 }

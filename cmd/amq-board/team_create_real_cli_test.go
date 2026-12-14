@@ -77,8 +77,14 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	if err := os.MkdirAll(goCache, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	exe := buildAnswerCLI(t)
 	t.Setenv("TMPDIR", goCache)
 	t.Setenv("GOCACHE", filepath.Join(goCache, "go-build"))
+	// The child build must not read host settings from the replaced HOME or
+	// download another toolchain when the package's toolchain is available.
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOTOOLCHAIN", "local")
 	moduleCache := os.Getenv("GOMODCACHE")
 	if moduleCache == "" {
 		goPath := os.Getenv("GOPATH")
@@ -124,7 +130,6 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	if err := os.WriteFile(filepath.Join(launcherBin, "tmux"), []byte(fakeLauncher), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	exe := buildAnswerCLI(t)
 	env := board.Env{Dir: baseParent, Now: time.Now, Run: execRunner{
 		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + os.Getenv("PATH"), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"},
 		amqValidate: func(context.Context) error { return nil },
@@ -184,7 +189,14 @@ func (f teamRealCLIFixture) sessionList(t *testing.T) []byte {
 }
 
 func TestTeamSessionDiscoveryAcceptsRealCLIOutput(t *testing.T) {
+	buildHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := newTeamRealCLIFixture(t)
+	if strings.HasPrefix(amqTestExe, buildHome+string(os.PathSeparator)) {
+		t.Fatalf("shared CLI binary is inside the original HOME: home=%q binary=%q", buildHome, amqTestExe)
+	}
 	output := f.sessionList(t)
 	for _, field := range []string{`"agents"`, `"agent_details"`, `"reboot"`, `"skipped"`} {
 		if !bytes.Contains(output, []byte(field)) {

@@ -1,0 +1,383 @@
+package main
+
+import (
+	"bytes"
+
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
+	remote "github.com/avivsinai/agent-message-queue/internal/remote/manifest"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
+)
+
+func unsupported(name string) error {
+	return fmt.Errorf("UNSUPPORTED_STATE: %q: keep this family on its host until supported", name)
+}
+func unsettled(name string) error {
+	return fmt.Errorf("UNSETTLED_STATE: %q: settle pending work and stop its writer before pausing", name)
+}
+
+// Walk only pinned directories. No archive path is passed to this walker.
+func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) error) error {
+	items, err := dir.ReadDir(".")
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		name := item.Name()
+		rel := path.Join(prefix, name)
+		if rel == "meta/zap" {
+			info, err := dir.Lstat(name)
+			if err != nil || !info.IsDir() || item.Type()&os.ModeSymlink != 0 {
+				return unsupported(rel)
+			}
+			continue
+		}
+		if !zapstate.Safe(name) || name == ".git" || item.Type()&os.ModeSymlink != 0 {
+			return unsupported(rel)
+		}
+		info, err := dir.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && (!info.Mode().IsRegular() || !fsq.SingleLink(info)) {
+			return unsupported(rel)
+		}
+		if err := visit(rel, info.IsDir()); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			child, err := dir.OpenDirectChild(name)
+			if err != nil {
+				return err
+			}
+			err = walkSlot(child, rel, visit)
+			_ = child.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return dir.VerifyBase()
+}
+
+func readRecord(b *fsq.DeliveryRoot, name string) ([]byte, error) {
+	f, info, err := b.OpenRegularNoFollow(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if !fsq.SingleLink(info) || info.Size() > zapstate.MaxMetadata {
+		return nil, unsupported(name)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, zapstate.MaxMetadata+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != info.Size() {
+		return nil, unsettled(name)
+	}
+	return data, nil
+}
+
+func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstate.Manifest, error) {
+	manifest := &zapstate.Manifest{Schema: zapstate.Schema, Env: m.Env, Incarnation: m.Incarnation}
+	roots := map[string]*zapstate.Root{"base": {Key: "base", Namespace: b.Base()}}
+	mail := map[string]map[string]bool{"base": {}}
+	var records []zapstate.Entry
+	err := walkSlot(b, "", func(rel string, dir bool) error {
+		top, name, sub := strings.Cut(rel, "/")
+		key := "base"
+		if !fsq.BaseOwnsDirName(top) && top != "threads" {
+			if !zapstate.Session(top) {
+				return unsupported(rel)
+			}
+			key = "session/" + top
+			if !sub {
+				if !dir {
+					return unsupported(rel)
+				}
+				info, err := b.Lstat(rel + "/agents")
+				if err != nil || !info.IsDir() {
+					return unsupported(rel)
+				}
+				roots[key] = &zapstate.Root{Key: key, Namespace: filepath.Join(b.Base(), top)}
+				mail[key] = map[string]bool{}
+				return nil
+			}
+		} else {
+			name = rel
+		}
+		root := roots[key]
+		if root == nil {
+			return unsupported(rel)
+		}
+		if dir {
+			return queueDir(name, mail[key])
+		}
+		if strings.HasPrefix(name, "bridge/") {
+			dir := b
+			if key != "base" {
+				var err error
+				dir, err = b.OpenDirectChild(top)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = dir.Close() }()
+			}
+			return bridgeRecord(dir, root, name)
+		}
+		local, err := localRecord(b, rel, name)
+		if err != nil || local {
+			return err
+		}
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return err
+		}
+		e, err := zapstate.Classify(*root, name, data)
+		if err != nil {
+			return err
+		}
+		if e.Class != "roster" {
+			mail[key][strings.Split(name, "/")[1]] = true
+		}
+		if empty {
+			if e.Class != "roster" {
+				return fmt.Errorf("UNSETTLED_STATE: %q: choose an empty destination", rel)
+			}
+			cfg, err := zapstate.Roster(data)
+			if err != nil || len(cfg.Agents) != 0 {
+				return unsettled(rel)
+			}
+		}
+		records = append(records, e)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for key, r := range roots {
+		for handle, keep := range mail[key] {
+			if keep {
+				r.Mailboxes = append(r.Mailboxes, handle)
+			}
+		}
+		slices.Sort(r.Mailboxes)
+		manifest.Roots = append(manifest.Roots, *r)
+	}
+	slices.SortFunc(manifest.Roots, func(a, b zapstate.Root) int { return cmp.Compare(a.Key, b.Key) })
+	for i := range records {
+		if o := records[i].Origin; o != nil {
+			o.Host = roots[records[i].Root].Host
+			if o.Host == "" {
+				o.Host = roots["base"].Host
+			}
+		}
+	}
+	for i := range manifest.Roots {
+		if manifest.Roots[i].Host == "" {
+			manifest.Roots[i].Host = roots["base"].Host
+		}
+	}
+	slices.SortFunc(records, func(a, b zapstate.Entry) int { return cmp.Or(cmp.Compare(a.Root, b.Root), cmp.Compare(a.Path, b.Path)) })
+	manifest.Entries = records
+	return manifest, nil
+}
+
+func queueDir(name string, mail map[string]bool) error {
+	switch name {
+	case "agents", "threads", "meta", "meta/zap", "meta/launch", "meta/removing", "bridge", "bridge/exchange", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote":
+		return nil
+	}
+	p := strings.Split(name, "/")
+	if len(p) == 4 && strings.HasPrefix(name, "bridge/ledger/v3/") && len(p[3]) == 2 && strings.Trim(p[3], "abcdefghijklmnopqrstuvwxyz234567") == "" {
+		return nil
+	}
+	if len(p) == 3 && p[0] == "bridge" && (p[1] == "tx" || p[1] == "rx") {
+		if _, err := xferv3.ParseHost(p[2]); err == nil {
+			return nil
+		}
+	}
+	if len(p) == 3 && strings.HasPrefix(name, "extensions/thread-turn-cache/") && fsq.ValidateHandle(p[2]) == nil {
+		return nil
+	}
+	if len(p) < 2 || p[0] != "agents" || fsq.ValidateHandle(p[1]) != nil {
+		return unsupported(name)
+	}
+	if len(p) == 2 {
+		return nil
+	}
+	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
+	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
+		mail[p[1]] = true
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge":
+	default:
+		return unsupported(name)
+	}
+	return nil
+}
+
+func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
+	// Session creation leaves an empty, host-local advisory lock.
+	if hash, ok := strings.CutPrefix(name, "meta/launch/create-"); ok {
+		if hash, ok = strings.CutSuffix(hash, ".lock"); ok && len(hash) == 24 && strings.Trim(hash, "0123456789abcdef") == "" {
+			data, err := readRecord(b, rel)
+			if err != nil || len(data) != 0 {
+				return true, unsettled(rel)
+			}
+			return true, nil
+		}
+	}
+	switch name {
+	case "meta/config.json":
+		return false, nil
+	case "meta/zap-binding":
+		if rel != name {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	case "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
+		return true, nil
+	case "extensions/remote/manifest.json":
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		if _, err := remote.Decode(name, data); err != nil {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	}
+	p := strings.Split(name, "/")
+	if len(p) == 4 && strings.HasPrefix(name, "extensions/dispatch/pull/") && strings.HasSuffix(p[3], ".lock") && fsq.ValidateHandle(strings.TrimSuffix(p[3], ".lock")) == nil {
+		return true, nil
+	}
+	if len(p) == 4 && p[0] == "extensions" && p[1] == "thread-turn-cache" && (p[3] == "v1.json" || p[3] == "standing-orders-v2.json") {
+		data, err := readRecord(b, rel)
+		if err != nil || !json.Valid(data) {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	}
+	if len(p) < 3 || p[0] != "agents" {
+		if strings.HasPrefix(name, "meta/launch/") || strings.HasPrefix(name, "meta/removing/") || strings.HasPrefix(name, "bridge/") || strings.HasPrefix(name, "extensions/dispatch/") || strings.HasPrefix(name, "extensions/remote/") {
+			return true, unsettled(rel)
+		}
+		return true, unsupported(rel)
+	}
+	leaf := strings.Join(p[2:], "/")
+	switch leaf {
+	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
+		return true, nil
+	case "receipts/" + fsq.NotificationJournal, "receipts/" + fsq.NotificationJournal + ".1":
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		for line := range bytes.Lines(data) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var record notificationattempt.Record
+			if json.Unmarshal(line, &record) != nil || notificationattempt.ValidateRecord(record, p[1]) != nil {
+				return true, unsupported(rel)
+			}
+		}
+		return true, nil
+	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", "presence.json", "identity.json", ".stop-hook-state.json":
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		if !json.Valid(data) {
+			return true, unsupported(rel)
+		}
+		if leaf == "presence.json" {
+			var row presence.Presence
+			if json.Unmarshal(data, &row) != nil || row.Handle != p[1] {
+				return true, unsupported(rel)
+			}
+		}
+		if leaf == "identity.json" {
+			if _, err := agentidentity.Parse(data, p[1]); err != nil {
+				return true, unsupported(rel)
+			}
+		}
+		return true, nil
+	}
+	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
+		return true, nil
+	}
+	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, string(fsq.MailboxInboxTmp)+"/") || strings.HasPrefix(leaf, string(fsq.MailboxDLQTmp)+"/") || strings.HasPrefix(leaf, "extensions/") {
+		return true, unsettled(rel)
+	}
+	return false, nil
+}
+
+func bridgeRecord(dir *fsq.DeliveryRoot, root *zapstate.Root, name string) error {
+	var err error
+	switch name {
+	case "bridge/host-id":
+		root.Host, err = bridge.LoadHostIDFromDeliveryRoot(dir)
+	case "bridge/identity":
+		err = bridge.CheckIdentity(dir)
+	default:
+		p := strings.Split(name, "/")
+		switch {
+		case len(p) == 3 && p[1] == "exchange":
+			// Pair and sync leave an empty advisory lock on this host.
+			peer, ok := strings.CutSuffix(p[2], ".lock")
+			if _, err := xferv3.ParseHost(peer); !ok || err != nil {
+				return unsupported(name)
+			}
+			if data, err := readRecord(dir, name); err != nil || len(data) != 0 {
+				return unsettled(name)
+			}
+		case len(p) == 3 && p[1] == "trusted":
+			_, _, err = bridge.LoadTrustedFromDeliveryRoot(dir, p[2])
+		case len(p) == 3 && p[1] == "peers":
+			hostname, ok := strings.CutSuffix(p[2], ".json")
+			var host xferv3.Host
+			if !ok {
+				return unsupported(name)
+			}
+			host, err = xferv3.ParseHost(hostname)
+			if err == nil {
+				_, err = xferv3.LoadPeerFromDeliveryRoot(dir, host)
+			}
+		case len(p) == 5 && strings.HasPrefix(name, "bridge/ledger/v3/"):
+			text, isLock := strings.CutSuffix(p[4], ".lock")
+			id, err := xferv3.ParseID(text)
+			if err != nil || !strings.HasPrefix(text, p[3]) {
+				return unsupported(name)
+			}
+			if !isLock {
+				raw, err := readRecord(dir, name)
+				if err != nil || !xferv3.SettledLedger(id, raw) {
+					return unsettled(name)
+				}
+			}
+		default:
+			return unsettled(name)
+		}
+	}
+	if err != nil {
+		return unsupported(name)
+	}
+	return nil
+}

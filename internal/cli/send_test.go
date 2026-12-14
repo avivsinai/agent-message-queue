@@ -170,6 +170,7 @@ func TestSendValidatesContextDecision(t *testing.T) {
 		{"recommended not among the labels", strings.Replace(valid, `"recommended":"Opt-in"`, `"recommended":"Later"`, 1), "context.decision.recommended"},
 		{"one option only", `{"decision":{"options":[{"label":"Opt-in"}]}}`, "context.decision.options"},
 		{"label with a newline", strings.Replace(valid, `"Opt-in"},`, `"Opt\nin"},`, 1), "context.decision.options[0].label"},
+		{"summary with a newline", `{"decision":{"options":[{"label":"On","summary":"a\nb"},{"label":"Off"}],"blocking":true}}`, "context.decision.options[0].summary"},
 		// Pre-merge review of the Inbox: send accepted these labels, which
 		// the board could not answer or told apart.
 		{"label with a line separator", strings.Replace(valid, `"Opt-in"},`, `"Opt\u2028in"},`, 1), "context.decision.options[0].label"},
@@ -185,6 +186,36 @@ func TestSendValidatesContextDecision(t *testing.T) {
 			if tc.field == "" {
 				if err != nil {
 					t.Fatalf("valid decision refused: %v", err)
+				}
+				return
+			}
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("err = %v (exit %d), want a usage error naming %s", err, GetExitCode(err), tc.field)
+			}
+		})
+	}
+}
+
+// Triage facts use the same writer boundary as a decision: valid facts are
+// delivered, and an invalid block is a usage error before delivery.
+func TestSendValidatesContextTriage(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"lead", "user"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatalf("EnsureAgentDirs: %v", err)
+		}
+	}
+	configureSendTestRoot(t, root, "lead", "user")
+	for _, tc := range []struct{ name, context, field string }{
+		{"valid", `{"triage":{"look_for":"Check the price first.","effort":"glance","links":[{"label":"Preview","url":"http://localhost:5173"}]}}`, ""},
+		{"unknown effort", `{"triage":{"effort":"soon"}}`, "context.triage.effort"},
+		{"script link", `{"triage":{"links":[{"label":"Preview","url":"javascript:alert(1)"}]}}`, "context.triage.links[0].url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runSend([]string{"--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--subject", "triage", "--body", "Pick one.", "--context", tc.context})
+			if tc.field == "" {
+				if err != nil {
+					t.Fatalf("valid triage refused: %v", err)
 				}
 				return
 			}

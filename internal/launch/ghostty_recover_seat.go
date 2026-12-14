@@ -147,8 +147,11 @@ func clearPublishedGhosttyIntent(r ReconcileRequest, j LaunchJournal) (returned 
 
 func (b *GhosttyBackend) seatAuthority(r ReconcileRequest, binding BindingRecord) (DetectResult, error) {
 	d := b.Detect()
-	if !d.Available || d.HostIdentity != binding.HostIdentity || d.InstanceIdentity != binding.InstanceIdentity ||
-		d.Profile.Identity() != binding.Profile || r.HostIdentity != "" && r.HostIdentity != d.HostIdentity ||
+	current := d.hostIdentity()
+	bindingForeign := compareHostIdentity(binding.HostIdentity, current) != identityMatch
+	requestForeign := r.HostIdentity != "" && compareHostIdentity(r.HostIdentity, current) != identityMatch
+	if !d.Available || bindingForeign || d.InstanceIdentity != binding.InstanceIdentity ||
+		d.Profile.Identity() != binding.Profile || requestForeign ||
 		binding.Backend != LauncherGhostty || r.Launcher != "" && r.Launcher != LauncherAuto && r.Launcher != LauncherGhostty ||
 		!reflect.DeepEqual(binding.CallerContext, r.CallerContext) {
 		return d, errors.New("ghostty binding identity changed")
@@ -282,6 +285,13 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	detect, err := b.seatAuthority(r, base)
 	if err != nil {
 		return err
+	}
+	// Heal a legacy host-name binding to the machine identity under the lease
+	// before the baseline is frozen, then use the persisted record throughout.
+	if migrated, err := migrateLegacyBindingToMachine(r.Root, lease, base, detect); err != nil {
+		return err
+	} else {
+		base = migrated
 	}
 	window, live, err := b.seatInventory(r.Context, base)
 	if err != nil {

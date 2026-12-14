@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -69,11 +70,11 @@ func (c AMQClient) call(ctx context.Context, route Route, args []string, stdin [
 
 func routeEnv(route Route) []string {
 	return []string{
-		"AM_ROOT=" + route.Root,
-		"AM_BASE_ROOT=" + route.BaseRoot,
-		"AM_ROOT_ID=" + route.RootID,
-		"AM_BASE_ROOT_ID=" + route.BaseRootID,
-		"AM_SESSION=" + route.Session,
+		sessionpin.EnvRoot + "=" + route.Root,
+		sessionpin.EnvBaseRoot + "=" + route.BaseRoot,
+		sessionpin.EnvRootID + "=" + route.RootID,
+		sessionpin.EnvBaseRootID + "=" + route.BaseRootID,
+		sessionpin.EnvSession + "=" + route.Session,
 		"AMQ_CHATWATCH=1",
 	}
 }
