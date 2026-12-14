@@ -250,7 +250,7 @@ func TestGateLearningBindingErrorKeepsGateDenial(t *testing.T) {
 }
 
 func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
-	for _, mode := range []string{"unbound", "mailbox", "mailbox-unknown", "mailbox-partial-hooks", "native", "mailbox-other-root"} {
+	for _, mode := range []string{"unbound", "mailbox", "mailbox-unknown", "mailbox-partial-hooks", "native", "mailbox-other-root", "mailbox-other-handle"} {
 		t.Run(mode, func(t *testing.T) {
 			home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -321,8 +321,10 @@ func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "agent", Name: "queue", Label: "queue"})
 			case "mailbox-other-root":
 				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: t.TempDir(), Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
+			case "mailbox-other-handle":
+				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "user", Holder: holder, Name: "queue", Label: "queue"})
 			case "native":
-				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierNative, NativeSession: "fixture-session", Target: "claude:12345", Root: queue, Holder: holder, Name: "native", Label: "native"})
+				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierNative, NativeSession: "fixture-session", Target: "claude:12345", Root: queue, Handle: "agent", Holder: holder, Name: "native", Label: "native"})
 			}
 			if err != nil {
 				t.Fatalf("write binding: %v", err)

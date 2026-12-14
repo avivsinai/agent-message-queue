@@ -449,6 +449,12 @@ func TestPermissionsQueueStatusRequiresLiveMailbox(t *testing.T) {
 			if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions != want {
 				t.Fatalf("%s binding status = %s, %v; want %t", mode, output, err, want)
 			}
+			if !want {
+				text, err := captureStdout(t, func() error { return runPermissions([]string{"status"}) })
+				if err != nil || !strings.Contains(text, "kit questions remain active") {
+					t.Fatalf("%s binding text = %q, %v", mode, text, err)
+				}
+			}
 		})
 	}
 }
@@ -499,6 +505,10 @@ func TestPermissionsQueueStatusRequiresActiveExecutableHooks(t *testing.T) {
 			}
 			if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
 				t.Fatalf("%s hook status = %s, %v", mode, output, err)
+			}
+			text, err := captureStdout(t, func() error { return runPermissions([]string{"status"}) })
+			if err != nil || !strings.Contains(text, "kit questions remain active") {
+				t.Fatalf("%s hook text = %q, %v", mode, text, err)
 			}
 		})
 	}
