@@ -153,7 +153,7 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		logDecision(result)
 		return writeGateDecision(output, *jsonOutput, result)
 	}
-	decision, _ := gate.Decide(policy, gatefacts.ResolveDirectories(facts))
+	decision, _ := gate.Decide(policy, facts)
 	logDecision(decision)
 	return writeGateDecision(output, *jsonOutput, decision)
 }

@@ -61,7 +61,6 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 			}
 			return nil, err
 		}
-		facts = gatefacts.ResolveDirectories(facts)
 		match, _ = gate.Decide(policy, facts)
 		if match.PullRequest != nil {
 			facts.PullRequestTarget = match.PullRequest.Target
@@ -201,7 +200,6 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 	if err != nil {
 		return g.deny("repository facts changed or became unreadable; retry the tool", now)
 	}
-	g.facts = gatefacts.ResolveDirectories(g.facts)
 	_, fingerprint, err := actiongate.Fingerprint(g.scope.policy, g.identity.Actor, g.scope.membership, g.facts)
 	if err != nil || fingerprint != g.request.Fingerprint {
 		return g.deny("one-way policy or repository changed; retry the tool", now)

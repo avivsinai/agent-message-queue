@@ -1,6 +1,10 @@
 package gatefacts
 
 import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -10,18 +14,19 @@ import (
 const maxResolvedDirectories = 64
 
 // ResolveDirectories adds logical and physical filesystem identities for
-// directory changes and deletion parents to the pure gate facts. Missing or
-// unresolved entries remain absent and therefore fail closed in the gate. It
-// does not change the command or working tree.
+// directory changes and deletion parents to the pure gate facts. Relative
+// operations use the resolved directories established by earlier operations.
+// Missing or unresolved entries stay empty and fail closed in the gate.
 //
 // Scope: ambient shell state and symlink changes after this snapshot are not
 // evidence. Approval reuse resolves and fingerprints a fresh snapshot, but a
 // replacement after that check remains a check-to-run race.
-func ResolveDirectories(facts gate.Facts) gate.Facts {
+func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 	facts.Repository.ResolvedWorktree = ""
 	facts.ResolvedDirectories = nil
-	directories, deletions := gate.PathOperands(facts)
-	if len(directories)+len(deletions) == 0 || len(directories)+len(deletions) > maxResolvedDirectories {
+	facts.DirectoryResolutionComplete = false
+	operations := gate.PathOperations(facts)
+	if len(operations) == 0 || len(operations) > maxResolvedDirectories {
 		return facts
 	}
 	root := facts.Repository.Worktree
@@ -35,49 +40,110 @@ func ResolveDirectories(facts gate.Facts) gate.Facts {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil && filepath.IsAbs(resolved) {
 		facts.Repository.ResolvedWorktree = resolved
 	}
-	facts.ResolvedDirectories = make(map[string]gate.ResolvedDirectory, len(directories)+len(deletions))
-	for _, operand := range directories {
-		if !resolvableOperand(cwd, operand) {
-			continue
+	facts.ResolvedDirectories = make(map[string]gate.ResolvedDirectory, len(operations))
+	complete := facts.Repository.ResolvedWorktree != ""
+	logicalCwd, physicalCwd := cwd, cwd
+	for _, operation := range operations {
+		switch operation.Kind {
+		case gate.DirectoryChangeOperation:
+			key, _, _ := gate.DirectoryResolutionTarget(facts.Cwd, operation.Operand)
+			_, logicalTarget, _ := gate.DirectoryResolutionTarget(logicalCwd, operation.Operand)
+			_, _, physicalTarget := gate.DirectoryResolutionTarget(physicalCwd, operation.Operand)
+			valid := operation.Operand != "-" && !strings.HasPrefix(operation.Operand, "+") &&
+				resolvableOperand(logicalCwd, operation.Operand) && resolvableOperand(physicalCwd, operation.Operand)
+			resolved := valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalTarget, physicalTarget)
+			complete = resolved && complete
+			if resolved {
+				logicalCwd = facts.ResolvedDirectories[key].Logical
+				physicalCwd = facts.ResolvedDirectories[key].Physical
+			} else {
+				logicalCwd, physicalCwd = "", ""
+			}
+		case gate.DeletionOperation:
+			key, _, _, _ := gate.DeletionResolutionTarget(facts.Cwd, operation.Operand)
+			_, logicalParent, _, _ := gate.DeletionResolutionTarget(logicalCwd, operation.Operand)
+			_, _, physicalParent, _ := gate.DeletionResolutionTarget(physicalCwd, operation.Operand)
+			valid := resolvableOperand(logicalCwd, operation.Operand) && resolvableOperand(physicalCwd, operation.Operand)
+			complete = valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalParent, physicalParent) && complete
 		}
-		path := absolutePreservingParents(cwd, operand)
-		key := filepath.Clean(path)
-		resolveDirectory(facts.ResolvedDirectories, key, key, path)
 	}
-	for _, operand := range deletions {
-		if !resolvableOperand(cwd, operand) {
-			continue
-		}
-		key, logicalPath, physicalPath := gate.DeletionResolutionTarget(cwd, operand)
-		resolveDirectory(facts.ResolvedDirectories, key, logicalPath, physicalPath)
-	}
+	facts.DirectoryResolutionComplete = complete
 	return facts
 }
 
 func resolvableOperand(cwd, operand string) bool {
-	return cwd != "" && filepath.IsAbs(cwd) && !strings.ContainsAny(operand, "\x00\x02\x03\x04*?[") && !strings.HasPrefix(operand, "~")
-}
-
-func absolutePreservingParents(cwd, operand string) string {
-	if filepath.IsAbs(operand) {
-		return operand
+	if strings.ContainsAny(operand, "\x00\x02\x03\x04*?[") || strings.HasPrefix(operand, "~") {
+		return false
 	}
-	return cwd + string(filepath.Separator) + operand
+	return filepath.IsAbs(operand) || cwd != "" && filepath.IsAbs(cwd)
 }
 
-func resolveDirectory(directories map[string]gate.ResolvedDirectory, key, logicalPath, physicalPath string) {
-	logical, logicalErr := filepath.EvalSymlinks(logicalPath)
-	physical, physicalErr := filepath.EvalSymlinks(physicalPath)
-	if logicalErr != nil || physicalErr != nil || !filepath.IsAbs(logical) || !filepath.IsAbs(physical) {
+func resolveDirectory(ctx context.Context, directories map[string]gate.ResolvedDirectory, key, logicalPath, physicalPath string) bool {
+	if ctx == nil || ctx.Err() != nil {
 		directories[key] = gate.ResolvedDirectory{}
-		return
+		return false
+	}
+	logical, logicalOK := resolvePath(ctx, logicalPath)
+	physical, physicalOK := resolvePath(ctx, physicalPath)
+	if !logicalOK || !physicalOK || !filepath.IsAbs(logical) || !filepath.IsAbs(physical) {
+		directories[key] = gate.ResolvedDirectory{}
+		return false
 	}
 	resolved := gate.ResolvedDirectory{Logical: logical, Physical: physical}
 	if previous, ok := directories[key]; ok {
 		if previous != resolved {
 			directories[key] = gate.ResolvedDirectory{}
+			return false
 		}
-		return
+		return previous.Logical != "" && previous.Physical != ""
 	}
 	directories[key] = resolved
+	return true
+}
+
+// resolvePath resolves the deepest existing ancestor and appends the missing
+// tail. A missing component before .. stays unresolved because the filesystem
+// cannot traverse through that component to reach the parent.
+func resolvePath(ctx context.Context, path string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved, true
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", false
+	}
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if trimmed == "" {
+		return "", false
+	}
+	var tail []string
+	for current := trimmed; ; {
+		if ctx == nil || ctx.Err() != nil {
+			return "", false
+		}
+		if _, lstatErr := os.Lstat(current); !errors.Is(lstatErr, fs.ErrNotExist) {
+			return "", false
+		}
+		base := filepath.Base(current)
+		if base == ".." {
+			return "", false
+		}
+		tail = append([]string{base}, tail...)
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", false
+		}
+		resolved, err = filepath.EvalSymlinks(parent)
+		if err == nil {
+			if !filepath.IsAbs(resolved) {
+				return "", false
+			}
+			parts := append([]string{resolved}, tail...)
+			return filepath.Join(parts...), true
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", false
+		}
+		current = parent
+	}
 }

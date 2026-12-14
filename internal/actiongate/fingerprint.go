@@ -89,35 +89,69 @@ func fingerprintParts(policy gate.Policy, seat string, scope RootScope, facts ga
 	if facts.PullRequestHead != "" && (!gate.ValidPullRequestHead(facts.PullRequestHead) || facts.PullRequestTarget == "" || facts.PullRequestRepo == "") {
 		return "", "", "", errors.New("invalid pull request identity or head")
 	}
+	if err := validateResolvedDirectories(facts); err != nil {
+		return "", "", "", err
+	}
 	canonicalInput, err := canonicalObject(facts.ToolInput)
 	if err != nil {
 		return "", "", "", err
 	}
 	payload := struct {
-		Schema              int                               `json:"schema"`
-		PolicyRevision      string                            `json:"policy_revision"`
-		Seat                string                            `json:"seat"`
-		Scope               RootScope                         `json:"queue_scope"`
-		Session             string                            `json:"session"`
-		Harness             string                            `json:"harness"`
-		Worktree            string                            `json:"verified_worktree"`
-		WorkingDirectory    string                            `json:"working_directory"`
-		Tool                string                            `json:"tool_name"`
-		Input               json.RawMessage                   `json:"tool_input"`
-		Destination         gate.Repository                   `json:"verified_destination"`
-		Checkout            gate.CheckoutKind                 `json:"checkout_kind,omitempty"`
-		Seats               gate.SeatPresence                 `json:"seat_presence,omitempty"`
-		PullRequestTarget   string                            `json:"pull_request_target,omitempty"`
-		PullRequestRepo     string                            `json:"pull_request_repo,omitempty"`
-		PullRequestHead     string                            `json:"pull_request_head,omitempty"`
-		ResolvedDirectories map[string]gate.ResolvedDirectory `json:"resolved_directories,omitempty"`
-	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.Checkout, facts.Seats, facts.PullRequestTarget, facts.PullRequestRepo, facts.PullRequestHead, facts.ResolvedDirectories}
+		Schema                    int                               `json:"schema"`
+		PolicyRevision            string                            `json:"policy_revision"`
+		Seat                      string                            `json:"seat"`
+		Scope                     RootScope                         `json:"queue_scope"`
+		Session                   string                            `json:"session"`
+		Harness                   string                            `json:"harness"`
+		Worktree                  string                            `json:"verified_worktree"`
+		WorkingDirectory          string                            `json:"working_directory"`
+		Tool                      string                            `json:"tool_name"`
+		Input                     json.RawMessage                   `json:"tool_input"`
+		Destination               gate.Repository                   `json:"verified_destination"`
+		Checkout                  gate.CheckoutKind                 `json:"checkout_kind,omitempty"`
+		Seats                     gate.SeatPresence                 `json:"seat_presence,omitempty"`
+		PullRequestTarget         string                            `json:"pull_request_target,omitempty"`
+		PullRequestRepo           string                            `json:"pull_request_repo,omitempty"`
+		PullRequestHead           string                            `json:"pull_request_head,omitempty"`
+		ResolvedDirectories       map[string]gate.ResolvedDirectory `json:"resolved_directories,omitempty"`
+		DirectorySnapshotComplete bool                              `json:"directory_snapshot_complete,omitempty"`
+	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.Checkout, facts.Seats, facts.PullRequestTarget, facts.PullRequestRepo, facts.PullRequestHead, facts.ResolvedDirectories, facts.DirectoryResolutionComplete}
 	canonical, err := json.Marshal(payload)
 	if err != nil {
 		return "", "", "", err
 	}
 	toolSum := sum([]byte("amq-actiongate/tool-v1\x00" + facts.ToolName + "\x00" + string(canonicalInput)))
 	return revision, hex.EncodeToString(sum(canonical)), hex.EncodeToString(toolSum), nil
+}
+
+func incompleteDirectorySnapshot(facts gate.Facts) bool {
+	directories, deletions := gate.PathOperands(facts)
+	return len(directories)+len(deletions) > 0 && !facts.DirectoryResolutionComplete
+}
+
+func validateResolvedDirectories(facts gate.Facts) error {
+	directories, deletions := gate.PathOperands(facts)
+	if len(directories)+len(deletions) == 0 || incompleteDirectorySnapshot(facts) {
+		return nil
+	}
+	if !filepath.IsAbs(facts.Repository.ResolvedWorktree) {
+		return errors.New("gate directory evidence is inconsistent")
+	}
+	for _, operand := range directories {
+		key, _, _ := gate.DirectoryResolutionTarget(facts.Cwd, operand)
+		resolved, ok := facts.ResolvedDirectories[key]
+		if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+			return errors.New("gate directory evidence is incomplete")
+		}
+	}
+	for _, operand := range deletions {
+		key, _, _, _ := gate.DeletionResolutionTarget(facts.Cwd, operand)
+		resolved, ok := facts.ResolvedDirectories[key]
+		if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+			return errors.New("gate directory evidence is incomplete")
+		}
+	}
+	return nil
 }
 
 func validateRepository(repository gate.Repository) error {

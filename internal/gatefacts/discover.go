@@ -48,6 +48,7 @@ func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts, 
 	if sharedNeeded {
 		facts.Checkout, facts.Seats = resolveSharedCheckout(repository, scope, registry, registryErr)
 	}
+	facts = ResolveDirectories(ctx, facts)
 	// Decide owns the user-facing invalid-input result and its audit action.
 	return facts, nil
 }

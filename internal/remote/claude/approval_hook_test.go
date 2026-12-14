@@ -294,6 +294,30 @@ func TestGateApprovalRejectsChangedAllowWithPendingReservation(t *testing.T) {
 	}
 }
 
+// Approval reuse: answer must rediscover directory evidence for cd and rm.
+func TestGateApprovalRefreshesDirectoryFacts(t *testing.T) {
+	for _, command := range []string{"cd sub && gh pr merge 42", "rm -f sub/x && gh pr merge 42"} {
+		t.Run(command, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, dir, _, input := approvalFixture(t, root, command)
+			wait := runHook(t, input)
+			request := openRequest(t, dir)
+			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+				t.Fatal(err)
+			}
+			if decision := decisionOf(t, wait()); decision["behavior"] != "allow" {
+				t.Fatalf("approved directory call = %v; want allow", decision)
+			}
+		})
+	}
+}
+
 func TestGateBindingFailurePublishesNothing(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	var in permissionInput

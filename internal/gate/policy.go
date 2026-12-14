@@ -87,19 +87,20 @@ type ResolvedDirectory struct {
 
 // Facts is one call from a harness, independent of callbacks or persistence.
 type Facts struct {
-	Session             string
-	Harness             string
-	Cwd                 string
-	OwnerChannel        string
-	ToolName            string
-	ToolInput           json.RawMessage
-	Repository          Repository
-	Checkout            CheckoutKind
-	Seats               SeatPresence
-	PullRequestTarget   string
-	PullRequestRepo     string
-	PullRequestHead     string
-	ResolvedDirectories map[string]ResolvedDirectory
+	Session                     string
+	Harness                     string
+	Cwd                         string
+	OwnerChannel                string
+	ToolName                    string
+	ToolInput                   json.RawMessage
+	Repository                  Repository
+	Checkout                    CheckoutKind
+	Seats                       SeatPresence
+	PullRequestTarget           string
+	PullRequestRepo             string
+	PullRequestHead             string
+	ResolvedDirectories         map[string]ResolvedDirectory
+	DirectoryResolutionComplete bool
 }
 
 // PullRequestMerge identifies the owner-visible target and head enforced by

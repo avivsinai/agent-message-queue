@@ -216,7 +216,7 @@ func gateHookFacts(in permissionInput, policy gate.Policy, queueScope gatefacts.
 	if err != nil {
 		return gate.Facts{}, err
 	}
-	return gatefacts.ResolveDirectories(facts), nil
+	return facts, nil
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {

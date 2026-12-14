@@ -1,6 +1,7 @@
 package actiongate
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -111,5 +112,58 @@ func TestExternalApprovalExpiryUsesTransactionClock(t *testing.T) {
 				t.Fatalf("original request = %+v, %v", original, err)
 			}
 		})
+	}
+}
+
+func TestExternalApprovalRunsWithIncompleteDirectorySnapshot(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	facts.ToolInput = json.RawMessage(`{"command":"rm -rf build/*"}`)
+	facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+	facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{"/workspace/seat/subdir/build/*": {}}
+	facts.DirectoryResolutionComplete = false
+	facts.OwnerChannel = "external"
+	call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-incomplete-external-1", PermissionMode: "bypassPermissions",
+		OwnerPubKey: strings.Repeat("1", 64), AgentPubKey: strings.Repeat("2", 64)}
+	call.Match, _ = gate.Decide(policy, facts)
+	s := newTestStore(t)
+	verifier := func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error { return nil }
+	first, err := s.PrepareExternal(call, testTime, verifier)
+	if err != nil || first.Decision != gate.Ask {
+		t.Fatalf("first external request = %+v, %v", first, err)
+	}
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: call.Facts.Session, Tool: call.Facts.ToolName,
+		OpenedAt: testTime, ExpiresAt: first.ExpiresAt, Complete: true, ApprovalRequest: first.RequestID, ToolCallID: call.ToolCallID,
+		Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Value: "deny", Deny: true, Scope: dialog.ScopeOnce}}}
+	req.Text = dialog.ExternalCommandText(req, "$ rm -rf build/*")
+	if err := binding.WriteNamed(binding.Binding{Name: "fixture", Carrier: binding.CarrierNative, Harness: "claude",
+		Root: t.TempDir(), Target: "fixture-target", NativeSession: call.Facts.Session, BoundAt: testTime.Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := dialog.DirFor("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.Open(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindDialog(first.RequestID, call.ToolCallID, "fixture", req, call.Facts.ToolInput, testTime); err != nil {
+		t.Fatal(err)
+	}
+	post := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	created := testTime.Add(time.Second)
+	event := nostr.Event{Kind: 9, Content: req.Text, CreatedAt: nostr.Timestamp(created.Unix()), Tags: nostr.Tags{{"h", "channel"}, {"e", post, "", "reply"}}}
+	if err := event.Sign(nostr.SecretKey{7}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := event.MarshalJSON()
+	if won, err := dialog.WriteAnswer(dir, dialog.Answer{ID: req.ID, Option: 1, By: dialog.ByBuzz, At: created,
+		Event: event.ID.Hex(), SignedEvent: raw, ReceivedAt: created, Agent: "agent", Channel: "channel", PostEvent: post}); err != nil || !won {
+		t.Fatalf("signed answer = %t, %v", won, err)
+	}
+	retry := call
+	retry.ToolCallID = "tool-incomplete-external-2"
+	authorization, err := s.PrepareExternal(retry, testTime.Add(2*time.Second), verifier)
+	if err != nil || authorization.Decision != gate.Allow {
+		t.Fatalf("first approved external execution = %+v, %v; want allow", authorization, err)
 	}
 }

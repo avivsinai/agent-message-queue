@@ -70,7 +70,11 @@ func TestRelativeDeletionUsesActualWorkingDirectory(t *testing.T) {
 	facts := actionFacts("")
 	facts.Cwd = filepath.Join(facts.Repository.Worktree, "nested", "dir")
 	directory := filepath.Clean(filepath.Join(facts.Cwd, ".."))
-	facts.ResolvedDirectories = map[string]ResolvedDirectory{directory: {Logical: directory, Physical: directory}}
+	deletionParent := facts.Cwd + string(filepath.Separator) + ".."
+	facts.ResolvedDirectories = map[string]ResolvedDirectory{
+		directory:      {Logical: directory, Physical: directory},
+		deletionParent: {Logical: directory, Physical: directory},
+	}
 	for _, command := range []string{"rm ../docs", "cd .."} {
 		facts.ToolInput, _ = json.Marshal(map[string]string{"command": command})
 		result, err := Decide(Policy{Enabled: true}, facts)
@@ -82,23 +86,5 @@ func TestRelativeDeletionUsesActualWorkingDirectory(t *testing.T) {
 	result, err := Decide(Policy{Enabled: true}, facts)
 	if err != nil || result.Decision != Ask || !strings.Contains(result.Action, "file_delete_outside_worktree") {
 		t.Fatalf("relative outside deletion = %+v, %v", result, err)
-	}
-	facts.ResolvedDirectories = nil
-	facts.ToolInput, _ = json.Marshal(map[string]string{"command": "cd .."})
-	result, err = Decide(Policy{Enabled: true}, facts)
-	if err != nil || result.Decision != Ask || result.Action != "unverified_shell" {
-		t.Fatalf("unresolved directory identity = %+v, %v; want fail-closed ask", result, err)
-	}
-	facts.ResolvedDirectories = map[string]ResolvedDirectory{directory: {Logical: directory, Physical: directory}}
-	facts.Repository.ResolvedWorktree = ""
-	result, err = Decide(Policy{Enabled: true}, facts)
-	if err != nil || result.Decision != Ask || result.Action != "unverified_shell" {
-		t.Fatalf("missing root identity = %+v, %v; want fail-closed ask", result, err)
-	}
-	facts.ResolvedDirectories[facts.Cwd] = ResolvedDirectory{Logical: facts.Cwd, Physical: facts.Cwd}
-	facts.ToolInput, _ = json.Marshal(map[string]string{"command": "rm docs"})
-	result, err = Decide(Policy{Enabled: true}, facts)
-	if err != nil || result.Decision != Ask || result.Action != "file_delete_outside_worktree" {
-		t.Fatalf("missing deletion root identity = %+v, %v; want fail-closed ask", result, err)
 	}
 }

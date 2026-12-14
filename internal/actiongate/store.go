@@ -223,6 +223,22 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 			selected = &r
 			break
 		}
+		if selected != nil && selected.Status == Approved && incompleteDirectorySnapshot(call.Facts) {
+			failedExecution := false
+			for _, attempt := range state.Attempts {
+				if attempt.Request == selected.ID && attempt.Decision == gate.Allow && attempt.Outcome == "failed" {
+					failedExecution = true
+					break
+				}
+			}
+			if failedExecution {
+				// The first approved execution has not reused the grant. After a
+				// failed run, incomplete evidence needs a fresh owner decision.
+				selected.Status = Expired
+				state.Requests[selected.ID] = *selected
+				selected = nil
+			}
+		}
 		if selected != nil && selected.Status == Approved && (external == nil || selected.RequestedChannel != "external") &&
 			(!gate.PermissionModeAsks(call.PermissionMode) || selected.PermissionMode != call.PermissionMode) {
 			// The live hook mode, not a mode stored in the approval row, decides

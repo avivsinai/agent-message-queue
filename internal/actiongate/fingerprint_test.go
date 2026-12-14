@@ -94,15 +94,48 @@ func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
 
 func TestFingerprintBindsResolvedDirectoryIdentity(t *testing.T) {
 	policy, seat, facts := fingerprintFixture()
-	key := "/workspace/seat/a"
+	facts.ToolInput = json.RawMessage(`{"command":"rm -f ps/../x"}`)
+	facts.Repository.ResolvedWorktree = "/workspace/seat"
+	facts.DirectoryResolutionComplete = true
+	key := "/workspace/seat/subdir/ps/.."
 	facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{
-		key: {Logical: key, Physical: key},
+		key: {Logical: "/workspace/seat/subdir", Physical: "/workspace/seat/subdir/sub"},
 	}
 	inside, _ := checksum(t, policy, seat, facts)
-	facts.ResolvedDirectories[key] = gate.ResolvedDirectory{Logical: key, Physical: "/workspace/other"}
+	facts.ResolvedDirectories[key] = gate.ResolvedDirectory{Logical: "/workspace/seat", Physical: "/workspace/other"}
 	outside, _ := checksum(t, policy, seat, facts)
 	if inside == outside {
-		t.Fatal("moving a resolved directory outside did not change the digest")
+		t.Fatal("retargeting a raw deletion operand did not change the digest")
+	}
+}
+
+func TestFailedRunWithIncompleteDirectorySnapshotAsksAgain(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	facts.ToolInput = json.RawMessage(`{"command":"rm -rf build/*"}`)
+	facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+	facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{"/workspace/seat/subdir/build/*": {}}
+	facts.DirectoryResolutionComplete = false
+	call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-incomplete-1", PermissionMode: "default"}
+	call.Match, _ = gate.Decide(policy, facts)
+	s := newTestStore(t)
+	first, err := s.Prepare(call, testTime)
+	if err != nil || first.Decision != gate.Ask {
+		t.Fatalf("incomplete snapshot did not reach an owner prompt: %+v, %v", first, err)
+	}
+	approve(t, s, call, first.RequestID, dialog.ByBuzz)
+	if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	retry := call
+	retry.ToolCallID = "tool-incomplete-2"
+	retry.Match, _ = gate.Decide(policy, retry.Facts)
+	authorization, err := s.Prepare(retry, testTime.Add(5*time.Second))
+	if err != nil || authorization.Decision != gate.Ask || authorization.RequestID == first.RequestID {
+		t.Fatalf("failed run with incomplete snapshot = %+v, %v; want a new owner prompt", authorization, err)
+	}
+	original, err := s.View(first.RequestID, testTime.Add(5*time.Second))
+	if err != nil || original.Status != Expired {
+		t.Fatalf("original incomplete approval = %+v, %v; want expired", original, err)
 	}
 }
 
