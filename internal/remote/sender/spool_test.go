@@ -221,6 +221,26 @@ func TestSenderDrainSeesAnotherWritersEnvelope(t *testing.T) {
 	}
 }
 
+// TestSenderDrainStopsWhenServeStops: serve cancels the drain context when it
+// stops, so an envelope not yet sent stays pending for the next start and is
+// not dispatched during shutdown.
+func TestSenderDrainStopsWhenServeStops(t *testing.T) {
+	now := time.Now()
+	r := newDrainRig(t, now)
+	cmd := r.enqueue(validUUID(1), "e_1", protocol.FormatTime(now.Add(time.Minute)))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n, err := NewDrainer(r.spool, r.ep).Drain(ctx); err != nil || n != 0 {
+		t.Fatalf("drained n=%d err=%v after stop, want 0", n, err)
+	}
+	if got := r.envelope(cmd.RequestID); got.State != StatePending {
+		t.Fatalf("state=%s after stop, want pending", got.State)
+	}
+	if d := r.rt.Snapshot().Dispatches; d != 0 {
+		t.Fatalf("dispatches=%d after stop, want 0", d)
+	}
+}
+
 // TestSenderExpireWithoutDispatch proves an envelope whose admission window
 // closed before the endpoint saw it is expired WITHOUT dispatch: the caller
 // is told the request expired before the endpoint could admit it, never that
