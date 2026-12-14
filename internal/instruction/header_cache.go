@@ -2,15 +2,17 @@ package instruction
 
 import (
 	"encoding/json"
+	"io"
+	"log"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
-	instructionHeaderCacheVersion = 2
+	instructionHeaderCacheVersion = 3
 	maxInstructionHeaderEntries   = 50000
-	maxInstructionHeaderCacheSize = 2 << 20
+	maxInstructionHeaderCacheSize = 5 << 20
 )
 
 // instructionHeaderFlags is derived from immutable message files. Lifecycle
@@ -28,8 +30,10 @@ type instructionHeaderCache struct {
 	Changed bool                              `json:"-"`
 }
 
+var instructionHeaderCacheRelative = filepath.Join("extensions", "instructions", "instruction-headers.json")
+
 func instructionHeaderCachePath(root string) string {
-	return filepath.Join(root, "extensions", "instructions", "instruction-headers.json")
+	return filepath.Join(root, instructionHeaderCacheRelative)
 }
 
 func emptyInstructionHeaderCache() *instructionHeaderCache {
@@ -37,9 +41,14 @@ func emptyInstructionHeaderCache() *instructionHeaderCache {
 		Entries: map[string]instructionHeaderFlags{}, Changed: true}
 }
 
-func loadInstructionHeaderCache(root string) *instructionHeaderCache {
-	data, err := fsq.ReadRegularNoFollowBounded(instructionHeaderCachePath(root), maxInstructionHeaderCacheSize)
+func loadInstructionHeaderCache(root *fsq.DeliveryRoot) *instructionHeaderCache {
+	file, _, err := root.OpenRegularNoFollow(instructionHeaderCacheRelative)
 	if err != nil {
+		return emptyInstructionHeaderCache()
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxInstructionHeaderCacheSize+1))
+	_ = file.Close()
+	if err != nil || len(data) > maxInstructionHeaderCacheSize {
 		return emptyInstructionHeaderCache()
 	}
 	var cache instructionHeaderCache
@@ -68,11 +77,19 @@ func (cache *instructionHeaderCache) save(root string, seen map[string]bool) {
 	for _, flags := range cache.Entries {
 		hasEvidence = hasEvidence || flags.Lifecycle || flags.Capture
 	}
-	if !hasEvidence || !cache.Changed || len(cache.Entries) > maxInstructionHeaderEntries {
+	if !hasEvidence || !cache.Changed {
+		return
+	}
+	if len(cache.Entries) > maxInstructionHeaderEntries {
+		log.Printf("amq instruction list: header cache entry cap reached; scanning cold")
 		return
 	}
 	data, err := json.Marshal(cache)
-	if err != nil || len(data) > maxInstructionHeaderCacheSize {
+	if err != nil {
+		return
+	}
+	if len(data) > maxInstructionHeaderCacheSize {
+		log.Printf("amq instruction list: header cache byte cap reached; scanning cold")
 		return
 	}
 	path := instructionHeaderCachePath(root)

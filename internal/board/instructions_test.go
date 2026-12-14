@@ -2,21 +2,69 @@ package board
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestInstructionLifecycleEvidenceSurvivesPrune(t *testing.T) {
 	s := Snapshot{Messages: map[string]Message{
-		"action": {Key: "action", Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}},
+		"action": {Key: "action", Thread: "owner-instructions", Kind: "event", Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}},
 		"plain":  {Key: "plain"},
 	}}
 	held := s.heldMessages()
 	action := s.Messages["action"]
 	reduced := newReductionMessage(action).message(action)
-	if !s.HasInstructionLifecycle() || !held["action"] || held["plain"] || !hasInstructionLifecycle(reduced) {
+	if !s.HasInstructionLifecycle(t.Context()) || !held["action"] || held["plain"] || !hasInstructionLifecycle(reduced) {
 		t.Fatalf("lifecycle evidence was not retained: held=%v, reduced=%#v", held, reduced.Context)
+	}
+}
+
+func TestWatchStateKeepsInstructionLifecycle(t *testing.T) {
+	ctx := t.Context()
+	store, _ := acquisitionTestStore(t)
+	base, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := thread.Entry{ID: "promote-1", Thread: "owner-instructions", From: "lead", To: []string{"user"}, Kind: "event",
+		Refs: []string{"capture-1"}, Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote", "assignee": "coder", "schema": float64(1)}}}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := evidenceDigest(blob)
+	msg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, hash)
+	if _, err := store.saveEvidence(ctx, [][]byte{blob}, nil); err != nil {
+		t.Fatal(err)
+	}
+	base.Messages[msg.Key] = msg
+	base.Observations = map[string]MessageObservation{msg.Key: {FirstSeen: time.Unix(10, 0).UTC()}}
+	raw, err := snapshotBytes(&base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	full, err := store.ReadPublication(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldWatch, err := watch.heldMessagesWithHistory(ctx, watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !full.HasInstructionLifecycle(ctx) || !watch.HasInstructionLifecycle(ctx) || !heldWatch[msg.Key] {
+		t.Fatalf("lifecycle evidence lost: full=%v watch=%v held=%v", full.HasInstructionLifecycle(ctx), watch.HasInstructionLifecycle(ctx), heldWatch[msg.Key])
 	}
 }
 

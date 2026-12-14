@@ -2107,8 +2107,18 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	withdrawn := map[string]bool{}
 	var loadErr error
 	p.HistoryRange(func(m Message) bool {
-		if hasInstructionLifecycle(m) {
-			held[m.Key] = true
+		if m.Thread == instruction.CaptureThread && m.Kind == format.KindEvent {
+			full := m
+			if full.Context == nil {
+				var err error
+				if full, err = loadHistoryEnvelope(ctx, p, m.Key); err != nil {
+					loadErr = err
+					return false
+				}
+			}
+			if hasInstructionLifecycle(full) {
+				held[m.Key] = true
+			}
 		}
 		if m.From != reservedHuman || m.Kind != format.KindDecision {
 			return true

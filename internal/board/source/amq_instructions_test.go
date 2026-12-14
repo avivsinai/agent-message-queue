@@ -63,6 +63,21 @@ func TestAMQInstructionListSkippedWithoutLifecycleEvidence(t *testing.T) {
 	}
 }
 
+func TestRefreshOwnerInstructions(t *testing.T) {
+	results := []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, InstructionsRead: true}}}
+	runner := historyRunnerFunc(func(argv []string) ([]byte, error) {
+		want := "amq instruction list --root /base --ignore-session-pin --me user --state open --json"
+		if strings.Join(argv, " ") != want {
+			t.Fatalf("argv = %v", argv)
+		}
+		return []byte(`[{"record":{"message_id":"open-1","type":"instruction","words":"first pass","created":"2026-01-02T11:00:00Z"},"lifecycle":{"type":"instruction","state":"open","promotion_id":"promote-1","promoted_at":"2026-01-02T12:00:00Z","assignee":"coder"}}]`), nil
+	})
+	RefreshOwnerInstructions(context.Background(), board.Env{Run: runner}, "/base", results)
+	if !results[0].Result.InstructionsRead || len(results[0].Result.Instructions) != 1 || results[0].Result.Instructions[0].ID != "open-1" {
+		t.Fatalf("results = %#v", results)
+	}
+}
+
 func TestAMQInstructionListFailureIsOptional(t *testing.T) {
 	for _, tc := range []struct {
 		name string

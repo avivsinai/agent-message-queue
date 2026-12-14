@@ -398,7 +398,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	projectID := state.ProjectID
 	sourceEnv := store.LabelEnv(newEnv(dir, runner))
-	sourceEnv.HasInstructionLifecycle = state.HasInstructionLifecycle()
+	sourceEnv.HasInstructionLifecycle = state.HasInstructionLifecycle(ctx)
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
@@ -416,6 +416,10 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		acquisition.Messages, acquisition.Evidence, acquisition.AnswerReceipts, acquisition.Observed = m, e, receipts, observed
 	} else {
 		acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	}
+	if !sourceEnv.HasInstructionLifecycle && board.HasInstructionLifecycleMessages(acquisition.Messages) {
+		sourceEnv.HasInstructionLifecycle = true
+		source.RefreshOwnerInstructions(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)

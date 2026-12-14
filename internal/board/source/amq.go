@@ -1090,3 +1090,22 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 	}
 	return nil
 }
+
+// RefreshOwnerInstructions reads orders brought by the current history pass
+// after the ordinary AMQ source read already ran without lifecycle evidence.
+func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot string, results []board.NamedResult) {
+	for i := range results {
+		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
+			continue
+		}
+		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--state", "open", "--json"}
+		out, err := env.Run.Run(ctx, env.Dir, argv)
+		if err != nil {
+			results[i].Result.InstructionsRead = false
+			return
+		}
+		rows, err := readInstructionList(out)
+		results[i].Result.Instructions, results[i].Result.InstructionsRead = rows, err == nil
+		return
+	}
+}

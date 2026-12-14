@@ -1,11 +1,13 @@
 package board
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
@@ -13,9 +15,20 @@ const ownerInstructionOverdueAfter = 24 * time.Hour
 
 // HasInstructionLifecycle reports whether the held publication contains an
 // action that can make an owner instruction visible. Captures alone cannot.
-func (s Snapshot) HasInstructionLifecycle() bool {
+func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
 	found := false
 	s.HistoryRange(func(message Message) bool {
+		if message.Thread != instruction.CaptureThread || message.Kind != format.KindEvent {
+			return true
+		}
+		if message.Context == nil {
+			full, err := loadHistoryEnvelope(ctx, s, message.Key)
+			if err != nil {
+				found = true // Fail toward the child, which reports the precise read error.
+				return false
+			}
+			message = full
+		}
 		if hasInstructionLifecycle(message) {
 			found = true
 			return false
@@ -30,7 +43,7 @@ func hasInstructionLifecycle(message Message) bool {
 	return found
 }
 
-func hasInstructionLifecycleMessages(messages []Message) bool {
+func HasInstructionLifecycleMessages(messages []Message) bool {
 	for _, message := range messages {
 		if hasInstructionLifecycle(message) {
 			return true

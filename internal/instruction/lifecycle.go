@@ -175,7 +175,10 @@ func projectHistoryRecords(root *fsq.DeliveryRoot, history instructionHistory, i
 		projection.ErrorCode = projectionErrorCode(err)
 		if err != nil {
 			if openOnly {
-				continue
+				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotRecord) {
+					continue
+				}
+				return nil, fmt.Errorf("lookup %s: %w", id, err)
 			}
 			projection.Err = fmt.Errorf("lookup %s: %w", id, err)
 			out = append(out, projection)
@@ -419,7 +422,7 @@ func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) 
 // runs list the owner folders but read only lifecycle evidence and new IDs.
 func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
 	history := newInstructionHistory()
-	cache := loadInstructionHeaderCache(root.Base())
+	cache := loadInstructionHeaderCache(root)
 	seen := map[string]bool{}
 	found := false
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
@@ -436,14 +439,14 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
 				continue
 			}
-			id := strings.TrimSuffix(name, ".md")
-			seen[id] = true
+			cacheKey := filepath.Join(string(leaf), name)
+			seen[cacheKey] = true
 			path := filepath.Join(dir, name)
 			info, err := entry.Info()
 			if err != nil {
 				return instructionHistory{}, false, fmt.Errorf("stat owner instruction history %s: %w", name, err)
 			}
-			flags, cached := cache.Entries[id]
+			flags, cached := cache.Entries[cacheKey]
 			if cached && (flags.Size != info.Size() || flags.MTimeNS != info.ModTime().UnixNano()) {
 				cached = false
 			}
@@ -457,7 +460,7 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				_, capture := header.Context[CaptureContext]
 				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"), Capture: capture,
 					Size: info.Size(), MTimeNS: info.ModTime().UnixNano()}
-				cache.put(id, flags)
+				cache.put(cacheKey, flags)
 			}
 			if !flags.Lifecycle {
 				continue

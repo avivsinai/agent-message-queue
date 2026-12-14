@@ -164,15 +164,20 @@ checks as `instruction show`, does not claim messages, and returns `[]` when no
 records exist. Add `--state open` to read only explicitly promoted open records.
 That mode keeps a derived cache at
 `extensions/instructions/instruction-headers.json` in the queue root. It stores
-two flags plus size and `mtime_ns` per immutable message ID, and re-parses when
-either stat changes. The cache is capped at 50,000 entries and 2 MiB (about
-40,000 entries with the stat fields) and is replaced atomically. Past either
-cap it is not written and lists scan cold. Empty and legacy-only roots write no
-cache. The board runs this command only when its held publication contains
-lifecycle evidence. A missing, corrupt, or wrong-version cache causes a full
-scan and rewrite. Cache I/O failure never changes the answer, and no mailbox
-message is modified. Only candidate records get the fail-closed lifecycle
-projection.
+two flags plus size and `mtime_ns` per folder-relative message path, and
+re-parses when either stat changes. The cache is capped at 50,000 entries and
+5 MiB and is replaced atomically. Past either cap it is not written, lists scan
+cold, and the command writes one cap warning to stderr. Empty and legacy-only
+roots write no cache. The board runs this command only when its held
+publication contains lifecycle evidence. A missing, corrupt, or wrong-version
+cache causes a full scan and rewrite. Cache I/O failure never changes the
+answer, and no mailbox message is modified. Only candidate records get the
+fail-closed lifecycle projection.
+
+A replacement with the same size and `mtime_ns` is not detected on a warm list.
+This can occur through `cp -p`, `rsync -t`, tar, restore, or a coarse-mtime file
+system. The upgrade path is inode and ctime on Unix and the file index on
+Windows.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and
