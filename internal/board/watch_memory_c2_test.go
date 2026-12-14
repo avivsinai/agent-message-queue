@@ -589,6 +589,18 @@ func TestObligationStateIncrementalBoundsAllocations(t *testing.T) {
 			}
 			reader := newMockWatchHistory(rows, nil)
 			got := project(a, next, reader)
+			// Watcher review: one corrected or removed row used to reload the
+			// entire P2P thread, including every unchanged verified envelope.
+			wantReads := int64(1)
+			switch mode {
+			case "removed":
+				wantReads = 0
+			case "partial":
+				wantReads = 2 // Retry both uncommitted additions.
+			}
+			if n := reader.loads.Load(); n != wantReads {
+				t.Errorf("loaded %d envelopes, want %d", n, wantReads)
+			}
 			want := project(NewObligationState(), next, newMockWatchHistory(rows, nil))
 			if !reflect.DeepEqual(got, want) {
 				t.Error("full mismatch")
