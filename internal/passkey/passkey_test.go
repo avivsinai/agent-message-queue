@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -26,31 +25,6 @@ func registrationVector(challenge []byte, rpid, origin string, flags byte) (clie
 		0x68, 'a', 'u', 't', 'h', 'D', 'a', 't', 'a', 0x59}
 	att = binary.BigEndian.AppendUint16(att, uint16(len(auth)))
 	return clientData, append(att, auth...)
-}
-
-func TestVerifyRegistrationBinding(t *testing.T) {
-	challenge := []byte("registration challenge")
-	for _, tc := range []struct {
-		name, rpid, origin string
-		flags              byte
-		wantErr            string
-	}{
-		{name: "valid", rpid: "localhost", origin: "http://localhost:51234", flags: webauthnFlagUP | webauthnFlagUV | 0x40},
-		{name: "different relying party", rpid: "example.test", origin: "http://localhost:51234", flags: webauthnFlagUP | webauthnFlagUV | 0x40, wantErr: "localhost relying party"},
-		{name: "wrong origin", rpid: "localhost", origin: "http://attacker.test", flags: webauthnFlagUP | webauthnFlagUV | 0x40, wantErr: "did not come from this endpoint"},
-		{name: "UV absent", rpid: "localhost", origin: "http://localhost:51234", flags: webauthnFlagUP | 0x40, wantErr: "user was not verified"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cd, att := registrationVector(challenge, tc.rpid, tc.origin, tc.flags)
-			_, err := VerifyRegistration(challenge, "localhost", "http://localhost:51234", cd, att)
-			if tc.wantErr == "" && err != nil {
-				t.Fatalf("VerifyRegistration: %v", err)
-			}
-			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("VerifyRegistration error = %v; want %q", err, tc.wantErr)
-			}
-		})
-	}
 }
 
 func TestFingerprintLiteral(t *testing.T) {

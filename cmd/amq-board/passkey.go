@@ -230,14 +230,20 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 	}
 	// A POST that passed the deadline check may still hold p.mu and be saving.
 	// Close the page under the same lock and report the committed result.
-	p.mu.Lock()
-	finished := p.completed
-	p.completed = true
-	p.mu.Unlock()
-	if finished {
+	if p.closePage() {
 		return p.report(context.WithoutCancel(ctx), <-p.done, stdout)
 	}
 	return stopErr
+}
+
+// closePage ends the page under p.mu and reports whether a POST already
+// committed a result. A POST that takes the lock later is refused.
+func (p *passkeyPage) closePage() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	finished := p.completed
+	p.completed = true
+	return finished
 }
 
 func (p *passkeyPage) report(ctx context.Context, resultErr error, stdout io.Writer) error {
@@ -286,9 +292,9 @@ func listenPasskeyPage(key *passkey.Key) ([]net.Listener, string, error) {
 	port = strconv.Itoa(v4.Addr().(*net.TCPAddr).Port)
 	v6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
 	if err != nil {
-		if errors.Is(err, syscall.EADDRINUSE) {
+		if !errors.Is(err, syscall.EADDRNOTAVAIL) && !errors.Is(err, syscall.EAFNOSUPPORT) {
 			_ = v4.Close()
-			return nil, "", fmt.Errorf("localhost IPv6 port is already in use; passkey page refused: %w", err)
+			return nil, "", fmt.Errorf("localhost IPv6 listener unavailable; passkey page refused: %w", err)
 		}
 		log.Printf("amq-board: localhost IPv6 unavailable; using IPv4 only: %v", err)
 		if origin == "" {

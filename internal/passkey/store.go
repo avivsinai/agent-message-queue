@@ -12,10 +12,10 @@ import (
 // ErrNoKey reports that no board passkey is registered.
 var ErrNoKey = errors.New("no passkey registered")
 
-// ErrUnsupported reports that this platform has no OS-protected metadata store.
+// ErrUnsupported reports that this platform has no macOS Keychain metadata store.
 var ErrUnsupported = errors.New("passkey registration requires macOS Keychain")
 
-// Metadata is the public credential state kept in the OS-protected store.
+// Metadata is the public credential state kept in macOS Keychain.
 // Private keys never leave the authenticator.
 type Metadata struct {
 	Key          Key       `json:"key"`
@@ -29,7 +29,7 @@ type Store interface {
 	Delete(context.Context) error
 }
 
-// KeychainStore returns the OS-protected metadata store for this platform.
+// KeychainStore returns the macOS Keychain metadata store for this platform.
 func KeychainStore() Store { return platformStore() }
 
 type unsupportedStore struct{}

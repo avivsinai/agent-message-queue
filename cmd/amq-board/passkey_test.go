@@ -413,19 +413,26 @@ func TestPasskeyRegistrationPrintsFingerprintAndTimeAfterSaveCancellation(t *tes
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("registration HTTP %d", response.StatusCode)
 	}
-	registeredLine, err := buffered.ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	fingerprintLine, err := buffered.ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-result; err != nil {
-		t.Fatal(err)
-	}
+	outputResults := make(chan string, 1)
+	go func() {
+		registeredLine, readErr := buffered.ReadString('\n')
+		if readErr != nil {
+			outputResults <- ""
+			return
+		}
+		fingerprintLine, readErr := buffered.ReadString('\n')
+		if readErr != nil {
+			outputResults <- ""
+			return
+		}
+		outputResults <- registeredLine + fingerprintLine
+	}()
+	runErr := <-result
 	_ = writer.Close()
-	output := registeredLine + fingerprintLine
+	output := <-outputResults
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
 	fingerprint, err := passkey.Fingerprint(store.metadata.Key)
 	if err != nil {
 		t.Fatal(err)
@@ -440,6 +447,12 @@ func TestPasskeyPageBindsBothLoopbacksAndPreservesRemovalOrigin(t *testing.T) {
 	listeners, origin, err := listenPasskeyPage(nil)
 	if err != nil {
 		t.Skipf("dual loopback unavailable: %v", err)
+	}
+	if len(listeners) != 2 {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+		t.Skip("IPv6 loopback unavailable")
 	}
 	v4 := listeners[0].Addr().(*net.TCPAddr).Port
 	v6 := listeners[1].Addr().(*net.TCPAddr).Port
@@ -480,6 +493,38 @@ func TestPasskeyPageRefusesIPv6Takeover(t *testing.T) {
 			_ = listener.Close()
 		}
 		t.Fatal("passkey page started with a foreign IPv6 listener")
+	}
+}
+
+type passkeyCloseOnRead struct {
+	p    *passkeyPage
+	body io.Reader
+	done bool
+}
+
+func (r *passkeyCloseOnRead) Read(b []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		r.p.closePage()
+	}
+	return r.body.Read(b)
+}
+
+func TestPasskeyPageCloseInsideDeadlineWindowRefusesPOST(t *testing.T) {
+	const origin = "http://localhost:43777"
+	challenge := bytes.Repeat([]byte{1}, 32)
+	cd, att, _ := passkeyTestRegistration(t, challenge, origin)
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	p := &passkeyPage{store: store, token: "token", origin: origin, challenge: challenge,
+		deadline: time.Now().Add(time.Minute), now: time.Now, done: make(chan error, 1)}
+	body := `{"client_data_json":"` + base64.RawURLEncoding.EncodeToString(cd) + `","attestation_object":"` + base64.RawURLEncoding.EncodeToString(att) + `"}`
+	req := httptest.NewRequest(http.MethodPost, origin+"/token/done", &passkeyCloseOnRead{p: p, body: strings.NewReader(body)})
+	req.Host = "localhost:43777"
+	req.Header.Set("Origin", origin)
+	response := httptest.NewRecorder()
+	p.ServeHTTP(response, req)
+	if response.Code != http.StatusConflict || store.saves != 0 {
+		t.Fatalf("POST after close = HTTP %d saves=%d", response.Code, store.saves)
 	}
 }
 

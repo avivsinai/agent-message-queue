@@ -170,7 +170,7 @@ type Model struct {
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
-	// Passkey is the sanitized OS-protected credential state. Fingerprints
+	// Passkey is the sanitized macOS Keychain credential state. Fingerprints
 	// and registration times are public, non-secret identifiers.
 	Passkey     *passkey.Status `json:"passkey,omitempty"`
 	GeneratedAt time.Time       `json:"generated_at"`
