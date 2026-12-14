@@ -15,12 +15,6 @@ import (
 const darwinProcessStateZombie int8 = 5
 const darwinNoControllingTerminal int32 = -1
 
-// Values from Apple's XNU proc_info interface, for the region scan.
-const (
-	darwinSysProcInfo         = 336
-	darwinProcInfoCallPIDInfo = 0x2
-)
-
 var (
 	readDarwinKinfoProc             = unix.SysctlKinfoProc
 	readDarwinProcessExecutablePath = selfupgrade.ProcessExecutablePath

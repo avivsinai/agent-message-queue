@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,6 +187,29 @@ func TestResolveBoardSelectionRefusesCrossProjectWorkingDir(t *testing.T) {
 		}
 		if err := explicitPinned.Run.(execRunner).amqValidate(t.Context()); err != nil {
 			t.Fatalf("explicit --root amqValidate(linkedWT) refused: %v", err)
+		}
+	})
+
+	t.Run("recreated_root_maps_exit5_to_identity", func(t *testing.T) {
+		_, pinned, err := resolveBoardSelection(t.Context(), newEnv(pinnedRepo, runner), boardSelection{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		validate := pinned.Run.(execRunner).amqValidate
+		if err := os.Remove(filepath.Join(pinnedRepo, ".amqrc")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(pinnedBase); err != nil {
+			t.Fatal(err)
+		}
+		recreate := exec.Command(exe, "init", "--root", pinnedBase, "--agents", "user,coder")
+		recreate.Dir = pinnedRepo
+		recreate.Env = []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "AMQ_NO_UPDATE_CHECK=1"}
+		if out, err := recreate.CombinedOutput(); err != nil {
+			t.Fatalf("recreate pinned root: %v\n%s", err, out)
+		}
+		if err := validate(t.Context()); !errors.Is(err, errAMQContextChanged) {
+			t.Fatalf("recreated-root validation = %v; want errAMQContextChanged", err)
 		}
 	})
 }
