@@ -264,7 +264,7 @@ const context = {
   },
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
-  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, tick(){}, stateError(){}, stateText(){},
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
   staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
