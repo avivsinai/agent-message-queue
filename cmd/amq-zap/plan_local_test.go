@@ -32,27 +32,14 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 			t.Fatalf("initialize scope: %v %s", err, out)
 		}
 	}
-	local, err := bridge.GenerateHostKey("local")
-	mustOK(t, err)
-	mustOK(t, bridge.WriteIdentity(root, local))
-	put(t, bridge.HostIDPath(root), []byte("source\n"))
-	other, err := bridge.GenerateHostKey("remote")
-	mustOK(t, err)
-	mustOK(t, bridge.WriteTrusted(root, "destination", other.Private.Public().(ed25519.PublicKey), other.Generation))
-	host, err := xferv3.ParseHost("destination")
-	mustOK(t, err)
-	key, err := xferv3.StaticFromSeed(other.Private.Seed())
-	mustOK(t, err)
-	peer, err := xferv3.NewPeer(host, nil, key.Public())
-	mustOK(t, err)
-	mustOK(t, xferv3.StorePeer(root, peer))
+	host := planPeer(t, root)
 	mustOK(t, zapgate.SlotAdd(root, filepath.Join(dir, "control"), "demo", "local"))
 	before := tree(t, dir)
 	gate, marker, err := zapgate.Status(root)
 	mustOK(t, err)
 	scope, err := loadPlanScope(t.Context(), dir, "demo", root)
 	mustOK(t, err)
-	report := planReport{Scope: scope, Source: gate, Peer: host.String()}
+	report := planReport{Scope: scope, Source: gate, Peer: host}
 	mustOK(t, report.inspectQueue(marker))
 	// Review found that planning accepted the main checkout, which cannot move.
 	if err := report.inspectGit(t.Context(), dir, t.TempDir()); err == nil || err.Error() != "UNSUPPORTED_LAYOUT: . is the main checkout of app; zap moves linked worktrees only" {
@@ -69,4 +56,23 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	if report.Source.State != zapgate.StateOpen || !reflect.DeepEqual(before, tree(t, dir)) {
 		t.Fatal("plan did not preserve the open family")
 	}
+}
+
+func planPeer(t *testing.T, root string) string {
+	t.Helper()
+	local, err := bridge.GenerateHostKey("local")
+	mustOK(t, err)
+	mustOK(t, bridge.WriteIdentity(root, local))
+	put(t, bridge.HostIDPath(root), []byte("source\n"))
+	other, err := bridge.GenerateHostKey("remote")
+	mustOK(t, err)
+	mustOK(t, bridge.WriteTrusted(root, "destination", other.Private.Public().(ed25519.PublicKey), other.Generation))
+	host, err := xferv3.ParseHost("destination")
+	mustOK(t, err)
+	key, err := xferv3.StaticFromSeed(other.Private.Seed())
+	mustOK(t, err)
+	peer, err := xferv3.NewPeer(host, nil, key.Public())
+	mustOK(t, err)
+	mustOK(t, xferv3.StorePeer(root, peer))
+	return host.String()
 }

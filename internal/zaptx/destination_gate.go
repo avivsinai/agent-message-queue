@@ -2,6 +2,8 @@ package zaptx
 
 import (
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -74,6 +76,9 @@ func RecoverDestination(root, tx string) error {
 		case "begin":
 			return beginDestination(root, c, g)
 		case "aborted":
+			if err := removePartialOffers(c, tx); err != nil {
+				return err
+			}
 			if s.prior.State == zapgate.StateClosed {
 				return zapgate.RestoreSurrenderedLocked(c, g)
 			}
@@ -82,9 +87,40 @@ func RecoverDestination(root, tx string) error {
 			if s.generation != g.Generation || idx.epoch != s.begin.Epoch || idx.grant != grant || idx.acked {
 				return ErrConflict
 			}
-			return zapgate.ActivateLocked(c, g, grant)
+			return activateDestinationLocked(c, g, tx, grant)
 		default:
 			return ErrConflict
 		}
 	})
+}
+
+func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant string) error {
+	if err := removePartialOffers(c, tx); err != nil {
+		return err
+	}
+	return zapgate.ActivateLocked(c, g, grant)
+}
+
+// A terminal journal record makes earlier, interrupted offers disposable.
+// Sync even on retry after a prior removal whose sync failed.
+func removePartialOffers(c *fsq.DeliveryRoot, tx string) error {
+	entries, err := c.ReadDir(".")
+	if err != nil {
+		return err
+	}
+	prefix := "receive-" + tx + ".partial-"
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || !entry.IsDir() {
+			continue
+		}
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n <= 0 || strconv.Itoa(n) != suffix {
+			continue
+		}
+		if err := c.RemoveAllDirectChild(entry.Name()); err != nil {
+			return err
+		}
+	}
+	return c.SyncDir(".")
 }

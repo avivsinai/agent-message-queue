@@ -170,11 +170,16 @@ text output.
   Run `recover` to confirm peer cleanup and release any source fence.
   After peer confirmation, the source removes the aborted transfer archive.
   After a grant, abort exits 6 and only recovery is allowed.
-- `recover` replays a granted source transaction from its recorded begin,
-  prepared nonce and grant. It reconnects, replays the grant, waits for
-  activation and finishes ack/surrender. A source `acked` record replays only
-  its local gate effect. Destination recovery replays the recorded activation.
-  Incomplete pre-grant states require an explicit `abort`.
+- `recover` continues the same source transaction. Before sealing, it checks
+  the committed scope and uses the recorded handoff waivers. After sealing,
+  it checks the archive against the journal digest. A prepared destination
+  returns its original nonce. Once granted, recovery replays the same grant,
+  waits for activation and finishes acknowledgement and surrender.
+  An acknowledged source finishes only its local gate change. Destination
+  recovery replays the recorded activation.
+- A source still at `begin` or an older fence without recorded scope requires
+  `abort`. The destination keeps partial staging until activation or abort. Inspect the
+  transaction with `status` before deciding whether to abort.
 
 Status JSON retains `read_only: true`. Successful abort and recovery return
 the resulting transaction view. An uncertain outcome exits nonzero without
