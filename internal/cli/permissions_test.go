@@ -417,7 +417,7 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 }
 
 func TestPermissionsQueueStatusPolicyUnavailableKeepsFallback(t *testing.T) {
-	for _, mode := range []string{"disabled", "missing"} {
+	for _, mode := range []string{"disabled", "missing", "unreadable", "corrupt"} {
 		t.Run(mode, func(t *testing.T) {
 			home := permissionTestHome(t)
 			root := t.TempDir()
@@ -428,12 +428,26 @@ func TestPermissionsQueueStatusPolicyUnavailableKeepsFallback(t *testing.T) {
 			t.Setenv("AM_ME", "agent")
 			permissionInstallGateHook(t, home)
 			permissionPhoneBinding(t, root, "agent")
-			if mode == "disabled" {
+			if mode != "missing" {
 				if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":false}}`), 0o600); err != nil {
+				content := `{"one_way_actions":{"enabled":false}}`
+				switch mode {
+				case "unreadable":
+					content = `{"one_way_actions":{"enabled":true}}`
+				case "corrupt":
+					content = `{`
+				}
+				policyPath := filepath.Join(root, "meta", "config.json")
+				if err := os.WriteFile(policyPath, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
+				}
+				if mode == "unreadable" {
+					if err := os.Chmod(policyPath, 0o000); err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = os.Chmod(policyPath, 0o600) }()
 				}
 			}
 			output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
