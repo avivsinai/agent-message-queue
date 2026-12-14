@@ -20,6 +20,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -357,19 +358,36 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
 }
 
-// A board started by a seat must refuse owner answers before delivery.
 func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 	t.Parallel()
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), time.Now(), "test")
 	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
 	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
-	state := board.Snapshot{Messages: map[string]board.Message{
+	state.Messages = map[string]board.Message{
 		a + "#" + id: {Key: a + "#" + id, ID: id},
 		b + "#" + id: {Key: b + "#" + id, ID: id},
-	}}
-	public := board.PublicMessageKey(a + "#" + id)
+	}
+	public := model.PublicMessageKey(a + "#" + id)
+	state.Messages[public] = board.Message{Key: public, ID: id}
 	for _, action := range []string{"answer", "overrule", "withdraw-order", "change-order"} {
 		t.Run(action, func(t *testing.T) {
-			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
+			_, err := planOwnerMessage("/r/base", state, model, board.AnswerRequest{Action: action, Item: public})
 			if err == nil || !strings.Contains(err.Error(), "message not found") {
 				t.Fatalf("ambiguous public key reached owner planning: %v", err)
 			}
@@ -390,7 +408,7 @@ func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
 	cfg := board.DefaultConfig()
 	cfg.ObligationMaxAge = "1ns"
 	model := state.ProjectFresh(cfg, time.Now(), "test", f.store.Freshness())
-	publicKey := board.PublicMessageKey(f.key)
+	publicKey := model.PublicMessageKey(f.key)
 	if model.Inbox.Older == nil || len(model.Inbox.Older.Owner) != 1 || model.Inbox.Older.Owner[0].ID != publicKey {
 		t.Fatalf("older owner projection = %+v", model.Inbox.Older)
 	}
@@ -437,6 +455,22 @@ func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	}
 	if got := len(f.answers(t)); got != 0 {
 		t.Fatalf("seat actor delivered %d owner answers", got)
+	}
+}
+
+func TestOwnerAnswerAllowsLegacyAccountAliasNotice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeLegacyAccountAliasConfig(t, "openai", filepath.Join(home, ".codex"))
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("answer with retired alias notice status = %d: %s", w.Code, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 1 {
+		t.Fatalf("retired alias notice blocked owner delivery: %d answers", got)
 	}
 }
 

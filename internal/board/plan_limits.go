@@ -22,7 +22,7 @@ const LimitsStaleAfter = 15 * time.Minute
 // reading replaces old rollout facts without re-counting login or session
 // totals itself; same-account homes coalesce after R has established them.
 // now dates each reading's status.
-func WithPlanLimits(rep usage.Report, r facts.Result, now time.Time) usage.Report {
+func WithPlanLimits(labelKey []byte, rep usage.Report, r facts.Result, now time.Time) usage.Report {
 	out := rep
 	type homeRef struct{ harness, home string }
 	partialHomes := map[homeRef]bool{}
@@ -82,7 +82,7 @@ func WithPlanLimits(rep usage.Report, r facts.Result, now time.Time) usage.Repor
 			}
 		}
 	}
-	applyDeclarations(&out)
+	applyDeclarations(labelKey, &out)
 	resolveActiveHomes(out.Accounts, r, ambiguous)
 	return out
 }
@@ -1015,7 +1015,7 @@ func sessionInHome(path, home string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func applyDeclarations(rep *usage.Report) {
+func applyDeclarations(labelKey []byte, rep *usage.Report) {
 	if len(rep.Declared) == 0 {
 		return
 	}
@@ -1054,7 +1054,7 @@ func applyDeclarations(rep *usage.Report) {
 			if a.RemoteKey != "" && owners[key] != a.RemoteKey {
 				continue
 			}
-			for _, declarationKey := range []string{key, usage.AccountHomeAlias(a.Provider, home)} {
+			for _, declarationKey := range []string{key, AccountHomeAlias(labelKey, a.Provider, home)} {
 				cfg := rep.Declared[declarationKey]
 				if cfg.Kind != "" {
 					kindConflict = kindConflict || inherited.Kind != "" && inherited.Kind != cfg.Kind

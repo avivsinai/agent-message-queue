@@ -1,7 +1,10 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,7 +75,7 @@ func publicCardPaths(project string, card Card) Card {
 // private card used to resolve aliases or build its actions.
 func PublicCard(m Model, card Card) Card {
 	card = publicCardPaths(m.Project, card)
-	publicMessageCard(&card)
+	publicMessageCard(&card, m.labelKey)
 	return card
 }
 
@@ -116,7 +119,56 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 	return base
 }
 
-func publicAccountKey(key string) string {
+// AccountHomeAlias is the install-scoped public declaration key for a
+// provider home whose absolute path must stay private.
+func AccountHomeAlias(labelKey []byte, provider, home string) string {
+	return provider + "@container:" + keyedLabel(labelKey, "account-home", provider, usage.CanonicalHome(home))[:12]
+}
+
+func legacyAccountHomeAlias(provider, home string) string {
+	sum := sha256.Sum256([]byte("container\x00account-home\x00" + provider + "\x00" + usage.CanonicalHome(home)))
+	return provider + "@container:" + hex.EncodeToString(sum[:6])
+}
+
+type accountHomeAliasRetirement struct{ legacy, current string }
+
+// RetireLegacyAccountHomeAliases ignores exact pre-keyed aliases with a
+// non-fatal migration notice. Other opaque declarations remain untouched.
+func RetireLegacyAccountHomeAliases(path string, settings *usage.Settings) ([]string, error) {
+	if len(settings.Config.Accounts) == 0 {
+		return nil, nil
+	}
+	labelKey, err := loadBoardLabelKey()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var rows []accountHomeAliasRetirement
+	for declared := range settings.Config.Accounts {
+		provider, selector, ok := strings.Cut(declared, "@")
+		if !ok || !strings.HasPrefix(selector, "container:") {
+			continue
+		}
+		for _, homes := range settings.Config.Homes {
+			for _, home := range homes {
+				if legacyAccountHomeAlias(provider, home) != declared || seen[declared] {
+					continue
+				}
+				seen[declared] = true
+				rows = append(rows, accountHomeAliasRetirement{legacy: declared, current: AccountHomeAlias(labelKey, provider, home)})
+			}
+		}
+	}
+	slices.SortFunc(rows, func(a, b accountHomeAliasRetirement) int { return strings.Compare(a.legacy, b.legacy) })
+	var notices []string
+	for _, row := range rows {
+		delete(settings.Config.Accounts, row.legacy)
+		notices = append(notices, fmt.Sprintf("%s: usage.accounts[%q]: from an older board version; use %s; ignored", path, row.legacy, row.current))
+	}
+	return notices, nil
+}
+
+func publicAccountKey(labelKey []byte, key string) string {
 	for _, separator := range []string{"@", ":"} {
 		prefix, path, found := strings.Cut(key, separator)
 		if !found || !filepath.IsAbs(path) {
@@ -139,9 +191,9 @@ func publicAccountKey(key string) string {
 		}
 		normalized, valid := usage.NormalizeAccountDeclarationKey(candidate, home)
 		if !valid || normalized != usage.AccountKey("", provider, path, "") || clean(candidate) != candidate {
-			candidate = usage.AccountHomeAlias(provider, path)
+			candidate = AccountHomeAlias(labelKey, provider, path)
 		}
-		if candidate == usage.AccountHomeAlias(provider, path) {
+		if candidate == AccountHomeAlias(labelKey, provider, path) {
 			normalized, valid = usage.NormalizeAccountDeclarationKey(candidate, home)
 			if !valid || normalized != candidate {
 				return ""
@@ -152,8 +204,8 @@ func publicAccountKey(key string) string {
 	return clean(key)
 }
 
-func publicAccountUsageKey(account AccountUsage) string {
-	key := publicAccountKey(account.Key)
+func publicAccountUsageKey(labelKey []byte, account AccountUsage) string {
+	key := publicAccountKey(labelKey, account.Key)
 	if account.Unattributed && key != "" && !strings.HasSuffix(key, "#unattributed") {
 		key += "#unattributed"
 	}
@@ -162,14 +214,14 @@ func publicAccountUsageKey(account AccountUsage) string {
 
 // publicAccountKeyPaths labels display keys while retaining the private
 // listing and model-stop evidence that HTML Floor rendering still reads.
-func publicAccountKeyPaths(view *UsageView) *UsageView {
+func publicAccountKeyPaths(labelKey []byte, view *UsageView) *UsageView {
 	if view == nil {
 		return nil
 	}
 	out := *view
 	out.Accounts = slices.Clone(view.Accounts)
 	for i := range out.Accounts {
-		out.Accounts[i].Key = publicAccountUsageKey(out.Accounts[i])
+		out.Accounts[i].Key = publicAccountUsageKey(labelKey, out.Accounts[i])
 	}
 	return &out
 }
@@ -299,7 +351,7 @@ const privateWorktreeDisplayReason = "No copy command: the worktree path has dis
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
-	m.Usage = publicAccountKeyPaths(m.Usage)
+	m.Usage = publicAccountKeyPaths(m.labelKey, m.Usage)
 	m.Sources = slices.Clone(m.Sources)
 	for i := range m.Sources {
 		m.Sources[i].Version = clean(m.Sources[i].Version)
@@ -308,6 +360,7 @@ func publicPathModel(m Model) Model {
 	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
 	for i, entry := range m.Catalogue {
 		m.Catalogue[i] = publicCatalogueEntryPaths(project, entry)
+		publicMessageCatalogue(&m.Catalogue[i], m.labelKey)
 	}
 	m.Columns = append([]ColumnView(nil), m.Columns...)
 	for i, column := range m.Columns {
@@ -341,6 +394,9 @@ func publicPathModel(m Model) Model {
 		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
 	}
 	publicMessageReferences(&m)
+	for i := range m.Sources {
+		m.Sources[i].labelKey = m.labelKey
+	}
 	return m
 }
 

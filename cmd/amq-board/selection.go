@@ -34,6 +34,9 @@ func writeSelection(ctx context.Context, w io.Writer, state board.Snapshot, m bo
 	}
 	card, err := taskCard(m, id)
 	if err != nil {
+		if state.IsLegacyPublicTaskAlias(task) {
+			return exitcode.UsageError("this ID is from an older board version; run amq-board catalogue to get the current one")
+		}
 		return err
 	}
 	if err := state.FillCard(&card, asJSON); err != nil {

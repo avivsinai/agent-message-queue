@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestStandingOrderChangeWritesReplacementFirst(t *testing.T) {
@@ -80,17 +82,33 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 	)
 	rawKey := base + "#" + id
 	legacyKey := base + "#" + legacyID
-	state := board.Snapshot{Messages: map[string]board.Message{
+	storeRoot := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(storeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(storeRoot, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), time.Now(), "test")
+	publicMessageKey := model.PublicMessageKey
+	state.Messages = map[string]board.Message{
 		rawKey:    {Key: rawKey, ID: id, Body: body},
 		legacyKey: {Key: legacyKey, ID: legacyID, Body: "Keep legacy orders project-wide."},
-	}}
-	model := board.Model{
-		Orders: []board.StandingOrder{
-			{Key: board.PublicMessageKey(legacyKey), ID: legacyID, Sender: "user", Created: "2026-01-01T00:00:00Z", Body: "Keep legacy orders project-wide.", Audience: "All seats in this project"},
-			{Key: board.PublicMessageKey(rawKey), ID: id, Sender: "user", Created: "2026-01-01T00:00:00Z", Body: body, AudienceRole: "reviewer", Audience: "Role: reviewer"},
-		},
-		Roster: []board.RosterSession{{Agents: []board.RosterAgent{{RosterEntry: board.RosterEntry{Handle: "worker", ValidHandle: true}}}}},
 	}
+	model.Orders = []board.StandingOrder{
+		{Key: publicMessageKey(legacyKey), ID: legacyID, Sender: "user", Created: "2026-01-01T00:00:00Z", Body: "Keep legacy orders project-wide.", Audience: "All seats in this project"},
+		{Key: publicMessageKey(rawKey), ID: id, Sender: "user", Created: "2026-01-01T00:00:00Z", Body: body, AudienceRole: "reviewer", Audience: "Role: reviewer"},
+	}
+	model.Roster = []board.RosterSession{{Agents: []board.RosterAgent{{RosterEntry: board.RosterEntry{Handle: "worker", ValidHandle: true}}}}}
 	view, err := board.SelectView(t.Context(), "orders", state, &model, false)
 	if err != nil {
 		t.Fatal(err)

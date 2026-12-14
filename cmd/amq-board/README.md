@@ -767,7 +767,9 @@ user's home print as `provider@~/relative`; other homes print as
 `provider@container:<opaque>`. The board falls back to the opaque alias when
 the home-relative form does not round-trip through settings. Both forms are
 accepted and declare the same account without publishing its absolute path.
-A declared
+Opaque aliases are scoped to this install's `board-label-key`. An alias from
+an older, pre-keyed board version is ignored with a non-fatal migration notice
+that names the current replacement. A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged
@@ -1611,7 +1613,9 @@ the base with an opaque reference before `#`, so delivery copies share one
 ref. Message namespaces, roots and copy roots use opaque references too.
 Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
 standing-order withdrawal actions resolve these public keys against the
-private exact keys; legacy raw keys still work. Source anchors use their own
+private exact keys; exact private raw keys still work. A retired unsalted
+public key is refused with a command that prints its current keyed form.
+Source anchors use their own
 source path's basename, such as `beads:beads.db:task-1`, and resolve through
 `--task`. Printed thread and settlement commands route through
 `amq env --session` and the project identity check, not a raw queue root;
@@ -1727,8 +1731,17 @@ transcript paths, per-file model stops, usage-listing IDs and raw roster working
 directories; the private board snapshot retains the evidence needed for Floor
 attribution, retry decisions and launch identity joins.
 Native container IDs in items, source facts, catalogue facts and related records
-are `container:<12 hex>` references. The hash input is `container`, the source
-kind and the raw ID, separated by NUL bytes. Native namespaces become
+are `container:<12 hex>` references. Random native UUID container references
+and usage account keys retain their source-qualified SHA-256 form.
+Path-derived Codex and Claude home/list namespaces, AMQ roots, message keys,
+duplicate-worktree suffixes and machine-history project IDs use HMAC-SHA-256
+with domain separation instead. The key is 32 random bytes in
+`~/.amq/board-label-key`, created once under a lock with mode `0600` and a
+private `0700` parent on Unix. It never enters public output or bridge
+payloads, and labels are scoped to one install. A corrupt, unsafe, unreadable
+or replaced key stops the board; there is no unsalted fallback. Losing the key
+rotates labels. Raw private records remain readable, but old HMAC values
+cannot be recovered. Native namespaces become
 `<source>:<opaque ID>`, without a config home. Claude namespace hashes cover
 the complete home/list key, so equal list IDs in different homes stay distinct;
 the container reference still hashes the raw list ID. Aliases and admission
@@ -1736,8 +1749,9 @@ anchors have the form `<source>:<opaque ID>:<task ID>`. Alias slices are copied 
 private task joins and source evidence stay raw.
 The work-item ID itself is unchanged. A previously saved Claude alias with a
 raw list ID or Codex alias with a raw goal namespace reports `task not found`
-from `--task`. Use the `task-...` card ID or the new public alias printed by
-the board. Without these keys, the
+from `--task`. A retired unsalted public alias reports the exact `amq-board
+catalogue` command for finding its current keyed form. Use the
+`task-...` card ID or the new public alias printed by the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
@@ -2023,7 +2037,8 @@ its listener handover.
 
 - On macOS the agents end in `amq-board.HASH.plist` and
   `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
-  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
+  `HASH` remains the unsalted store digest, so the service identity does not
+  rotate when `board-label-key` is lost. The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
   and watch output; the page uses `serve.log` beside it. Each has one rotated
   copy and holds at most 1 MiB.
 - On Linux the units end in `amq-board-HASH.service` and
