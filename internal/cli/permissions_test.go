@@ -405,6 +405,55 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	}
 }
 
+func TestPermissionsQueueStatusReadOnlyStoreKeepsFallback(t *testing.T) {
+	home := permissionTestHome(t)
+	rootPath := t.TempDir()
+	if err := fsq.EnsureAgentDirs(rootPath, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", rootPath)
+	t.Setenv("AM_ME", "agent")
+	permissionInstallGateHook(t, home)
+	permissionPhoneBinding(t, rootPath, "agent")
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := permlearn.RecordEvent(root, permissionTestEvent(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(rootPath, "extensions", "permlearn")
+	before, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(stateDir, 0o700) }()
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+		t.Fatalf("read-only queue status = %s, %v", output, err)
+	}
+	after, err := os.ReadDir(stateDir)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("status changed store files: before %d, after %d, %v", len(before), len(after), err)
+	}
+}
+
 func TestPermissionsQueueOwnerTerminalCanBlock(t *testing.T) {
 	permissionTestHome(t)
 	rootPath := t.TempDir()

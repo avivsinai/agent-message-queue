@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -109,7 +110,35 @@ func runPermissionsStatus(args []string) error {
 			phoneTarget = name
 		}
 	}
-	return permissionsStatus(phoneTarget != "", len(records), nil, jsonOutput)
+	ownsQuestions := phoneTarget != ""
+	if ownsQuestions && permissionStoreWritable(rootPath) != nil {
+		ownsQuestions = false
+	}
+	return permissionsStatus(ownsQuestions, len(records), nil, jsonOutput)
+}
+
+func permissionStoreWritable(rootPath string) error {
+	stateFile := filepath.Join(rootPath, "extensions", "permlearn", "state.json")
+	if _, err := os.Lstat(stateFile); err == nil {
+		if err := permissionPathWritable(stateFile); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	path := stateFile
+	for {
+		path = filepath.Dir(path)
+		if _, err := os.Lstat(path); err == nil {
+			return permissionPathWritable(path)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return fmt.Errorf("permission learning store has no writable destination")
+		}
+	}
 }
 
 func permissionsStatus(owns bool, records int, warning error, jsonOutput bool) error {
