@@ -128,7 +128,13 @@ func externalGateFixture(t *testing.T) (string, string) {
 
 func approvalFixture(t *testing.T, cwd, command string) (string, string, string, string) {
 	t.Helper()
+	command = withTestMergeHead(command)
 	home, dir := externalGateFixture(t)
+	return approvalFixtureAtHome(t, home, dir, cwd, command)
+}
+
+func approvalFixtureAtHome(t *testing.T, home, dir, cwd, command string) (string, string, string, string) {
+	t.Helper()
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")
 	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -175,50 +181,116 @@ func TestGatePhoneDialogShowsClaimingWorktree(t *testing.T) {
 }
 
 func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
-	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
-	published := 0
-	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
-	h.openDialog = func(dir string, req dialog.Request) error {
-		published++
-		if req.ApprovalRequest == "" || req.ToolCallID == "" {
-			return fmt.Errorf("dialog published without approval identity")
-		}
-		scope, err := openGateScope(home, "fixture-session")
-		if err != nil {
-			return err
-		}
-		defer scope.Close()
-		requests, err := scope.Store().List(time.Now())
-		if err != nil {
-			return err
-		}
-		for _, request := range requests {
-			if request.ID == req.ApprovalRequest && (request.DialogID != req.ID || request.ToolCallID != req.ToolCallID) {
-				return fmt.Errorf("dialog published before its reservation was bound")
+	for _, test := range []struct {
+		name     string
+		wantText string
+		fixture  func(*testing.T) (string, string, string, string)
+	}{
+		{name: "native merge", wantText: "PR #42 (github.com/example/project) head: " + testPullRequestHead, fixture: func(t *testing.T) (string, string, string, string) {
+			return approvalFixture(t, t.TempDir(), "gh pr merge 42 --repo github.com/example/project")
+		}},
+		{name: "shared checkout", fixture: func(t *testing.T) (string, string, string, string) {
+			repo, home := setupSharedCheckoutApproval(t)
+			dir, err := dialog.DirFor("gate-native")
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		return dialog.Open(dir, req)
+			return approvalFixtureAtHome(t, home, dir, repo, "git restore .")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, dir, _, input := test.fixture(t)
+			published := 0
+			h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+			h.openDialog = func(dir string, req dialog.Request) error {
+				published++
+				if req.ApprovalRequest == "" || req.ToolCallID == "" {
+					return fmt.Errorf("dialog published without approval identity")
+				}
+				scope, err := openGateScope(home, "fixture-session")
+				if err != nil {
+					return err
+				}
+				defer scope.Close()
+				requests, err := scope.Store().List(time.Now())
+				if err != nil {
+					return err
+				}
+				matched := false
+				for _, request := range requests {
+					if request.ID != req.ApprovalRequest {
+						continue
+					}
+					matched = true
+					if request.DialogID != req.ID || request.ToolCallID != req.ToolCallID {
+						return fmt.Errorf("dialog published before its reservation was bound")
+					}
+				}
+				if !matched {
+					return fmt.Errorf("dialog published without a matching reservation")
+				}
+				return dialog.Open(dir, req)
+			}
+			var output bytes.Buffer
+			done := make(chan struct{})
+			go func() {
+				h.run(strings.NewReader(input), &output, make(chan struct{}))
+				close(done)
+			}()
+			request := openRequest(t, dir)
+			if test.wantText != "" && !strings.Contains(request.Text, test.wantText) {
+				t.Fatalf("approval text = %q; want %q", request.Text, test.wantText)
+			}
+			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("gate permission hook did not end")
+			}
+			if published != 1 || decisionOf(t, output.String())["behavior"] != "allow" {
+				t.Fatalf("publications = %d, output = %q", published, output.String())
+			}
+		})
 	}
-	var output bytes.Buffer
-	done := make(chan struct{})
-	go func() {
-		h.run(strings.NewReader(input), &output, make(chan struct{}))
-		close(done)
-	}()
-	request := openRequest(t, dir)
-	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+}
+
+func TestGateApprovalRejectsChangedAllowWithPendingReservation(t *testing.T) {
+	repo, home := setupSharedCheckoutApproval(t)
+	dir, err := dialog.DirFor("gate-native")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+	_, _, _, input := approvalFixtureAtHome(t, home, dir, repo, "git restore .")
+	var in permissionInput
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("gate permission hook did not end")
+	in.Cwd = filepath.Join(filepath.Dir(repo), "linked")
+	approval, err := openGateApproval(home, in, "gate-native", dialog.Request{ID: dialog.NewID()}, time.Now(), func(dialog.Request) error {
+		return fmt.Errorf("unexpected dialog publish")
+	})
+	if approval == nil || err == nil || !strings.Contains(err.Error(), "facts changed") {
+		t.Fatalf("changed Allow with a pending reservation = approval %p, err %v; want facts-changed error", approval, err)
 	}
-	if published != 1 || decisionOf(t, output.String())["behavior"] != "allow" {
-		t.Fatalf("publications = %d, output = %q", published, output.String())
+	handled, allowed, reason := approval.deny("stale approval facts", time.Now())
+	if !handled || allowed || reason != "stale approval facts" {
+		t.Fatalf("stale approval denial = handled %t, allowed %t, reason %q", handled, allowed, reason)
+	}
+	reservation, err := approval.scope.Store().View(approval.request.ID, time.Now())
+	if err != nil || reservation.Status != actiongate.Denied {
+		t.Fatalf("stale approval reservation = %+v, %v; want denied", reservation, err)
+	}
+	approval.Close()
+	retry, err := openGateApproval(home, in, "gate-native", dialog.Request{ID: dialog.NewID()}, time.Now(), func(dialog.Request) error {
+		return fmt.Errorf("unexpected dialog publish")
+	})
+	if err != nil || retry != nil {
+		t.Fatalf("ordinary dialog after denied stale reservation = approval %p, err %v", retry, err)
 	}
 }
 
@@ -803,7 +875,7 @@ func TestGateTranscriptFailureDoesNotReleaseApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer scope.Close()
-	input := []byte(`{"command":"gh pr merge 42"}`)
+	input := []byte(testMergeInput())
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
 		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: input}
 	text, complete := dialogText("Bash", cwd, input)
@@ -1011,17 +1083,17 @@ func TestGatePermissionCannotApplySessionGrant(t *testing.T) {
 
 func TestToolWatchSeesExactResultAlreadyInTranscript(t *testing.T) {
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")
-	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":` + string(testMergeInput()) + `}]}}` + "\n" +
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	locate := func() (string, error) { return transcript, nil }
-	watch := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_fixture")
+	watch := newToolWatch(locate, false, "Bash", testMergeInput(), "toolu_fixture")
 	if !watch.completed || !watch.answered() {
 		t.Fatalf("initial result was lost: %+v", watch)
 	}
-	other := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_other")
+	other := newToolWatch(locate, false, "Bash", testMergeInput(), "toolu_other")
 	if other.completed || other.answered() {
 		t.Fatalf("different tool call completed this watch: %+v", other)
 	}
@@ -1032,7 +1104,7 @@ func TestGateNativeResultSpendsOnlyOnce(t *testing.T) {
 	home, dir, transcript, input := approvalFixture(t, cwd, "gh pr merge 42")
 	wait := runHook(t, input)
 	_ = openRequest(t, dir)
-	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":` + string(testMergeInput()) + `}]}}` + "\n" +
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)

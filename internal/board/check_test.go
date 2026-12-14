@@ -839,6 +839,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		{role: "lead", handle: "ordinary-seat"},
 		{role: "coordinator", handle: "ordinary-seat"},
 		{role: "reviewer", handle: "ordinary-seat"},
+		{role: "consultant", handle: "ordinary-seat"},
 		{role: "builder", handle: "lead-named-seat", wantIdle: true},
 		{role: "coder", handle: "ordinary-seat", wantIdle: true},
 		{handle: "lead-named-seat", wantIdle: true},

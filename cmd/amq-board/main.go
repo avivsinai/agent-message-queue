@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -476,9 +477,13 @@ func (r execRunner) runWithoutEnv(ctx context.Context, dir string, argv []string
 	return r.Run(ctx, dir, argv)
 }
 
-// pipeCloseDelay bounds how long a finished or cancelled command may keep
+// pipeCloseDelay bounds how long a failed or cancelled command may keep
 // its output pipes open through a descendant that outlived the kill.
 const pipeCloseDelay = 200 * time.Millisecond
+
+// successOutputGrace is far above scheduler delays, while still bounding a
+// board call whose command leaves a descendant holding its output open.
+const successOutputGrace = 5 * time.Second
 
 // RunLimited holds at most maxOut bytes of stdout; past maxOut it kills the
 // command instead of buffering more. On cancellation or overflow the whole
@@ -519,10 +524,104 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	}
 	stdout := &limitBuffer{max: maxOut, overflow: cancel}
 	var stderr tailBuffer
-	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stdoutReader.Close() }()
+	defer func() { _ = stdoutWriter.Close() }()
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stderrReader.Close() }()
+	defer func() { _ = stderrWriter.Close() }()
+	commandIn, err := prepareCommandStdin(cmd, r.stdin)
+	if err != nil {
+		return nil, err
+	}
+	defer commandIn.close()
+	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
 	killProcessGroupOnCancel(cmd)
-	cmd.WaitDelay = pipeCloseDelay
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	// Only the children retain the write sides. A successful exit reads until
+	// EOF, however long the scheduler delays the copies or a descendant holds
+	// output open. Cancellation and failed exits retain the bounded close.
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
+	commandIn.start()
+	closeInput := commandIn.close
+	closeReaders := func() {
+		closeInput()
+		_ = stdoutReader.Close()
+		_ = stderrReader.Close()
+	}
+	stopPipeClose := context.AfterFunc(ctx, func() {
+		time.AfterFunc(pipeCloseDelay, closeReaders)
+	})
+	defer stopPipeClose()
+	copyResults := make(chan error, 2)
+	var copyGroup sync.WaitGroup
+	copyGroup.Add(2)
+	go func() {
+		defer copyGroup.Done()
+		_, err := io.Copy(stdout, stdoutReader)
+		if err != nil {
+			err = fmt.Errorf("stdout: %w", err)
+		}
+		copyResults <- err
+	}()
+	go func() {
+		defer copyGroup.Done()
+		_, err := io.Copy(&stderr, stderrReader)
+		if err != nil {
+			err = fmt.Errorf("stderr: %w", err)
+		}
+		copyResults <- err
+	}()
+	copied := make(chan struct{})
+	go func() {
+		copyGroup.Wait()
+		close(copied)
+	}()
+	err = cmd.Wait()
+	if err != nil {
+		time.AfterFunc(pipeCloseDelay, closeReaders)
+		<-copied
+	} else {
+		grace := time.NewTimer(successOutputGrace)
+		select {
+		case <-copied:
+			_ = grace.Stop()
+		case <-grace.C:
+			select {
+			case <-copied:
+			default:
+				closeReaders()
+				<-copied
+				log.Printf("amq-board: %s command output held open by a descendant after exit; closed after %s", argv[0], successOutputGrace)
+			}
+		}
+	}
+	inputErr := commandIn.finish()
+	preserveError := false
+	outputErr := errors.Join(<-copyResults, <-copyResults)
+	if err == nil && outputErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else {
+			err = fmt.Errorf("%s: incomplete output: %w", argv[0], outputErr)
+			preserveError = true
+		}
+	}
+	if err == nil {
+		if inputErr != nil {
+			err = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
+			preserveError = true
+		}
+	}
 	if stdout.over {
 		err := fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
 		logPrivateCommandError(argv, err)
@@ -533,6 +632,10 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 			err := fmt.Errorf("%s: %w", argv[0], ctxErr)
 			logPrivateCommandError(argv, err)
 			return nil, err
+		}
+		if preserveError {
+			logPrivateCommandError(argv, err)
+			return stdout.buf, err
 		}
 		// Structured JSON errors such as bd's no_beads_directory belong to
 		// stdout and may be the only stdout even when the command fails.
@@ -564,7 +667,8 @@ func logPrivateCommandError(argv []string, err error) {
 
 // RunStream streams stdout of one command up to maxOut bytes into consume
 // without buffering the full output in memory. On overflow or cancellation the
-// whole process group is killed, matching RunLimited.
+// whole process group is killed, matching RunLimited. Stdout is read until
+// EOF; WaitDelay bounds only a stderr pipe that a descendant holds open.
 func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error {
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
@@ -590,6 +694,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	if argv[0] == "git" {
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
 	}
+	commandIn, err := prepareCommandStdin(cmd, r.stdin)
+	if err != nil {
+		return err
+	}
+	defer commandIn.close()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -601,6 +710,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	commandIn.start()
+	stopInputClose := context.AfterFunc(ctx, func() {
+		time.AfterFunc(pipeCloseDelay, commandIn.close)
+	})
+	defer stopInputClose()
 	lr := &limitReader{r: pipe, max: maxOut, overflow: cancel}
 	consumeErr := consume(lr)
 	cancelledByConsume := false
@@ -611,12 +725,27 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 		_, _ = io.Copy(io.Discard, lr)
 	}
 	waitErr := cmd.Wait()
+	inputErr := commandIn.finish()
+	preserveWaitErr := false
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = fmt.Errorf("%s: incomplete output: %w", argv[0], waitErr)
+		preserveWaitErr = true
+	}
+	if waitErr == nil {
+		if inputErr != nil {
+			waitErr = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
+			preserveWaitErr = true
+		}
+	}
 	if lr.over {
 		return fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
 	}
 	if waitErr != nil {
 		if ctxErr := parentCtx.Err(); ctxErr != nil {
 			return fmt.Errorf("%s: %w", argv[0], ctxErr)
+		}
+		if preserveWaitErr {
+			return waitErr
 		}
 		if !cancelledByConsume || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0) {
 			if len(stderr.buf) == 0 {

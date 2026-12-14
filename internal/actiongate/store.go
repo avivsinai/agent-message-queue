@@ -71,7 +71,7 @@ func channelAvailable(channel string) bool {
 }
 
 func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Request {
-	return Request{
+	request := Request{
 		Fingerprint: fp, ToolName: call.Facts.ToolName, ToolDigest: toolDigest, PolicyRevision: revision,
 		OwnerPubKey: call.OwnerPubKey, AgentPubKey: call.AgentPubKey,
 		Actor: call.Actor, BaseRoot: scope.BaseRoot, QueueSession: scope.QueueSession,
@@ -79,6 +79,12 @@ func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Req
 		Action: call.Match.Action, Target: boundedSummary(call.Match.Target),
 		ToolCallID: call.ToolCallID, PermissionMode: call.PermissionMode,
 	}
+	if call.Match.PullRequest != nil {
+		request.PullRequestTarget = boundedSummary(call.Match.PullRequest.Target)
+		request.PullRequestRepo = boundedSummary(call.Match.PullRequest.Repo)
+		request.PullRequestHead = call.Match.PullRequest.Head
+	}
+	return request
 }
 
 // SHORTCUT: fixed cap of 3; make it configurable if real retries need more.
@@ -151,6 +157,10 @@ func (s *Store) PrepareExternal(call Call, now time.Time, verifier ExternalAppro
 func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerifier) (Authorization, error) {
 	if s == nil || now.IsZero() || !validID(call.ToolCallID) {
 		return denied("invalid tool-call metadata")
+	}
+	if call.Match.PullRequest != nil && (call.Facts.PullRequestTarget != call.Match.PullRequest.Target ||
+		call.Facts.PullRequestRepo != call.Match.PullRequest.Repo || call.Facts.PullRequestHead != call.Match.PullRequest.Head) {
+		return denied("pull request identity facts do not match")
 	}
 	revision, fp, toolDigest, err := fingerprintParts(call.Policy, call.Actor, s.scope, call.Facts)
 	if err != nil {
