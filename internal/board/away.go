@@ -146,44 +146,46 @@ func (s *Snapshot) retainAwayPeriods(now time.Time) error {
 		return err
 	}
 	_, asks, _, _, _, _, _ := s.projectAsksAndDoorsAt(DefaultConfig(), time.Time{}, time.Time{})
-	var oldestAsk time.Time
+	type clock struct {
+		created time.Time
+		paused  time.Time
+	}
+	clocks := make([]clock, 0, len(asks))
 	for _, ask := range asks {
-		if ask.Human && !ask.Ruling && !ask.Opened.IsZero() && (oldestAsk.IsZero() || ask.Opened.Before(oldestAsk)) {
-			oldestAsk = ask.Opened
+		if ask.Human && !ask.Ruling && !ask.ReplyBy.IsZero() {
+			clocks = append(clocks, clock{created: ask.Opened, paused: pausedDeadline(ask.Opened, ask.ReplyBy, s.AwayPeriods)})
 		}
 	}
 	window := decidedWindow(s.Input.Config)
-	var oldestDecision time.Time
-	if window > 0 {
-		for key, message := range s.Messages {
-			if message.Kind != format.KindDecision || message.From == reservedHuman || !slices.Contains(message.To, reservedHuman) {
-				continue
-			}
-			created, err := time.Parse(time.RFC3339Nano, message.Created)
-			if err != nil {
-				continue
-			}
-			decision, ok, _ := s.messageDecision(key)
-			if !ok || decision.Decided == "" || decision.IsOneWayDoor() {
-				continue
-			}
-			if pausedDeadline(created, created.Add(window), s.AwayPeriods).Before(now) {
-				continue
-			}
-			if oldestDecision.IsZero() || created.Before(oldestDecision) {
-				oldestDecision = created
-			}
+	for key, message := range s.Messages {
+		if message.Kind != format.KindDecision || message.From == reservedHuman || !slices.Contains(message.To, reservedHuman) {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			continue
+		}
+		decision, ok, _ := s.messageDecision(key)
+		if !ok || decision.Decided == "" || decision.IsOneWayDoor() {
+			continue
+		}
+		paused := pausedDeadline(created, created.Add(window), s.AwayPeriods)
+		if !paused.Before(now) {
+			clocks = append(clocks, clock{created: created, paused: paused})
 		}
 	}
 	kept := make([]AwayPeriod, 0, len(s.AwayPeriods))
 	for _, period := range s.AwayPeriods {
-		end := period.end()
-		beforeAsk := oldestAsk.IsZero() || end.Before(oldestAsk)
-		beforeDecision := oldestDecision.IsZero() || end.Before(oldestDecision)
-		if end.Before(now) && beforeAsk && beforeDecision {
-			continue
+		keep := !period.Until.Before(now)
+		for _, clock := range clocks {
+			if keep {
+				break
+			}
+			keep = period.Until.After(clock.created) && period.StartedAt.Before(clock.paused)
 		}
-		kept = append(kept, period)
+		if keep {
+			kept = append(kept, period)
+		}
 	}
 	s.AwayPeriods = kept
 	return nil
