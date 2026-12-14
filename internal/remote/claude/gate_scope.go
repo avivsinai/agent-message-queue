@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
@@ -46,10 +47,9 @@ func openGateScope(home, session string) (*gateScope, error) {
 		}
 	}
 	if queue {
-		if name, err := LearningQuestionMailbox(home, rootPath, actor, session); err != nil {
+		if name, err := dialog.FindBinding(rootPath, actor, session); err != nil {
 			return nil, err
 		} else if name != "" {
-			phone = true
 			bound, err := binding.ReadNamed(name)
 			if err != nil {
 				return nil, err
@@ -58,6 +58,11 @@ func openGateScope(home, session string) (*gateScope, error) {
 				actor = bound.Handle
 			}
 		}
+		name, err := LearningQuestionMailbox(home, rootPath, actor, session)
+		if err != nil {
+			return nil, err
+		}
+		phone = name != ""
 	}
 	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue, phone: phone}
 	if queue {

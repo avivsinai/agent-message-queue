@@ -177,6 +177,72 @@ func TestGateLearningUnboundQueueRecordsWithoutPublishing(t *testing.T) {
 	}
 }
 
+func TestGateLearningDisabledPolicyCreatesNoStateOrLock(t *testing.T) {
+	home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, handle := range []string{"agent", "user"} {
+		if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AM_ROOT", queue)
+	t.Setenv("AM_ME", "agent")
+	payload := strings.Replace(gatePayload(cwd, "make test"), `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PermissionDenied"`, 1)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 || output.Len() != 0 {
+		t.Fatalf("denied hook: exit = %d, output = %q", code, output.String())
+	}
+	for _, name := range []string{"state.json", "state.lock"} {
+		if _, err := os.Stat(filepath.Join(queue, "extensions", "permlearn", name)); !os.IsNotExist(err) {
+			t.Fatalf("disabled policy created %s: %v", name, err)
+		}
+	}
+}
+
+func TestGateLearningBindingErrorKeepsGateDenial(t *testing.T) {
+	home, queue, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, handle := range []string{"agent", "user"} {
+		if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".amq", "remote"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, ".amq", "remote", "bindings")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(queue, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(queue, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", queue)
+	t.Setenv("AM_ME", "agent")
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "git status")), &output); code != 0 {
+		t.Fatalf("gate exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "deny" || !strings.Contains(reason, "gate scope:") {
+		t.Fatalf("binding error decision = %q, reason = %q", decision, reason)
+	}
+}
+
 func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 	for _, mode := range []string{"unbound", "mailbox", "mailbox-partial-hooks", "native", "mailbox-other-root"} {
 		t.Run(mode, func(t *testing.T) {
@@ -192,6 +258,12 @@ func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 				if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := os.MkdirAll(filepath.Join(queue, "meta"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(queue, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+				t.Fatal(err)
 			}
 			t.Setenv("AM_ROOT", queue)
 			t.Setenv("AM_ME", "agent")
