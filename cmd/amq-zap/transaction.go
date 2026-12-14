@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -52,7 +51,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
 	}
 	if op == "recover" {
-		if err := zaptx.Activate(context.Background(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees}); err != nil {
+		if err := zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees}); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)
