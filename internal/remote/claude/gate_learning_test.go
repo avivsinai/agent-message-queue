@@ -132,7 +132,7 @@ func TestGateLearningQueuePublishesOneW19Question(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	scope := &gateScope{root: root, actor: "agent", queue: true}
+	scope := &gateScope{root: root, actor: "agent", queue: true, phone: true}
 	recordGateLearning(scope, []byte(gatePayload(cwd, "make test")), gate.Result{Decision: gate.Deny}, cwd)
 	matches, err := filepath.Glob(filepath.Join(queue, "agents", "user", "inbox", "new", "*.md"))
 	if err != nil || len(matches) != 1 {
@@ -147,6 +147,31 @@ func TestGateLearningQueuePublishesOneW19Question(t *testing.T) {
 	}
 	if message.Header.Context[format.TaskRefKey] == "" {
 		t.Fatal("learning task ref is missing")
+	}
+}
+
+func TestGateLearningUnboundQueueRecordsWithoutPublishing(t *testing.T) {
+	cwd, queue := t.TempDir(), t.TempDir()
+	if err := fsq.EnsureAgentDirs(queue, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(queue, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	scope := &gateScope{root: root, actor: "agent", queue: true}
+	recordGateLearning(scope, []byte(gatePayload(cwd, "make test")), gate.Result{Decision: gate.Deny}, cwd)
+	matches, err := filepath.Glob(filepath.Join(queue, "agents", "user", "inbox", "new", "*.md"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("unbound seat published = %v, %v", matches, err)
+	}
+	if _, err := os.Stat(filepath.Join(queue, "extensions", "permlearn", "state.json")); err != nil {
+		t.Fatalf("unbound seat did not record: %v", err)
 	}
 }
 

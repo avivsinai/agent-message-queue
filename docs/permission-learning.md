@@ -30,7 +30,9 @@ Publication commits the question ID, thread, creation time, actor, and content
 digest before delivery. A restart after that commit republishes the same bytes
 and identity. It does not create a second phone ask. After delivery, the
 publisher checks that the record still exists and withdraws the ask if the
-record was evicted.
+record was evicted. A failed first delivery clears its reservation when no
+question file exists. Reserved questions older than 14 days are closed and
+suppressed during the next publication transaction.
 
 At most three questions are open, including committed questions whose delivery
 is not yet marked. A fourth pattern stays pending and unpublished until a
@@ -47,10 +49,13 @@ signed event ID, and decision time in one transaction. The committed AMQ
 question digest is never overwritten. Signed bodies and owner keys are not
 stored.
 
-Store and lock failures are retried three times with a two-second backoff.
-After the final failure AMQ sends exactly one `Not recorded. Answer in the
-terminal.` reply. A failed notice send retries only that notice, never the
-owner's answer. The first verified terminal or phone decision wins.
+Owner-answer store and lock failures are retried three times with a two-second
+backoff. After the final failure AMQ sends exactly one `Not recorded. Answer in
+the terminal.` reply. A failed notice send retries only that notice, never the
+owner's answer. A terminal decision that wins during backoff sends one
+`Not recorded: already decided in the terminal.` reply. W19 close suppression
+instead retries until it succeeds; an unanswered close never sends a failure
+notice. The first verified terminal or phone decision wins.
 
 `amq permissions decide <key> block` records terminal proof and withdraws the
 published phone ask through the ordinary `settled-through` decision marker. For
@@ -75,10 +80,11 @@ conflicting decisions are refused.
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
 AMQ owns the learning questions and the local workflow only records. This
-requires a healthy queue-backed store, both `AM_ROOT` and `AM_ME`, and the
-current complete Claude gate hook group including `PermissionDenied`. Native
-sessions, missing hooks, an unavailable command, corrupt state, or an error
-leave the local question flow active.
+requires a healthy queue-backed store, both `AM_ROOT` and `AM_ME`, a live W19
+binding for that seat, and the current complete Claude gate hook group
+including `PermissionDenied`. An unbound seat records without publishing.
+Native sessions, unbound seats, missing hooks, an unavailable command, corrupt
+state, or an error leave the local question flow active.
 
 `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, and `PermissionDenied` are
 installed together in one atomic settings write. Denied-hook recording and

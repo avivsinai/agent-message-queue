@@ -27,6 +27,7 @@ type gateScope struct {
 	policy     gate.Policy
 	policyRoot string
 	queue      bool
+	phone      bool
 	// readErr refuses new grants while retaining the last good policy. It does
 	// not prevent completion of an already-authorized attempt.
 	readErr error
@@ -35,6 +36,7 @@ type gateScope struct {
 func openGateScope(home, session string) (*gateScope, error) {
 	rootPath, actor := strings.TrimSpace(os.Getenv(sessionpin.EnvRoot)), strings.TrimSpace(os.Getenv(sessionpin.EnvMe))
 	queue := rootPath != "" && actor != ""
+	phone := false
 	if !queue {
 		actor = "native"
 	}
@@ -47,6 +49,7 @@ func openGateScope(home, session string) (*gateScope, error) {
 		if name, err := dialog.FindBinding(rootPath, actor, session); err != nil {
 			return nil, err
 		} else if name != "" {
+			phone = true
 			bound, err := binding.ReadNamed(name)
 			if err != nil {
 				return nil, err
@@ -56,7 +59,7 @@ func openGateScope(home, session string) (*gateScope, error) {
 			}
 		}
 	}
-	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue}
+	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue, phone: phone}
 	if queue {
 		root, membership, err := openQueueGateRoot(rootPath)
 		if err != nil {

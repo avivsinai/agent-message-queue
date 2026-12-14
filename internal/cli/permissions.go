@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -101,8 +102,13 @@ func runPermissionsStatus(args []string) error {
 		return permissionsStatus(false, 0, err, jsonOutput)
 	}
 	home, homeErr := os.UserHomeDir()
-	ownsQuestions := strings.TrimSpace(os.Getenv(envRoot)) != "" && strings.TrimSpace(os.Getenv(envMe)) != "" &&
-		homeErr == nil && claude.InstalledGateLearningHook(home)
+	rootPath, actor := strings.TrimSpace(os.Getenv(envRoot)), strings.TrimSpace(os.Getenv(envMe))
+	phoneTarget := false
+	if rootPath != "" && actor != "" {
+		name, err := dialog.FindBinding(rootPath, actor, "")
+		phoneTarget = err == nil && name != ""
+	}
+	ownsQuestions := phoneTarget && homeErr == nil && claude.InstalledGateLearningHook(home)
 	return permissionsStatus(ownsQuestions, len(records), nil, jsonOutput)
 }
 

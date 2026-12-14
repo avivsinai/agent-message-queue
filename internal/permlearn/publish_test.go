@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -221,6 +222,160 @@ func TestRecordPhoneDecisionRefusalsLeaveStateUnchanged(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPublishDeliveryFailureClearsReservation(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "delivery-failure")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	userPath := filepath.Join(root.Base(), "agents", "user")
+	if err := os.MkdirAll(filepath.Dir(userPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userPath, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := Publish(root, "native", event, now); err == nil {
+			t.Fatal("blocked inbox published")
+		}
+		record, err := (&Store{root: root}).Show(Key(event))
+		if err != nil || record.Question != nil {
+			t.Fatalf("failed delivery retained reservation: %+v, %v", record.Question, err)
+		}
+	}
+	if err := os.Remove(userPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root.Base(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", event, now); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("recovered delivery = %d", len(files))
+	}
+}
+
+func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
+	root := openRecordRoot(t)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	events := make([]Event, 3)
+	for i := range events {
+		events[i] = recordedEvent(t, fmt.Sprintf("lease-%d", i))
+		if _, err := RecordEvent(root, events[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := Publish(root, "native", events[i], now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fourth := recordedEvent(t, "lease-new")
+	if _, err := RecordEvent(root, fourth); err != nil {
+		t.Fatal(err)
+	}
+	expiry := now.Add(14*24*time.Hour + time.Second)
+	if err := Publish(root, "native", fourth, expiry); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 7 {
+		t.Fatalf("three closes, three old questions, one new question = %d files", len(files))
+	}
+	for _, event := range events {
+		record, err := (&Store{root: root}).Show(Key(event))
+		if err != nil || record.Published || !record.SuppressUntil.Equal(expiry.Add(7*24*time.Hour)) {
+			t.Fatalf("expired reservation = %+v, %v", record, err)
+		}
+	}
+	record, err := (&Store{root: root}).Show(Key(fourth))
+	if err != nil || !record.Published {
+		t.Fatalf("lease did not release a slot: %+v, %v", record, err)
+	}
+}
+
+func TestPublishSuppressedBetweenDeliveryAndMarkCloses(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "suppress-before-mark")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if err := deliverQuestion(root, question, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := SuppressQuestion(root, question.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPrepared(root, question, data, now); err == nil {
+		t.Fatal("suppressed mark unexpectedly succeeded")
+	}
+	if files := questionFiles(t, root); len(files) != 2 {
+		t.Fatalf("suppressed delivery was not withdrawn: %d files", len(files))
+	}
+}
+
+func TestPublishW19ClosedBeforeMarkDoesNotCloseAgain(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "w19-closed-before-mark")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if err := deliverQuestion(root, question, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := SuppressQuestionAfterClose(root, question.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPrepared(root, question, data, now); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("W19 close was duplicated: %d files", len(files))
+	}
+}
+
+func TestPublishPrepareAcceptsChangedTextAfterDelivery(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "changed-renderer")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if err := deliverQuestion(root, question, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		record := state.Records[string(Key(event))]
+		record.Event.Part = "new binary"
+		state.Records[string(Key(event))] = record
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", event, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil || !record.Published || record.Question.Digest != question.Digest {
+		t.Fatalf("changed-render retry = %+v, %v", record, err)
 	}
 }
 

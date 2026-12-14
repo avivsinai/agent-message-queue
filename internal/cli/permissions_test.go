@@ -12,7 +12,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -31,6 +33,36 @@ func permissionTestHome(t *testing.T) string {
 		}
 	}
 	return home
+}
+
+func permissionInstallGateHook(t *testing.T, home string) {
+	t.Helper()
+	bin := filepath.Join(home, "amq-test")
+	if err := os.WriteFile(bin, []byte("fixture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := claude.SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := claude.OptInGateHook(home, settings, bin); err != nil || !changed {
+		t.Fatalf("install gate = %t, %v", changed, err)
+	}
+}
+
+func permissionPhoneBinding(t *testing.T, root, actor string) {
+	t.Helper()
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	if err := binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: root, Handle: actor,
+		Holder: holder, Name: "queue", Label: "queue"}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func permissionTestEvent(t *testing.T) permlearn.Event {
@@ -305,6 +337,27 @@ func TestPermissionsQueueStatusWithoutGateHookKeepsFallback(t *testing.T) {
 	}
 }
 
+func TestPermissionsQueueStatusUnboundKeepsFallback(t *testing.T) {
+	home := permissionTestHome(t)
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "agent")
+	permissionInstallGateHook(t, home)
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+		t.Fatalf("unbound queue status = %s, %v", output, err)
+	}
+}
+
 func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	home := permissionTestHome(t)
 	root := t.TempDir()
@@ -313,20 +366,9 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	}
 	t.Setenv("AM_ROOT", root)
 	t.Setenv("AM_ME", "agent")
-	bin := filepath.Join(home, "amq-test")
-	if err := os.WriteFile(bin, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	permissionInstallGateHook(t, home)
+	permissionPhoneBinding(t, root, "agent")
 	settings := claude.SettingsPath(home)
-	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(settings, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if changed, err := claude.OptInGateHook(home, settings, bin); err != nil || !changed {
-		t.Fatalf("install gate = %t, %v", changed, err)
-	}
 	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
 	if err != nil {
 		t.Fatal(err)

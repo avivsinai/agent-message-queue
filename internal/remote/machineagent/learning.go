@@ -103,7 +103,7 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 	root, err := openLearningRoot(record.Root)
 	if err == nil {
 		if closing {
-			err = permlearn.SuppressQuestion(root, id, now)
+			err = permlearn.SuppressQuestionAfterClose(root, id, now)
 		} else {
 			err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
 				record.Answer.Label, record.QuestionDigest, record.Answer.At)
@@ -125,6 +125,10 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		record.LearningClosed = true
 		return s.writeLearningStateLocked(dir, id, record)
 	}
+	if closing {
+		record.LearningAfter = now.Add(learningRecordBackoff)
+		return s.writeLearningStateLocked(dir, id, record)
+	}
 	conflict := errors.Is(err, permlearn.ErrDecisionExists)
 	if conflict {
 		record.LearningConflict = true
@@ -135,6 +139,9 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		return s.writeLearningStateLocked(dir, id, record)
 	}
 	record.LearningAfter = now.Add(learningRecordBackoff)
+	if record.LearningAttempts == 1 && record.Answer != nil {
+		record.LearningAfter = record.Answer.At.Add(learningRecordBackoff)
+	}
 	return s.writeLearningStateLocked(dir, id, record)
 }
 
@@ -151,15 +158,14 @@ func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 	result := s.posts.Send(context.Background(), buzzop.Message{Key: buzzop.Key("permlearn/failure/" + id),
 		Channel: record.Channel, Content: content, Mention: s.id.Owner})
 	if result.Outcome == buzzop.NotSent {
+		if record.LearningNoticeWarned {
+			return false
+		}
 		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: terminal notice was not sent\n", id)
+		_ = s.markLearningNoticeWarning(dir, id)
 		return false
 	}
-	dirs := []string{dir}
-	if filepath.Base(dir) == "done" {
-		dirs = append(dirs, filepath.Dir(dir))
-	} else {
-		dirs = append(dirs, filepath.Join(dir, "done"))
-	}
+	dirs := learningClaimDirs(dir)
 	s.asks.mu.Lock()
 	defer s.asks.mu.Unlock()
 	for _, candidateDir := range dirs {
@@ -175,5 +181,30 @@ func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 		return s.writeLearningStateLocked(candidateDir, id, fresh)
 	}
 	fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: notice state disappeared\n", id)
+	return false
+}
+
+func learningClaimDirs(dir string) []string {
+	if filepath.Base(dir) == "done" {
+		return []string{dir, filepath.Dir(dir)}
+	}
+	return []string{dir, filepath.Join(dir, "done")}
+}
+
+func (s *Agent) markLearningNoticeWarning(dir, id string) bool {
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	for _, candidateDir := range learningClaimDirs(dir) {
+		fresh, found, err := readAskPost(candidateDir, id)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: read notice warning: %v\n", id, err)
+			return false
+		}
+		if !found {
+			continue
+		}
+		fresh.LearningNoticeWarned = true
+		return s.writeLearningStateLocked(candidateDir, id, fresh)
+	}
 	return false
 }

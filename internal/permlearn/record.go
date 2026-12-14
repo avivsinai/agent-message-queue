@@ -50,6 +50,7 @@ type recordedPattern struct {
 	Published     bool       `json:"published,omitempty"`
 	Question      *Question  `json:"question,omitempty"`
 	SuppressUntil time.Time  `json:"suppress_until,omitempty"`
+	PhoneClosed   bool       `json:"phone_closed,omitempty"`
 	Decision      *Decision  `json:"decision,omitempty"`
 }
 
