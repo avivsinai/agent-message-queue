@@ -167,6 +167,18 @@ func TestTerminalInboxTriageCleansEveryValue(t *testing.T) {
 	if strings.ContainsAny(out.String(), "\x1b\u202e") {
 		t.Fatalf("terminal Inbox emitted a raw control character: %q", out.String())
 	}
+	var overview strings.Builder
+	if err := writeOverview(&overview, model, 80); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(overview.String(), "  1 h · Check the terminal\n") {
+		t.Fatalf("overview changed the item without triage facts:\n%s", overview.String())
+	}
+	for _, unwanted := range []string{"about 5 min", "Look for", "danger", longURL} {
+		if strings.Contains(overview.String(), unwanted) {
+			t.Errorf("overview exposes triage fact %q:\n%s", unwanted, overview.String())
+		}
+	}
 }
 
 func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
