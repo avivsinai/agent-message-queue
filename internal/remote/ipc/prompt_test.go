@@ -38,7 +38,9 @@ func TestPromptReportOverSocket(t *testing.T) {
 		t.Fatal("an endpoint with no prompt handler answered the report")
 	}
 	var got PromptRequest
+	calls := 0
 	server.SetPromptHandler(func(r PromptRequest) PromptReply {
+		calls++
 		got = r
 		return PromptReply{Text: "the task"}
 	})
@@ -48,5 +50,16 @@ func TestPromptReportOverSocket(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("handler got %+v, want %+v", got, want)
+	}
+	for _, invalid := range []PromptRequest{
+		{TargetID: "cc-1", Instance: "owner-1", NativeSession: "sess-1", Words: "unconsented content"},
+		{TargetID: "cc-1", Instance: "owner-1", NativeSession: "sess-1", CaptureProbe: true, EventID: "evidence-in-probe"},
+	} {
+		if _, err := Prompt(stateDir, invalid, time.Second); err == nil {
+			t.Fatalf("invalid capture frame was accepted: %#v", invalid)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("invalid capture frames reached the handler %d times", calls-1)
 	}
 }

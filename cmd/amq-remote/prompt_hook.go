@@ -79,10 +79,18 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writ
 				continue
 			}
 		}
-		reply, err := ipc.Prompt(ep.StateDir, ipc.PromptRequest{
+		probe := ipc.PromptRequest{
 			TargetID: ep.Target, Instance: ep.Instance, NativeSession: in.SessionID,
 			Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond), CaptureProbe: true,
-		}, left)
+		}
+		var reply ipc.PromptReply
+		var err error
+		var capture *ipc.PromptCaptureSession
+		if in.Words != "" && in.EventID != "" && in.SourceBodySHA256 != "" {
+			capture, reply, err = ipc.OpenPromptCapture(ep.StateDir, probe, left)
+		} else {
+			reply, err = ipc.Prompt(ep.StateDir, probe, left)
+		}
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", ep.Target, err)
 			continue
@@ -92,15 +100,16 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writ
 			// The other endpoints still get the report, with no stub.
 			stub = ""
 		}
-		if !reply.Capture || in.Words == "" || in.EventID == "" || in.SourceBodySHA256 == "" {
+		if capture == nil {
 			continue
 		}
 		left = time.Until(deadline)
 		if left <= 0 {
+			_ = capture.Close()
 			return
 		}
 		captureRequest.WaitMS = int(left / time.Millisecond)
-		_, err = ipc.Prompt(ep.StateDir, captureRequest, left)
+		_, err = capture.Send(captureRequest, left)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "amq-remote: capture report to %s failed: %v\n", ep.Target, err)
 		}

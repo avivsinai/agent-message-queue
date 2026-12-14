@@ -91,7 +91,10 @@ func TestPromptFrameLimitIncludesNewline(t *testing.T) {
 	t.Cleanup(cancel)
 	go func() { _ = srv.Serve(ctx) }()
 	got := 0
-	srv.SetPromptHandler(func(req PromptRequest) PromptReply { got = len(req.Words); return PromptReply{} })
+	srv.SetPromptHandler(func(req PromptRequest) PromptReply {
+		got = len(req.Words)
+		return PromptReply{Capture: req.CaptureProbe}
+	})
 	base := PromptRequest{TargetID: "cc-x", Instance: "i", NativeSession: "s", Mode: "default", EventID: "e", ObservedAt: "2026-12-09T18:20:00Z", SourceBodySHA256: "d"}
 	frameLen := func(words string) int {
 		r := base
@@ -108,7 +111,13 @@ func TestPromptFrameLimitIncludesNewline(t *testing.T) {
 		got = 0
 		r := base
 		r.Words = words
-		_, err := Prompt(dir, r, 10*time.Second)
+		probe := base
+		probe.EventID, probe.ObservedAt, probe.SourceBodySHA256 = "", "", ""
+		probe.CaptureProbe = true
+		session, _, err := OpenPromptCapture(dir, probe, 10*time.Second)
+		if err == nil {
+			_, err = session.Send(r, 10*time.Second)
+		}
 		if delta < 0 {
 			if err != nil || got != len(words) {
 				t.Fatalf("limit-1 JSON frame: handler=%d, err=%v", got, err)
@@ -138,12 +147,19 @@ func TestPromptReportCarriesExactMultilineInput(t *testing.T) {
 	var got PromptRequest
 	srv.SetPromptHandler(func(req PromptRequest) PromptReply {
 		got = req
-		return PromptReply{}
+		return PromptReply{Capture: req.CaptureProbe}
 	})
 	req := PromptRequest{TargetID: "cc-example", Instance: "inst-1", NativeSession: "sess-abc",
 		Mode: "default", Words: words, EventID: "event-abc", ObservedAt: "2026-12-09T18:20:00Z",
 		SourceBodySHA256: "source-digest"}
-	if _, err := Prompt(dir, req, 5*time.Second); err != nil {
+	probe := req
+	probe.Words, probe.EventID, probe.ObservedAt, probe.SourceBodySHA256 = "", "", "", ""
+	probe.CaptureProbe = true
+	session, _, err := OpenPromptCapture(dir, probe, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Send(req, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if got.Words != words || got.EventID != req.EventID || got.SourceBodySHA256 != req.SourceBodySHA256 {

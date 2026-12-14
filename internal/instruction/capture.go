@@ -696,6 +696,9 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		selectedPaths := map[string]bool{}
 		for _, f := range selected {
 			selectedPaths[f.path] = true
+			if f.verificationErr != nil {
+				groupErrors[f.id] = errors.Join(groupErrors[f.id], f.verificationErr)
+			}
 			approval, ok := approved[f.path]
 			if !ok {
 				continue

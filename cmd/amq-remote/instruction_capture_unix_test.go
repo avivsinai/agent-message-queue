@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,12 +44,16 @@ func (l *captureTestLog) String() string {
 }
 
 type verifiedPromptFixture struct {
-	rootPath string
-	root     *fsq.DeliveryRoot
-	config   instruction.CaptureConfig
-	home     string
-	requests chan ipc.PromptRequest
-	logs     captureTestLog
+	rootPath   string
+	root       *fsq.DeliveryRoot
+	config     instruction.CaptureConfig
+	home       string
+	stateDir   string
+	ep         *core.Endpoint
+	attachment core.Attachment
+	stopServe  context.CancelFunc
+	requests   chan ipc.PromptRequest
+	logs       captureTestLog
 }
 
 func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
@@ -115,6 +120,8 @@ func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 		t.Fatal(err)
 	}
 	handler := promptHandlerWithOwnerCapture(ep, rootPath, "lead", &fixture.logs)
+	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, "lead"))
+	ep.SetBindingChangedHandler(server.RevokeCaptureBindings)
 	server.SetPromptHandler(func(r ipc.PromptRequest) ipc.PromptReply {
 		fixture.requests <- r
 		return handler(r)
@@ -126,6 +133,10 @@ func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 	fixture.root = root
 	fixture.config = captureConfig
 	fixture.home = home
+	fixture.stateDir = stateDir
+	fixture.ep = ep
+	fixture.attachment = attachment
+	fixture.stopServe = cancel
 	return fixture
 }
 
@@ -203,6 +214,114 @@ func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
 	if !bytes.HasSuffix(raw, []byte(words)) || bytes.HasSuffix(raw, []byte(words+"\n")) || strings.Contains(fixture.logs.String(), words) {
 		t.Fatal("hook changed the prompt bytes or copied them into its log")
 	}
+}
+
+func (f *verifiedPromptFixture) openCaptureConsent(t *testing.T, eventID, words string) (*ipc.PromptCaptureSession, ipc.PromptRequest) {
+	t.Helper()
+	probe := ipc.PromptRequest{TargetID: f.config.TargetID, Instance: f.config.Instance,
+		NativeSession: f.config.NativeSession, Mode: "default", WaitMS: 1000, CaptureProbe: true}
+	session, reply, err := ipc.OpenPromptCapture(f.stateDir, probe, 2*time.Second)
+	if err != nil || session == nil || !reply.Capture {
+		t.Fatalf("capture consent = %#v, %v", reply, err)
+	}
+	return session, ipc.PromptRequest{TargetID: probe.TargetID, Instance: probe.Instance,
+		NativeSession: probe.NativeSession, Mode: probe.Mode, WaitMS: 1000, Words: words,
+		EventID: eventID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
+}
+
+func TestPromptCaptureNativeRebindClosesConsent(t *testing.T) {
+	fixture := newVerifiedPromptFixture(t)
+	session, full := fixture.openCaptureConsent(t, "native-rebind-content", "content after native rebind")
+	path := filepath.Join(fixture.home, ".claude", "sessions", fmt.Sprintf("%d.json", os.Getpid()))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registry map[string]any
+	if err := json.Unmarshal(raw, &registry); err != nil {
+		t.Fatal(err)
+	}
+	registry["sessionId"] = "sess-rebound"
+	raw, err = json.Marshal(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.ep.Register(fixture.attachment)
+	if _, err := session.Send(full, time.Second); err == nil {
+		t.Fatal("content send succeeded after the native session changed")
+	}
+	if len(fixture.requests) != 1 {
+		t.Fatalf("native rebind received %d frames, want only the probe", len(fixture.requests))
+	}
+	fixture.waitForEvidence(t, false)
+}
+
+func TestPromptCaptureAttachmentRebindClosesConsent(t *testing.T) {
+	fixture := newVerifiedPromptFixture(t)
+	session, full := fixture.openCaptureConsent(t, "attachment-rebind-content", "content after attachment rebind")
+	newStateDir, err := os.MkdirTemp("", "amqh-rebind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(newStateDir) })
+	cfg, err := json.Marshal(map[string]any{"pid": os.Getpid(), "home": fixture.home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := claude.Factory(context.Background(), registry.FactoryConfig{StateDir: newStateDir, Target: "cc-owner", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.ep.Register(attachment)
+	if _, err := session.Send(full, time.Second); err == nil {
+		t.Fatal("content send succeeded after the attachment changed")
+	}
+	if len(fixture.requests) != 1 {
+		t.Fatalf("attachment rebind received %d frames, want only the probe", len(fixture.requests))
+	}
+	fixture.waitForEvidence(t, false)
+}
+
+func TestPromptCaptureEndpointReplacementGetsNoContent(t *testing.T) {
+	fixture := newVerifiedPromptFixture(t)
+	session, full := fixture.openCaptureConsent(t, "endpoint-replacement-content", "content after endpoint replacement")
+	fixture.stopServe()
+	socket := ipc.SocketPath(fixture.stateDir)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := os.Stat(socket)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("old endpoint socket remains: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	replacement, err := ipc.Listen(fixture.stateDir, fixture.ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := make(chan ipc.PromptRequest, 1)
+	replacement.SetPromptHandler(func(req ipc.PromptRequest) ipc.PromptReply {
+		frames <- req
+		return ipc.PromptReply{}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = replacement.Serve(ctx) }()
+	if _, err := session.Send(full, time.Second); err == nil {
+		t.Fatal("content send succeeded after endpoint replacement")
+	}
+	select {
+	case req := <-frames:
+		t.Fatalf("replacement endpoint received content: %#v", req)
+	default:
+	}
+	fixture.waitForEvidence(t, false)
 }
 
 func TestPromptHookChecksCaptureBindingBeforeTransmission(t *testing.T) {

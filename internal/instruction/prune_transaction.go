@@ -36,6 +36,7 @@ type pruneEvidenceFile struct {
 	raw              []byte
 	original         os.FileInfo
 	approvedIdentity string
+	verificationErr  error
 	approvalErr      error
 }
 

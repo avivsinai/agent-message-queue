@@ -427,6 +427,83 @@ func TestPruneSelectedCapturesRejectsCopyAddedAfterPreview(t *testing.T) {
 	}
 }
 
+func TestPruneSelectedCapturesRejectsUnverifiableSiblingAfterPreview(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "unverifiable-sibling", input.ObservedAt.Add(-time.Hour))
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "unverifiable-sibling.md")
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("preview = %v, %v", plan, err)
+	}
+	conflict := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), pruneStagePrefix+"unverifiable-sibling.md.conflict-0123456789abcdef")
+	if _, err := root.WriteFileAtomic(filepath.Dir(conflict), filepath.Base(conflict), []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("unverifiable sibling cleanup = %v, %v", removed, err)
+	}
+	for _, path := range []string{visible, conflict} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("unverifiable sibling group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesRejectsReadableSiblingThatDiffers(t *testing.T) {
+	for _, change := range []string{"owner", "text"} {
+		t.Run(change, func(t *testing.T) {
+			root, _, cfg, input := captureFixture(t)
+			cfg.MaxAgeSeconds = 1
+			if err := WriteCaptureConfig(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			writeExpiredPruneRecord(t, root, cfg, "readable-changed-sibling", input.ObservedAt.Add(-time.Hour))
+			visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "readable-changed-sibling.md")
+			plan, err := PlanCapturePruning(root, input.ObservedAt)
+			if err != nil || len(plan) != 1 {
+				t.Fatalf("preview = %v, %v", plan, err)
+			}
+			message, err := format.ReadMessageFileRoot(root, visible)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "owner" {
+				message.Header.From = "alice"
+			} else {
+				var proof Capture
+				if err := decodeCapture(message.Header.Context, &proof); err != nil {
+					t.Fatal(err)
+				}
+				message.Body += " different text"
+				proof.BodySHA256 = Digest(message.Body)
+				message.Header.Context = map[string]any{CaptureContext: proof}
+			}
+			raw, err := message.MarshalPreserveBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "readable-changed-sibling.md")
+			if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+			if err == nil || len(removed) != 0 {
+				t.Fatalf("changed readable sibling cleanup = %v, %v", removed, err)
+			}
+			for _, path := range []string{visible, inbox} {
+				if _, err := root.Stat(path); err != nil {
+					t.Fatalf("changed readable sibling group lost %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPruneSelectedCapturesRefusedGroupLeavesIndependentGroup(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1

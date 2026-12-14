@@ -55,12 +55,16 @@ asserting the reserved `user` identity.
 Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
 
 A Claude terminal must match its live target, instance, native session, and
-`UserPromptSubmit` report. The hook first sends a metadata-only probe. It
-transmits prompt words, an event ID, or a digest only after the endpoint
-confirms the enabled exact binding at probe time. The second request
-checks that binding again before writing and does not run the grant handler
-again. Other traffic keeps metadata-only prompt and grant handling, including
-when capture is disabled or fails.
+`UserPromptSubmit` report. The hook sends a metadata-only probe and optional
+content on one connection. It transmits prompt words, an event ID, or a
+digest only after consent on that channel. The endpoint binds consent to the
+target, instance, native session, and a generation. Rebinding or unbinding
+closes older channels before applying the change, and endpoint shutdown
+closes them too. The endpoint rechecks the generation before reading content,
+with a two-second bound, and checks the binding again before writing. The
+content frame does not run the grant handler again. Other traffic keeps
+metadata-only prompt and grant handling, including when capture is disabled
+or fails.
 
 AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native
@@ -99,7 +103,9 @@ command's temporary-file cleanup. Every lifecycle action is also
 protected by its message ID and filename. Real history deletion is restricted
 to the paths selected by its preview. The preview binds each approved path
 to its verified bytes and physical file identity. Execution revalidates the
-complete current copy group against that approved plan. An added, changed,
+complete current copy group against that approved plan. Discovery accounts
+for every sibling before parsing or approval filtering. An unreadable or
+unverifiable discovered sibling keeps its whole group. An added, changed,
 replaced, unapproved, or unverifiable copy keeps that whole group and reports
 a per-group error; an independent approved group can still be removed,
 including a group from another capture seat. An unreadable copy stops the

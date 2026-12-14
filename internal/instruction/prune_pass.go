@@ -207,16 +207,33 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			return err
 		}
 		path := filepath.Join(dir, name)
+		namedID := strings.TrimSuffix(original, ".md")
+		keepUnverified := func(id string, cause error) {
+			if removeIDs[id] {
+				selected = append(selected, pruneEvidenceFile{id: id, path: path,
+					verificationErr: fmt.Errorf("retention sibling %s cannot be verified: %w", path, cause)})
+			}
+		}
 		raw, msg, err := format.ReadMessageBytesRoot(root, path)
-		if err != nil || original != msg.Header.ID+".md" {
+		if err != nil {
+			keepUnverified(namedID, err)
+			return nil
+		}
+		if original != msg.Header.ID+".md" {
+			keepUnverified(namedID, fmt.Errorf("conflict name does not match its record"))
 			return nil
 		}
 		record, err := terminalCaptureRecord(root, msg)
-		if err != nil || record.Capture.Source.Seat != cfg.Seat || record.MessageID == newID || protected[record.MessageID] {
+		if err != nil {
+			keepUnverified(msg.Header.ID, err)
+			return nil
+		}
+		if record.Capture.Source.Seat != cfg.Seat || record.MessageID == newID || protected[record.MessageID] {
 			return nil
 		}
 		created, err := time.Parse(time.RFC3339Nano, record.Created)
 		if err != nil {
+			keepUnverified(record.MessageID, err)
 			return nil
 		}
 		expired := created.Add(time.Duration(cfg.MaxAgeSeconds) * time.Second).Before(now)

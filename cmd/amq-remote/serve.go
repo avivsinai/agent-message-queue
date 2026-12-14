@@ -251,6 +251,8 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	// A Claude Code session's prompt hook reports each prompt here and takes
 	// the text of the granted request whose stub raised it.
 	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, *me, stderr))
+	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, c.root, *me))
+	ep.SetBindingChangedHandler(server.RevokeCaptureBindings)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	say(stdout, "amq-remote %s serving root=%s handle=%s socket=%s targets=%d", version, c.root, *me, server.Path(), len(ep.Targets()))

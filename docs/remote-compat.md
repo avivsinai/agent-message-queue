@@ -108,9 +108,12 @@ observed on Claude Code 2.1.278. The adapter is `internal/remote/claude`.
 An owner terminal can also use that prompt hook for explicit,
 channel-bound raw evidence capture. `amq-remote serve` requires the live
 target, instance and native session, plus the enabled exact binding. The hook
-first sends a metadata-only probe and transmits prompt words or a digest only
-after that check succeeds at probe time; other traffic remains metadata-only.
-The full request checks the binding again before writing and does not run the
+sends a metadata-only probe and optional content on one connection. Consent
+is bound to the target, instance, native session, and a generation. Rebind or
+unbind closes older channels before applying the change, and endpoint
+shutdown closes them too. The endpoint rechecks consent before reading
+content and before writing; content never moves to a replacement channel.
+Other traffic remains metadata-only. The content frame does not run the
 grant handler again. The in-process prompt handler stores the unchanged
 prompt as a low-priority `event` in the owner's outbox. The generic CLI
 receiver never accepts Claude evidence. The prompt handler does not promote

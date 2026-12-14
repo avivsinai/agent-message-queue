@@ -3,7 +3,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +37,91 @@ func TestPromptHookDoesNotTransmitInputWithoutCaptureApproval(t *testing.T) {
 	}
 	if got.TargetID == "" || got.Instance == "" || got.NativeSession != in.SessionID || got.Mode != in.Mode {
 		t.Fatalf("metadata-only report lost its routing facts: %#v", got)
+	}
+}
+
+func TestPromptHookChannelChangeDoesNotSendInput(t *testing.T) {
+	home := t.TempDir()
+	stateDir, err := os.MkdirTemp("", "amqh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	dir := filepath.Join(home, ".claude", "sessions", "amq-bound", "sess-abc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := json.Marshal(map[string]string{"state_dir": stateDir, "target": "cc-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "inst-1"), loc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := ipc.SocketPath(stateDir)
+	first, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := make(chan ipc.PromptRequest, 1)
+	replacementInput := make(chan ipc.PromptRequest, 1)
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := first.Accept()
+		if err != nil {
+			return
+		}
+		line, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		var req ipc.Request
+		if json.Unmarshal(bytes.TrimSpace(line), &req) == nil && req.Prompt != nil {
+			probes <- *req.Prompt
+		}
+		_ = first.Close()
+		_ = os.Remove(socket)
+		replacement, err := net.Listen("unix", socket)
+		if err != nil {
+			_ = conn.Close()
+			return
+		}
+		defer func() { _ = replacement.Close() }()
+		_, _ = conn.Write([]byte("{\"reply\":{\"capture\":true}}\n"))
+		_ = conn.Close()
+		_ = replacement.(*net.UnixListener).SetDeadline(time.Now().Add(500 * time.Millisecond))
+		second, err := replacement.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = second.Close() }()
+		line, err = bufio.NewReader(second).ReadBytes('\n')
+		req = ipc.Request{}
+		if err == nil && json.Unmarshal(bytes.TrimSpace(line), &req) == nil && req.Prompt != nil {
+			replacementInput <- *req.Prompt
+		}
+		_, _ = second.Write([]byte("{\"reply\":{}}\n"))
+	}()
+	t.Cleanup(func() {
+		_ = first.Close()
+		_ = os.Remove(socket)
+		<-serverDone
+	})
+	words := "private words must stay on the consent channel"
+	in := claude.PromptHookInput{SessionID: "sess-abc", Mode: "default", Words: words,
+		EventID: "event-channel-change", ObservedAt: "2026-01-02T03:04:05Z", SourceBodySHA256: instruction.Digest(words)}
+	var out, warnings bytes.Buffer
+	reportPrompt(home, in, &out, &warnings, time.Now().Add(promptHookBudget))
+	probe := <-probes
+	if probe.Words != "" || probe.EventID != "" || probe.SourceBodySHA256 != "" {
+		t.Fatalf("probe carried owner input: %#v", probe)
+	}
+	select {
+	case got := <-replacementInput:
+		t.Fatalf("replacement channel received owner input: %#v", got)
+	default:
 	}
 }
 

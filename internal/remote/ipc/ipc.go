@@ -1,7 +1,8 @@
 // Package ipc is the local carrier between the amq-remote CLI and the
 // endpoint process: bounded, LF-framed JSON records over an owner-only Unix
-// domain socket. One connection carries one request and one response, so a
-// wait never blocks another client's cancel.
+// domain socket. Ordinary connections carry one request and one response.
+// A consented capture connection carries its metadata probe and one content
+// frame, so consent never moves to a replacement channel.
 package ipc
 
 import (
@@ -14,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
@@ -102,7 +104,8 @@ type PromptRequest struct {
 }
 
 // PromptReply carries the text of the granted request, or nothing. Capture is
-// true only after a metadata-only probe proves the enabled exact terminal binding.
+// true only after a metadata-only probe proves the enabled exact terminal
+// binding and consents to one content frame on the same connection.
 type PromptReply struct {
 	Text    string `json:"text,omitempty"`
 	Capture bool   `json:"capture,omitempty"`
@@ -267,20 +270,41 @@ func SocketPath(stateDir string) string {
 }
 
 // Server accepts local connections and hands commands to the endpoint.
+type captureBindingKey struct {
+	target, instance, nativeSession string
+}
+
+type captureConnection struct {
+	key        captureBindingKey
+	generation uint64
+}
+
 type Server struct {
-	ep          *core.Endpoint
-	listener    net.Listener
-	path        string
-	registrar   Registrar
-	link        LinkHandler
-	activity    ActivityHandler
-	prompt      PromptHandler
-	version     string
-	selfUpgrade func() *selfupgrade.Status
+	ep        *core.Endpoint
+	listener  net.Listener
+	path      string
+	registrar Registrar
+	link      LinkHandler
+	activity  ActivityHandler
+	prompt    PromptHandler
+	version   string
+
+	captureMu         sync.Mutex
+	captureConnMu     sync.Mutex
+	captureBinding    func(PromptRequest) bool
+	captureGeneration uint64
+	captureKey        captureBindingKey
+	captureKeySet     bool
+	captureConns      map[net.Conn]captureConnection
+	selfUpgrade       func() *selfupgrade.Status
 }
 
 // SetPromptHandler installs the prompt report handler. Call it before Serve.
 func (s *Server) SetPromptHandler(h PromptHandler) { s.prompt = h }
+
+// SetCaptureBinding installs the live consent check for capture connections.
+// Call it before Serve. A nil check relies on the prompt handler's consent.
+func (s *Server) SetCaptureBinding(check func(PromptRequest) bool) { s.captureBinding = check }
 
 // SetActivityHandler installs the activity stream handler. Call it before
 // Serve.
@@ -332,11 +356,104 @@ func Listen(stateDir string, ep *core.Endpoint) (*Server, error) {
 // Path is the bound socket path.
 func (s *Server) Path() string { return s.path }
 
-// Serve accepts connections until ctx ends. Each connection is one request.
+func captureRequestKey(req PromptRequest) captureBindingKey {
+	return captureBindingKey{target: req.TargetID, instance: req.Instance, nativeSession: req.NativeSession}
+}
+
+// updateCaptureBindingLocked closes every connection consented under an older
+// binding before publishing the new generation. The caller holds captureMu.
+func (s *Server) updateCaptureBindingLocked(key captureBindingKey, valid bool) {
+	if valid && s.captureKeySet && key == s.captureKey || !valid && !s.captureKeySet {
+		return
+	}
+	s.captureGeneration++
+	s.dropCaptureConnections()
+	s.captureKey, s.captureKeySet = key, valid
+}
+
+func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool {
+	s.captureMu.Lock()
+	defer s.captureMu.Unlock()
+	valid := s.captureBinding == nil || s.captureBinding(req)
+	key := captureRequestKey(req)
+	s.updateCaptureBindingLocked(key, valid)
+	if !valid {
+		return false
+	}
+	s.captureConnMu.Lock()
+	if s.captureConns == nil {
+		s.captureConns = map[net.Conn]captureConnection{}
+	}
+	s.captureConns[conn] = captureConnection{key: key, generation: s.captureGeneration}
+	s.captureConnMu.Unlock()
+	return true
+}
+
+// lockCaptureContent revalidates consent before any content bytes are read.
+// On success captureMu stays held through the content frame and its reply.
+func (s *Server) lockCaptureContent(conn net.Conn, req PromptRequest) bool {
+	s.captureMu.Lock()
+	s.captureConnMu.Lock()
+	state, ok := s.captureConns[conn]
+	s.captureConnMu.Unlock()
+	if !ok {
+		s.captureMu.Unlock()
+		return false
+	}
+	valid := s.captureBinding == nil || s.captureBinding(req)
+	key := captureRequestKey(req)
+	s.updateCaptureBindingLocked(key, valid)
+	if !valid || state.key != key || state.generation != s.captureGeneration || !s.captureKeySet || s.captureKey != key {
+		_ = conn.Close()
+		s.captureMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (s *Server) forgetCaptureConnection(conn net.Conn) {
+	s.captureConnMu.Lock()
+	delete(s.captureConns, conn)
+	s.captureConnMu.Unlock()
+}
+
+func (s *Server) dropCaptureConnections() {
+	s.captureConnMu.Lock()
+	for conn := range s.captureConns {
+		_ = conn.Close()
+		delete(s.captureConns, conn)
+	}
+	s.captureConnMu.Unlock()
+}
+
+// RevokeCaptureBindings closes consent under the old generation. Endpoint
+// rebind calls it before applying the replacement.
+func (s *Server) RevokeCaptureBindings() {
+	s.captureMu.Lock()
+	s.captureGeneration++
+	s.dropCaptureConnections()
+	s.captureKeySet = false
+	s.captureMu.Unlock()
+}
+
+func (s *Server) closeCaptureConnections() {
+	// Shutdown must not wait for a content-frame read deadline.
+	s.dropCaptureConnections()
+	s.captureMu.Lock()
+	s.captureGeneration++
+	s.dropCaptureConnections()
+	s.captureKeySet = false
+	s.captureMu.Unlock()
+}
+
+// Serve accepts connections until ctx ends. Ordinary connections carry one
+// request. A consented capture connection carries its probe and one content
+// frame on the same channel.
 func (s *Server) Serve(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
 		_ = s.listener.Close()
+		s.closeCaptureConnections()
 	}()
 	for {
 		conn, err := s.listener.Accept()
@@ -353,6 +470,7 @@ func (s *Server) Serve(ctx context.Context) error {
 
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	defer s.forgetCaptureConnection(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	req, n, err := readRecordLimit[Request](conn, max(LinkRecordBytes, PromptRecordBytes))
 	if err == nil && req.Link == nil && (req.Prompt == nil || req.Prompt.Words == "") && n > MaxRecordBytes {
@@ -447,11 +565,22 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		}
 		writeRecord(conn, Response{Reply: mustJSON(session)})
 	case req.Prompt != nil:
+		if req.Prompt.Words != "" && !req.Prompt.CaptureProbe || req.Prompt.CaptureProbe && (req.Prompt.Words != "" || req.Prompt.EventID != "" || req.Prompt.ObservedAt != "" || req.Prompt.SourceBodySHA256 != "") {
+			writeRecord(conn, errorResponse(protocol.Refuse(protocol.CodeUnshared, "capture content requires a metadata-only probe and one consented channel")))
+			return
+		}
 		if s.prompt == nil {
 			writeRecord(conn, errorResponse(protocol.Refuse(protocol.CodeUnsupported, "this endpoint does not take prompt reports")))
 			return
 		}
-		writeRecord(conn, Response{Reply: mustJSON(s.prompt(*req.Prompt))})
+		reply := s.prompt(*req.Prompt)
+		if req.Prompt.CaptureProbe && reply.Capture && !s.confirmCaptureConnection(conn, *req.Prompt) {
+			reply.Capture = false
+		}
+		writeRecord(conn, Response{Reply: mustJSON(reply)})
+		if req.Prompt.CaptureProbe && reply.Capture {
+			s.handleCaptureContent(conn, *req.Prompt)
+		}
 	case req.Native != nil:
 		id := s.ep.NativeSessionID(req.Native.TargetID)
 		if id == "" {
@@ -478,6 +607,24 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	default:
 		writeRecord(conn, Response{Error: &ErrorBody{Code: string(protocol.CodeInvalid), Message: "request carries neither command nor wait"}})
 	}
+}
+
+const captureContentWait = 2 * time.Second
+
+func (s *Server) handleCaptureContent(conn net.Conn, probe PromptRequest) {
+	if !s.lockCaptureContent(conn, probe) {
+		return
+	}
+	defer s.captureMu.Unlock()
+	_ = conn.SetReadDeadline(time.Now().Add(captureContentWait))
+	req, _, err := readRecordLimit[Request](conn, PromptRecordBytes)
+	if err == nil && (req.Prompt == nil || req.Prompt.CaptureProbe || req.Prompt.Words == "" || req.Prompt.StubID != "" || captureRequestKey(*req.Prompt) != captureRequestKey(probe)) {
+		err = fmt.Errorf("invalid capture content frame")
+	}
+	if err != nil {
+		return
+	}
+	writeRecord(conn, Response{Reply: mustJSON(s.prompt(*req.Prompt))})
 }
 
 // checkPin refuses a pinned request whose target is not attached to the
@@ -649,6 +796,92 @@ func Prompt(stateDir string, req PromptRequest, within time.Duration) (PromptRep
 		return PromptReply{}, fmt.Errorf("decode prompt reply: %w", err)
 	}
 	return out, nil
+}
+
+// PromptCaptureSession keeps consent and optional content on one live
+// connection. A closed or replaced channel cannot be redialed for content.
+type PromptCaptureSession struct{ conn net.Conn }
+
+// OpenPromptCapture sends a metadata-only probe. A session is returned only
+// when the endpoint consents on that same connection.
+func OpenPromptCapture(stateDir string, req PromptRequest, within time.Duration) (*PromptCaptureSession, PromptReply, error) {
+	deadline := time.Now().Add(within)
+	conn, err := net.DialTimeout("unix", SocketPath(stateDir), within)
+	if err != nil {
+		return nil, PromptReply{}, protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s", SocketPath(stateDir))
+	}
+	fail := func(err error) (*PromptCaptureSession, PromptReply, error) {
+		_ = conn.Close()
+		return nil, PromptReply{}, err
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fail(err)
+	}
+	data, err := promptFrame(req)
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := conn.Write(append(data, '\n')); err != nil {
+		return fail(fmt.Errorf("write prompt probe: %w", err))
+	}
+	resp, _, err := readRecordLimit[Response](conn, MaxRecordBytes)
+	if err != nil {
+		return fail(fmt.Errorf("read prompt reply: %w", err))
+	}
+	if err := resp.AsError(); err != nil {
+		return fail(err)
+	}
+	var reply PromptReply
+	if err := json.Unmarshal(resp.Reply, &reply); err != nil {
+		return fail(fmt.Errorf("decode prompt reply: %w", err))
+	}
+	if !reply.Capture {
+		_ = conn.Close()
+		return nil, reply, nil
+	}
+	return &PromptCaptureSession{conn: conn}, reply, nil
+}
+
+// Close abandons a consented session without sending content.
+func (s *PromptCaptureSession) Close() error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	return s.conn.Close()
+}
+
+// Send writes one preflighted content frame on the consented connection.
+// It never opens another connection. The connection is always closed afterward.
+func (s *PromptCaptureSession) Send(req PromptRequest, within time.Duration) (PromptReply, error) {
+	if s == nil || s.conn == nil {
+		return PromptReply{}, fmt.Errorf("capture consent channel is closed")
+	}
+	defer func() { _ = s.conn.Close() }()
+	if err := ValidatePromptRequest(req); err != nil {
+		return PromptReply{}, err
+	}
+	if err := s.conn.SetDeadline(time.Now().Add(within)); err != nil {
+		return PromptReply{}, err
+	}
+	data, err := promptFrame(req)
+	if err != nil {
+		return PromptReply{}, err
+	}
+	if _, err := s.conn.Write(append(data, '\n')); err != nil {
+		return PromptReply{}, fmt.Errorf("write prompt content: %w", err)
+	}
+	resp, _, err := readRecordLimit[Response](s.conn, MaxRecordBytes)
+	if err != nil {
+		return PromptReply{}, fmt.Errorf("read capture reply: %w", err)
+	}
+	if err := resp.AsError(); err != nil {
+		return PromptReply{}, err
+	}
+	var reply PromptReply
+	if err := json.Unmarshal(resp.Reply, &reply); err != nil {
+		return PromptReply{}, fmt.Errorf("decode capture reply: %w", err)
+	}
+	return reply, nil
 }
 
 // Activity streams the activity of one request from the endpoint at
