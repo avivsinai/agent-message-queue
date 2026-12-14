@@ -286,7 +286,9 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	server.SetSelfUpgrade(refresh.ipcStatus)
 	selfUpgradeLogger.stderr = stderr
 	refreshStop := false
+	ticksDone := make(chan struct{})
 	go func() {
+		defer close(ticksDone)
 		t := time.NewTicker(*poll)
 		defer t.Stop()
 		reap := time.NewTicker(spoolReapPolls * *poll)
@@ -349,6 +351,7 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	// Cancel before joining: Serve can also return on an accept error with
 	// ctx still live, and the relays would never end.
 	stop()
+	<-ticksDone
 	machines.close()
 	relays.wait()
 	links.wait()
