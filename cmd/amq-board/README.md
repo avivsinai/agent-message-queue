@@ -332,7 +332,8 @@ a one-way-door task folds its own row into the question that names it.
 A question whose header carries a valid `context.triage` also shows its
 look-for line, its effort in words (about 1 min, about 5 min, or 15 min or
 more) and up to 3 links. Each link opens in a new tab with its host beside
-the label. Inbox JSON carries the same `look_for`, `effort` and `links`. An
+the label. Link hosts must be ASCII; write an international name in its xn--
+form. Inbox JSON carries the same `look_for`, `effort` and `links`. An
 invalid triage block is hidden; the question, its options and its answer
 commands stay.
 

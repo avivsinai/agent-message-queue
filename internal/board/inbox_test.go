@@ -185,12 +185,13 @@ func TestTerminalInboxTriageCleansEveryValue(t *testing.T) {
 func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 	for _, tc := range []struct {
 		name, triage, contextError string
-		answers                    bool
+		answers, shown             bool
 	}{
-		{"invalid block", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"javascript:alert(1)"}]}`, "", true},
-		{"repeated context key", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://example.com/javascript:"}]}`, "context.triage.look_for", false},
-		{"raw non-ASCII host", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://exаmple.com/x"}]}`, "", true},
-		{"percent-encoded host", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://ex%D0%B0mple.com/x"}]}`, "", true},
+		{"invalid block", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"javascript:alert(1)"}]}`, "", true, false},
+		{"repeated context key", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://example.com/javascript:"}]}`, "context.triage.look_for", false, false},
+		{"non-ASCII host", `{"look_for":"Hidden with the bad block","effort":"minutes","links":[{"label":"Bad","url":"https://exаmple.com/x"}]}`, "", true, false},
+		{"percent-encoded non-ASCII host", `{"look_for":"Hidden with the bad block","effort":"minutes","links":[{"label":"Bad","url":"https://ex%D0%B0mple.com/x"}]}`, "", true, false},
+		{"punycode control", `{"look_for":"Shown with the valid block","effort":"minutes","links":[{"label":"Good","url":"https://xn--exmple-cua.com/x"}]}`, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
@@ -201,8 +202,35 @@ func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 			ask.ContextError = tc.contextError
 			m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
 			it := m.Inbox.Items[0]
+			// Terminal Inbox triage covers the valid control on the text face.
+			if tc.shown {
+				if it.LookFor != "Shown with the valid block" || it.Effort != "minutes" || len(it.Links) != 1 || it.Links[0].Host() != "xn--exmple-cua.com" {
+					t.Fatalf("valid triage left the model: %+v", it)
+				}
+				raw, err := json.Marshal(it)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range []string{`"look_for":"Shown with the valid block"`, `"effort":"minutes"`, `"url":"https://xn--exmple-cua.com/x"`} {
+					if !strings.Contains(string(raw), field) {
+						t.Errorf("Inbox JSON lacks %s: %s", field, raw)
+					}
+				}
+				var out strings.Builder
+				if err := WriteHTML(&out, m, ""); err != nil {
+					t.Fatal(err)
+				}
+				want := `<a href="https://xn--exmple-cua.com/x" target="_blank" rel="noopener noreferrer">Good</a> (xn--exmple-cua.com)`
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("Inbox page lacks the valid link and host: %s", out.String())
+				}
+				if len(it.Answer) == 0 || buildInboxItem(it, requestNow).QuestionKey == "" {
+					t.Fatal("valid triage removed the decision's answers")
+				}
+				return
+			}
 			if it.LookFor != "" || it.Effort != "" || len(it.Links) != 0 {
-				t.Fatalf("invalid triage reached the model: %+v", it)
+				t.Errorf("invalid triage reached the model: look_for %q, effort %q, links %+v", it.LookFor, it.Effort, it.Links)
 			}
 			raw, err := json.Marshal(it)
 			if err != nil {
@@ -223,12 +251,17 @@ func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 			if strings.Contains(out.String(), "javascript:") || strings.Contains(out.String(), "Hidden with the bad block") {
 				t.Fatal("invalid stored triage reached the Inbox page")
 			}
-			var terminal strings.Builder
-			if err := WriteViewText(&terminal, m, "inbox"); err != nil {
+			var text strings.Builder
+			if err := WriteViewText(&text, m, "inbox"); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(terminal.String(), "javascript:") || strings.Contains(terminal.String(), "Hidden with the bad block") {
-				t.Fatal("invalid stored triage reached the terminal Inbox")
+			for _, hidden := range []string{"Hidden with the bad block", "javascript:", "exаmple.com", "ex%D0%B0mple.com"} {
+				if strings.Contains(text.String(), hidden) {
+					t.Fatalf("invalid stored triage reached the text Inbox: %s", text.String())
+				}
+			}
+			if tc.answers && !strings.Contains(text.String(), "answer A:") {
+				t.Fatalf("invalid triage removed the text answer commands: %s", text.String())
 			}
 		})
 	}
