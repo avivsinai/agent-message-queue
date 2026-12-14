@@ -76,27 +76,39 @@ func fingerprintParts(policy gate.Policy, seat string, scope RootScope, facts ga
 	if err := validateRepository(facts.Repository); err != nil {
 		return "", "", "", err
 	}
-	if facts.PullRequestHead != "" && !gate.ValidPullRequestHead(facts.PullRequestHead) {
-		return "", "", "", errors.New("invalid pull request head")
+	for _, field := range []struct{ name, value string }{
+		{"pull request target", facts.PullRequestTarget},
+		{"pull request repository", facts.PullRequestRepo},
+	} {
+		if field.value != "" {
+			if err := boundedText(field.value, 512); err != nil {
+				return "", "", "", fmt.Errorf("invalid %s: %w", field.name, err)
+			}
+		}
+	}
+	if facts.PullRequestHead != "" && (!gate.ValidPullRequestHead(facts.PullRequestHead) || facts.PullRequestTarget == "" || facts.PullRequestRepo == "") {
+		return "", "", "", errors.New("invalid pull request identity or head")
 	}
 	canonicalInput, err := canonicalObject(facts.ToolInput)
 	if err != nil {
 		return "", "", "", err
 	}
 	payload := struct {
-		Schema           int             `json:"schema"`
-		PolicyRevision   string          `json:"policy_revision"`
-		Seat             string          `json:"seat"`
-		Scope            RootScope       `json:"queue_scope"`
-		Session          string          `json:"session"`
-		Harness          string          `json:"harness"`
-		Worktree         string          `json:"verified_worktree"`
-		WorkingDirectory string          `json:"working_directory"`
-		Tool             string          `json:"tool_name"`
-		Input            json.RawMessage `json:"tool_input"`
-		Destination      gate.Repository `json:"verified_destination"`
-		PullRequestHead  string          `json:"pull_request_head,omitempty"`
-	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.PullRequestHead}
+		Schema            int             `json:"schema"`
+		PolicyRevision    string          `json:"policy_revision"`
+		Seat              string          `json:"seat"`
+		Scope             RootScope       `json:"queue_scope"`
+		Session           string          `json:"session"`
+		Harness           string          `json:"harness"`
+		Worktree          string          `json:"verified_worktree"`
+		WorkingDirectory  string          `json:"working_directory"`
+		Tool              string          `json:"tool_name"`
+		Input             json.RawMessage `json:"tool_input"`
+		Destination       gate.Repository `json:"verified_destination"`
+		PullRequestTarget string          `json:"pull_request_target,omitempty"`
+		PullRequestRepo   string          `json:"pull_request_repo,omitempty"`
+		PullRequestHead   string          `json:"pull_request_head,omitempty"`
+	}{2, revision, seat, scope, facts.Session, facts.Harness, filepath.Clean(facts.Repository.Worktree), filepath.Clean(facts.Cwd), facts.ToolName, canonicalInput, facts.Repository, facts.PullRequestTarget, facts.PullRequestRepo, facts.PullRequestHead}
 	canonical, err := json.Marshal(payload)
 	if err != nil {
 		return "", "", "", err

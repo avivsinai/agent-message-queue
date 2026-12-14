@@ -64,7 +64,7 @@ func TestClaudeGateExternalApprovalStartsWithoutWaiting(t *testing.T) {
 	if !strings.Contains(opened.Text, wantCommand) {
 		t.Fatalf("dialog text = %q, want %q", opened.Text, wantCommand)
 	}
-	if !strings.Contains(opened.Text, "PR #42 head: 0123456789abcdef0123456789abcdef01234567") {
+	if !strings.Contains(opened.Text, "PR #42 (example/project) head: 0123456789abcdef0123456789abcdef01234567") {
 		t.Fatalf("external dialog does not name the PR head: %q", opened.Text)
 	}
 	if request.DialogID != opened.ID || request.DialogBinding != "gate-external-e2e" {

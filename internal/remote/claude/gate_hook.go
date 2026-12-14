@@ -113,6 +113,8 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 		return writeDecision(result)
 	}
 	if result.PullRequest != nil {
+		facts.PullRequestTarget = result.PullRequest.Target
+		facts.PullRequestRepo = result.PullRequest.Repo
 		facts.PullRequestHead = result.PullRequest.Head
 	}
 	if result.Decision == gate.Allow {

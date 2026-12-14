@@ -14,8 +14,8 @@ import (
 func fingerprintFixture() (gate.Policy, string, gate.Facts) {
 	return gate.Policy{Enabled: true}, "seat-a", gate.Facts{
 		Session: "session-1", Harness: "claude", Cwd: "/workspace/seat/subdir",
-		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`),
-		OwnerChannel: "terminal", PullRequestHead: testPullRequestHead,
+		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`),
+		OwnerChannel: "terminal", PullRequestTarget: "42", PullRequestRepo: "example/project", PullRequestHead: testPullRequestHead,
 		Repository: gate.Repository{
 			Worktree: "/workspace/seat", CurrentBranch: "feature",
 			Remotes:         map[string]string{"origin": "git@example.test:seat/project.git"},
@@ -63,7 +63,13 @@ func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
 		},
 		"tool": func(_ *gate.Policy, _ *string, f *gate.Facts) { f.ToolName = "bash" },
 		"input": func(_ *gate.Policy, _ *string, f *gate.Facts) {
-			f.ToolInput = json.RawMessage(`{"command":"gh pr merge 43 --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`)
+			f.ToolInput = json.RawMessage(`{"command":"gh pr merge 43 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`)
+		},
+		"pull request target": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestTarget = "43"
+		},
+		"pull request repo": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.PullRequestRepo = "example/other"
 		},
 		"pull request head": func(_ *gate.Policy, _ *string, f *gate.Facts) {
 			f.PullRequestHead = "1111111111111111111111111111111111111111"
@@ -88,7 +94,8 @@ func TestDistinctGatedCallsKeepSeparatePendingRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := classified("distinct-tool-2")
-	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 43 --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`)
+	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 43 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567","description":"merge"}`)
+	call.Facts.PullRequestTarget = "43"
 	call.Match, _ = gate.Decide(call.Policy, call.Facts)
 	second, err := s.Prepare(call, testTime)
 	if err != nil {
@@ -113,7 +120,7 @@ func TestChangedPullRequestHeadNeedsNewApproval(t *testing.T) {
 	approve(t, s, call, first.RequestID, dialog.ByBuzz)
 	call.ToolCallID = "changed-head-merge"
 	call.Facts.PullRequestHead = "1111111111111111111111111111111111111111"
-	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 42 --match-head-commit 1111111111111111111111111111111111111111","description":"do-not-store-this-secret"}`)
+	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 42 --repo example/project --match-head-commit 1111111111111111111111111111111111111111","description":"do-not-store-this-secret"}`)
 	call.Match, _ = gate.Decide(call.Policy, call.Facts)
 	second, err := s.Prepare(call, testTime.Add(time.Second))
 	if err != nil || second.Decision != gate.Ask || second.RequestID == first.RequestID || second.Fingerprint == first.Fingerprint {
@@ -124,7 +131,7 @@ func TestChangedPullRequestHeadNeedsNewApproval(t *testing.T) {
 func TestFingerprintCanonicalizesObjectsAndPreservesArrays(t *testing.T) {
 	policy, seat, facts := fingerprintFixture()
 	digest, _ := checksum(t, policy, seat, facts)
-	facts.ToolInput = json.RawMessage(" { \"description\": \"merge\", \"command\": \"gh pr merge 42 --match-head-commit " + testPullRequestHead + "\" } \n")
+	facts.ToolInput = json.RawMessage(" { \"description\": \"merge\", \"command\": \"gh pr merge 42 --repo example/project --match-head-commit " + testPullRequestHead + "\" } \n")
 	if again, _ := checksum(t, policy, seat, facts); again != digest {
 		t.Fatal("insignificant JSON whitespace or key order changed the digest")
 	}

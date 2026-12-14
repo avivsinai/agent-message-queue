@@ -62,14 +62,16 @@ type Repository struct {
 
 // Facts is one call from a harness, independent of callbacks or persistence.
 type Facts struct {
-	Session         string
-	Harness         string
-	Cwd             string
-	OwnerChannel    string
-	ToolName        string
-	ToolInput       json.RawMessage
-	Repository      Repository
-	PullRequestHead string
+	Session           string
+	Harness           string
+	Cwd               string
+	OwnerChannel      string
+	ToolName          string
+	ToolInput         json.RawMessage
+	Repository        Repository
+	PullRequestTarget string
+	PullRequestRepo   string
+	PullRequestHead   string
 }
 
 // PullRequestMerge identifies the owner-visible target and head enforced by
@@ -155,7 +157,7 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		if match.pullRequestMerges != 1 || match.pullRequest == nil || unverified ||
 			!match.pullRequest.DisableAuto && !ValidPullRequestHead(match.pullRequest.Head) {
 			result.Decision = Deny
-			result.Reason = "gh pr merge requires one checked command with literal arguments and exactly one --match-head-commit with a 40-character lowercase commit SHA; retry with the PR's current head"
+			result.Reason = "gh pr merge requires one checked command, a literal PR URL or PR number with literal --repo, and exactly one --match-head-commit with a 40-character lowercase commit SHA; retry with the PR's current head"
 			result.PullRequestHeadError = result.Reason
 			return result, nil
 		}

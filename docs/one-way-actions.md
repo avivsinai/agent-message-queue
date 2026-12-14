@@ -67,22 +67,23 @@ install-approval-hook` can mirror a terminal dialog to Buzz. A match without
 an available owner channel is denied. Agent text claiming that the owner
 approved does not count as a decision or a channel.
 
-A GitHub pull-request merge must use literal arguments and include
+A GitHub pull-request merge must select one literal PR number with a literal
+`--repo`, or one literal HTTPS PR URL. Dynamic targets and repositories are
+denied, including repository flags before `merge`. A merge must also include
 `--match-head-commit` with exactly one 40-character lowercase commit SHA.
 Unquoted shell expansions, shell comments, non-shell whitespace, brace
 expansion, and glob patterns (including parenthesized groups) after `merge`
-are denied because they can
-remove or replace the target or head flag. Only known
-merge flags are accepted, including grouped short flags with values. A merge in
-a compound command is denied when another part is unverified. A missing,
-malformed, unknown, or duplicated flag is denied before AMQ creates an approval
-request. `--disable-auto` needs no head because it does not merge. The approval
-names the PR target, head SHA, and repository when one is explicit. The head is
-a typed approval fingerprint field; the target and repository are bound through
-the exact command text. A different SHA is a different approval and asks again.
-GitHub checks that SHA when the
-merge runs, including with `--auto` or `--admin`, so a later push cannot make
-an approved command merge a different head.
+are denied because they can remove or replace the target or head flag. Only
+known merge flags are accepted, including grouped short flags with values. A
+merge in a compound command is denied when another part is unverified. A
+missing, malformed, unknown, or duplicated flag is denied before AMQ creates an
+approval request. `--disable-auto` needs no head because it does not merge. The
+approval names the resolved PR number, repository, and head SHA. All three are
+typed approval fingerprint fields. A different PR, repository, or SHA needs a
+new approval. Boolean flags accept only bare form or exact `true` and `false`
+values. GitHub checks the SHA when a direct merge or auto-merge enable is
+requested. A later push can change what a deferred auto-merge or merge queue
+merges; the approval does not pin that later operation.
 
 Limit: in `default` or `acceptEdits`, a mod can still skip the hook's `ask`
 unless managed settings or a Team/Enterprise login applies. In that
@@ -458,7 +459,7 @@ separately; do not write approval text into the call.
 
 ```sh
 amq gate check --root "$AM_ROOT" --owner-channel terminal --json <<'JSON'
-{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
+{"cwd":"/path/to/project","tool_name":"Bash","tool_input":{"command":"gh pr merge 42 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}}
 JSON
 ```
 

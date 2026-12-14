@@ -158,8 +158,9 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 	if s == nil || now.IsZero() || !validID(call.ToolCallID) {
 		return denied("invalid tool-call metadata")
 	}
-	if call.Match.PullRequest != nil && call.Facts.PullRequestHead != call.Match.PullRequest.Head {
-		return denied("pull request head facts do not match")
+	if call.Match.PullRequest != nil && (call.Facts.PullRequestTarget != call.Match.PullRequest.Target ||
+		call.Facts.PullRequestRepo != call.Match.PullRequest.Repo || call.Facts.PullRequestHead != call.Match.PullRequest.Head) {
+		return denied("pull request identity facts do not match")
 	}
 	revision, fp, toolDigest, err := fingerprintParts(call.Policy, call.Actor, s.scope, call.Facts)
 	if err != nil {

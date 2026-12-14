@@ -21,7 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
 
-const externalTestMergeCommand = "gh pr merge 42 --match-head-commit 0123456789abcdef0123456789abcdef01234567"
+const externalTestMergeCommand = "gh pr merge 42 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"
 
 type externalGateProofFixture struct {
 	home, cwd, dir, agent string
@@ -365,7 +365,7 @@ func TestClaudeGateExternalApprovalChangedInputKeepsOriginalApprovalPending(t *t
 	f := newExternalGateProofFixture(t)
 	request, opened := f.start(t)
 	f.answer(t, f.signedAnswer(t, request, opened, f.owner, dialog.ExternalCommand(opened), time.Now(), time.Now()))
-	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 43 --match-head-commit 0123456789abcdef0123456789abcdef01234567", "PreToolUse"); decision != "deny" || !strings.Contains(reason, request.ID) {
+	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 43 --repo example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567", "PreToolUse"); decision != "deny" || !strings.Contains(reason, request.ID) {
 		t.Fatalf("changed input = %q, reason %q", decision, reason)
 	}
 	requireExternalPending(t, f)

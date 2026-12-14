@@ -46,6 +46,8 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		facts.Repository = repository
 		match, _ = gate.Decide(policy, facts)
 		if match.PullRequest != nil {
+			facts.PullRequestTarget = match.PullRequest.Target
+			facts.PullRequestRepo = match.PullRequest.Repo
 			facts.PullRequestHead = match.PullRequest.Head
 		}
 		if match.Decision == gate.Allow {

@@ -580,6 +580,56 @@ func ValidPullRequestHead(head string) bool {
 	return true
 }
 
+func validPullRequestNumber(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return strings.Trim(value, "0") != ""
+}
+
+func validPullRequestRepo(value string) bool {
+	if parameterExpansion([]string{value}) || strings.ContainsAny(value, "\\:#{}*?[()^") {
+		return false
+	}
+	parts := strings.Split(value, "/")
+	if len(parts) != 2 && len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsFunc(part, unicode.IsSpace) {
+			return false
+		}
+	}
+	return true
+}
+
+// bindPullRequestIdentity makes the PR number and repository explicit typed
+// facts. A number needs --repo; a URL carries its own repository evidence.
+func bindPullRequestIdentity(merge *PullRequestMerge) bool {
+	if validPullRequestNumber(merge.Target) {
+		return validPullRequestRepo(merge.Repo)
+	}
+	if !strings.HasPrefix(merge.Target, "https://") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(merge.Target, "https://"), "/")
+	if len(parts) != 5 || parts[3] != "pull" || !validPullRequestNumber(parts[4]) {
+		return false
+	}
+	repo := parts[0] + "/" + parts[1] + "/" + parts[2]
+	if !validPullRequestRepo(repo) || merge.Repo != "" && merge.Repo != repo && merge.Repo != parts[1]+"/"+parts[2] {
+		return false
+	}
+	merge.Target = parts[4]
+	merge.Repo = repo
+	return true
+}
+
 // parsePullRequestMerge reads only typed merge facts. Every flag must be
 // known: skipping an unknown flag could hide the head flag in its value.
 func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
@@ -650,14 +700,20 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 					}
 				}
 			case "--admin", "--auto", "--delete-branch", "--merge", "--rebase", "--squash":
-				if hasValue {
+				if hasValue && value != "true" && value != "false" {
 					return &PullRequestMerge{}
 				}
 			case "--disable-auto":
-				if hasValue {
-					return &PullRequestMerge{}
-				}
 				disableAuto = true
+				if hasValue {
+					switch value {
+					case "true":
+					case "false":
+						disableAuto = false
+					default:
+						return &PullRequestMerge{}
+					}
+				}
 			default:
 				return &PullRequestMerge{}
 			}
@@ -694,6 +750,9 @@ func parsePullRequestMerge(words []string, verbIndex int) *PullRequestMerge {
 		}
 	}
 	merge.DisableAuto = disableAuto
+	if !disableAuto && !bindPullRequestIdentity(merge) {
+		return &PullRequestMerge{}
+	}
 	return merge
 }
 
