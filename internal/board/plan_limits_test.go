@@ -83,7 +83,7 @@ func TestPlanLimitsReplaceRolloutLimitsOnTheStrip(t *testing.T) {
 					{Kind: "unknown", Name: "windows", Source: "rollout", Reason: "windows not reported by this plan"},
 				},
 			}}}
-			got := WithPlanLimits(rep, tc.r, now).Accounts[0].Limits
+			got := WithPlanLimits(testLabelKey, rep, tc.r, now).Accounts[0].Limits
 			if line := limitsLine(got, now, "codex"); line != tc.want {
 				t.Fatalf("strip = %q\nwant    %q", line, tc.want)
 			}
@@ -139,7 +139,7 @@ func TestWithPlanLimitsKeepsHarnessFactsPerHome(t *testing.T) {
 		Windows:    []facts.Fact[facts.Window]{codexWindow, window(facts.ProviderClaude, claudeHome)},
 		Identities: []facts.Fact[facts.Identity]{identity(facts.ProviderCodex, codexHome, "chatgpt", ""), identity(facts.ProviderClaude, claudeHome, "unused", facts.KindSubscription)},
 	}
-	got := WithPlanLimits(rep, factsIn, now)
+	got := WithPlanLimits(testLabelKey, rep, factsIn, now)
 	for _, account := range got.Accounts {
 		if len(account.Limits) != 1 || account.Limits[0].Kind != "window" || account.Limits[0].UsedPercent == nil || *account.Limits[0].UsedPercent != 20 {
 			t.Errorf("%s plan facts = %+v", account.Harness, account.Limits)
@@ -187,7 +187,7 @@ func TestWithPlanLimitsJoinsClaudeHistoryAndMergesHomes(t *testing.T) {
 	declared := "anthropic:" + "account-hash"[:8]
 	rep.Declared = map[string]usage.AccountConfig{declared: {Kind: usage.KindMetered, Label: "configured"}}
 	r := facts.Result{Windows: []facts.Fact[facts.Window]{window, olderWindow}, Identities: []facts.Fact[facts.Identity]{identity}}
-	got := WithPlanLimits(rep, r, now)
+	got := WithPlanLimits(testLabelKey, rep, r, now)
 	if len(got.Accounts) != 1 || len(got.Accounts[0].Sessions) != 2 || got.Accounts[0].Files != 0 {
 		t.Fatalf("account homes/sessions did not coalesce: %+v", got.Accounts)
 	}
@@ -216,7 +216,7 @@ func TestWithPlanLimitsPreservesInactiveLoginAfterIdentityChange(t *testing.T) {
 		{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org-one"}, Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription}},
 		{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org-two"}, Evidence: facts.Evidence{ObservedAt: now.Add(-90 * time.Minute)}, Value: facts.Identity{Kind: facts.KindMetered}},
 	}
-	got := WithPlanLimits(rep, facts.Result{Identities: identities}, now)
+	got := WithPlanLimits(testLabelKey, rep, facts.Result{Identities: identities}, now)
 	for _, a := range got.Accounts {
 		switch a.RemoteKey {
 		case "early":
@@ -272,7 +272,7 @@ func TestPlanLimitsReplaceRolloutOnlyWhenTheSnapshotIsNotStale(t *testing.T) {
 			}
 			rep := usage.Report{Now: now, Accounts: []usage.Account{{Key: "codex:~/.codex", Harness: usage.Codex, Home: home, Limits: rollout}}}
 			app, credits, reached := false, false, false
-			for _, l := range WithPlanLimits(rep, r, now).Accounts[0].Limits {
+			for _, l := range WithPlanLimits(testLabelKey, rep, r, now).Accounts[0].Limits {
 				app = app || l.Source == appServer && l.Kind == "window"
 				credits = credits || l.Kind == "credits" && l.Balance == "3.0" && l.Source == "rollout"
 				reached = reached || l.Kind == "reached" && l.Name == "secondary" && l.Source == "rollout"
@@ -313,7 +313,7 @@ func TestPlanLimitsShowOnlyBlockingJournalFailures(t *testing.T) {
 			}
 			rep := usage.Report{Now: now, Accounts: []usage.Account{{Key: "codex:~/.codex", Harness: usage.Codex, Home: home}}}
 			shown := false
-			for _, l := range WithPlanLimits(rep, r, now).Accounts[0].Limits {
+			for _, l := range WithPlanLimits(testLabelKey, rep, r, now).Accounts[0].Limits {
 				shown = shown || strings.Contains(l.Reason, "journal unreadable")
 			}
 			if shown != tc.shown {

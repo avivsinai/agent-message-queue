@@ -990,7 +990,7 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if s.legacyMirrorPeopleOf(m) {
 		return decision{kind: decidedMirrorPeople}, true
 	}
-	// A refs-less slash command keeps its priority over a free-text dialog.
+	// A slash command keeps its priority over a free-text dialog, tagged or not.
 	if cmd, ok := s.ownerCommandOf(m); ok {
 		return decision{kind: decidedCommand, cmd: cmd}, true
 	}

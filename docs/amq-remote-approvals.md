@@ -148,7 +148,8 @@ In Buzz, the owner's message that is one line starting with `/` is typed
 into a Claude Code session in mailbox mode like Remote Control. A referenced
 reply resolves its ask before any mirror switch. Thus `mirror off`
 in a live ask thread answers that ask. A reply to an unexpired prune tombstone,
-or to an unreadable or stale-signed ask record, is an orphan and is never typed.
+a resolved dialog awaiting pruning, or an unreadable or stale-signed ask record
+is an orphan and is never typed.
 Other thread replies, including `/compact` to a carrier answer, keep the normal
 command path. The session's wake types exactly that line
 and Enter, by the same injection as its

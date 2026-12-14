@@ -383,22 +383,31 @@ func TestOrphanRecordRemovedAfterClassificationNeverRunsCommand(t *testing.T) {
 	}
 }
 
-// Regression: a slash reply to a free-text dialog is a command, not its answer.
+// Regression: slash and mirror replies to a free-text dialog keep main's routing.
 func TestDialogThreadSlashReplyRunsCommand(t *testing.T) {
-	f, dir := ownerDialogServer(t)
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Text: "Question?", FreeText: true, OpenedAt: time.Now()}
-	if err := dialog.Open(dir, req); err != nil {
-		t.Fatal(err)
-	}
-	f.s.dialogTick(time.Now())
-	posts := f.agentMessages(machineChanA)
-	evt := f.ownerSignedAt(t, machineChanA, "/compact", time.Now(), nostr.Tag{"e", posts[len(posts)-1].ID.Hex(), "", "reply"})
-	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
-	if !ok || d.kind != decidedCommand {
-		t.Fatalf("dialog-thread slash decision = %+v, %t", d, ok)
-	}
-	_, _, answer, _, err := dialog.Lookup(dir, req.ID)
-	if err != nil || answer != nil {
-		t.Fatalf("slash reply answered dialog = %+v, %v", answer, err)
+	for _, test := range []struct {
+		name, text, kind string
+	}{
+		{name: "compact", text: "/compact", kind: decidedCommand},
+		{name: "mirror off", text: "mirror off", kind: decidedMirror},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, dir := ownerDialogServer(t)
+			req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Text: "Question?", FreeText: true, OpenedAt: time.Now()}
+			if err := dialog.Open(dir, req); err != nil {
+				t.Fatal(err)
+			}
+			f.s.dialogTick(time.Now())
+			posts := f.agentMessages(machineChanA)
+			evt := f.ownerSignedAt(t, machineChanA, test.text, time.Now(), nostr.Tag{"e", posts[len(posts)-1].ID.Hex(), "", "reply"})
+			d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, evt))
+			if !ok || d.kind != test.kind {
+				t.Fatalf("dialog-thread reply decision = %+v, %t, want %s", d, ok, test.kind)
+			}
+			_, _, answer, _, err := dialog.Lookup(dir, req.ID)
+			if err != nil || answer != nil {
+				t.Fatalf("reply answered dialog = %+v, %v", answer, err)
+			}
+		})
 	}
 }
