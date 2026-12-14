@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	bridgeStateVersion  = 1
-	maxPendingEvents    = 1000
-	maxBridgeStateBytes = 2 << 20
-	pendingEventsPrefix = `,"pending_events":[`
+	bridgeStateVersion   = 1
+	maxPendingEvents     = 1000
+	maxPendingEventBytes = 2 << 20
+	maxBridgeStateBytes  = 4 << 20
+	pendingEventsPrefix  = `,"pending_events":[`
 )
 
 type bridgeIdentity struct {
@@ -81,7 +82,7 @@ func openBridgeState(cfg BridgeConfig) (*bridgeStateStore, map[string]string, ma
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
-	data, err := fsq.ReadRegularNoFollowBounded(store.path, 4<<20)
+	data, err := fsq.ReadRegularNoFollowBounded(store.path, maxBridgeStateBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil, nil, false, nil
 	}
@@ -137,7 +138,7 @@ func (s *bridgeStateStore) fitPending(lastStates map[string]string, lastDepsSati
 	if err != nil {
 		return err
 	}
-	available := maxBridgeStateBytes - 1 - len(base) // one byte for the final newline
+	available := maxPendingEventBytes - 1 - len(base) // one byte for the final newline
 	encoded := make([][]byte, len(s.pending))
 	for i, event := range s.pending {
 		encoded[i], err = json.Marshal(event)
@@ -196,6 +197,9 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 	if s.dropped > droppedBefore {
 		fmt.Fprintf(os.Stderr, "amq swarm bridge: %d task notices were dropped while delivery was failing: check the task list\n", s.dropped)
 	}
+	if err == nil && len(data)+1 > maxBridgeStateBytes {
+		err = fmt.Errorf("checkpoint is %d bytes, over the %d-byte limit; old checkpoint preserved", len(data)+1, maxBridgeStateBytes)
+	}
 	if err == nil {
 		_, err = fsq.WriteStateFile(filepath.Dir(s.path), filepath.Base(s.path), append(data, '\n'), 0o600)
 	}
@@ -211,9 +215,14 @@ func (s *bridgeStateStore) save(lastStates map[string]string, lastDepsSatisfied 
 	}
 }
 
-// SHORTCUT: two bridges with one identity can duplicate notices; rename keeps
-// the file valid. If multi-writer prevention becomes necessary, use the
-// self-upgrade process lock keyed by the identity digest, not the PID.
+// Catch-up is best effort. A stop after delivery and before the checkpoint
+// save can replay that notice from the previous readable checkpoint on restart.
+// Pending events keep their count and byte caps; overflow is dropped oldest
+// first and summarized. Two bridges with one identity can also duplicate notices.
+//
+// SHORTCUT: rename keeps the file valid but does not prevent those duplicates.
+// If prevention becomes necessary, use the self-upgrade process lock keyed by
+// the identity digest, not the PID.
 func (s *bridgeStateStore) saveAfterPoll(changed bool, lastStates map[string]string, lastDepsSatisfied map[string]bool) {
 	if changed || s != nil && s.dirty {
 		s.save(lastStates, lastDepsSatisfied)

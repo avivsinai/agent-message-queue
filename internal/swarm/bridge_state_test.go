@@ -389,6 +389,65 @@ func TestBridgePendingByteBudgetLargeBaselineStaysLinear(t *testing.T) {
 	}
 }
 
+// PR #2463 review: the final checkpoint, not only pending events, obeys the read cap.
+func TestBridgeOversizedBaselinePreservesPreviousCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.save(map[string]string{"one": TaskStatusInProgress + ":codex"}, map[string]bool{})
+	if store.dirty {
+		t.Fatal("small baseline did not save")
+	}
+	before, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := map[string]string{"one": TaskStatusInProgress + ":" + strings.Repeat("x", maxBridgeStateBytes)}
+	log := stderrForTest(t, func() { store.save(baseline, map[string]bool{}) })
+	if !strings.Contains(log, "over the 4194304-byte limit; old checkpoint preserved") {
+		t.Fatalf("oversized save log = %q, want the limit and preservation reason", log)
+	}
+	if !store.dirty {
+		t.Fatal("oversized baseline reported a successful save")
+	}
+	after, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("oversized baseline replaced the previous readable checkpoint")
+	}
+}
+
+// PR #2463 review: an unwritable checkpoint does not disable the in-memory cap.
+func TestBridgePendingCapSurvivesUnwritableStorage(t *testing.T) {
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	store, err := newBridgeStateStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range maxPendingEvents + 5 {
+		store.pending = append(store.pending, BridgeEvent{Type: "task_updated", TaskID: fmt.Sprintf("task-%04d", index)})
+	}
+	if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(store.path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store.save(map[string]string{}, map[string]bool{})
+	if !store.dirty {
+		t.Fatal("directory checkpoint path unexpectedly saved")
+	}
+	if len(store.pending) != maxPendingEvents || store.dropped != 5 || store.pending[0].TaskID != "task-0005" {
+		t.Fatalf("unwritable save: pending = %d, dropped = %d, first = %q; want 1000, 5, task-0005", len(store.pending), store.dropped, store.pending[0].TaskID)
+	}
+}
+
 func TestBridgeResetNoticeRetriesAfterDeliveryFailure(t *testing.T) {
 	_, _ = setupTasksDir(t, t.Name())
 	root := t.TempDir()
@@ -439,7 +498,7 @@ func TestBridgeResetNoticeRetriesAfterDeliveryFailure(t *testing.T) {
 }
 
 // PR #2463: a crash after delivery and a failed save must not reset the baseline.
-func TestReviewCrashAfterDeliveryBeforeSaveDoesNotDuplicate(t *testing.T) {
+func TestBridgeUnreadableCheckpointFailsStartupAfterDelivery(t *testing.T) {
 	_, tasks := setupTasksDir(t, t.Name())
 	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "crash recovery", "status": TaskStatusInProgress, "assigned_to": "codex"})
 	root := t.TempDir()
@@ -478,6 +537,47 @@ func TestReviewCrashAfterDeliveryBeforeSaveDoesNotDuplicate(t *testing.T) {
 	}
 	if after := bridgeMessagesForTest(t, root, "codex"); len(after) != 1 || after[0] != messages[0] {
 		t.Fatalf("crash recovery changed delivered evidence: before = %q, after = %q", messages, after)
+	}
+}
+
+// PR #2463 review: a readable old checkpoint documents the best-effort replay boundary.
+func TestBridgeReadableOldCheckpointReplaysCompletion(t *testing.T) {
+	_, tasks := setupTasksDir(t, t.Name())
+	writeTaskFile(t, tasks, "one.json", map[string]any{"id": "one", "title": "readable old checkpoint", "status": TaskStatusInProgress, "assigned_to": "codex"})
+	root := t.TempDir()
+	cfg := BridgeConfig{TeamName: t.Name(), AgentHandle: "codex", AMQRoot: root}
+	if err := fsq.EnsureAgentDirs(root, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	baselineBridgeForTest(t, cfg)
+	store, states, deps, resume, err := openBridgeState(cfg)
+	if err != nil || !resume {
+		t.Fatalf("load baseline: resume = %v, err = %v", resume, err)
+	}
+	oldCheckpoint, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CompleteTask(t.Name(), "one", "codex", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.state = store
+	processPollEvents(cfg, states, deps)
+	if messages := bridgeMessagesForTest(t, root, "codex"); len(messages) != 1 {
+		t.Fatalf("initial delivery = %q, want one completion", messages)
+	}
+	if err := os.WriteFile(store.path, oldCheckpoint, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resumeBridgeForTest(t, cfg)
+	messages := bridgeMessagesForTest(t, root, "codex")
+	if len(messages) != 2 {
+		t.Fatalf("restart from readable old checkpoint = %d messages, want the documented duplicate", len(messages))
+	}
+	for _, message := range messages {
+		if !strings.Contains(message, "task_completed") {
+			t.Fatalf("replayed message = %q, want two completions", message)
+		}
 	}
 }
 
