@@ -459,18 +459,16 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 	e.mu.Lock()
 	t, ok := e.targets[rec.TargetID]
 	admittingAtLookup := e.admitting[key] > 0
+	// The durable revision this Lookup observes, not the sweep's older copy.
 	revisionAtLookup := rec.Revision
+	if cur, exists, err := e.store.Get(key); err == nil && exists {
+		revisionAtLookup = cur.Revision
+	}
 	e.mu.Unlock()
 
 	var ev Evidence
 	var lookupErr error
 	if ok {
-		ev, lookupErr = t.att.Lookup(key, rec.Epoch)
-	}
-	if ok && lookupErr == nil && (!ev.Known || ev.Class == EvidenceNone) && !admittingAtLookup {
-		// An unowned negative response may have been read before a concurrent
-		// admission whose crash left the durable revision unchanged. Confirm it
-		// with a later lookup before treating it as positive evidence of absence.
 		ev, lookupErr = t.att.Lookup(key, rec.Epoch)
 	}
 	var resolver InteractionResolver
@@ -518,6 +516,8 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 			outcome = &res
 		}
 	}
+	// Compare before this pass writes the record itself.
+	revisionObserved := rec.Revision
 	if ok && lookupErr == nil && e.reconcileInteractionLocked(rec, ev, outcome) {
 		if _, err := e.commitLocked(rec, t); err != nil {
 			e.notifyStorageFailureLocked(rec, err)
@@ -560,9 +560,9 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 		}
 		e.transitionLocked(rec, causeAttachmentLost, nativeEvidence{})
 	case !ev.Known || ev.Class == EvidenceNone:
-		if admittingAtLookup || rec.Revision != revisionAtLookup || (rec.State == protocol.StateDispatching && e.admitting[key] > 0) {
-			// Native Submit was running when this pass read its evidence, is still
-			// running, or changed the record revision. An unchanged recovered record rejects.
+		if admittingAtLookup || revisionObserved != revisionAtLookup {
+			// Native Submit was running at the evidence read, or the record revision
+			// changed. An unchanged recovered record rejects.
 			e.mu.Unlock()
 			return nil
 		}

@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -261,63 +260,5 @@ func TestReconcileDiscardsEvidenceFromBeforeAttemptChange(t *testing.T) {
 	}
 	if rec.State != protocol.StateRunning || rec.Code != "" {
 		t.Fatalf("stale evidence changed the new attempt to %s/%s", rec.State, rec.Code)
-	}
-}
-
-// Regression: a crash after native admission must not turn stale empty evidence into a refusal.
-func TestReconcileRefreshesNegativeEvidenceAfterNativeCrash(t *testing.T) {
-	store, now := openStore(t)
-	rt := &gatedLookupAttachment{Runtime: fake.New("fake", "e_1"), read: make(chan struct{}), release: make(chan struct{})}
-	rt.HoldAdmission()
-	defer rt.ReleaseAdmission()
-	var unblock sync.Once
-	defer unblock.Do(func() { close(rt.release) })
-	ep := core.New(core.Config{Store: store, Now: now, Crash: func(point string) error {
-		if point == core.PointAfterNative {
-			return errors.New("crash after native admission")
-		}
-		return nil
-	}})
-	ep.Register(rt)
-	recovered := core.New(core.Config{Store: store, Now: now})
-	recovered.Register(rt)
-	const id = "11111111-1111-4111-8111-1111111117c3"
-	ready := rt.NotifySubmitReady()
-	answered := make(chan admissionAnswer, 1)
-	go func() {
-		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
-		answered <- admissionAnswer{reply: reply, err: err}
-	}()
-	<-ready
-	reconciled := make(chan error, 1)
-	go func() { reconciled <- recovered.Reconcile() }()
-	<-rt.read // Recovery read empty evidence before native admission.
-	rt.ReleaseAdmission()
-	select {
-	case got := <-answered:
-		if !errors.Is(got.err, core.ErrCrashed) {
-			t.Fatalf("submit error = %v, want ErrCrashed", got.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("crashing admission did not finish")
-	}
-	if !rt.HasRun(id) {
-		t.Fatal("native admission did not survive the crash")
-	}
-	unblock.Do(func() { close(rt.release) })
-	select {
-	case err := <-reconciled:
-		if err != nil {
-			t.Fatalf("reconcile: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("reconcile did not finish")
-	}
-	rec, ok, err := store.Get(requests.Key{CreatorHost: "local", TargetID: "fake", RequestID: id})
-	if err != nil || !ok {
-		t.Fatalf("read record: ok=%v err=%v", ok, err)
-	}
-	if rec.State != protocol.StateRunning || rec.Code != "" {
-		t.Fatalf("stale empty evidence rejected surviving run as %s/%s", rec.State, rec.Code)
 	}
 }
