@@ -371,7 +371,7 @@ files and are not covered; the `.git/config` that sets that option is covered.
 Program matching uses the normalized executable name, including full and
 relative paths. Matching `gh` and `glab` pull/merge-request merges, approvals, closes,
 reopens, and write-method API calls ask. `gh pr ready` and `gh pr edit` ask.
-Any non-help `glab mr update` asks as an edit, and `glab mr delete` asks.
+Any `glab mr update` other than a sole `-h` or `--help` asks as an edit, and `glab mr delete` asks.
 A non-approve `gh pr review` with `--body` or `--body-file` asks; the same
 review without a body keeps ordinary handling. `glab mr note` and its
 `comment` alias ask as external messages. Only a sole `-h` or `--help` is

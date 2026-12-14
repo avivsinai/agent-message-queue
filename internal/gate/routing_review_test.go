@@ -81,6 +81,10 @@ func TestGitConfigFileWritesAsk(t *testing.T) {
 		{"Edit", "a/../.git/hooks/pre-commit", ""},
 		{"Write", "a/../.git/modules/cache/config", ""},
 		{"Write", "a/../.git/worktrees/feature/config", ""},
+		{"Write", "a.git/hooks/b/.git/hooks/pre-commit", ""},
+		{"Write", "x/.git/y/.git/config", ""},
+		{"Write", "/home/example/repo/.git/x/../config", ""},
+		{"Write", ".git/x/../config", "/home/example/repo"},
 	} {
 		t.Run(tc.tool+" "+tc.cwd+" "+tc.path, func(t *testing.T) {
 			input, _ := json.Marshal(map[string]string{"file_path": tc.path, "old_string": "remote", "new_string": "changed"})
@@ -177,6 +181,7 @@ func TestOrdinaryFileEditsKeepOrdinaryHandling(t *testing.T) {
 			".git/hooks-backup/pre-commit", ".git/modules-backup/cache/config",
 			"project/.git/modules/cache/config.txt", "project/.git/hooks-extra/pre-commit",
 			"project/.git/modules/cache/hooks-extra/pre-commit", "project/.git/modules/hooks/pre-commit",
+			".git/hooks/../../notes.txt", ".git-backup/config",
 		} {
 			input, _ := json.Marshal(map[string]string{"file_path": path})
 			facts := actionFacts("")
