@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -116,7 +118,39 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
+	var leaked []string
+	for _, dir := range append(tempRoots.paths, home) {
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			leaked = append(leaked, dir)
+		}
+	}
+	if len(leaked) > 0 {
+		fmt.Fprintf(os.Stderr, "amq-remote tests left temp directories they made: %s\n", strings.Join(leaked, ", "))
+		code = 1
+	}
 	os.Exit(code)
+}
+
+// tempRoots lists every temporary root this test process made, so the
+// TestMain check looks only at its own directories, never at another run's.
+var tempRoots struct {
+	sync.Mutex
+	paths []string
+}
+
+// tempRoot makes a short temporary root (the endpoint socket lives under
+// it), removes it when the test ends, and records it for TestMain.
+func tempRoot(t *testing.T, prefix string) string {
+	t.Helper()
+	root, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempRoots.Lock()
+	tempRoots.paths = append(tempRoots.paths, root)
+	tempRoots.Unlock()
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	return root
 }
 
 // synchronizedTestWriter protects an in-process endpoint's streams when its
@@ -132,6 +166,45 @@ func (w *synchronizedTestWriter) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
+// stopServe interrupts an in-process serve and joins it before root cleanup.
+// The test holds its own interrupt subscription while it stops the serve, so
+// an interrupt that reaches no serve (one still starting, or one already
+// returning) is not the runtime's default exit; it repeats the interrupt
+// until the serve returns.
+func stopServe(t *testing.T, done <-chan int) {
+	t.Helper()
+	held := make(chan os.Signal, 1)
+	signal.Notify(held, os.Interrupt)
+	defer signal.Stop(held)
+	process, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Errorf("interrupt serve: %v", err)
+		return
+	}
+	resend := time.NewTicker(50 * time.Millisecond)
+	defer resend.Stop()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if err := process.Signal(os.Interrupt); err != nil {
+			t.Errorf("interrupt serve: %v", err)
+			return
+		}
+		select {
+		case <-done:
+			return
+		case <-resend.C:
+		case <-deadline:
+			t.Error("serve did not stop after interrupt")
+			return
+		}
+	}
+}
+
 // startServeWithArgs starts serve with explicit arguments and the same
 // readiness probe + cleanup contract as startServe.
 func startServeWithArgs(t *testing.T, args []string, root string) {
@@ -141,12 +214,7 @@ func startServeWithArgs(t *testing.T, args []string, root string) {
 		var out, errBuf synchronizedTestWriter
 		done <- run(args, strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var probeOut, probeErr bytes.Buffer
@@ -160,11 +228,7 @@ func startServeWithArgs(t *testing.T, args []string, root string) {
 
 func startServe(t *testing.T) string {
 	t.Helper()
-	root, err := os.MkdirTemp("", "amqr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqr")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -174,14 +238,7 @@ func startServe(t *testing.T) string {
 		var out, errBuf synchronizedTestWriter
 		done <- run([]string{"serve", "--fake", "--root", root}, strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		// serve exits on its own when the test process ends; drain if it
-		// already returned so a failure surfaces instead of hanging.
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 
 	// Wait for the socket to accept: `sessions` succeeds only once serving.
 	deadline := time.Now().Add(5 * time.Second)
@@ -551,11 +608,7 @@ func TestReplyRouterForSameProjectSessionReply(t *testing.T) {
 func TestCLICancelUsesStoredEpochAfterAttachmentRestart(t *testing.T) {
 	// Short temp path: the IPC socket lives under root and unix socket paths
 	// are capped at 104 bytes on macOS (same reason startServe uses MkdirTemp).
-	root, err := os.MkdirTemp("", "amqr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqr")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -608,11 +661,7 @@ func TestCLICancelUsesStoredEpochAfterAttachmentRestart(t *testing.T) {
 // verifies that an existing agent ("codex") is preserved — the core
 // invariant of EnsureAgent.
 func TestServeRegistersHandleInConfig(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqr10")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqr10")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -631,12 +680,7 @@ func TestServeRegistersHandleInConfig(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		done <- run([]string{"serve", "--fake", "--root", root, "--me", "remote"}, strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var out, errBuf bytes.Buffer
@@ -686,11 +730,7 @@ func TestServeRegistersHandleInConfig(t *testing.T) {
 // so the drain never fires and the request never reaches the runtime. This
 // test goes RED on that inversion.
 func TestSenderB7PersistBeforeDispatchCLI(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqrsend")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqrsend")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -732,12 +772,7 @@ func TestSenderB7PersistBeforeDispatchCLI(t *testing.T) {
 		done <- run([]string{"serve", "--fake", "--root", root, "--poll", "50ms"},
 			strings.NewReader(""), &out, &errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 
 	// Wait for the socket to accept.
 	deadline := time.Now().Add(5 * time.Second)
@@ -818,11 +853,7 @@ func TestSubmitBusyRefusalSettlesEnvelope(t *testing.T) {
 // its envelope settles failed and the restarted endpoint's drainer never
 // runs it as well (audit 2026-11-10).
 func TestSubmitDrainingRefusalSettlesEnvelope(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqr")
 	stateDir := filepath.Join(root, stateDirName)
 	store, err := requests.Open(stateDir)
 	if err != nil {
@@ -887,11 +918,7 @@ func (b *syncBuffer) String() string {
 // Test-local to this regression; other tests keep startServe.
 func startServeCaptured(t *testing.T) (string, *syncBuffer, *syncBuffer, string) {
 	t.Helper()
-	root, err := os.MkdirTemp("", "amqr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqr")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -900,12 +927,7 @@ func startServeCaptured(t *testing.T) (string, *syncBuffer, *syncBuffer, string)
 	go func() {
 		done <- run([]string{"serve", "--fake", "--root", root, "--poll", "10ms"}, strings.NewReader(""), out, errBuf)
 	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-		}
-	})
+	t.Cleanup(func() { stopServe(t, done) })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var probeOut, probeErr bytes.Buffer
@@ -1072,11 +1094,7 @@ func TestSenderB7FailedReaped(t *testing.T) {
 // failure is invisible in the old code. RED when the StatePending filter is
 // restored.
 func TestCLIB6RequestsListsFailedEnvelopes(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqb6")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqb6")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1161,11 +1179,7 @@ func TestCLIB6RequestsListsFailedEnvelopes(t *testing.T) {
 // It accepts a raw request ID (no ref — B3 stopped minting refs). RED when
 // exitForSpoolReceipt is removed (always ExitSuccess).
 func TestCLIB6StatusFailedEnvelopeExitsOne(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqb6s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqb6s")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1256,11 +1270,7 @@ func (r *recordingFake) Submit(req core.BoundRequest) (core.Admission, error) {
 // the endpoint dispatches the request. RED when submit's spool Create moves
 // after the live dispatch, or is deleted.
 func TestCLIB7PersistBeforeDispatchViaSubmit(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqb7")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqb7")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1297,11 +1307,7 @@ func TestCLIB7PersistBeforeDispatchViaSubmit(t *testing.T) {
 // test calls Reconcile explicitly after wiring a no-op publisher, exactly
 // as serve does.
 func TestBK4ServeWiringCompactionNonVacuous(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqbk4w")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqbk4w")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1380,11 +1386,7 @@ func TestBK4ServeWiringCompactionNonVacuous(t *testing.T) {
 // NOT exit 1 (failure) - the caller must not take the "work failed" recovery
 // path for a capability mismatch.
 func TestCLISubmitMinEvidenceUnsupportedExits6(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqrex6")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqrex6")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1447,11 +1449,7 @@ func TestCLISubmitMinEvidenceUnsupportedExits6(t *testing.T) {
 //   - carrier wiring after Reconcile (w4x, review-a13): the startup revision
 //     publishes through an unwired carrier.
 func TestBK4P0RunningStaysRunningAfterReconcile(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqbk4p0a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqbk4p0a")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1603,11 +1601,7 @@ func TestCLIB6StatusByRequestIdWhileServeUp(t *testing.T) {
 // persistRefusals is guarded by len(refusals)>0 (the stale file persists)
 // or when diagnostics write before the lock (the loser clobbers the owner).
 func TestRefusalsClearedOnRestart(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqrrclr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqrrclr")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -1675,11 +1669,7 @@ func TestRefusalsClearedOnRestart(t *testing.T) {
 	// Same production path, sequential owned starts on a fresh root: a
 	// claude refusal on start 1 is GONE after an owned start 2 with an empty
 	// manifest. RED when persistRefusals is guarded by len(refusals)>0.
-	root2, err := os.MkdirTemp("", "amqrrclr2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root2) })
+	root2 := tempRoot(t, "amqrrclr2")
 	stateDir2 := filepath.Join(root2, "extensions", "remote")
 	// Sequential owned starts through the shared production path, fresh
 	// roots, nothing perpetual: each endpoint is Closed before the next
@@ -1802,11 +1792,7 @@ func ownedStartup(t *testing.T, stateDir, root, manifestFile string, sugar []man
 // with --fake sugar, must have byte-identical manifest.json after the flag
 // append.
 func TestManifestBytesUnchangedAfterFlag(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqrnowr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqrnowr")
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
@@ -2013,11 +1999,7 @@ func TestValidationFailuresExitActionRequired(t *testing.T) {
 // TestLayerOptionalDefaultsToRemote (611.13 r3) pins that a manifest without
 // a layer field is valid and loads with layer=remote filled in memory.
 func TestLayerOptionalDefaultsToRemote(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqrlayer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqrlayer")
 	stateDir := filepath.Join(root, "extensions", "remote")
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		t.Fatal(err)
@@ -2042,11 +2024,7 @@ func TestLayerOptionalDefaultsToRemote(t *testing.T) {
 // review-b7 defect was a silent erase and exit 0 with no hint); an absent
 // refusals.json must NOT set the key (fresh root before first serve).
 func TestDoctorRefusalsErrorSurfaced(t *testing.T) {
-	root, err := os.MkdirTemp("", "amqrdoc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := tempRoot(t, "amqrdoc")
 	stateDir := filepath.Join(root, "extensions", "remote")
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		t.Fatal(err)

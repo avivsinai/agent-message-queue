@@ -160,14 +160,19 @@ func validateTriageLink(raw string) error {
 	if u.User != nil {
 		return fmt.Errorf("an address must not carry a user name or password")
 	}
-	if u.Hostname() == "" {
+	host := u.Hostname()
+	if host == "" {
 		return fmt.Errorf("want an absolute URL with a host")
+	}
+	for _, r := range host {
+		if r > 127 {
+			return fmt.Errorf("link host must be ASCII; use the xn-- form")
+		}
 	}
 	switch {
 	case strings.EqualFold(u.Scheme, "https"):
 		return nil
 	case strings.EqualFold(u.Scheme, "http"):
-		host := u.Hostname()
 		if strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
 			return nil
 		}
