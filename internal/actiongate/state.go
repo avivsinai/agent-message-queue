@@ -43,23 +43,26 @@ const (
 // execution attempt. Digest fields prevent raw tool input from entering the
 // approval store or the fork used by the board.
 type Request struct {
-	ID             string     `json:"id"`
-	Fingerprint    string     `json:"fingerprint"`
-	ToolName       string     `json:"tool_name"`
-	ToolDigest     string     `json:"tool_digest"`
-	PolicyRevision string     `json:"policy_revision"`
-	Actor          string     `json:"actor"`
-	BaseRoot       string     `json:"base_root,omitempty"`
-	QueueSession   string     `json:"queue_session,omitempty"`
-	HarnessSession string     `json:"harness_session"`
-	Harness        string     `json:"harness"`
-	Action         string     `json:"action"`
-	Target         string     `json:"target"`
-	RequestedAt    time.Time  `json:"requested_at"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	DecidedAt      *time.Time `json:"decided_at,omitempty"`
-	SpentAt        *time.Time `json:"spent_at,omitempty"`
-	Status         Status     `json:"status"`
+	ID                string     `json:"id"`
+	Fingerprint       string     `json:"fingerprint"`
+	ToolName          string     `json:"tool_name"`
+	ToolDigest        string     `json:"tool_digest"`
+	PolicyRevision    string     `json:"policy_revision"`
+	Actor             string     `json:"actor"`
+	BaseRoot          string     `json:"base_root,omitempty"`
+	QueueSession      string     `json:"queue_session,omitempty"`
+	HarnessSession    string     `json:"harness_session"`
+	Harness           string     `json:"harness"`
+	Action            string     `json:"action"`
+	Target            string     `json:"target"`
+	PullRequestTarget string     `json:"pull_request_target,omitempty"`
+	PullRequestRepo   string     `json:"pull_request_repo,omitempty"`
+	PullRequestHead   string     `json:"pull_request_head,omitempty"`
+	RequestedAt       time.Time  `json:"requested_at"`
+	ExpiresAt         time.Time  `json:"expires_at"`
+	DecidedAt         *time.Time `json:"decided_at,omitempty"`
+	SpentAt           *time.Time `json:"spent_at,omitempty"`
+	Status            Status     `json:"status"`
 	// ToolCallID is the original owner-dialog call. A retry keeps that
 	// identity and writes its different call ID only into its new Attempt.
 	ToolCallID           string `json:"tool_call_id"`
@@ -380,7 +383,10 @@ func (s State) Validate() error {
 			!digest(r.PolicyRevision) || !digest(r.ToolDigest) || !validID(r.Actor) || !validID(r.HarnessSession) || !validID(r.Harness) ||
 			!validOwnerTuple(r.Actor, RootScope{BaseRoot: r.BaseRoot, QueueSession: r.QueueSession}) ||
 			!validID(r.ToolCallID) || r.RequestedAt.IsZero() || !r.ExpiresAt.After(r.RequestedAt) ||
-			r.Action == "" || len(r.Action) > maxSummary || !validSummary(r.Target) {
+			r.Action == "" || len(r.Action) > maxSummary || !validSummary(r.Target) ||
+			r.PullRequestTarget != "" && !validSummary(r.PullRequestTarget) ||
+			r.PullRequestRepo != "" && !validSummary(r.PullRequestRepo) ||
+			r.PullRequestHead != "" && !gate.ValidPullRequestHead(r.PullRequestHead) {
 			return fmt.Errorf("invalid approval request %q", id)
 		}
 		if r.DialogID != "" && !digest(r.DialogDigest) {
