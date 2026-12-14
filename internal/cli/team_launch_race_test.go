@@ -79,7 +79,7 @@ func TestDeclareAndLaunchAreSerializedByTheSessionLease(t *testing.T) {
 		if declareErr != nil {
 			t.Fatalf("declare before launch lease: %v", declareErr)
 		}
-		if err == nil || !strings.Contains(err.Error(), "has a declared team record") {
+		if err == nil || !strings.Contains(err.Error(), "has a declared team name reservation") {
 			t.Fatalf("launch after declaration = %v", err)
 		}
 		if backend.created != 0 {
