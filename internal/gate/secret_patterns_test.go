@@ -67,7 +67,6 @@ func TestSharedSecretPatternsPreserveNonSecrets(t *testing.T) {
 		{name: "bearer placeholder", value: "Bearer <token>"},
 		{name: "bearer variable", value: "Bearer $TOKEN"},
 		{name: "short access key", value: "AKIAEXAMPLE"},
-		{name: "overlong access key", value: testenv.FakeToken("AKIA", 17)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := RedactSharedSecrets(tc.value, "***"); got != tc.value {
@@ -93,7 +92,9 @@ func TestFindSharedSecret(t *testing.T) {
 		{name: "JWT", value: jwt, wantKind: "JWT", wantLine: 1},
 		{name: "bearer or basic token", value: "Bearer " + testenv.FakeToken("", 20), wantKind: "bearer/basic token", wantLine: 1},
 		{name: "short bearer or basic token", value: "Bearer " + testenv.FakeToken("", 7) + "1", wantKind: "bearer/basic token", wantLine: 1},
+		{name: "capitalized bearer word", value: "Bearer Authentication", wantKind: "bearer/basic token", wantLine: 1},
 		{name: "embedded access key", value: "key_" + testenv.FakeToken("AKIA", 16), wantKind: "token", wantLine: 1},
+		{name: "overlong access key", value: testenv.FakeToken("AKIA", 17), wantKind: "token", wantLine: 1},
 		{name: "access key in base64-like text", value: "prefix_" + testenv.FakeToken("AKIA", 16) + "_suffix", wantKind: "token", wantLine: 1},
 		{name: "URL credential", value: "https://u:p@host", wantKind: "URL credential", wantLine: 1},
 		{name: "Slack webhook", value: "https://hooks.slack.com/services/T000/B000/" + testenv.FakeToken("", 7), wantKind: "Slack webhook", wantLine: 1},
