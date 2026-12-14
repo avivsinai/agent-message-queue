@@ -26,7 +26,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 			settle = true
 			args = args[:len(args)-1]
 		}
-		fs.BoolVar(&settle, "settle-local", settle, "settle an open pending source abort locally")
+		fs.BoolVar(&settle, "settle-local", settle, "settle a pre-grant source abort locally")
 	}
 	usage := fmt.Errorf("expected %s --root R TX", op)
 	wantArgs := 1
