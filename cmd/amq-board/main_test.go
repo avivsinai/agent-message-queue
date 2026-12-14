@@ -494,24 +494,30 @@ func TestRunnersPreserveStdinReaderErrorWithStderr(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
 	}
-	readErr := errors.New("synthetic reader failure")
-	for _, runner := range []string{"limited", "stream"} {
-		t.Run(runner, func(t *testing.T) {
-			for range 10 {
-				input := io.MultiReader(strings.NewReader("payload"), syntheticErrorReader{err: readErr})
-				argv := []string{"sh", "-c", "cat >/dev/null; printf 'reader-warning' >&2"}
-				var err error
-				if runner == "limited" {
-					_, err = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
-				} else {
-					err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
-						_, copyErr := io.Copy(io.Discard, r)
-						return copyErr
-					})
-				}
-				if err == nil || !strings.Contains(err.Error(), readErr.Error()) {
-					t.Fatalf("error = %v; want the synthetic reader error", err)
-				}
+	for _, source := range []struct {
+		name string
+		err  error
+	}{{name: "synthetic", err: errors.New("synthetic reader failure")}, {name: "closed source", err: os.ErrClosed}} {
+		t.Run(source.name, func(t *testing.T) {
+			for _, runner := range []string{"limited", "stream"} {
+				t.Run(runner, func(t *testing.T) {
+					for range 10 {
+						input := io.MultiReader(strings.NewReader("payload"), syntheticErrorReader{err: source.err})
+						argv := []string{"sh", "-c", "cat >/dev/null; printf 'reader-warning' >&2"}
+						var err error
+						if runner == "limited" {
+							_, err = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
+						} else {
+							err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+								_, copyErr := io.Copy(io.Discard, r)
+								return copyErr
+							})
+						}
+						if !errors.Is(err, source.err) {
+							t.Fatalf("error = %v; want source error %v", err, source.err)
+						}
+					}
+				})
 			}
 		})
 	}
