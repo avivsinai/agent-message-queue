@@ -126,7 +126,7 @@ func TestPullRefusesOccupiedSlotBeforePrecheck(t *testing.T) {
 	}
 }
 
-func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
+func pushPair(t *testing.T) (zapslot.Slot, zapslot.Slot) {
 	t.Helper()
 	aKey, err := bridge.GenerateHostKey("alpha")
 	mustOK(t, err)
@@ -144,6 +144,12 @@ func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
 	mustOK(t, err)
 	_, err = bridge.SaveDialConfig(cfg)
 	mustOK(t, err)
+	return a, b
+}
+
+func pushBeforeReturn(t *testing.T) (zapslot.Slot, zapslot.Slot, []byte) {
+	t.Helper()
+	a, b := pushPair(t)
 	if code := run([]string{"push", a.Env, "--to", "b", "--no-handoff", "builder"}); code != 0 {
 		t.Fatalf("push exit %d", code)
 	}

@@ -163,17 +163,6 @@ func offline(op, root, file, digest string) (result rootResult, err error) {
 	return result, err
 }
 
-func writeRootArchive(w io.Writer, b *fsq.DeliveryRoot, manifest *zapstate.Manifest) (string, error) {
-	return zapstate.Write(w, manifest, func(e zapstate.Entry) ([]byte, error) {
-		name := e.Path
-		if e.Root != "base" {
-			name = strings.TrimPrefix(e.Root, "session/") + "/" + name
-		}
-		return readRecord(b, name)
-	})
-}
-
-// A temporary output stays private until all bytes and the second scan agree.
 func exportRoot(b, c *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Manifest, file string) (string, error) {
 	parent := filepath.Dir(file)
 	id, err := fsq.SnapshotDeliveryRoot(parent)
@@ -203,7 +192,7 @@ func exportRoot(b, c *fsq.DeliveryRoot, m zapgate.Marker, manifest *zapstate.Man
 	var hash string
 	err = dir.CreateExclusiveStream(tmp, 0600, func(w io.Writer) error {
 		var err error
-		hash, err = writeRootArchive(w, b, manifest)
+		hash, err = writeCheckpoint(w, b, manifest)
 		return err
 	})
 	if err != nil {

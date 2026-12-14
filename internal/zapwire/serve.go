@@ -66,6 +66,9 @@ func (conn *Conn) ReceivePull(ctx context.Context, peer xferv3.Host, cfg ServerC
 		return refuseOrError(conn, "NOT_AUTHORIZED", "invalid pull hello", zaptx.ErrUnauthorized)
 	}
 	if err := cfg.AuthorizeHello(peer.String(), h); err != nil {
+		if errors.Is(err, zaptx.ErrSuperseded) {
+			return refuseOrError(conn, "SUPERSEDED", "the owning incarnation was retired", err)
+		}
 		return refuseOrError(conn, "NOT_AUTHORIZED", "pull hello does not match the destination", err)
 	}
 	if err := conn.Reply(frameHelloOK, zaptx.HelloOK{Versions: cfg.Versions}); err != nil {
@@ -166,6 +169,9 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 			}
 			if err := cfg.AuthorizeHello(peer.String(), hello); err != nil {
 				code := "NOT_AUTHORIZED"
+				if errors.Is(err, zaptx.ErrSuperseded) {
+					code = "SUPERSEDED"
+				}
 				if hello.Proto != Protocol {
 					code = "PROTO_MISMATCH"
 				}
@@ -326,6 +332,8 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 		// Report actionable categories without forwarding paths or command output.
 		code, _, _ := strings.Cut(err.Error(), ":")
 		switch code {
+		case "SUPERSEDED":
+			return refuseOrError(conn, code, "the owning incarnation was retired", err)
 		case "HANDOFF_MISSING":
 			return refuseOrError(conn, code, "send a fresh handoff for each mailbox on the source", err)
 		case "TRACKER_UNAVAILABLE":

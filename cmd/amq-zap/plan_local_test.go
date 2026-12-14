@@ -58,10 +58,10 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	mustOK(t, err)
 	report := planReport{Scope: scope, Source: gate, Peer: host.String()}
 	mustOK(t, report.inspectQueue(marker))
-	mustOK(t, report.inspectGit(t.Context(), dir, t.TempDir()))
+	mustOK(t, report.inspectGit(t.Context(), dir, marker.Control))
 	report.Scope.Repositories = []planRepository{{ID: "app", Worktrees: []string{"."}}}
 	// Review found that planning accepted the main checkout, which cannot move.
-	if err := report.inspectGit(t.Context(), dir, t.TempDir()); err == nil || err.Error() != "UNSUPPORTED_LAYOUT: . is the main checkout of app; zap moves linked worktrees only" {
+	if err := report.inspectGit(t.Context(), dir, marker.Control); err == nil || err.Error() != "UNSUPPORTED_LAYOUT: . is the main checkout of app; zap moves linked worktrees only" {
 		t.Fatalf("selected main checkout: %v", err)
 	}
 	waivers := map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true}

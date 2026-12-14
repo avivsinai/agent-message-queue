@@ -116,7 +116,13 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 	cfg.LockPull = func() (func(), error) { return zaptx.LockPull(slot.Root) }
 	cfg.AuthorizePull = func(peer string, req zaptx.Pull) (zaptx.Hello, error) {
 		var empty zaptx.Hello
-		if peer != slot.PeerHostID || req.Env != slot.Env || !maps.Equal(req.Versions, cfg.Versions) {
+		if peer != slot.PeerHostID || !maps.Equal(req.Versions, cfg.Versions) {
+			return empty, zaptx.ErrUnauthorized
+		}
+		if req.Env != slot.Env {
+			if _, err := zapslot.Load(req.Env); errors.Is(err, zaptx.ErrSuperseded) {
+				return empty, err
+			}
 			return empty, zaptx.ErrUnauthorized
 		}
 		if req.ResumeTx != "" {
@@ -130,12 +136,12 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 		if req.AbortOnly {
 			return empty, zaptx.ErrUnauthorized
 		}
-		p := planReport{Peer: peer, Version: version}
-		m, err := p.inspectSource(ctx, slot)
+		history, err := zaptx.PullHistory(slot.Root, peer, req)
 		if err != nil {
 			return empty, err
 		}
-		history, err := zaptx.PullHistory(slot.Root, peer, req)
+		p := planReport{Peer: peer, Version: version}
+		m, err := p.inspectSource(ctx, slot)
 		if err != nil {
 			return empty, err
 		}

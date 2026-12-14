@@ -101,7 +101,9 @@ func prepareSourceHistory(slot zapslot.Slot, p planReport, hist zaptx.History) (
 	if err != nil || g != p.Source || m.Incarnation != slot.Incarnation || slot.PeerHostID != p.Peer || slot.Control != m.Control {
 		return src, zaptx.ErrConflict
 	}
-	if hist.Epoch != p.Destination.Epoch || hist.Epoch == ^uint64(0) {
+	dst := p.Destination
+	enroll := hist.Reclaimed && dst.DstSlotReserved && !dst.Activated && dst.Epoch == 0 && dst.Gate.State == zapgate.StateOpen && dst.Gate.Reason == ""
+	if (!enroll && hist.Epoch != dst.Epoch) || hist.Epoch == ^uint64(0) {
 		return src, zaptx.ErrConflict
 	}
 	tx, nonce := hist.PendingTx, ""

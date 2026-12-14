@@ -316,6 +316,9 @@ func coopIDSet(ids []string) map[string]bool {
 // coopStopPending reads the id and creation time of each message in
 // inbox/new, skipping corrupt ones as amq list --new does.
 func coopStopPending(root, me string) ([]coopStopMessage, error) {
+	if hookMailInRecovery(root) {
+		return nil, nil
+	}
 	return new(coopInbox).pending(root, me)
 }
 

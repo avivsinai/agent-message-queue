@@ -106,6 +106,9 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 		return zaptx.ErrUnauthorized
 	}
 	current, err := zapslot.Load(request.Env)
+	if errors.Is(err, zaptx.ErrSuperseded) {
+		return err
+	}
 	if err != nil || current != d.slot {
 		return zaptx.ErrConflict
 	}
