@@ -10,14 +10,24 @@ import (
 )
 
 func TestShortSocketDirStopsAtFixtureBoundary(t *testing.T) {
-	outer := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outer, ".amqrc"), []byte("not-json"), 0o600); err != nil {
+	parent := ShortSocketDir(t, "sock-parent")
+	if err := os.WriteFile(filepath.Join(parent, ".amqrc"), []byte("not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(outer, ".agent-mail"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(parent, ".agent-mail"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dir := shortSocketDir(t, "sock", outer)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeConfig := filepath.Join(home, ".amqrc")
+	if err := os.WriteFile(homeConfig, []byte("not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(homeConfig) })
+
+	dir := shortSocketDir(t, "sock", parent)
 	probe := filepath.Join(dir, "nested")
 	if err := os.Mkdir(probe, 0o700); err != nil {
 		t.Fatal(err)
@@ -28,4 +38,17 @@ func TestShortSocketDirStopsAtFixtureBoundary(t *testing.T) {
 	if root, found := (route.Walker{}).FindRootInParents(probe, ".agent-mail"); found {
 		t.Fatalf("socket fixture found ancestor queue at %s", root)
 	}
+}
+
+func TestShortSocketDirPathBudget(t *testing.T) {
+	const remoteSocketSuffixMax = 73
+	dir := ShortSocketDir(t, "amqcxn")
+	if filepath.Base(dir) != "s" {
+		t.Fatalf("socket dir = %q, want <short>/s", dir)
+	}
+	bytes := len(dir) + remoteSocketSuffixMax
+	if bytes > 104 {
+		t.Fatalf("worst socket path = %d bytes, want <= 104", bytes)
+	}
+	t.Logf("socket root = %d bytes; worst socket path = %d bytes", len(dir), bytes)
 }

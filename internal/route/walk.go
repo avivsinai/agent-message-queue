@@ -6,14 +6,50 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
-var walkCeilingForTests string
+var walkCeilingsForTests = struct {
+	sync.RWMutex
+	root  string
+	paths map[string]struct{}
+}{paths: map[string]struct{}{}}
+
+func cleanTestWalkCeiling(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	return filepath.Clean(abs)
+}
 
 // SetTestWalkCeiling bounds ancestor walks in package tests. Production never
 // calls it; the shared test environment sets it before m.Run.
 func SetTestWalkCeiling(dir string) {
-	walkCeilingForTests = dir
+	walkCeilingsForTests.Lock()
+	defer walkCeilingsForTests.Unlock()
+	walkCeilingsForTests.root = ""
+	if dir != "" {
+		walkCeilingsForTests.root = cleanTestWalkCeiling(dir)
+	}
+}
+
+// AddTestWalkCeiling adds one fixture-local boundary and returns its removal.
+// Production never calls it; test fixtures use it instead of changing another
+// fixture's boundary.
+func AddTestWalkCeiling(dir string) (remove func()) {
+	if dir == "" {
+		return func() {}
+	}
+	key := cleanTestWalkCeiling(dir)
+	walkCeilingsForTests.Lock()
+	walkCeilingsForTests.paths[key] = struct{}{}
+	walkCeilingsForTests.Unlock()
+	return func() {
+		walkCeilingsForTests.Lock()
+		delete(walkCeilingsForTests.paths, key)
+		walkCeilingsForTests.Unlock()
+	}
 }
 
 // Walker walks from a directory toward the filesystem root. Every
@@ -32,11 +68,17 @@ type Walker struct {
 
 // StopsAt reports whether a walk must stop before inspecting dir.
 func (w Walker) StopsAt(dir string) bool {
-	stop := w.Stop
-	if stop == "" {
-		stop = walkCeilingForTests
+	if w.Stop != "" && SameCleanPath(dir, w.Stop) {
+		return true
 	}
-	return stop != "" && SameCleanPath(dir, stop)
+	key := cleanTestWalkCeiling(dir)
+	walkCeilingsForTests.RLock()
+	defer walkCeilingsForTests.RUnlock()
+	if walkCeilingsForTests.root != "" && key == walkCeilingsForTests.root {
+		return true
+	}
+	_, found := walkCeilingsForTests.paths[key]
+	return found
 }
 
 // Inspects reports whether a walk that stops at the home directory may
