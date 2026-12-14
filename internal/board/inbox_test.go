@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -79,7 +80,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 func TestInboxQuestionShowsTriage(t *testing.T) {
 	now := requestNow
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now.Add(-time.Hour))
-	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"}]}}`
+	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"},{"label":"Punycode","url":"https://xn--exmple-cua.com/x"}]}}`
 	if err := json.Unmarshal([]byte(context), &ask.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 		t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
 	}
 	it := m.Inbox.Items[0]
-	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 1 || it.Links[0].Label != "Open <preview>" {
+	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 2 || it.Links[0].Label != "Open <preview>" {
 		t.Fatalf("triage = look_for %q, effort %q, links %+v", it.LookFor, it.Effort, it.Links)
 	}
 	if len(it.Answer) == 0 {
@@ -125,15 +126,72 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 			t.Errorf("Inbox page lacks %q", want)
 		}
 	}
+	var terminal strings.Builder
+	if err := WriteViewText(&terminal, m, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		" · about 5 min\n",
+		"    Look for: Check <price> & \"contrast\".\n",
+		"    Open <preview> (example.com): https://example.com/preview?a=1&b=2\n",
+		"    Punycode (xn--exmple-cua.com): https://xn--exmple-cua.com/x\n",
+	} {
+		if !strings.Contains(terminal.String(), want) {
+			t.Errorf("terminal Inbox lacks %q:\n%s", want, terminal.String())
+		}
+	}
+}
+
+func TestTerminalInboxTriageCleansEveryValue(t *testing.T) {
+	longURL := "https://example.com/" + strings.Repeat("long-path-", 20)
+	model := Model{GeneratedAt: requestNow, Inbox: Inbox{Items: []OwnerItem{{
+		ID: "question/terminal", Kind: "question", Title: "Check the terminal", Since: requestNow.Add(-time.Hour),
+		LookFor: "check\u202ethis", Effort: "minutes",
+		Links: []format.Link{
+			{Label: "danger\x1b[31m", URL: longURL},
+			{Label: "bad URL", URL: "https://example.com/\x1b[31m"},
+		},
+	}}}}
+	var out strings.Builder
+	if err := WriteViewText(&out, model, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"    Look for: check?this\n",
+		"    danger?[31m (example.com): " + longURL + "\n",
+		"    bad URL (): https://example.com/?[31m\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("terminal Inbox lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.ContainsAny(out.String(), "\x1b\u202e") {
+		t.Fatalf("terminal Inbox emitted a raw control character: %q", out.String())
+	}
+	var overview strings.Builder
+	if err := writeOverview(&overview, model, 80); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(overview.String(), "  1 h · Check the terminal\n") {
+		t.Fatalf("overview changed the item without triage facts:\n%s", overview.String())
+	}
+	for _, unwanted := range []string{"about 5 min", "Look for", "danger", longURL} {
+		if strings.Contains(overview.String(), unwanted) {
+			t.Errorf("overview exposes triage fact %q:\n%s", unwanted, overview.String())
+		}
+	}
 }
 
 func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 	for _, tc := range []struct {
 		name, triage, contextError string
-		answers                    bool
+		answers, shown             bool
 	}{
-		{"invalid block", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"javascript:alert(1)"}]}`, "", true},
-		{"repeated context key", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://example.com/javascript:"}]}`, "context.triage.look_for", false},
+		{"invalid block", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"javascript:alert(1)"}]}`, "", true, false},
+		{"repeated context key", `{"look_for":"Hidden with the bad block","links":[{"label":"Bad","url":"https://example.com/javascript:"}]}`, "context.triage.look_for", false, false},
+		{"non-ASCII host", `{"look_for":"Hidden with the bad block","effort":"minutes","links":[{"label":"Bad","url":"https://exаmple.com/x"}]}`, "", true, false},
+		{"percent-encoded non-ASCII host", `{"look_for":"Hidden with the bad block","effort":"minutes","links":[{"label":"Bad","url":"https://ex%D0%B0mple.com/x"}]}`, "", true, false},
+		{"punycode control", `{"look_for":"Shown with the valid block","effort":"minutes","links":[{"label":"Good","url":"https://xn--exmple-cua.com/x"}]}`, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
@@ -144,8 +202,35 @@ func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 			ask.ContextError = tc.contextError
 			m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
 			it := m.Inbox.Items[0]
+			// Terminal Inbox triage covers the valid control on the text face.
+			if tc.shown {
+				if it.LookFor != "Shown with the valid block" || it.Effort != "minutes" || len(it.Links) != 1 || it.Links[0].Host() != "xn--exmple-cua.com" {
+					t.Fatalf("valid triage left the model: %+v", it)
+				}
+				raw, err := json.Marshal(it)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range []string{`"look_for":"Shown with the valid block"`, `"effort":"minutes"`, `"url":"https://xn--exmple-cua.com/x"`} {
+					if !strings.Contains(string(raw), field) {
+						t.Errorf("Inbox JSON lacks %s: %s", field, raw)
+					}
+				}
+				var out strings.Builder
+				if err := WriteHTML(&out, m, ""); err != nil {
+					t.Fatal(err)
+				}
+				want := `<a href="https://xn--exmple-cua.com/x" target="_blank" rel="noopener noreferrer">Good</a> (xn--exmple-cua.com)`
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("Inbox page lacks the valid link and host: %s", out.String())
+				}
+				if len(it.Answer) == 0 || buildInboxItem(it, requestNow).QuestionKey == "" {
+					t.Fatal("valid triage removed the decision's answers")
+				}
+				return
+			}
 			if it.LookFor != "" || it.Effort != "" || len(it.Links) != 0 {
-				t.Fatalf("invalid triage reached the model: %+v", it)
+				t.Errorf("invalid triage reached the model: look_for %q, effort %q, links %+v", it.LookFor, it.Effort, it.Links)
 			}
 			raw, err := json.Marshal(it)
 			if err != nil {
@@ -165,6 +250,18 @@ func TestInboxQuestionHidesInvalidStoredTriage(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "javascript:") || strings.Contains(out.String(), "Hidden with the bad block") {
 				t.Fatal("invalid stored triage reached the Inbox page")
+			}
+			var text strings.Builder
+			if err := WriteViewText(&text, m, "inbox"); err != nil {
+				t.Fatal(err)
+			}
+			for _, hidden := range []string{"Hidden with the bad block", "javascript:", "exаmple.com", "ex%D0%B0mple.com"} {
+				if strings.Contains(text.String(), hidden) {
+					t.Fatalf("invalid stored triage reached the text Inbox: %s", text.String())
+				}
+			}
+			if tc.answers && !strings.Contains(text.String(), "answer A:") {
+				t.Fatalf("invalid triage removed the text answer commands: %s", text.String())
 			}
 		})
 	}
