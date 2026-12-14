@@ -93,12 +93,20 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 		question, data = *record.Question, candidate
 		return true, nil
 	})
+	err = closeExpiredQuestions(root, expired, err)
+	return question, data, data != nil, err
+}
+
+func closeExpiredQuestions(root *fsq.DeliveryRoot, expired []Question, err error) error {
+	if err != nil {
+		return err
+	}
 	for _, question := range expired {
 		if closeErr := CloseQuestion(root, question, "The learning question lease expired."); closeErr != nil {
 			err = errors.Join(err, closeErr)
 		}
 	}
-	return question, data, data != nil, err
+	return err
 }
 
 func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
@@ -245,11 +253,6 @@ func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) err
 	}
 	_, err = fsq.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data)
 	return err
-}
-
-// SuppressQuestion releases a reserved question and suppresses a new ask for seven days.
-func SuppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time) error {
-	return suppressQuestion(root, questionID, now, false)
 }
 
 // SuppressQuestionAfterClose records that W19 already closed the phone ask.

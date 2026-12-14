@@ -120,7 +120,12 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		return s.writeLearningStateLocked(dir, id, record)
 	}
 	record.LearningAttempts++
-	fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: attempt %d: %v\n", id, record.LearningAttempts, err)
+	if !closing || !record.LearningCloseWarned {
+		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: attempt %d: %v\n", id, record.LearningAttempts, err)
+		if closing {
+			record.LearningCloseWarned = true
+		}
+	}
 	if closing && errors.Is(err, fs.ErrNotExist) {
 		record.LearningClosed = true
 		return s.writeLearningStateLocked(dir, id, record)

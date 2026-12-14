@@ -799,6 +799,23 @@ func FindBinding(root, handle, session string) (string, error) {
 	return nativeName, nil
 }
 
+// FindMailboxBinding returns the live mailbox binding that W19 can serve.
+// Native bindings never qualify, including when their session matches.
+func FindMailboxBinding(root, handle, session string) (string, error) {
+	name, err := FindBinding(root, handle, session)
+	if err != nil || name == "" {
+		return "", err
+	}
+	bound, err := binding.ReadNamed(name)
+	if err != nil {
+		return "", err
+	}
+	if bound.Carrier != binding.CarrierMailbox {
+		return "", nil
+	}
+	return name, nil
+}
+
 // OpenRequestsBounded scans at most maxScan entries in dir/requests and reads
 // at most maxRead open, unanswered, posted request files that satisfy keep
 // without reading resolved, answered, or unposted request bodies. It returns

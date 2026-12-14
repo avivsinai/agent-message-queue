@@ -46,7 +46,7 @@ func openGateScope(home, session string) (*gateScope, error) {
 		}
 	}
 	if queue {
-		if name, err := dialog.FindBinding(rootPath, actor, session); err != nil {
+		if name, err := dialog.FindMailboxBinding(rootPath, actor, session); err != nil {
 			return nil, err
 		} else if name != "" {
 			phone = true

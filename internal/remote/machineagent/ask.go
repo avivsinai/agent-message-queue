@@ -48,6 +48,7 @@ type askPost struct {
 	LearningConflict     bool             `json:"learning_conflict,omitempty"`
 	LearningNotice       bool             `json:"learning_notice,omitempty"`
 	LearningNoticeWarned bool             `json:"learning_notice_warned,omitempty"`
+	LearningCloseWarned  bool             `json:"learning_close_warned,omitempty"`
 	LearningClosed       bool             `json:"learning_closed,omitempty"`
 	Root                 string           `json:"root"`
 	From                 string           `json:"from"`

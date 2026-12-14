@@ -15,6 +15,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
 func gateLearningStatePath(home string) string {
@@ -172,6 +174,59 @@ func TestGateLearningUnboundQueueRecordsWithoutPublishing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(queue, "extensions", "permlearn", "state.json")); err != nil {
 		t.Fatalf("unbound seat did not record: %v", err)
+	}
+}
+
+func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
+	for _, mode := range []string{"unbound", "mailbox", "native", "mailbox-other-root"} {
+		t.Run(mode, func(t *testing.T) {
+			home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+				t.Setenv(name, "")
+				if err := os.Unsetenv(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, handle := range []string{"agent", "user"} {
+				if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("AM_ROOT", queue)
+			t.Setenv("AM_ME", "agent")
+			holder, err := launch.HolderOf(os.Getpid())
+			if err != nil {
+				t.Skip("no process identity on this platform")
+			}
+			switch mode {
+			case "mailbox":
+				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
+			case "mailbox-other-root":
+				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: t.TempDir(), Handle: "agent", Holder: holder, Name: "queue", Label: "queue"})
+			case "native":
+				err = binding.WriteNamed(binding.Binding{Carrier: binding.CarrierNative, NativeSession: "fixture-session", Target: "claude:12345", Root: queue, Holder: holder, Name: "native", Label: "native"})
+			}
+			if err != nil {
+				t.Fatalf("write binding: %v", err)
+			}
+			payload := strings.Replace(gatePayload(cwd, "make test"), `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PermissionDenied"`, 1)
+			var output bytes.Buffer
+			if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 || output.Len() != 0 {
+				t.Fatalf("denied hook: exit = %d, output = %q", code, output.String())
+			}
+			questions, _ := filepath.Glob(filepath.Join(queue, "agents", "user", "inbox", "new", "*.md"))
+			if _, err := os.Stat(filepath.Join(queue, "extensions", "permlearn", "state.json")); err != nil {
+				t.Fatalf("denied event was not recorded: %v", err)
+			}
+			want := 0
+			if mode == "mailbox" {
+				want = 1
+			}
+			if len(questions) != want {
+				t.Fatalf("%s published %d questions, want %d", mode, len(questions), want)
+			}
+		})
 	}
 }
 

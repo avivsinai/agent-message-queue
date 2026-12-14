@@ -105,7 +105,7 @@ func runPermissionsStatus(args []string) error {
 	rootPath, actor := strings.TrimSpace(os.Getenv(envRoot)), strings.TrimSpace(os.Getenv(envMe))
 	phoneTarget := false
 	if rootPath != "" && actor != "" {
-		name, err := dialog.FindBinding(rootPath, actor, "")
+		name, err := dialog.FindMailboxBinding(rootPath, actor, "")
 		phoneTarget = err == nil && name != ""
 	}
 	ownsQuestions := phoneTarget && homeErr == nil && claude.InstalledGateLearningHook(home)

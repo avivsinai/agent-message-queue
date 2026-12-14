@@ -183,7 +183,7 @@ func TestRecordPhoneDecisionRefusalsLeaveStateUnchanged(t *testing.T) {
 				if err := publishPrepared(root, question, data, now); err != nil {
 					t.Fatal(err)
 				}
-				if err := SuppressQuestion(root, question.ID, now); err != nil {
+				if err := SuppressQuestionAfterClose(root, question.ID, now); err != nil {
 					t.Fatal(err)
 				}
 			case "terminal":
@@ -279,6 +279,16 @@ func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
 	if _, err := RecordEvent(root, fourth); err != nil {
 		t.Fatal(err)
 	}
+	if err := Publish(root, "native", fourth, now.Add(14*24*time.Hour-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if files := questionFiles(t, root); len(files) != 3 {
+		t.Fatalf("lease expired early: %d files", len(files))
+	}
+	record, err := (&Store{root: root}).Show(Key(fourth))
+	if err != nil || record.Question != nil {
+		t.Fatalf("early publish reserved a slot: %+v, %v", record.Question, err)
+	}
 	expiry := now.Add(14*24*time.Hour + time.Second)
 	if err := Publish(root, "native", fourth, expiry); err != nil {
 		t.Fatal(err)
@@ -292,13 +302,25 @@ func TestPublishLeaseReleasesReservedSlots(t *testing.T) {
 			t.Fatalf("expired reservation = %+v, %v", record, err)
 		}
 	}
-	record, err := (&Store{root: root}).Show(Key(fourth))
+	record, err = (&Store{root: root}).Show(Key(fourth))
 	if err != nil || !record.Published {
 		t.Fatalf("lease did not release a slot: %+v, %v", record, err)
 	}
 }
 
-func TestPublishSuppressedBetweenDeliveryAndMarkCloses(t *testing.T) {
+func TestPublishFailedLeaseTransactionDoesNotClose(t *testing.T) {
+	root := openRecordRoot(t)
+	question := testQuestion(0)
+	err := closeExpiredQuestions(root, []Question{*question}, errStoreFull)
+	if !errors.Is(err, errStoreFull) {
+		t.Fatalf("close error = %v", err)
+	}
+	if files := questionFiles(t, root); len(files) != 0 {
+		t.Fatalf("failed transaction emitted %d closes", len(files))
+	}
+}
+
+func TestPublishReadFailureBetweenDeliveryAndMarkCloses(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "suppress-before-mark")
 	if _, err := RecordEvent(root, event); err != nil {
@@ -312,14 +334,14 @@ func TestPublishSuppressedBetweenDeliveryAndMarkCloses(t *testing.T) {
 	if err := deliverQuestion(root, question, data); err != nil {
 		t.Fatal(err)
 	}
-	if err := SuppressQuestion(root, question.ID, now); err != nil {
+	if _, err := root.WriteFileAtomic(recordStateDir, "state.json", []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := publishPrepared(root, question, data, now); err == nil {
-		t.Fatal("suppressed mark unexpectedly succeeded")
+		t.Fatal("corrupt-state mark unexpectedly succeeded")
 	}
 	if files := questionFiles(t, root); len(files) != 2 {
-		t.Fatalf("suppressed delivery was not withdrawn: %d files", len(files))
+		t.Fatalf("failed mark did not withdraw delivery: %d files", len(files))
 	}
 }
 
@@ -492,7 +514,7 @@ func TestPublishExpiredQuestionWaitsSevenDays(t *testing.T) {
 	}
 	record, _ := (&Store{root: root}).Show(Key(event))
 	firstID := record.Question.ID
-	if err := SuppressQuestion(root, firstID, now); err != nil {
+	if err := SuppressQuestionAfterClose(root, firstID, now); err != nil {
 		t.Fatal(err)
 	}
 	record, _ = (&Store{root: root}).Show(Key(event))

@@ -223,6 +223,13 @@ func TestLearningQuestionCloseRetriesWithoutOwnerNotice(t *testing.T) {
 	if err != nil || !locked {
 		t.Fatalf("learning lock = %t, %v", locked, err)
 	}
+	oldStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = writer
+	defer func() { os.Stderr = oldStderr }()
 	f.s.askTick(time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.LearningAttempts != 1 || first.LearningFailed || first.LearningNotice {
@@ -256,6 +263,16 @@ func TestLearningQuestionCloseRetriesWithoutOwnerNotice(t *testing.T) {
 	record = learningRecord(t, root, event)
 	if record.Published || !record.SuppressUntil.Equal(success.Add(7*24*time.Hour)) {
 		t.Fatalf("close suppression = %+v", record)
+	}
+	_ = writer.Close()
+	os.Stderr = oldStderr
+	diagnostic, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(string(diagnostic), ": attempt "); count != 1 {
+		t.Fatalf("close failure logs = %d: %q", count, diagnostic)
 	}
 }
 
