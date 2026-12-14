@@ -326,8 +326,11 @@ marked overdue. A bead shows its `bd show` command.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
-("read by `<handle>` at `<time>`" or "delivered, not read yet"). A row
-counted here never counts in Needs you, the Inbox headline, or mail.
+("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
+settled by `amq thread settle --superseded-by <owner-message-id>` instead
+shows `settled in chat` and links the cited newer owner message; it is not
+an answer and has no delivery receipt. A row counted here never counts in
+Needs you, the Inbox headline, or mail.
 
 `Decided without you` lists two-way-door decisions an agent made on its
 own inside `decided_window` (default 24 h). The owner can overrule with
