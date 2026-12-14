@@ -320,7 +320,7 @@ func TestPublishFailedLeaseTransactionDoesNotClose(t *testing.T) {
 	}
 }
 
-func TestPublishReadFailureBetweenDeliveryAndMarkCloses(t *testing.T) {
+func TestPublishReadFailureBetweenDeliveryAndMarkKeepsQuestion(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "suppress-before-mark")
 	if _, err := RecordEvent(root, event); err != nil {
@@ -340,14 +340,51 @@ func TestPublishReadFailureBetweenDeliveryAndMarkCloses(t *testing.T) {
 	if err := publishPrepared(root, question, data, now); err == nil {
 		t.Fatal("corrupt-state mark unexpectedly succeeded")
 	}
-	if files := questionFiles(t, root); len(files) != 2 {
-		t.Fatalf("failed mark did not withdraw delivery: %d files", len(files))
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("indeterminate mark changed the live question: %d files", len(files))
+	}
+}
+
+func TestPublishWriteFailureBetweenDeliveryAndMarkKeepsQuestion(t *testing.T) {
+	root := openRecordRoot(t)
+	event := recordedEvent(t, "read-only-before-mark")
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question, data, ok, err := prepareQuestion(root, "native", event, now)
+	if err != nil || !ok {
+		t.Fatalf("prepare = %t, %v", ok, err)
+	}
+	if err := deliverQuestion(root, question, data); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root.Base(), recordStateDir)
+	if err := os.Chmod(stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(stateDir, 0o700) }()
+	if err := publishPrepared(root, question, data, now); err == nil {
+		t.Fatal("read-only state mark unexpectedly succeeded")
+	}
+	if files := questionFiles(t, root); len(files) != 1 {
+		t.Fatalf("indeterminate write changed the live question: %d files", len(files))
+	}
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPrepared(root, question, data, now); err != nil {
+		t.Fatalf("retry did not mark the reserved question: %v", err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil || !record.Published || record.Question.ID != question.ID {
+		t.Fatalf("retried publication = %+v, %v", record, err)
 	}
 }
 
 func TestPublishPhoneClosedBeforeMarkDoesNotCloseAgain(t *testing.T) {
 	root := openRecordRoot(t)
-	event := recordedEvent(t, "w19-closed-before-mark")
+	event := recordedEvent(t, "phone-closed-before-mark")
 	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}

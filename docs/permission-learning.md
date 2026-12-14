@@ -30,8 +30,10 @@ Publication commits the question ID, thread, creation time, actor, and content
 digest before delivery. A restart after that commit republishes the same bytes
 and identity. It does not create a second phone ask. After delivery, the
 publisher checks that the record still exists and withdraws the ask if the
-record was evicted. A failed first delivery clears its reservation when no
-question file exists. Reserved questions older than 14 days are closed and
+record was evicted. An indeterminate read or write while marking publication
+keeps the live question and reserved identity for retry. Only a positively
+decided, unpublished record closes at this stage. A failed first delivery
+clears its reservation when no question file exists. Reserved questions older than 14 days are closed and
 suppressed during the next publication transaction.
 
 At most three questions are open, including committed questions whose delivery

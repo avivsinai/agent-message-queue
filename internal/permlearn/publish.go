@@ -177,9 +177,6 @@ func publishPrepared(root *fsq.DeliveryRoot, question Question, data []byte, _ t
 	if err == nil && alreadyClosed {
 		return nil
 	}
-	if err != nil && !errors.Is(err, ErrRecordLockBusy) {
-		return errors.Join(err, CloseQuestion(root, question, "Publication could not be reconciled. Answer in the terminal."))
-	}
 	if err == nil && closeDecided {
 		return CloseQuestion(root, question, "The owner answered before publication completed.")
 	}
