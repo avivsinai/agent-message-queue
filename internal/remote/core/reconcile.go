@@ -552,6 +552,12 @@ func (e *Endpoint) reconcileLive(rec *requests.Record) error {
 		}
 		e.transitionLocked(rec, causeAttachmentLost, nativeEvidence{})
 	case !ev.Known || ev.Class == EvidenceNone:
+		if rec.State == protocol.StateDispatching && e.admitting[key] {
+			// The native Submit call has not answered in this live process.
+			// A recovered dispatching record has no owner and rejects as before.
+			e.mu.Unlock()
+			return nil
+		}
 		// The adapter has a real admission primitive and retains nothing:
 		// admission did not and cannot happen. Positive evidence, not a guess.
 		e.transitionLocked(rec, causeRefused, nativeEvidence{})

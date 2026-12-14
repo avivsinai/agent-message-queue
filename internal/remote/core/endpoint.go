@@ -177,6 +177,9 @@ type Endpoint struct {
 	// it here and leave the work pending for the next Reconcile/Tick. The
 	// owner clears only its own entry on completion.
 	publishing map[requests.Key]bool
+	// admitting records native Submit calls owned by this live process. A
+	// dispatching record with no owner after a crash still reconciles normally.
+	admitting map[requests.Key]bool
 	// pubPending records accepted-but-skipped publication requests per key:
 	// a publishLocked caller that hit publishing[key] coalesces its revision
 	// here (highest requested revision wins). The finishing publisher of that
@@ -338,6 +341,19 @@ func (e *Endpoint) SetPublish(p Publisher) {
 		p = func(protocol.Snapshot, map[string]string) error { return nil }
 	}
 	e.publish = p
+}
+
+func (e *Endpoint) beginAdmissionLocked(key requests.Key) {
+	if e.admitting == nil {
+		e.admitting = make(map[requests.Key]bool)
+	}
+	e.admitting[key] = true
+}
+
+func (e *Endpoint) endAdmission(key requests.Key) {
+	e.mu.Lock()
+	delete(e.admitting, key)
+	e.mu.Unlock()
 }
 
 // Register attaches a runtime under its target id and subscribes to its
