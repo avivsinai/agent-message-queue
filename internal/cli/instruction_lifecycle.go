@@ -23,8 +23,10 @@ func actorInstructionFlags(common *commonFlags) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
-	if err := guardOwnerProofWrite(resolveRoot(common.Root), common.Me); err != nil {
-		return err
+	if common.Me == thread.HumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), common.Me); err != nil {
+			return err
+		}
 	}
 	me, err := normalizeHandle(common.Me)
 	if err != nil {
@@ -171,8 +173,10 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
-		return err
+	if common.Me == thread.HumanHandle {
+		if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
+			return err
+		}
 	}
 	// instruction promote/resolve/supersede writes lifecycle records: admit
 	// before any mutation.
