@@ -170,6 +170,46 @@ func TestCloseDeclaredRecordRefusesHeldSessionLease(t *testing.T) {
 	}
 }
 
+func TestDeclareOffersCloseForValidatedBinding(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	sessionPath := filepath.Join(root, "alpha")
+	identity, err := fsq.SnapshotDeliveryRoot(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := fsq.OpenDeliveryRoot(sessionPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := "019c8a2f-2b13-7000-8000-000000000019"
+	lease, err := launch.AcquireDeclarationLease(session, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := launch.BindingRecord{
+		Version: launch.BindingVersion, Backend: "commands", HostIdentity: "host", InstanceIdentity: "instance",
+		Profile: "profile", LaunchNonce: nonce, Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion},
+	}
+	if err := launch.WriteBinding(session, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = EnsureRecord(root, declaration)
+	if !errors.Is(err, ErrLaunchBindingExists) || !strings.Contains(err.Error(), "validated launch binding") || !strings.Contains(err.Error(), "amq launch close --session alpha") {
+		t.Fatalf("validated binding refusal = %v", err)
+	}
+}
+
 func TestDeclareRefusesUnreadableJournalWithoutBinding(t *testing.T) {
 	root := initializedRoot(t)
 	initializeDeclaredSession(t, root, "alpha")

@@ -105,6 +105,8 @@ creation lock before publishing the record. The reservation survives child
 removal. Both Apply creation paths validate it under that lock and return
 `action_required/session_declared` without publishing a replacement child.
 The existing-child Apply path validates the same reservation before launch.
+Ordinary `AcquireLease` also validates it under the launch interlock, so direct
+reconcile and seat operations keep the fence without a surviving child fact.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

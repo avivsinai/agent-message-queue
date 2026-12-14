@@ -105,6 +105,25 @@ func CheckDeclaredReservation(root *fsq.DeliveryRoot, session string) error {
 	return fmt.Errorf("session %s has a declared team name reservation; launch into a new session", session)
 }
 
+func checkDeclaredReservationForSession(root *fsq.DeliveryRoot) error {
+	session := filepath.Base(root.Base())
+	if fsq.ValidateHandle(session) != nil {
+		// Apply validates the real base before using an internal staging alias.
+		return nil
+	}
+	basePath := filepath.Dir(root.Base())
+	identity, err := fsq.SnapshotDeliveryRoot(basePath)
+	if err != nil {
+		return err
+	}
+	base, err := fsq.OpenDeliveryRoot(basePath, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = base.Close() }()
+	return CheckDeclaredReservation(base, session)
+}
+
 func readDeclaration(root *fsq.DeliveryRoot, path, session string) (bool, error) {
 	file, info, err := root.OpenRegularNoFollow(path)
 	if errors.Is(err, fs.ErrNotExist) {

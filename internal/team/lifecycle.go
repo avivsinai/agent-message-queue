@@ -125,15 +125,15 @@ func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessio
 }
 
 // checkDeclaredLaunchBinding refuses to declare over managed launch state.
-// Presence is enough: an unreadable or interrupted binding is not safe to replace.
+// Only a validated binding gets a close remedy; other state has no proven exit.
 func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
-	if _, err := root.ReadRegularNoFollow("meta/launch/binding.json"); err != nil {
+	if _, err := launch.LoadBinding(root); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("%w: cannot verify session %s: %v", ErrLaunchBindingExists, session, err)
+		return fmt.Errorf("%w: session %s has launch binding state that no close command can resolve; declare the fleet in a new session", ErrLaunchBindingExists, session)
 	}
-	return fmt.Errorf("%w: session %s; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
+	return fmt.Errorf("%w: session %s has a validated launch binding; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
 }
 
 // CloseDeclaredRecord closes only an unconfirmed declaration. It does not

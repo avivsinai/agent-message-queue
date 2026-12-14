@@ -193,7 +193,7 @@ func TestOwnerLaunchRefusesDeclaredRecordBeforeReservation(t *testing.T) {
 	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789d1", "")
 	body := fmt.Sprintf(`{"action":"resume.session","action_id":%q,"session":"source"}`, q.ActionID)
 	response := f.serve(f.request(body))
-	want := "session source has a declared team record; close it with amq team close source or launch into a new session"
+	want := "session source is reserved by a declared team; launch into a new session"
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), want) {
 		t.Fatalf("declared owner launch: HTTP %d: %s", response.Code, response.Body.String())
 	}

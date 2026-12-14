@@ -167,6 +167,47 @@ func TestDeclarationRejectsOversizedHistoryBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestFailedDeclarationReservationBlocksLeaseWithoutChildFact(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, layerDir, "manifest.json", "block"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err == nil {
+		t.Fatal("declaration with an unwritable manifest succeeded")
+	}
+	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
+		t.Fatalf("failed declaration published a record: present=%t, %v", present, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, launch.DeclaredReservationPath("alpha"))); err != nil {
+		t.Fatalf("failed declaration lost its base reservation: %v", err)
+	}
+	factPath := filepath.Join(root, "alpha", launch.DeclaredFactPath)
+	if err := os.Remove(factPath); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(filepath.Join(root, "alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := fsq.OpenDeliveryRoot(filepath.Join(root, "alpha"), identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	lease, err := launch.AcquireLease(session, "")
+	if err == nil || !strings.Contains(err.Error(), "declared team name reservation") {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		t.Fatalf("launch without a child fact bypassed the base reservation: %v", err)
+	}
+}
+
 func TestTeamOriginIsImmutable(t *testing.T) {
 	root := initializedRoot(t)
 	launched := testRecord(root, "alpha")

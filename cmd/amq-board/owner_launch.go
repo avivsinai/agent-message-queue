@@ -320,7 +320,7 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	}
 	if q.Action != board.ActionCloseSession {
 		if err := team.CheckLaunchAllowed(store.BaseRoot, q.Session); err != nil {
-			return refuse(err.Error())
+			return refuse("session " + q.Session + " is reserved by a declared team; launch into a new session")
 		}
 	}
 	if !slices.ContainsFunc(model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == q.Session }) {

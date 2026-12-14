@@ -533,14 +533,14 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 			if err != nil {
 				return err
 			}
+			if err := launch.WriteDeclaredReservation(root, record.Session); err != nil {
+				return err
+			}
 			if locked != nil {
 				defer func() { returnErr = errors.Join(returnErr, locked.close()) }()
 				if err := launch.WriteDeclaredFact(locked.root, locked.lease, record.Session); err != nil {
 					return err
 				}
-			}
-			if err := launch.WriteDeclaredReservation(root, record.Session); err != nil {
-				return err
 			}
 		}
 		if finalData == nil {

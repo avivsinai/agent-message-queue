@@ -165,6 +165,9 @@ func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFa
 			return &LeaseUnverifiedError{Evidence: inspection.Evidence}
 		case LeaseStale, LeaseMissing:
 			if enforceDeclaredFact {
+				if err := checkDeclaredReservationForSession(root); err != nil {
+					return err
+				}
 				if err := checkDeclaredFact(root); err != nil {
 					return err
 				}

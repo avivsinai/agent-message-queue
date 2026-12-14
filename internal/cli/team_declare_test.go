@@ -460,7 +460,7 @@ func TestTeamDeclareRefusesExistingLaunchedAndDifferentRecords(t *testing.T) {
 }
 
 func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
-	t.Run("live binding", func(t *testing.T) {
+	t.Run("unreadable binding", func(t *testing.T) {
 		fixture := newTeamDeclareFixture(t)
 		if err := os.MkdirAll(filepath.Join(fixture.root, "meta", "launch"), 0o700); err != nil {
 			t.Fatal(err)
@@ -469,8 +469,8 @@ func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := runDeclaredTeam(t, fixture.args())
-		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "managed launch state") {
-			t.Fatalf("live binding error = %v, code=%d", err, GetExitCode(err))
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "declare the fleet in a new session") || strings.Contains(err.Error(), "amq launch close") {
+			t.Fatalf("unreadable binding error = %v, code=%d", err, GetExitCode(err))
 		}
 		fixture.requireNoRecord(t)
 	})
