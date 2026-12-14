@@ -118,15 +118,15 @@ func runPermissionsStatus(args []string) error {
 }
 
 func permissionStoreWritable(rootPath string) error {
-	stateFile := filepath.Join(rootPath, "extensions", "permlearn", "state.json")
-	if _, err := os.Lstat(stateFile); err == nil {
-		if err := permissionPathWritable(stateFile); err != nil {
+	lockFile := filepath.Join(rootPath, "extensions", "permlearn", "state.lock")
+	if _, err := os.Lstat(lockFile); err == nil {
+		if err := permissionPathWritable(lockFile); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	path := stateFile
+	path := lockFile
 	for {
 		path = filepath.Dir(path)
 		if _, err := os.Lstat(path); err == nil {

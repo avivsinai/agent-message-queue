@@ -112,8 +112,19 @@ func InstalledGateHookBinary(home string) (string, error) {
 // InstalledGateLearningHook reports whether the complete current gate group,
 // including PermissionDenied, is installed with one recognized executable.
 func InstalledGateLearningHook(home string) bool {
-	if _, err := InstalledGateHookBinary(home); err != nil {
+	binary, err := InstalledGateHookBinary(home)
+	if err != nil {
 		return false
+	}
+	for _, spec := range gateSpecs() {
+		commands, err := MarkedHookCommands(home, spec.Event, spec.Marker)
+		if err != nil || len(commands) != 1 {
+			return false
+		}
+		match := gateHookBinRe.FindStringSubmatch(commands[0])
+		if match == nil || shellUnquote(match[1]) != binary {
+			return false
+		}
 	}
 	form, err := kindForm(home, SettingsPath(home), HookGate)
 	return err == nil && form == HookFormCurrent

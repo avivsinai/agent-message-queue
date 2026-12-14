@@ -405,6 +405,52 @@ func TestPermissionsQueueStatusOwnsHealthyFlow(t *testing.T) {
 	}
 }
 
+func TestPermissionsQueueStatusDifferentDeniedBinaryKeepsFallback(t *testing.T) {
+	home := permissionTestHome(t)
+	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "agent")
+	permissionInstallGateHook(t, home)
+	permissionPhoneBinding(t, root, "agent")
+	settings := claude.SettingsPath(home)
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	denied := document["hooks"].(map[string]any)["PermissionDenied"].([]any)
+	entries := denied[0].(map[string]any)["hooks"].([]any)
+	entry := entries[0].(map[string]any)
+	bin := filepath.Join(home, "amq-test")
+	if err := os.WriteFile(bin+"-other", []byte("fixture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry["command"] = strings.ReplaceAll(entry["command"].(string), bin, bin+"-other")
+	raw, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		OwnsQuestions bool `json:"owns_questions"`
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+		t.Fatalf("different denied binary status = %s, %v", output, err)
+	}
+}
+
 func TestPermissionsQueueStatusReadOnlyStoreKeepsFallback(t *testing.T) {
 	home := permissionTestHome(t)
 	rootPath := t.TempDir()
@@ -447,6 +493,36 @@ func TestPermissionsQueueStatusReadOnlyStoreKeepsFallback(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
 		t.Fatalf("read-only queue status = %s, %v", output, err)
+	}
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(stateDir, "state.lock")
+	if err := os.Chmod(lockPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(lockPath, 0o600) }()
+	output, err = captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || status.OwnsQuestions {
+		t.Fatalf("read-only lock status = %s, %v", output, err)
+	}
+	if err := os.Chmod(lockPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(stateDir, "state.json")
+	if err := os.Chmod(statePath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(statePath, 0o600) }()
+	output, err = captureStdout(t, func() error { return runPermissions([]string{"status", "--json"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(output), &status); err != nil || !status.OwnsQuestions {
+		t.Fatalf("rename-only state status = %s, %v", output, err)
 	}
 	after, err := os.ReadDir(stateDir)
 	if err != nil || len(after) != len(before) {
