@@ -147,6 +147,10 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
 | Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
 
+## Restore the declared layout
+
+After activation on the destination, run plain `amq launch --session SESSION` in the project to create the declared team layout with a fresh local binding. If the moved environment has no team record, start its seats by hand. `LauncherPane`, focus, and OS window position are not restored.
+
 ## Inspect a transfer
 
 Use the queue root and the transaction ID from the transfer. The ID consists
