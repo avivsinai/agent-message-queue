@@ -33,7 +33,31 @@ func enableGateForTest(t *testing.T, home string) {
 	}
 }
 
+const testPullRequestHead = "0123456789abcdef0123456789abcdef01234567"
+const testMergeCommand = "gh pr merge 42 --repo github.com/example/project --match-head-commit " + testPullRequestHead
+
+// withTestMergeHead keeps existing gate fixtures on the valid merge form.
+// Missing-flag tests use gatePayloadRaw so the fixture cannot hide the denial.
+func withTestMergeHead(command string) string {
+	if strings.Contains(command, "--match-head-commit") {
+		return command
+	}
+	repo := " --repo github.com/example/project"
+	if strings.Contains(command, "--repo") || strings.Contains(command, " -R") {
+		repo = ""
+	}
+	for _, number := range []string{"42", "43"} {
+		merge := "gh pr merge " + number
+		command = strings.ReplaceAll(command, merge, merge+repo+" --match-head-commit "+testPullRequestHead)
+	}
+	return command
+}
+
 func gatePayload(cwd, command string) string {
+	return gatePayloadRaw(cwd, withTestMergeHead(command))
+}
+
+func gatePayloadRaw(cwd, command string) string {
 	return `{"hook_event_name":"PreToolUse","session_id":"fixture-session","permission_mode":"default","cwd":` + mustJSON(cwd) + `,"tool_use_id":"toolu_fixture","tool_name":"Bash","tool_input":{"command":` + mustJSON(command) + `}}`
 }
 
@@ -48,6 +72,10 @@ func gatePayloadWithoutPermissionMode(cwd, command string) string {
 func mustJSON(value string) string {
 	data, _ := json.Marshal(value)
 	return string(data)
+}
+
+func testMergeInput() json.RawMessage {
+	return json.RawMessage(`{"command":"` + testMergeCommand + `"}`)
 }
 
 func TestGateHookReasonRedactsCredentials(t *testing.T) {
@@ -178,6 +206,23 @@ func TestGateHookUsesClaudePromptWithoutOwnerDecision(t *testing.T) {
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 1 || requests[0].EvidenceChannel != "" || requests[0].DecidedAt != nil {
 		t.Fatalf("hook recorded an owner decision: %+v", requests)
+	}
+}
+
+func TestGateHookMergeWithoutHeadDeniesBeforeReservation(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayloadRaw(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	event, decision, reason := gateResponse(t, output.String())
+	if decision != "deny" || !strings.Contains(reason, "--match-head-commit") {
+		t.Fatalf("response = %q, %q, %q", event, decision, reason)
+	}
+	state := filepath.Join(home, ".amq", "extensions", "actiongate", "state.json")
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("missing head created approval state: %v", err)
 	}
 }
 
