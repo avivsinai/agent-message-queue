@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -118,6 +119,58 @@ func TestReconcileNegativeEvidenceReadsCurrentRevisionAtLookup(t *testing.T) {
 	}
 	if rec := revisionRecord(t, store, id); rec.State != protocol.StateRejected || rec.Code != protocol.CodeNativeError {
 		t.Fatalf("first pass = %s/%s, want rejected/native_error", rec.State, rec.Code)
+	}
+}
+
+// Regression: lookup-time ownership covers a crash after native admission without a revision bump.
+func TestReconcileDefersCrashAfterNativeDuringLookup(t *testing.T) {
+	store, now := openStore(t)
+	rt := &gatedLookupAttachment{Runtime: fake.New("fake", "e_1"), read: make(chan struct{}), release: make(chan struct{})}
+	rt.HoldAdmission()
+	defer rt.ReleaseAdmission()
+	var unblock sync.Once
+	defer unblock.Do(func() { close(rt.release) })
+	ep := core.New(core.Config{Store: store, Now: now, Crash: func(point string) error {
+		if point == core.PointAfterNative {
+			return errors.New("crash after native admission")
+		}
+		return nil
+	}})
+	ep.Register(rt)
+	const id = "11111111-1111-4111-8111-1111111117c8"
+	ready := rt.NotifySubmitReady()
+	answered := make(chan admissionAnswer, 1)
+	go func() {
+		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
+		answered <- admissionAnswer{reply: reply, err: err}
+	}()
+	<-ready
+	reconciled := make(chan error, 1)
+	go func() { reconciled <- ep.Reconcile() }()
+	<-rt.read
+	rt.ReleaseAdmission()
+	select {
+	case got := <-answered:
+		if !errors.Is(got.err, core.ErrCrashed) {
+			t.Fatalf("submit error = %v, want ErrCrashed", got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("crashing admission did not finish")
+	}
+	if !rt.HasRun(id) {
+		t.Fatal("native admission did not survive the crash")
+	}
+	unblock.Do(func() { close(rt.release) })
+	select {
+	case err := <-reconciled:
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconcile did not finish")
+	}
+	if rec := revisionRecord(t, store, id); rec.State != protocol.StateDispatching || rec.Code != "" {
+		t.Fatalf("crash-owned admission = %s/%s, want dispatching", rec.State, rec.Code)
 	}
 }
 
