@@ -274,6 +274,10 @@ func joinedModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, retai
 }
 
 func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, covered bool) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
+	var attribution modelAttributionContext
+	if len(events) > 0 {
+		attribution = s.newModelAttributionContext()
+	}
 	retained := map[modelTaskKey]bool{}
 	for _, event := range events {
 		if event.kind == modelEventDelivered && event.fixOf == "" && modelTimeInWindow(event.at, window) {
@@ -297,7 +301,7 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 			projection := joinedModelTaskProjection(byID, retained, event, late, event.kind == modelEventAudited)
 			if projection != nil {
 				if event.kind == modelEventReviewed {
-					projection.noteModelReview(s, event)
+					projection.noteModelReview(s, attribution, event)
 				} else {
 					projection.task.Audited = true
 				}
@@ -306,13 +310,13 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 				// order diagnosis in its canonical session only.
 				projection = ensureModelTaskProjection(byID, event.taskKey())
 				if event.kind == modelEventReviewed {
-					projection.noteModelReview(s, event)
+					projection.noteModelReview(s, attribution, event)
 				}
 			}
 			continue
 		}
 		projection := ensureModelTaskProjection(byID, event.taskKey())
-		s.noteModelDelivery(byID, projection, event)
+		s.noteModelDelivery(byID, projection, event, attribution)
 	}
 	projections := make([]*modelTaskProjection, 0, len(byID))
 	for _, projection := range byID {
@@ -388,7 +392,7 @@ func (s Snapshot) noteModelEscape(byID map[modelTaskKey]*modelTaskProjection, ev
 	}
 }
 
-func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, projection *modelTaskProjection, event modelEvent) {
+func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, projection *modelTaskProjection, event modelEvent, attribution modelAttributionContext) {
 	projection.fixOf = event.keyForTask(event.fixOf)
 	if event.fixOf != "" {
 		s.noteModelEscape(byID, event)
@@ -405,7 +409,7 @@ func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, 
 		projection.task.Size = event.size
 		projection.task.Seat = event.seat.Handle
 		projection.task.seatRoot = event.root
-		projection.attribution = s.ModelAt(event.seat, event.at)
+		projection.attribution = s.modelAtWithContext(attribution, event.seat, event.at)
 		projection.claimAttribution()
 	} else if event.at.Equal(projection.deliveries[0].event.at) {
 		first := projection.deliveries[0].event
@@ -433,7 +437,7 @@ func sameModelSize(a, b *string) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEvent) {
+func (projection *modelTaskProjection) noteModelReview(s Snapshot, attribution modelAttributionContext, event modelEvent) {
 	// A review recorded by the landing actor names the seat whose GO was
 	// verified; attribute the reviewer model and lead to that seat while the
 	// event keeps the sender's provenance.
@@ -441,7 +445,7 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 	if event.reviewer != "" {
 		reviewerSeat.Handle = event.reviewer
 	}
-	review := modelReview{event: event, reviewer: s.ModelAt(reviewerSeat, event.at)}
+	review := modelReview{event: event, reviewer: s.modelAtWithContext(attribution, reviewerSeat, event.at)}
 	if len(projection.deliveries) == 0 {
 		projection.markOrderUnknown("review_before_delivery")
 	} else {

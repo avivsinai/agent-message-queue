@@ -198,3 +198,40 @@ func snapshotLaunchTree(t *testing.T, root string) map[string]string {
 	}
 	return contents
 }
+
+func TestExternalMailboxAppearsInWhoButNotLaunchPlan(t *testing.T) {
+	setupProjectFixture(t, "claude")
+	project, _ := launchCLIFixture(t, "collab")
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--external", "mayor", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	out, err := captureEnvStdout(t, func() error { return runWho([]string{"--root", root, "--json"}) })
+	var scopes []struct {
+		Name   string
+		Agents []struct{ Handle string }
+	}
+	if err != nil || json.Unmarshal([]byte(out), &scopes) != nil {
+		t.Fatalf("who: %v %s", err, out)
+	}
+	found := false
+	for _, scope := range scopes {
+		for _, agent := range scope.Agents {
+			if scope.Name == "collab" && agent.Handle == "mayor" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("external mailbox missing: %s", out)
+	}
+	out, _, err = captureEnvOutput(t, func() error { return runLaunch([]string{"--dry-run", "--json"}) })
+	var result launch.ReconcileResult
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &result) != nil ||
+		result.Reason != "untrusted_config_digest" || !reflect.DeepEqual(result.External, []string{"mayor"}) ||
+		result.Plan == nil || len(result.Plan.Agents) != 1 || result.Plan.Agents[0].Handle != "claude" {
+		t.Fatalf("launch: %v %s", err, out)
+	}
+}

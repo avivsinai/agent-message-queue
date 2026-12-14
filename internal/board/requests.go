@@ -356,6 +356,12 @@ func rootOf(m Message, handle string, skip *string) (string, bool) {
 	return session, found == 1
 }
 
+// MessageSender returns the sender scope using the same routing evidence as
+// request attribution. A recipient copy's session is not sender evidence.
+func (s Snapshot) MessageSender(m Message) (Participant, bool) {
+	return requestIndex{s: s, project: s.configuredProject()}.senderOf(m)
+}
+
 // senderOf is the sender's scope. AMQ stamps reply_to (handle@session) on a
 // send from a session to another root and reply_project on a cross-project
 // send; otherwise the sender is the agent of the one copy root that names it.

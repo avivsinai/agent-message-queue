@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"log"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -417,9 +420,142 @@ type directPairTime struct {
 	at   time.Time
 }
 
+// HistoryThread supplies the indexed fields again on every dirty pass.
+// Retain only the envelope remainder and the proof needed to reuse it.
+type reductionMessage struct {
+	Key                                string
+	metaHash                           uint64
+	To, Labels, Refs                   []string
+	Subject, Priority, ReplyBy, NewsBy string
+	ReplyTo, ReplyProject, FromProject string
+	Notify, ContextError               string
+	context                            *reductionFields
+}
+
+type reductionFields struct {
+	HandoffJSON, DecisionJSON                       []byte
+	TaskRef, DispatchFinish, DispatchPR, SettledFor string
+	HasDecision                                     bool
+}
+
+func reductionContext(context map[string]any) map[string]any {
+	if len(context) == 0 {
+		return nil
+	}
+	reduced := make(map[string]any, 6)
+	for _, key := range []string{format.HandoffKey, format.TaskRefKey, format.DispatchFinish, format.DispatchPullRequest, thread.SettledForContextKey, "decision"} {
+		if value, ok := context[key]; ok {
+			reduced[key] = value
+		}
+	}
+	if len(reduced) == 0 {
+		return nil
+	}
+	return reduced
+}
+
+func newReductionMessage(m Message) reductionMessage {
+	cached := reductionMessage{
+		Key: m.Key, metaHash: hashMessageMeta(m), To: m.To, Labels: m.Labels, Refs: m.Refs,
+		Subject: m.Subject, Priority: m.Priority, ReplyBy: m.ReplyBy, NewsBy: m.NewsBy,
+		ReplyTo: m.ReplyTo, ReplyProject: m.ReplyProject, FromProject: m.FromProject,
+		Notify: m.Notify, ContextError: m.ContextError,
+	}
+	if len(m.Context) == 0 {
+		return cached
+	}
+	r := &reductionFields{}
+	cached.context = r
+	if raw, ok := m.Context[format.HandoffKey]; ok {
+		r.HandoffJSON, _ = json.Marshal(raw)
+	}
+	r.TaskRef, _ = m.Context[format.TaskRefKey].(string)
+	r.DispatchFinish, _ = m.Context[format.DispatchFinish].(string)
+	r.DispatchPR, _ = m.Context[format.DispatchPullRequest].(string)
+	r.SettledFor, _ = m.Context[thread.SettledForContextKey].(string)
+	if raw, ok := m.Context["decision"]; ok {
+		r.DecisionJSON, _ = json.Marshal(raw)
+		r.HasDecision = true
+	}
+	return cached
+}
+
+func (cached reductionMessage) message(meta Message) Message {
+	m := Message{Namespace: meta.Namespace, Copies: meta.Copies, Key: meta.Key, Root: meta.Root,
+		Session: meta.Session, ID: meta.ID, Thread: meta.Thread, From: meta.From, To: cached.To,
+		Subject: cached.Subject, Kind: meta.Kind, Priority: cached.Priority, ReplyBy: cached.ReplyBy,
+		NewsBy: cached.NewsBy, Labels: cached.Labels, Refs: cached.Refs, ReplyTo: cached.ReplyTo,
+		ReplyProject: cached.ReplyProject, FromProject: cached.FromProject,
+		Notify: cached.Notify, ContextError: cached.ContextError, Created: meta.Created,
+		EvidenceHash: meta.EvidenceHash}
+	r := cached.context
+	if r == nil {
+		return m
+	}
+	if len(r.HandoffJSON) > 0 || r.TaskRef != "" || r.DispatchFinish != "" || r.DispatchPR != "" || r.SettledFor != "" || r.HasDecision {
+		m.Context = map[string]any{}
+	}
+	if len(r.HandoffJSON) > 0 {
+		var handoff any
+		if json.Unmarshal(r.HandoffJSON, &handoff) == nil {
+			m.Context[format.HandoffKey] = handoff
+		}
+	}
+	if r.TaskRef != "" {
+		m.Context[format.TaskRefKey] = r.TaskRef
+	}
+	if r.DispatchFinish != "" {
+		m.Context[format.DispatchFinish] = r.DispatchFinish
+	}
+	if r.DispatchPR != "" {
+		m.Context[format.DispatchPullRequest] = r.DispatchPR
+	}
+	if r.SettledFor != "" {
+		m.Context[thread.SettledForContextKey] = r.SettledFor
+	}
+	if r.HasDecision {
+		var decision any
+		if json.Unmarshal(r.DecisionJSON, &decision) == nil {
+			m.Context["decision"] = decision
+		}
+	}
+	return m
+}
+
+// Only the optional replay data competes for this per-watcher budget.
+// Fingerprints, component links and reduced answers survive eviction.
+const reductionPrefixBudget = 6 << 20
+
+type threadLoad struct {
+	msgs     []Message
+	fp       threadFingerprint
+	verified *cachedThread
+}
+
+// Charge backing storage as well as the headers in the reductionMessage
+// array. Count shared strings in full so sharing never buys extra capacity.
+func (m reductionMessage) payloadBytes() int64 {
+	n := int64(len(m.Key) + len(m.Subject) + len(m.Priority) + len(m.ReplyBy) + len(m.NewsBy) +
+		len(m.ReplyTo) + len(m.ReplyProject) + len(m.FromProject) + len(m.Notify) + len(m.ContextError))
+	for _, values := range [][]string{m.To, m.Labels, m.Refs} {
+		n += int64(cap(values)) * int64(unsafe.Sizeof(""))
+		for _, value := range values {
+			n += int64(len(value))
+		}
+	}
+	if r := m.context; r != nil {
+		n += int64(unsafe.Sizeof(*r)) + int64(cap(r.HandoffJSON)+cap(r.DecisionJSON)) +
+			int64(len(r.TaskRef)+len(r.DispatchFinish)+len(r.DispatchPR)+len(r.SettledFor))
+	}
+	return n
+}
+
 type cachedThread struct {
 	fp            threadFingerprint
 	seenStamp     uint64
+	messages      []reductionMessage
+	prefixBytes   int64
+	reducedAt     uint64
 	openObs       []cachedOpenOb
 	answeredDoors []string
 	withdrawnPRs  []string
@@ -429,11 +565,84 @@ type cachedThread struct {
 	directMax     []directPairTime
 }
 
+// Reuse only the prefix that matched every ordered key and metadata hash.
+// The previous publication still owns its array until this pass commits.
+func (l *threadLoad) prefix(budget int64) ([]reductionMessage, int64) {
+	var prior []reductionMessage
+	var size int64
+	if l.verified != nil {
+		prior, size = l.verified.messages, l.verified.prefixBytes
+	}
+	size += int64(len(l.msgs)-len(prior)) * int64(unsafe.Sizeof(reductionMessage{}))
+	if size > budget {
+		return nil, 0
+	}
+	if len(l.msgs) == len(prior) {
+		return prior, size
+	}
+	rows := make([]reductionMessage, len(l.msgs))
+	copy(rows, prior)
+	for i := len(prior); i < len(rows); i++ {
+		rows[i] = newReductionMessage(l.msgs[i])
+		size += rows[i].payloadBytes()
+		if size > budget {
+			return nil, 0
+		}
+	}
+	return rows, size
+}
+
+// Admit whole threads after reduction, newest use first. On a cold pass
+// message IDs (timestamp first) order the candidates across namespaces.
+func (o *ObligationState) retainPrefixes(loads map[threadKey]*threadLoad) {
+	type candidate struct {
+		ct      *cachedThread
+		load    *threadLoad
+		lastKey string
+	}
+	candidates := make([]candidate, 0, len(o.threads))
+	for tk, ct := range o.threads {
+		load := loads[tk]
+		var key string
+		switch {
+		case load != nil && len(load.msgs) > 0:
+			key = load.msgs[len(load.msgs)-1].Key
+		case len(ct.messages) > 0:
+			key = ct.messages[len(ct.messages)-1].Key
+		default:
+			continue
+		}
+		candidates = append(candidates, candidate{ct, load, key})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.ct.reducedAt != b.ct.reducedAt {
+			return a.ct.reducedAt > b.ct.reducedAt
+		}
+		_, ai := splitWatchKey(a.lastKey)
+		_, bi := splitWatchKey(b.lastKey)
+		if ai != bi {
+			return ai > bi
+		}
+		return a.lastKey > b.lastKey
+	})
+	left := int64(reductionPrefixBudget)
+	for _, c := range candidates {
+		ct := c.ct
+		if c.load != nil {
+			ct.messages, ct.prefixBytes = c.load.prefix(left)
+		} else if ct.prefixBytes > left {
+			ct.messages, ct.prefixBytes = nil, 0
+		}
+		left -= ct.prefixBytes
+	}
+}
+
 // ObligationState caches per-thread reduced obligations and answered doors
 // across watch passes without retaining a HistoryReader or Snapshot.
-// Quiet passes evaluate deadlines over only the retained open obligations;
-// dirty passes reload and re-reduce only changed threads and their
-// cross-thread ref or review-recut components.
+// Quiet passes evaluate deadlines over only the retained open obligations.
+// A changed or evicted prefix forces a full verified reload on dirty passes.
+// A failed pass leaves the previous publication and its prefixes intact.
 type ObligationState struct {
 	initialized      bool
 	lastGen          uint64
@@ -534,20 +743,38 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 }
 
 func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, hr HistoryReader, cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string]bool, map[string]bool, error) {
+	project := s.configuredProject()
+	prunedFP := fingerprintPrunedIDs(s.PrunedIDs)
+	cutoffWidened := o.initialized && !o.maxCutoff.IsZero() && (cutoff.IsZero() || cutoff.Before(o.maxCutoff))
+	if o.initialized && !cutoffWidened && s.Generation != 0 && s.Generation == o.lastGen &&
+		s.publication != (publicationIdentity{}) && s.publication == o.lastPub && project == o.project &&
+		s.PrunedBefore.Equal(o.prunedBefore) && prunedFP == o.prunedDigest {
+		open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
+		return open, asks, openWork, mergedReviews, answered, withdrawn, nil
+	}
+	staged := *o
+	staged.threads = make(map[threadKey]*cachedThread, len(o.threads))
+	for tk, ct := range o.threads {
+		copyThread := *ct
+		staged.threads[tk] = &copyThread
+	}
+	staged.waitingRef = cloneThreadSets(o.waitingRef)
+	staged.reviewRefThreads = cloneThreadSets(o.reviewRefThreads)
+	staged.latestDirect = maps.Clone(o.latestDirect)
+	open, asks, openWork, mergedReviews, answered, withdrawn, err := staged.projectWithHistoryStaged(ctx, s, hr, cfg, now, cutoff)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, err
+	}
+	*o = staged
+	return open, asks, openWork, mergedReviews, answered, withdrawn, nil
+}
+
+func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapshot, hr HistoryReader, cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string]bool, map[string]bool, error) {
 	o.ensureMaps()
 	project := s.configuredProject()
 	prunedFP := fingerprintPrunedIDs(s.PrunedIDs)
 	cutoffWidened := o.initialized && !o.maxCutoff.IsZero() &&
 		(cutoff.IsZero() || cutoff.Before(o.maxCutoff))
-
-	if o.initialized && !cutoffWidened &&
-		s.Generation != 0 && s.Generation == o.lastGen &&
-		s.publication != (publicationIdentity{}) && s.publication == o.lastPub &&
-		project == o.project &&
-		s.PrunedBefore.Equal(o.prunedBefore) && prunedFP == o.prunedDigest {
-		open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
-		return open, asks, openWork, mergedReviews, answered, withdrawn, nil
-	}
 
 	if !o.initialized || project != o.project || !s.PrunedBefore.Equal(o.prunedBefore) || prunedFP != o.prunedDigest || cutoffWidened {
 		o.reset()
@@ -674,17 +901,53 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 		return threadKey{}, false
 	}
 
+	loads := map[threadKey]*threadLoad{}
 	loadThread := func(tk threadKey) ([]Message, threadFingerprint, error) {
+		if loaded := loads[tk]; loaded != nil {
+			return loaded.msgs, loaded.fp, nil
+		}
 		if hr != nil {
 			var keys []string
 			var fp threadFingerprint
+			var prefix []reductionMessage
+			if ct := o.threads[tk]; ct != nil {
+				prefix = ct.messages
+			}
+			var reused []Message
 			hr.HistoryThread(tk.thread, func(m Message) bool {
-				if m.Namespace == tk.namespace {
-					keys = append(keys, m.Key)
-					fp.add(hashMessageMeta(m))
+				if m.Namespace != tk.namespace {
+					return true
+				}
+				i := len(keys)
+				keys = append(keys, m.Key)
+				hash := hashMessageMeta(m)
+				fp.add(hash)
+				if i < len(prefix) && i == len(reused) && m.Key == prefix[i].Key && hash == prefix[i].metaHash {
+					if i == 0 {
+						reused = make([]Message, 0, len(prefix)+1)
+					}
+					reused = append(reused, prefix[i].message(m))
 				}
 				return true
 			})
+			loaded := &threadLoad{fp: fp}
+			if len(prefix) != len(reused) {
+				log.Printf("amq-board: history prefix changed for %s; reloading thread", tk.thread)
+			} else if len(prefix) > 0 {
+				loaded.verified = o.threads[tk]
+				loaded.msgs = reused
+				loads[tk] = loaded
+				for _, key := range keys[len(prefix):] {
+					m, err := loadHistoryEnvelope(ctx, hr, key)
+					if err != nil {
+						return loaded.msgs, fp, err
+					}
+					m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
+					loaded.msgs = append(loaded.msgs, m)
+				}
+				return loaded.msgs, fp, nil
+			}
+			loads[tk] = loaded
 			msgs := make([]Message, len(keys))
 			if o.serialLoad || len(keys) < 16 {
 				for i, key := range keys {
@@ -694,10 +957,10 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 					}
 					// Neither obligation reduction, answered-door detection, nor
 					// blocked-status resolution reads Body or Derived.
-					m.Body = ""
-					m.Derived = nil
+					m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 					msgs[i] = m
 				}
+				loaded.msgs = msgs
 				return msgs, fp, nil
 			}
 			const loadWorkers = 4
@@ -724,8 +987,7 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 							})
 							return
 						}
-						m.Body = ""
-						m.Derived = nil
+						m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 						msgs[i] = m
 					}
 				}()
@@ -737,6 +999,7 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 			if err := ctx.Err(); err != nil {
 				return nil, threadFingerprint{}, err
 			}
+			loaded.msgs = msgs
 			return msgs, fp, nil
 		}
 		keys := byThreadKeys[tk]
@@ -744,17 +1007,34 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 		var fp threadFingerprint
 		for _, key := range keys {
 			m := s.Messages[key]
-			m.Body = ""
-			m.Derived = nil
+			m.Body, m.Derived, m.Context = "", nil, reductionContext(m.Context)
 			msgs = append(msgs, m)
 			fp.add(hashMessageMeta(m))
 		}
+		loads[tk] = &threadLoad{msgs: msgs, fp: fp}
 		return msgs, fp, nil
 	}
 
 	// Process deletions first, queueing their surviving component/review siblings
 	// as dirty so no cross-thread dependency is dropped.
 	recomputeDirect := map[directPair]bool{}
+	recomputeLatestDirect := func() {
+		for pair := range recomputeDirect {
+			var maxTime time.Time
+			for _, ct := range o.threads {
+				for _, dm := range ct.directMax {
+					if dm.pair == pair && dm.at.After(maxTime) {
+						maxTime = dm.at
+					}
+				}
+			}
+			if maxTime.IsZero() {
+				delete(o.latestDirect, pair)
+			} else {
+				o.latestDirect[pair] = maxTime
+			}
+		}
+	}
 	pendingDirty := make(map[threadKey]bool, len(dirtyFP))
 	for tk := range dirtyFP {
 		pendingDirty[tk] = true
@@ -838,13 +1118,9 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 			seeds = append(seeds, tk)
 		}
 	}
-	mutated := len(deleted) > 0
 	for _, tk := range seeds {
 		msgs, fp, err := loadThread(tk)
 		if err != nil {
-			if mutated {
-				o.reset()
-			}
 			return nil, nil, nil, nil, nil, nil, err
 		}
 		if len(msgs) == 0 {
@@ -916,7 +1192,6 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 			singleLoaded := map[threadKey][]Message{tk: msgs}
 			singleFP := map[threadKey]threadFingerprint{tk: fp}
 			o.reduceComponent(s, hr, project, cutoff, []threadKey{tk}, singleLoaded, singleFP, recomputeDirect)
-			mutated = true
 		}
 	}
 
@@ -948,9 +1223,6 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 			if !pendingDirty[tk] {
 				msgs, _, err := loadThread(tk)
 				if err != nil {
-					if mutated {
-						o.reset()
-					}
 					return nil, nil, nil, nil, nil, nil, err
 				}
 				localIDs := make(map[string]struct{}, len(msgs))
@@ -1031,9 +1303,6 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 			for _, tk := range comp {
 				msgs, fp, err := loadThread(tk)
 				if err != nil {
-					if mutated {
-						o.reset()
-					}
 					return nil, nil, nil, nil, nil, nil, err
 				}
 				if len(msgs) > 0 {
@@ -1043,30 +1312,26 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 			}
 			for _, sub := range groupLoadedComponents(compLoaded) {
 				o.reduceComponent(s, hr, project, cutoff, sub, compLoaded, compFP, recomputeDirect)
-				mutated = true
 			}
 		}
 	}
 
-	for pair := range recomputeDirect {
-		var maxTime time.Time
-		for _, ct := range o.threads {
-			for _, dm := range ct.directMax {
-				if dm.pair == pair && dm.at.After(maxTime) {
-					maxTime = dm.at
-				}
-			}
-		}
-		if maxTime.IsZero() {
-			delete(o.latestDirect, pair)
-		} else {
-			o.latestDirect[pair] = maxTime
-		}
+	recomputeLatestDirect()
+	if hr != nil && o.heldCollector == nil {
+		o.retainPrefixes(loads)
 	}
 
 	o.recordMeta(s, project, prunedFP, cutoff)
 	open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
 	return open, asks, openWork, mergedReviews, answered, withdrawn, nil
+}
+
+func cloneThreadSets(in map[string]map[threadKey]struct{}) map[string]map[threadKey]struct{} {
+	out := make(map[string]map[threadKey]struct{}, len(in))
+	for key, set := range in {
+		out[key] = maps.Clone(set)
+	}
+	return out
 }
 
 func (o *ObligationState) recordMeta(s Snapshot, project string, prunedFP threadFingerprint, cutoff time.Time) {
@@ -1279,6 +1544,7 @@ func (o *ObligationState) reduceComponent(
 		ct := &cachedThread{
 			fp:            loadedFP[tk],
 			seenStamp:     o.stamp,
+			reducedAt:     o.stamp,
 			extRefs:       extRefs,
 			reviewRefs:    reviewRefs,
 			prevComponent: prevComp,

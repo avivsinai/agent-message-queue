@@ -1,7 +1,9 @@
 package machineagent
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,14 +13,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"fiatjaf.com/nostr"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -27,14 +34,18 @@ import (
 type askPost struct {
 	Channel string `json:"channel"`
 	// Event is empty while publication is in flight or its outcome is unknown.
-	Event   string `json:"event,omitempty"`
-	Text    string `json:"text"`
-	Root    string `json:"root"`
-	From    string `json:"from"`
-	Thread  string `json:"thread"`
-	Kind    string `json:"kind"`
-	Subject string `json:"subject"`
-	Created string `json:"created"`
+	Event          string           `json:"event,omitempty"`
+	Text           string           `json:"text"`
+	Decision       *format.Decision `json:"decision,omitempty"`
+	QuestionDigest string           `json:"question_digest,omitempty"`
+	Answer         *askAnswer       `json:"answer,omitempty"`
+	Closing        bool             `json:"closing,omitempty"`
+	Root           string           `json:"root"`
+	From           string           `json:"from"`
+	Thread         string           `json:"thread"`
+	Kind           string           `json:"kind"`
+	Subject        string           `json:"subject"`
+	Created        string           `json:"created"`
 }
 
 // A record can repeat the entire subject in its post text. Each input byte
@@ -42,9 +53,16 @@ type askPost struct {
 // bounded body excerpt, binding label and local path.
 const maxAskPostSize = 2*6*format.MaxMessageSize + 64*1024
 
+type askAnswer struct {
+	Label     string `json:"label"`
+	Event     string `json:"event"`
+	Delivered bool   `json:"delivered,omitempty"`
+}
+
 type askState struct {
 	quit    <-chan struct{}
 	release func()
+	mu      sync.Mutex
 	edits   map[string]mirrorBackoff
 	roots   map[string]askQuiet
 	pruneAt time.Time
@@ -171,13 +189,20 @@ func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
 	if err != nil || m.Header.ID != id {
 		return false
 	}
-	rec := askPost{Channel: t.channel, Text: askText(t.label, m.Header, m.Body), Root: t.binding.Root,
+	text, decision := askDecisionText(t.label, m.Header, m.Body)
+	rec := askPost{Channel: t.channel, Text: text, Decision: decision, Root: t.binding.Root,
 		From: t.binding.Handle, Thread: opener.Thread, Kind: opener.Kind, Subject: opener.Subject, Created: opener.Created}
+	if decision != nil {
+		rec.QuestionDigest = askQuestionDigest(text)
+	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return false
 	}
-	if won, err := createExclusive(path, raw); !won || err != nil {
+	s.asks.mu.Lock()
+	won, err := createExclusive(path, raw)
+	s.asks.mu.Unlock()
+	if !won || err != nil {
 		return err == nil
 	}
 	result := s.posts.Send(context.Background(), buzzop.Message{Key: buzzop.Key("ask/" + t.name + "/" + id),
@@ -190,7 +215,11 @@ func (s *Agent) postAsk(t dialogTarget, opener *thread.Entry) bool {
 		rec.Event = result.EventID
 		raw, err = json.Marshal(rec)
 		if err == nil {
-			_ = s.writeState(path, raw)
+			s.asks.mu.Lock()
+			if _, statErr := os.Lstat(path); statErr == nil {
+				_ = s.writeState(path, raw)
+			}
+			s.asks.mu.Unlock()
 		}
 	}
 	return true
@@ -240,10 +269,42 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 		default:
 		}
 		ob := byID[id]
-		if rec.Root != t.binding.Root || rec.From != t.binding.Handle || ob != nil && ob.Open() {
+		if rec.Root != t.binding.Root || rec.From != t.binding.Handle {
 			continue
 		}
 		path := filepath.Join(dir, id+".json")
+		if ob != nil && ob.Open() {
+			if rec.Closing {
+				s.asks.mu.Lock()
+				fresh, found, readErr := readAskPost(dir, id)
+				if readErr == nil && found && fresh.Closing {
+					fresh.Closing = false
+					readErr = s.writeAskPostState(dir, id, fresh)
+				}
+				s.asks.mu.Unlock()
+				if readErr != nil {
+					settled = false
+				}
+			}
+			continue
+		}
+		if rec.Event != "" {
+			s.asks.mu.Lock()
+			fresh, found, readErr := readAskPost(dir, id)
+			if readErr == nil && found && !fresh.Closing {
+				fresh.Closing = true
+				readErr = s.writeAskPostState(dir, id, fresh)
+			}
+			s.asks.mu.Unlock()
+			if readErr != nil {
+				settled = false
+				continue
+			}
+			if !found {
+				continue
+			}
+			rec = fresh
+		}
 		if now.Before(s.asks.edits[path].until) {
 			settled = false
 			continue
@@ -257,10 +318,12 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 				continue
 			}
 		}
+		s.asks.mu.Lock()
 		delete(s.asks.edits, path)
 		if os.MkdirAll(doneDir, 0o700) != nil || os.Rename(path, filepath.Join(doneDir, id+".json")) != nil {
 			settled = false
 		}
+		s.asks.mu.Unlock()
 	}
 	return settled
 }
@@ -297,17 +360,27 @@ func (s *Agent) pruneAsks(now time.Time) time.Time {
 		default:
 		}
 		var record struct{ Created time.Time }
-		raw, err := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
-		if err != nil || json.Unmarshal(raw, &record) != nil || record.Created.IsZero() {
-			return nil
-		}
+		raw, readErr := fsq.ReadRegularNoFollowBounded(path, maxAskPostSize)
+		decodeErr := json.Unmarshal(raw, &record)
 		until := record.Created.Add(thread.DefaultObligationMaxAge + 24*time.Hour)
+		if readErr != nil || decodeErr != nil || record.Created.IsZero() {
+			info, infoErr := e.Info()
+			if infoErr != nil {
+				next = earliest(next, now.Add(sessionViewReconcile))
+				return nil
+			}
+			until = info.ModTime().Add(thread.DefaultObligationMaxAge + 24*time.Hour)
+		}
 		if !now.After(until) {
 			next = earliest(next, until)
-		} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			next = earliest(next, now.Add(sessionViewReconcile))
 		} else {
-			delete(s.asks.edits, path)
+			s.asks.mu.Lock()
+			defer s.asks.mu.Unlock()
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				next = earliest(next, now.Add(sessionViewReconcile))
+			} else {
+				delete(s.asks.edits, path)
+			}
 		}
 		return nil
 	})
@@ -330,7 +403,35 @@ func askOutcome(ob *thread.Obligation) string {
 	return "→ Closed by " + ob.Requester.Handle
 }
 
-func askText(label string, h format.Header, body string) string {
+func askDecisionText(label string, h format.Header, body string) (string, *format.Decision) {
+	plain := askText(label, h, body, nil)
+	if h.Kind != format.KindQuestion {
+		return plain, nil
+	}
+	decision, ok, err := format.ParseDecision(h.Context)
+	if err != nil || !ok {
+		return plain, nil
+	}
+	for _, option := range decision.Options {
+		if askNumericLabel(option.Label) {
+			return plain, nil
+		}
+		if strings.ContainsFunc(option.Summary, format.IsControl) {
+			return plain, nil
+		}
+	}
+	text := askText(label, h, body, &decision)
+	if len(text) > dialogTextMax {
+		return plain, nil
+	}
+	return text, &decision
+}
+
+func askQuestionDigest(text string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text)))
+}
+
+func askText(label string, h format.Header, body string, decision *format.Decision) string {
 	if label == "" {
 		label = "A session"
 	}
@@ -362,21 +463,100 @@ func askText(label string, h format.Header, body string) string {
 		b.WriteString("\n\n" + body)
 	}
 	b.WriteString("\n\n")
+	b.WriteString(askDecisionBlock(decision))
 	if at, err := time.Parse(time.RFC3339, h.ReplyBy); err == nil {
 		fmt.Fprintf(&b, deadline+"\n", at.Local().Format("Mon 2 Jan 15:04 MST"))
 	} else if h.Kind == format.KindQuestion {
 		b.WriteString("No default: this waits for you.\n")
 	}
-	b.WriteString("Reply in this thread to answer.")
+	if decision != nil {
+		b.WriteString("Reply in this thread with a number or option label.")
+	} else {
+		b.WriteString("Reply in this thread to answer.")
+	}
 	return b.String()
 }
 
+func askDecisionBlock(decision *format.Decision) string {
+	if decision == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Options:\n")
+	for i, option := range decision.Options {
+		fmt.Fprintf(&b, "%d. %s", i+1, option.Label)
+		if option.Summary != "" {
+			b.WriteString(": " + option.Summary)
+		}
+		b.WriteString("\n")
+	}
+	if decision.Recommended != "" {
+		b.WriteString("Recommended: " + decision.Recommended + "\n")
+	}
+	if decision.Why != "" {
+		b.WriteString("Why: " + decision.Why + "\n")
+	}
+	return b.String()
+}
+
+func askShownOptionsMatch(text string, decision format.Decision) bool {
+	lines := strings.Split(text, "\n")
+	start := -1
+	for i, line := range lines {
+		if line == "Options:" {
+			start = i
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	lines = lines[start+1:]
+	for i, option := range decision.Options {
+		prefix := fmt.Sprintf("%d. %s", i+1, option.Label)
+		found := false
+		for _, line := range lines {
+			if line == prefix || strings.HasPrefix(line, prefix+":") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func askNumericLabel(label string) bool {
+	if dialog.HasOptionNumberForm(label) || dialog.HasOptionNumberForm(norm.NFKC.String(label)) {
+		return true
+	}
+	text := strings.TrimSuffix(strings.TrimSpace(label), ".")
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
 type askReply struct {
-	post  askPost
-	id    string
-	done  bool
-	text  string
-	event nostr.Event
+	post    askPost
+	id      string
+	dir     string
+	done    bool
+	text    string
+	refusal string
+	event   nostr.Event
+}
+
+func refuseAsk() (decision, bool) {
+	return decision{kind: decidedAsk, ask: askReply{
+		refusal: "Answer not sent: the question state is uncertain. Answer in the terminal.",
+	}}, true
 }
 
 func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
@@ -393,32 +573,143 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 	for _, folder := range []string{dir, filepath.Join(dir, "done")} {
 		posts, err := readAskPosts(folder)
 		if err != nil {
-			return decision{}, false
+			return refuseAsk()
 		}
 		for id, post := range posts {
 			if post.Channel != m.channel || post.Event == "" || !slices.Contains(refs, post.Event) {
 				continue
 			}
 			// A record can move to done between the two directory reads.
-			if a.id != "" && (a.id != id || a.post != post || !notExist(filepath.Join(dir, id+".json"))) {
-				return decision{}, false
+			if a.id != "" && (a.id != id || a.post.Event != post.Event || a.post.Text != post.Text ||
+				a.post.QuestionDigest != post.QuestionDigest || !notExist(filepath.Join(dir, id+".json"))) {
+				return refuseAsk()
 			}
 			a = askReply{post: post, id: id, done: folder != dir}
 		}
 	}
-	created, err := time.Parse(time.RFC3339, a.post.Created)
-	if a.id == "" || err != nil || !signedWithin(m.event, created.Add(-ownerSkew), time.Now()) {
+	if a.id == "" {
 		return decision{}, false
 	}
-	text := dropMentions(m.event.Content)
+	created, err := time.Parse(time.RFC3339, a.post.Created)
+	if err != nil || !signedWithin(m.event, created.Add(-ownerSkew), time.Now()) {
+		return refuseAsk()
+	}
+	text := strings.TrimSpace(m.event.Content)
 	if text == "" {
-		return decision{}, false
+		return refuseAsk()
 	}
 	a.text, a.event = unfetchedImages(m.event, text), m.event
+	a.dir = dir
 	return decision{kind: decidedAsk, ask: a}, true
 }
 
-func (a askReply) deliver() (string, error) {
+func (s *Agent) deliverAsk(a askReply) (string, error) {
+	if a.refusal != "" {
+		return a.refusal, nil
+	}
+	if a.post.Decision == nil && a.post.QuestionDigest == "" {
+		return s.publishAsk(a, dropMentions(a.text), eventContext(a.event))
+	}
+	s.asks.mu.Lock()
+	defer s.asks.mu.Unlock()
+	fresh, found, err := readAskPost(a.dir, a.id)
+	if err != nil {
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	if !found {
+		return "Already answered. No new answer was sent.", nil
+	}
+	if fresh.Event != a.post.Event || fresh.Text != a.post.Text || fresh.QuestionDigest != a.post.QuestionDigest || fresh.Decision == nil {
+		return "Answer not sent: the question record changed.", nil
+	}
+	if fresh.Closing {
+		return "Already answered. No new answer was sent.", nil
+	}
+	a.post = fresh
+	if a.post.QuestionDigest == "" || askQuestionDigest(a.post.Text) != a.post.QuestionDigest {
+		return "Answer not sent: the question record changed.", nil
+	}
+	opener, open, err := openAskOpener(a.post, a.id, time.Now())
+	if err != nil {
+		return "Answer not sent: the live question state is unreadable. Answer in the terminal.", err
+	}
+	if !open {
+		return "Already answered. No new answer was sent.", nil
+	}
+	if opener.From != a.post.From || opener.Thread != a.post.Thread || opener.Kind != a.post.Kind ||
+		opener.Subject != a.post.Subject || opener.Created != a.post.Created {
+		return "Answer not sent: the question record changed.", nil
+	}
+	sourceDecision, ok, err := format.ParseDecision(opener.Context)
+	want, wantErr := json.Marshal(sourceDecision)
+	got, gotErr := json.Marshal(*a.post.Decision)
+	if err != nil || !ok || wantErr != nil || gotErr != nil || !bytes.Equal(want, got) ||
+		!askShownOptionsMatch(a.post.Text, *a.post.Decision) {
+		return "Answer not sent: the question record changed.", nil
+	}
+	label, ok := askDecisionLabel(*a.post.Decision, a.text)
+	if !ok {
+		return askDecisionRefusal(*a.post.Decision), nil
+	}
+	eventID := a.event.ID.Hex()
+	if answer := a.post.Answer; answer != nil {
+		if !answer.Delivered {
+			return "Answer delivery is uncertain. Answer in the terminal. No new phone answer was sent.", nil
+		}
+		if answer.Event == eventID {
+			return "Answered.", nil
+		}
+		return "Already answered. No new answer was sent.", nil
+	}
+	claim := a.post
+	claim.Answer = &askAnswer{Label: label, Event: eventID}
+	if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
+		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
+	}
+	context := eventContext(a.event)
+	context["question_digest"] = a.post.QuestionDigest
+	ack, err := s.publishAsk(a, label, context)
+	if err != nil {
+		if clearErr := s.writeAskPostState(a.dir, a.id, a.post); clearErr != nil {
+			err = errors.Join(err, fmt.Errorf("clear answer claim: %w", clearErr))
+		}
+		return ack, err
+	}
+	claim.Answer.Delivered = true
+	if err := s.writeAskPostState(a.dir, a.id, claim); err != nil {
+		return fmt.Sprintf("Answer delivered to %s, but its claim was not marked delivered: %v.", a.post.From, err), err
+	}
+	return ack, nil
+}
+
+func openAskOpener(record askPost, id string, now time.Time) (*thread.Entry, bool, error) {
+	// SHORTCUT: CLI settlement has no shared question lock, so a terminal
+	// answer can land after this rescan. Take that lock here when it exists.
+	roots := []thread.ScanRoot{{Root: record.Root, Agents: []string{thread.HumanHandle, record.From}}}
+	_, reduction, err := thread.ScanObligations(roots, now.Add(-thread.DefaultObligationMaxAge), func(_ string, err error) error { return err })
+	if err != nil {
+		return nil, false, err
+	}
+	if len(reduction.Skipped) != 0 || len(reduction.Ambiguous) != 0 {
+		return nil, false, errors.New("question obligation is ambiguous")
+	}
+	var found *thread.Obligation
+	for _, ob := range reduction.Obligations {
+		if ob.Opener.ID != id || ob.Owner != (thread.Participant{Handle: thread.HumanHandle}) {
+			continue
+		}
+		if found != nil {
+			return nil, false, errors.New("question obligation is duplicated")
+		}
+		found = ob
+	}
+	if found == nil || !found.Open() {
+		return nil, false, nil
+	}
+	return found.Opener, true, nil
+}
+
+func (s *Agent) publishAsk(a askReply, body string, context map[string]any) (string, error) {
 	now := time.Now()
 	id, err := format.NewMessageID(now)
 	if err == nil {
@@ -432,7 +723,7 @@ func (a askReply) deliver() (string, error) {
 		}
 		err = publishPromptAt(rec.Root, id, now, mailprompt.Prompt{To: rec.From, From: thread.HumanHandle,
 			Thread: rec.Thread, Subject: subject, Kind: kind, Labels: append(labels, "buzz", "nostr:"+a.event.ID.Hex()),
-			Refs: []string{a.id}, Context: eventContext(a.event), Body: a.text})
+			Refs: []string{a.id}, Context: context, Body: body})
 	}
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
@@ -441,4 +732,69 @@ func (a askReply) deliver() (string, error) {
 		return "Delivered. This request was already closed.", nil
 	}
 	return "Answered.", nil
+}
+
+func readAskPost(dir, id string) (askPost, bool, error) {
+	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, id+".json"), maxAskPostSize)
+	if errors.Is(err, os.ErrNotExist) {
+		return askPost{}, false, nil
+	}
+	if err != nil {
+		return askPost{}, false, err
+	}
+	var record askPost
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return askPost{}, false, err
+	}
+	return record, true, nil
+}
+
+func (s *Agent) writeAskPostState(dir, id string, record askPost) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return s.writeState(filepath.Join(dir, id+".json"), raw)
+}
+
+func askDecisionLabel(decision format.Decision, reply string) (string, bool) {
+	raw := strings.TrimSpace(reply)
+	if label, matched, ambiguous := matchAskDecisionLabel(decision, raw); matched || ambiguous {
+		return label, matched
+	}
+	words := dropMentions(raw)
+	if number, ok := dialog.OptionNumber(words); ok {
+		if number < 1 || number > len(decision.Options) {
+			return "", false
+		}
+		return decision.Options[number-1].Label, true
+	}
+	label, matched, _ := matchAskDecisionLabel(decision, words)
+	return label, matched
+}
+
+func matchAskDecisionLabel(decision format.Decision, reply string) (label string, matched, ambiguous bool) {
+	folded := foldAskDecisionLabel(reply)
+	for _, option := range decision.Options {
+		if foldAskDecisionLabel(option.Label) != folded {
+			continue
+		}
+		if label != "" {
+			return "", false, true
+		}
+		label = option.Label
+	}
+	return label, label != "", false
+}
+
+func foldAskDecisionLabel(text string) string {
+	return cases.Fold().String(norm.NFC.String(text))
+}
+
+func askDecisionRefusal(decision format.Decision) string {
+	choices := make([]string, 0, len(decision.Options))
+	for i, option := range decision.Options {
+		choices = append(choices, fmt.Sprintf("%d (%s)", i+1, option.Label))
+	}
+	return "Answer not sent. Reply with " + strings.Join(choices, " or ") + "."
 }

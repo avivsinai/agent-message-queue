@@ -51,6 +51,14 @@ func gateSelfTestRelevant() bool {
 }
 
 func checkGateHookSelfTest() doctorCheck {
+	check := runGateHookSelfTest()
+	if check.Status == "warn" {
+		check.Message += "\n    To install or refresh the hook, run amq-remote claude install-gate-hook"
+	}
+	return check
+}
+
+func runGateHookSelfTest() doctorCheck {
 	check := doctorCheck{Name: "Claude gate self-test"}
 	home, err := os.UserHomeDir()
 	if err != nil {

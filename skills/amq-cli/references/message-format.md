@@ -242,7 +242,7 @@ label that is empty, longer than 40 characters, starts or ends with white
 space, starts with `-` or `@`, repeats another label by its simple lower-case key
 (no normalization: this is not case folding, σ and ς keys differ), or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
-separators U+2028 and U+2029); a summary longer than 200 characters; more than 5 pros or 5 cons,
+separators U+2028 and U+2029); a summary longer than 200 characters or, on a new write, holding a control character; more than 5 pros or 5 cons,
 or one longer than 120 characters; a `recommended` that is not one of the
 labels; a `why` that is empty, blank, longer than 300 characters, holds a
 control character, or is given without a `recommended`; a `blocking` that is present and not `true` or `false`; an `if_later` longer than 200
@@ -256,8 +256,9 @@ Bidi_Control character (the marks, overrides, embeddings and isolates:
 U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069); a key spelled twice, a case variant of a
 contract key (`door` and `Door`), or an unknown field. Every length limit
 counts Unicode code points, not bytes. A message with no `decision` key is
-not checked. The board reads the decision by the same rule and shows a
-message whose decision breaks it as a plain question.
+not checked. The board reads the decision by the read rule and shows a
+message whose decision breaks it as a plain question. An older summary with a
+control character stays readable; its phone post uses the plain-question form.
 
 A record (a message with `decided`) may carry `undo`: one line saying how
 the decision is reversed, which the board prints as `To undo: <undo>`. A
