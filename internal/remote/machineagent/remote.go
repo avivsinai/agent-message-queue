@@ -89,8 +89,8 @@ type eventClaim struct {
 	binding.Binding
 	Name  string `json:"name,omitempty"`
 	Agent string `json:"agent,omitempty"`
-	// Decided is the kind of owner decision (decidedMirror, decidedCommand,
-	// decidedDialog) the event was taken as, or "" for a turn. A decided
+	// Decided is the kind of owner decision (ask, mirror, command, dialog
+	// or orphan) the event was taken as, or "" for a turn. A decided
 	// event is never a turn, and its claim may carry no binding.
 	Decided string `json:"decided,omitempty"`
 }
