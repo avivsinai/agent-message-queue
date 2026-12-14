@@ -84,6 +84,17 @@ func TestPrivateHomeCeilingBlocksAncestorState(t *testing.T) {
 	const hostileEnv = "AMQ_TESTENV_HOSTILE_TEMP"
 	outer := os.Getenv(hostileEnv)
 	if outer != "" {
+		canonicalOuter, err := filepath.EvalSymlinks(outer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalTemp, err := filepath.EvalSymlinks(os.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !privatePathWithin(canonicalOuter, canonicalTemp) {
+			t.Fatalf("hostile fixture is not an ancestor of child temp directory")
+		}
 		probe := t.TempDir()
 		if _, err := (route.Walker{}).FindAmqrc(probe); !errors.Is(err, route.ErrAmqrcNotFound) {
 			t.Fatalf("walk escaped the private ceiling: %v", err)
@@ -101,7 +112,7 @@ func TestPrivateHomeCeilingBlocksAncestorState(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateHomeCeilingBlocksAncestorState$")
-	cmd.Env = append(os.Environ(), "TMPDIR="+outer, "GOTMPDIR="+outer, hostileEnv+"="+outer)
+	cmd.Env = append(os.Environ(), "TMPDIR="+outer, "GOTMPDIR="+outer, "TMP="+outer, "TEMP="+outer, hostileEnv+"="+outer)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("hostile temp parent: %v\n%s", err, out)
 	}
