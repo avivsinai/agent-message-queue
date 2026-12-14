@@ -318,7 +318,13 @@ The Inbox is what waits on the owner, by one rule:
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,
-then oldest first.
+then oldest first. The live browser tab shows the same count and updates it
+with each snapshot refresh. `Enable blocking notices` asks for browser
+notification permission. Each new blocking item then shows its public title
+once per tab, with an item tag that also deduplicates across tabs; no body,
+handle or raw mail is shown. A click opens the item's card or the Inbox view.
+Denied or unsupported notifications stay off. To use an app window, choose
+Chrome's `Create shortcut` and enable `Open as window`.
 
 A question whose header carries a valid `context.decision` shows the
 options with pros and cons, the recommended option, the
@@ -1930,7 +1936,10 @@ poll reads a source or retries a failed provider.
 
 `sync --watch` reacts to queue directories and explicit refresh requests. Its
 worker acquires sources serially, combines ordinary bursts with five-second
-debounce, and spaces event-driven passes at least 60 seconds apart.
+debounce, and spaces event-driven passes at least 60 seconds apart. A change
+in a validated human inbox's `new` or `cur` directory keeps the five-second
+debounce but skips that 60-second gap, so owner mail appears in the next one
+or two debounce passes. Other directories retain the gap.
 New-seat/root discovery bypasses debounce and rebuilds the watch set. A new
 publication directory is inspected by its parent watch. The base queue and
 published named sessions are watched. Overflow or a lost
