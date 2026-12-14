@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -521,10 +522,40 @@ func (cached reductionMessage) message(meta Message) Message {
 	return m
 }
 
+// Only the optional replay data competes for this per-watcher budget.
+// Fingerprints, component links and reduced answers survive eviction.
+const reductionPrefixBudget = 6 << 20
+
+type threadLoad struct {
+	msgs     []Message
+	fp       threadFingerprint
+	verified *cachedThread
+}
+
+// Charge backing storage as well as the headers in the reductionMessage
+// array. Count shared strings in full so sharing never buys extra capacity.
+func (m reductionMessage) payloadBytes() int64 {
+	n := int64(len(m.Key) + len(m.Subject) + len(m.Priority) + len(m.ReplyBy) + len(m.NewsBy) +
+		len(m.ReplyTo) + len(m.ReplyProject) + len(m.FromProject) + len(m.Notify) + len(m.ContextError))
+	for _, values := range [][]string{m.To, m.Labels, m.Refs} {
+		n += int64(cap(values)) * int64(unsafe.Sizeof(""))
+		for _, value := range values {
+			n += int64(len(value))
+		}
+	}
+	if r := m.context; r != nil {
+		n += int64(unsafe.Sizeof(*r)) + int64(cap(r.HandoffJSON)+cap(r.DecisionJSON)) +
+			int64(len(r.TaskRef)+len(r.DispatchFinish)+len(r.DispatchPR)+len(r.SettledFor))
+	}
+	return n
+}
+
 type cachedThread struct {
 	fp            threadFingerprint
 	seenStamp     uint64
 	messages      []reductionMessage
+	prefixBytes   int64
+	reducedAt     uint64
 	openObs       []cachedOpenOb
 	answeredDoors []string
 	withdrawnPRs  []string
@@ -534,12 +565,84 @@ type cachedThread struct {
 	directMax     []directPairTime
 }
 
+// Reuse only the prefix that matched every ordered key and metadata hash.
+// The previous publication still owns its array until this pass commits.
+func (l *threadLoad) prefix(budget int64) ([]reductionMessage, int64) {
+	var prior []reductionMessage
+	var size int64
+	if l.verified != nil {
+		prior, size = l.verified.messages, l.verified.prefixBytes
+	}
+	size += int64(len(l.msgs)-len(prior)) * int64(unsafe.Sizeof(reductionMessage{}))
+	if size > budget {
+		return nil, 0
+	}
+	if len(l.msgs) == len(prior) {
+		return prior, size
+	}
+	rows := make([]reductionMessage, len(l.msgs))
+	copy(rows, prior)
+	for i := len(prior); i < len(rows); i++ {
+		rows[i] = newReductionMessage(l.msgs[i])
+		size += rows[i].payloadBytes()
+		if size > budget {
+			return nil, 0
+		}
+	}
+	return rows, size
+}
+
+// Admit whole threads after reduction, newest use first. On a cold pass
+// message IDs (timestamp first) order the candidates across namespaces.
+func (o *ObligationState) retainPrefixes(loads map[threadKey]*threadLoad) {
+	type candidate struct {
+		ct      *cachedThread
+		load    *threadLoad
+		lastKey string
+	}
+	candidates := make([]candidate, 0, len(o.threads))
+	for tk, ct := range o.threads {
+		load := loads[tk]
+		var key string
+		switch {
+		case load != nil && len(load.msgs) > 0:
+			key = load.msgs[len(load.msgs)-1].Key
+		case len(ct.messages) > 0:
+			key = ct.messages[len(ct.messages)-1].Key
+		default:
+			continue
+		}
+		candidates = append(candidates, candidate{ct, load, key})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.ct.reducedAt != b.ct.reducedAt {
+			return a.ct.reducedAt > b.ct.reducedAt
+		}
+		_, ai := splitWatchKey(a.lastKey)
+		_, bi := splitWatchKey(b.lastKey)
+		if ai != bi {
+			return ai > bi
+		}
+		return a.lastKey > b.lastKey
+	})
+	left := int64(reductionPrefixBudget)
+	for _, c := range candidates {
+		ct := c.ct
+		if c.load != nil {
+			ct.messages, ct.prefixBytes = c.load.prefix(left)
+		} else if ct.prefixBytes > left {
+			ct.messages, ct.prefixBytes = nil, 0
+		}
+		left -= ct.prefixBytes
+	}
+}
+
 // ObligationState caches per-thread reduced obligations and answered doors
 // across watch passes without retaining a HistoryReader or Snapshot.
 // Quiet passes evaluate deadlines over only the retained open obligations.
-// Dirty passes retain reduced envelopes and apply only records after their
-// verified immutable prefix. A changed prefix forces a full reload. A timeout
-// retains complete applied components for the next pass.
+// A changed or evicted prefix forces a full verified reload on dirty passes.
+// A failed pass leaves the previous publication and its prefixes intact.
 type ObligationState struct {
 	initialized      bool
 	lastGen          uint64
@@ -798,10 +901,6 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 		return threadKey{}, false
 	}
 
-	type threadLoad struct {
-		msgs []Message
-		fp   threadFingerprint
-	}
 	loads := map[threadKey]*threadLoad{}
 	loadThread := func(tk threadKey) ([]Message, threadFingerprint, error) {
 		if loaded := loads[tk]; loaded != nil {
@@ -835,6 +934,7 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 			if len(prefix) != len(reused) {
 				log.Printf("amq-board: history prefix changed for %s; reloading thread", tk.thread)
 			} else if len(prefix) > 0 {
+				loaded.verified = o.threads[tk]
 				loaded.msgs = reused
 				loads[tk] = loaded
 				for _, key := range keys[len(prefix):] {
@@ -1217,6 +1317,9 @@ func (o *ObligationState) projectWithHistoryStaged(ctx context.Context, s Snapsh
 	}
 
 	recomputeLatestDirect()
+	if hr != nil && o.heldCollector == nil {
+		o.retainPrefixes(loads)
+	}
 
 	o.recordMeta(s, project, prunedFP, cutoff)
 	open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
@@ -1438,14 +1541,10 @@ func (o *ObligationState) reduceComponent(
 				directSlice = append(directSlice, directPairTime{pair: pair, at: at})
 			}
 		}
-		reduced := make([]reductionMessage, len(msgs))
-		for i := range msgs {
-			reduced[i] = newReductionMessage(msgs[i])
-		}
 		ct := &cachedThread{
 			fp:            loadedFP[tk],
 			seenStamp:     o.stamp,
-			messages:      reduced,
+			reducedAt:     o.stamp,
 			extRefs:       extRefs,
 			reviewRefs:    reviewRefs,
 			prevComponent: prevComp,
