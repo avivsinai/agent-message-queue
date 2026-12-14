@@ -338,6 +338,10 @@ form. Inbox JSON carries the same `look_for`, `effort` and `links`. An
 invalid triage block is hidden; the question, its options and its answer
 commands stay.
 
+The detailed terminal Inbox view shows the same facts as plain text. Links
+read `label (host): URL`. Terminal control and bidi characters become `?`;
+hosts and URLs are never truncated. The overview stays unchanged.
+
 A request with no answer command says why (for example, the requester's
 project is missing from the configured peers). A past reply-by time is
 marked overdue. A bead shows its `bd show` command.

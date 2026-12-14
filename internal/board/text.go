@@ -183,6 +183,11 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		if !it.Since.IsZero() {
 			facts = append(facts, age(now.Sub(it.Since))+itemUnconfirmedNote(it))
 		}
+		if detail {
+			if effort := triageEffortWords(it.Effort); effort != "" {
+				facts = append(facts, effort)
+			}
+		}
 		line := strings.Join(facts, " · ")
 		if it.ReplyBy != nil {
 			line += deadlineSuffix(kindWord(it.Kind, it.ruling), true, *it.ReplyBy, now)
@@ -196,6 +201,12 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 			continue
 		}
 		fmt.Fprintf(b, "  %s\n", line)
+		if it.LookFor != "" {
+			fmt.Fprintf(b, "    Look for: %s\n", clean(it.LookFor))
+		}
+		for _, link := range it.Links {
+			fmt.Fprintf(b, "    %s (%s): %s\n", clean(link.Label), clean(link.Host()), clean(link.URL))
+		}
 		answers := map[string]Action{}
 		for _, a := range it.Answer {
 			answers[a.Label] = a
