@@ -72,6 +72,9 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	if op == "status" {
 		return zapPrintTransaction(view, jsonOut)
 	}
+	if view.Next == "recover-on-peer" {
+		return reportRootError(pullCallerRemedy(view), exitcode.ExitActionRequired, jsonOut)
+	}
 	if view.Next == "inspect" && op != "recover" {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
 	}
@@ -102,7 +105,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "abort" {
 		if !view.CanAbort() {
-			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap recover to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --tx to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
 		}
 		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
@@ -131,6 +134,9 @@ func zapPrintTransaction(view zaptx.View, jsonOut bool) int {
 	fmt.Printf("tx %s role %s phase %s epoch %d gate %s", view.Tx, view.Role, view.Phase, view.Epoch, view.Gate)
 	if view.Digest != "" {
 		fmt.Printf(" digest %s", view.Digest)
+	}
+	if view.Next == "recover-on-peer" {
+		fmt.Printf(" caller %s", view.PullCaller)
 	}
 	fmt.Printf(" can_abort %t next %s\n", view.CanAbort(), view.Next)
 	return 0

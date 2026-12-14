@@ -11,30 +11,40 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
-// recoverSource resumes durable grant and abort decisions. Earlier states require
-// an explicit pre-grant abort; recovery never guesses whether a lost prepare
-// reached the peer. A source seal remains the immutable lineage for a return.
+// Resume the recorded transaction. A durable abort or grant is final.
 func recoverSource(ctx context.Context, root, tx string) (zaptx.View, error) {
+	return recoverSourceDial(ctx, root, tx, zapwire.DialConfigured)
+}
+
+func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (zaptx.View, error) {
 	e, err := zaptx.ReadSourceEvidence(root, tx)
 	if err != nil {
 		return zaptx.View{}, err
 	}
+	if e.View.Next == "recover-on-peer" {
+		return zaptx.View{}, pullCallerRemedy(e.View)
+	}
 	switch e.View.Phase {
-	case "granted":
+	case "fenced", "sealed", "prepared", "granted":
 	case "acked", "aborted":
 		if err := zaptx.FinishSource(root, tx); err != nil {
 			return zaptx.View{}, err
 		}
 		return zaptx.Read(root, tx)
 	case "aborting":
-		if err := abortSource(ctx, root, tx); err != nil {
+		if err := abortSourceDial(ctx, root, tx, dial); err != nil {
 			return zaptx.View{}, err
 		}
 		return zaptx.Read(root, tx)
 	default:
 		return zaptx.View{}, errSourcePreGrantRecovery(root, tx)
 	}
-	err = reconnectSource(ctx, root, e, zapwire.DialConfigured, func(ctx context.Context, conn zaptx.Peer) error { return resumeGrantedSource(ctx, conn, root, e) })
+	err = reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error {
+		if e.View.Phase == "granted" {
+			return resumeGrantedSource(ctx, conn, root, e)
+		}
+		return resumePreGrant(ctx, conn, root, e)
+	})
 	if err != nil {
 		return zaptx.View{}, fmt.Errorf("recover source %s: %w", tx, err)
 	}
@@ -92,6 +102,9 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 	if err != nil {
 		return err
 	}
+	if e.View.Next == "recover-on-peer" {
+		return pullCallerRemedy(e.View)
+	}
 	pending := e.View.Phase == "aborting" && e.View.Next == "abort"
 	if !e.View.CanAbort() && !pending {
 		return zaptx.ErrConflict
@@ -113,9 +126,13 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 }
 
 func isSourceRecoveryPhase(view zaptx.View) bool {
-	return view.Role == zaptx.Source && (view.Phase == "granted" || view.Phase == "acked" || view.Phase == "aborting" || view.Phase == "aborted")
+	return view.Role == zaptx.Source && view.Phase != "begin"
 }
 
 func errSourcePreGrantRecovery(root, tx string) error {
 	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %q %s", tx, root, tx)
+}
+
+func pullCallerRemedy(v zaptx.View) error {
+	return fmt.Errorf("UNSETTLED_STATE: run amq-zap recover %s on %s", v.Tx, v.PullCaller)
 }

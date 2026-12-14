@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
@@ -61,11 +63,12 @@ type destination struct {
 	prepare destinationPreparer
 
 	// Per-transaction state, valid only between AuthorizeHello and Close.
-	tx        string
-	begin     zaptx.Begin
-	prepared  zaptx.Prepared
-	artifacts []zaptx.Artifact
-	staging   *fsq.DeliveryRoot
+	tx          string
+	begin       zaptx.Begin
+	prepared    zaptx.Prepared
+	artifacts   []zaptx.Artifact
+	staging     *fsq.DeliveryRoot
+	receiveLock *os.File
 	// closed reports whether Close ran. Close never deletes staged evidence.
 	closed bool
 }
@@ -182,14 +185,20 @@ func (d *destination) PreflightOffer(offer zaptx.Offer) error {
 	if offer.ManifestDigest == "" || offer.ManifestDigest != digest {
 		return errors.New("PROTO_MISMATCH: manifest digest missing or does not match the artifact descriptors")
 	}
-	// A new offer is valid only from the begin phase. Read the durable phase
-	// under lock so an aborted (by this or another handler) or already-prepared
-	// transaction refuses rather than re-staging or clobbering evidence.
-	phase, begin, _, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
+	// A lost prepare response may cause the source to repeat the identical
+	// offer. Only durable evidence authorizes that replay.
+	phase, begin, prepared, _, err := zaptx.DestinationEvidence(d.slot.Root, d.tx)
 	if err != nil {
 		return err
 	}
-	if begin != d.begin || phase != "begin" {
+	if begin != d.begin {
+		return zaptx.ErrConflict
+	}
+	if phase == "prepared" && prepared.Digest == digest {
+		d.prepared = prepared
+		return nil
+	}
+	if phase != "begin" {
 		return zaptx.ErrConflict
 	}
 	d.artifacts = offer.Artifacts
@@ -205,6 +214,19 @@ func (d *destination) PreflightOffer(offer zaptx.Offer) error {
 func (d *destination) Offer(offer zaptx.Offer, reader io.Reader) error {
 	if err := d.PreflightOffer(offer); err != nil {
 		return drainOffer(reader, offer, err)
+	}
+	if d.prepared.Nonce != "" {
+		// Consume the replay without touching the original staging directory.
+		for _, a := range offer.Artifacts {
+			hash := sha256.New()
+			if _, err := io.CopyN(hash, reader, a.Size); err != nil {
+				return err
+			}
+			if hex.EncodeToString(hash.Sum(nil)) != a.SHA256 {
+				return zaptx.ErrConflict
+			}
+		}
+		return nil
 	}
 	if err := d.openStaging(); err != nil {
 		return drainOffer(reader, offer, err)
@@ -371,6 +393,9 @@ func (d *destination) Close() error {
 		return nil
 	}
 	d.closed = true
+	if d.receiveLock != nil {
+		defer func() { _ = d.receiveLock.Close() }()
+	}
 	if d.staging != nil {
 		return d.staging.Close()
 	}
@@ -386,29 +411,72 @@ func (d *destination) stagingPath() string {
 	return d.staging.Base()
 }
 
-// openStaging creates the private per-transaction staging directory under the
-// control dir. It is idempotent for a reconnect that resumes the same tx.
+// An interrupted offer is not prepared evidence. Preserve its bytes, but
+// never move a live receiver's directory out from under its preparer.
 func (d *destination) openStaging() error {
-	if d.staging != nil {
-		return nil
-	}
-	if d.slot.Control == "" || d.tx == "" {
+	if d.closed || d.staging != nil || d.receiveLock != nil {
 		return zaptx.ErrConflict
 	}
-	dir := filepath.Join(d.slot.Control, "receive-"+d.tx)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	id, err := fsq.SnapshotDeliveryRoot(dir)
-	if err != nil {
-		return err
-	}
-	root, err := fsq.OpenDeliveryRoot(dir, id)
-	if err != nil {
-		return err
-	}
-	d.staging = root
-	return nil
+	return zapgate.WithTransferFamily(d.slot.Root, func(_, c *fsq.DeliveryRoot, m zapgate.Marker, g zapgate.Gate) error {
+		if d.slot.Control != m.Control || d.slot.Incarnation != m.Incarnation {
+			return zaptx.ErrConflict
+		}
+		begin, _, err := zaptx.PrepareLineageLocked(c, g, d.tx)
+		if err != nil {
+			return err
+		}
+		if begin != d.begin {
+			return zaptx.ErrConflict
+		}
+		// The transaction journal is stable across reconnects. The control lock
+		// serializes the rename, while this lock covers streaming through prepare.
+		f, info, err := c.OpenRegularNoFollow(filepath.Join("tx", d.tx+".jsonl"))
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if d.receiveLock == nil {
+				_ = f.Close()
+			}
+		}()
+		if !fsq.SingleLink(info) {
+			return zaptx.ErrJournal
+		}
+		ok, err := lock.TryLock(f)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return zaptx.ErrBusy
+		}
+		name := "receive-" + d.tx
+		if info, err := c.Lstat(name); err == nil {
+			if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+				return zaptx.ErrConflict
+			}
+			for n := 1; ; n++ {
+				err = c.RenameNoReplaceTransfer(name, fmt.Sprintf("%s.partial-%d", name, n))
+				if errors.Is(err, os.ErrExist) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				break
+			}
+			if err := c.SyncDir("."); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		dir, err := c.CreateDirectChildExclusive(name, 0700)
+		if err != nil {
+			return err
+		}
+		d.staging, d.receiveLock = dir, f
+		return c.SyncDir(".")
+	})
 }
 
 // stageArtifact reads exactly one artifact's declared bytes into a safe local

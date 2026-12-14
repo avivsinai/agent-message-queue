@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
 const (
@@ -37,7 +38,14 @@ type Begin struct {
 	Nonce       string `json:"nonce"`
 }
 
+// SourceIntent binds the choices that cannot be reconstructed from a closed gate.
+type SourceIntent struct {
+	Scope   string             `json:"scope_sha256"`
+	Waivers []zapstate.Handoff `json:"waivers,omitempty"`
+}
+
 type Record struct {
+	Intent             *SourceIntent `json:"intent,omitempty"`
 	PullHello          string        `json:"pull_hello,omitempty"`
 	At                 time.Time     `json:"at,omitzero"`
 	Prior              *zapgate.Gate `json:"prior,omitempty"`
@@ -142,6 +150,19 @@ func (s *state) advance(r Record) error {
 		if !src || s.phase != "begin" {
 			return ErrConflict
 		}
+		if r.Intent != nil {
+			// Leave room for the remaining records in the bounded journal.
+			raw, err := json.Marshal(r.Intent)
+			if err != nil || len(raw) > maxJournalBytes/4 || !hexID(r.Intent.Scope, 64) {
+				return ErrConflict
+			}
+			for _, w := range r.Intent.Waivers {
+				if !label(w.Seat) || !label(w.Root) || w.ID != "" || !w.Waived {
+					return ErrConflict
+				}
+			}
+			expected.Intent = r.Intent
+		}
 	case "sealed":
 		if !src || s.phase != "fenced" || !hexID(r.Digest, 64) {
 			return ErrConflict
@@ -220,22 +241,33 @@ func (s *state) advance(r Record) error {
 }
 
 type View struct {
-	Pull   bool   `json:"pull,omitempty"`
-	Plan   string `json:"plan,omitempty"`
-	Tx     string `json:"tx"`
-	Phase  string `json:"phase"`
-	Next   string `json:"next"`
-	Role   string `json:"role"`
-	Digest string `json:"digest,omitempty"`
-	Gate   string `json:"gate"`
-	Epoch  uint64 `json:"epoch"`
+	PullCaller string `json:"pull_caller,omitempty"`
+	Pull       bool   `json:"pull,omitempty"`
+	Plan       string `json:"plan,omitempty"`
+	Tx         string `json:"tx"`
+	Phase      string `json:"phase"`
+	Next       string `json:"next"`
+	Role       string `json:"role"`
+	Digest     string `json:"digest,omitempty"`
+	Gate       string `json:"gate"`
+	Epoch      uint64 `json:"epoch"`
 }
 
 func (v View) CanAbort() bool {
-	return v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
+	return !v.Pull && v.Role == Source && (v.Phase == "begin" || v.Phase == "fenced" || v.Phase == "sealed" || v.Phase == "prepared") && v.Next != "inspect"
 }
 
 func (s state) view(g zapgate.Gate) View {
+	v := s.localView(g)
+	// The pull caller owns the reconnect. Terminal gate cleanup stays local.
+	if v.Pull && v.Role == Source && !s.terminal() && v.Next != "inspect" {
+		v.PullCaller = s.begin.Peer
+		v.Next = "recover-on-peer"
+	}
+	return v
+}
+
+func (s state) localView(g zapgate.Gate) View {
 	v := View{Pull: len(s.records) > 0 && s.records[0].PullHello != "", Plan: s.plan, Tx: s.tx, Phase: s.phase, Role: s.begin.Role, Epoch: s.begin.Epoch, Digest: s.digest, Gate: g.State, Next: "inspect"}
 	if s.prior != nil {
 		if s.phase == "aborted" && g == *s.prior {

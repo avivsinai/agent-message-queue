@@ -84,7 +84,7 @@ func (s *sourceSeal) build(ctx context.Context, slot zapslot.Slot, p planReport,
 		if err := scope.checkTracker(ctx, slot.Workspace); err != nil {
 			return err
 		}
-		dir, err := c.CreateDirectChildExclusive("seal-"+tx, 0700)
+		dir, err := zaptx.StartSealLocked(c, g, tx)
 		if err != nil {
 			return err
 		}
@@ -151,6 +151,9 @@ func (s *sourceSeal) build(ctx context.Context, slot zapslot.Slot, p planReport,
 		if err := dir.SyncDir("."); err != nil {
 			return err
 		}
-		return c.SyncDir(".")
+		if err := c.SyncDir("."); err != nil {
+			return err
+		}
+		return zaptx.CommitSealLocked(c, g, tx, s.offer.ManifestDigest)
 	})
 }
