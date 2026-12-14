@@ -107,7 +107,8 @@ protected by its message ID and filename. Real history deletion is restricted
 to the paths selected by its preview. The preview binds each approved path
 to its verified bytes and physical file identity. Execution revalidates the
 complete current copy group against that approved plan. Discovery accounts
-for every sibling before parsing or approval filtering. An unreadable or
+for every sibling before parsing or approval filtering, including groups
+with only parked copies and no visible original. An unreadable or
 unverifiable discovered sibling keeps its whole group. An added, changed,
 replaced, unapproved, or unverifiable copy keeps that whole group and reports
 a per-group error; an independent approved group can still be removed,

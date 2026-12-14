@@ -454,6 +454,33 @@ func TestPruneSelectedCapturesRejectsUnverifiableSiblingAfterPreview(t *testing.
 	}
 }
 
+func TestPruneSelectedCapturesRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	parked := writeExpiredPruneConflict(t, root, cfg, "parked-only-group", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("parked-only preview = %v, %v", plan, err)
+	}
+	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"parked-only-group.md.conflict-fedcba9876543210")
+	if _, err := root.WriteFileAtomic(filepath.Dir(sibling), filepath.Base(sibling), []byte("---json\n{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("parked-only sibling cleanup = %v, %v", removed, err)
+	}
+	for _, path := range []string{parked, sibling} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("parked-only group lost %s: %v", path, err)
+		}
+	}
+}
+
 func TestPruneSelectedCapturesRejectsOtherSeatConflictAfterPreview(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1

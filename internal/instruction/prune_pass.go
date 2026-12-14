@@ -194,7 +194,14 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 }
 
 func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]CapturePruneApproval, deadline time.Time) ([]pruneEvidenceFile, error) {
-	var selected []pruneEvidenceFile
+	var selected, unverified []pruneEvidenceFile
+	selectedGroups := map[string]bool{}
+	approvedGroups := map[string]bool{}
+	for _, approval := range approved {
+		if approval.RecordID != "" {
+			approvedGroups[approval.RecordID] = true
+		}
+	}
 	err := visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, original string, info os.FileInfo) error {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return errPruneBudgetExceeded
@@ -206,10 +213,8 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		path := filepath.Join(dir, name)
 		namedID := strings.TrimSuffix(original, ".md")
 		keepUnverified := func(id string, cause error) {
-			if removeIDs[id] {
-				selected = append(selected, pruneEvidenceFile{id: id, path: path,
-					verificationErr: fmt.Errorf("retention sibling %s cannot be verified: %w", path, cause)})
-			}
+			unverified = append(unverified, pruneEvidenceFile{id: id, path: path,
+				verificationErr: fmt.Errorf("retention sibling %s cannot be verified: %w", path, cause)})
 		}
 		if !info.Mode().IsRegular() {
 			keepUnverified(namedID, fmt.Errorf("parked sibling is not a regular file"))
@@ -251,7 +256,20 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		}
 		expected.id, expected.path = record.MessageID, path
 		selected = append(selected, expected)
+		selectedGroups[record.MessageID] = true
 		return nil
 	})
-	return selected, err
+	if err != nil {
+		return nil, err
+	}
+	// A parked-only group has no visible original to populate removeIDs.
+	// Decide membership after every readable sibling has been discovered so
+	// directory order cannot hide an unverifiable member of that group.
+	for _, f := range unverified {
+		_, approvedPath := approved[f.path]
+		if removeIDs[f.id] || selectedGroups[f.id] || approvedGroups[f.id] || approvedPath {
+			selected = append(selected, f)
+		}
+	}
+	return selected, nil
 }
