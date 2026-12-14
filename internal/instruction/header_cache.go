@@ -12,7 +12,7 @@ import (
 const (
 	instructionHeaderCacheVersion = 3
 	maxInstructionHeaderEntries   = 50000
-	maxInstructionHeaderCacheSize = 5 << 20
+	maxInstructionHeaderCacheSize = 6 << 20
 )
 
 // instructionHeaderFlags is derived from immutable message files. Lifecycle
@@ -92,9 +92,8 @@ func (cache *instructionHeaderCache) save(root string, seen map[string]bool) {
 		log.Printf("amq instruction list: header cache byte cap reached; scanning cold")
 		return
 	}
-	path := instructionHeaderCachePath(root)
 	// A cache failure never changes the projection. The next run scans again.
-	if _, err := fsq.WriteStateFile(filepath.Dir(path), filepath.Base(path), data, 0o600); err == nil {
+	if _, err := fsq.WriteStateFile(root, instructionHeaderCacheRelative, data, 0o600); err == nil {
 		cache.Changed = false
 	}
 }

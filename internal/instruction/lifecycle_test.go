@@ -470,6 +470,9 @@ func TestProjectOpenRefusesSymlinkedCacheDirectory(t *testing.T) {
 	if err != nil || len(projections) != 1 {
 		t.Fatalf("symlinked cache projections = %#v, %v", projections, err)
 	}
+	if after, err := os.ReadFile(filepath.Join(external, "instruction-headers.json")); err != nil || !bytes.Equal(after, data) {
+		t.Fatalf("cache written through the symlinked folder: %v", err)
+	}
 }
 
 func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {

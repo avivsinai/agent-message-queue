@@ -166,7 +166,7 @@ That mode keeps a derived cache at
 `extensions/instructions/instruction-headers.json` in the queue root. It stores
 two flags plus size and `mtime_ns` per folder-relative message path, and
 re-parses when either stat changes. The cache is capped at 50,000 entries and
-5 MiB and is replaced atomically. Past either cap it is not written, lists scan
+6 MiB and is replaced atomically. Past either cap it is not written, lists scan
 cold, and the command writes one cap warning to stderr. Empty and legacy-only
 roots write no cache. The board runs this command only when its held
 publication contains lifecycle evidence. A missing, corrupt, or wrong-version

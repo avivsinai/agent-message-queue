@@ -337,6 +337,9 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		return res
 	}
 	res.Items, res.Coverage, res.Version = items, cov, version
+	if c.InstructionErr != nil {
+		log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
+	}
 	if c.InstructionErr == nil && c.InstructionList != nil {
 		res.Instructions, err = readInstructionList(c.InstructionList)
 		if err == nil {
@@ -1101,10 +1104,14 @@ func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot strin
 		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--state", "open", "--json"}
 		out, err := env.Run.Run(ctx, env.Dir, argv)
 		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 			results[i].Result.InstructionsRead = false
 			return
 		}
 		rows, err := readInstructionList(out)
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
+		}
 		results[i].Result.Instructions, results[i].Result.InstructionsRead = rows, err == nil
 		return
 	}

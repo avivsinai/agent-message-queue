@@ -418,8 +418,8 @@ func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) 
 	return history, nil
 }
 
-// scanInstructionHistoryForOpen parses each immutable message ID once. Later
-// runs list the owner folders but read only lifecycle evidence and new IDs.
+// scanInstructionHistoryForOpen caches flags by folder path, size and mtime.
+// Later runs list the owner folders but read only lifecycle evidence and new or changed paths.
 func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
 	history := newInstructionHistory()
 	cache := loadInstructionHeaderCache(root)

@@ -172,6 +172,63 @@ func TestUnchangedWatchPassPublishesNothingButFreshness(t *testing.T) {
 	}
 }
 
+func TestWatchPromotionRefreshesOnceAndIdlePassStaysQuiet(t *testing.T) {
+	run, _ := watchFixture(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner := run.env.Run.(execRunner)
+	runner.amqEnv = append(runner.amqEnv, historyFixtureEnv+"="+run.store.BaseRoot, historyInstructionEnv+"=1")
+	run.env.Run = runner
+	entry := thread.Entry{ID: "capture-1", Thread: "owner-instructions", From: "user", To: []string{"user"}, Kind: "event",
+		Created: "2026-01-02T03:04:05Z", Context: map[string]any{"owner_input": map[string]any{"schema": 1}}}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(blob)
+	msg := board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:]))
+	held, err := run.store.CommitState(t.Context(), board.Acquisition{ProjectID: run.held.ProjectID,
+		Input: board.Input{Dir: run.dir}, Messages: []board.Message{msg}, Evidence: [][]byte{blob}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.held = held
+	first, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := func(state board.Snapshot) (int, bool) {
+		t.Helper()
+		for _, result := range state.Input.Results {
+			if result.Name == "amq" {
+				return len(result.Result.Instructions), result.Result.InstructionsRead
+			}
+		}
+		t.Fatal("missing AMQ result")
+		return 0, false
+	}
+	if count, read := instructions(first); count != 1 || !read {
+		t.Fatalf("promotion pass instructions = %d, read = %v, messages=%d", count, read, len(first.Messages))
+	}
+	second, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Generation != first.Generation {
+		t.Fatalf("idle instruction pass published %d after %d", second.Generation, first.Generation)
+	}
+	if count, read := instructions(second); count != 1 || !read {
+		t.Fatalf("idle pass instructions = %d, read = %v", count, read)
+	}
+}
+
 func TestWatchPassPublishesConfigurationChange(t *testing.T) {
 	run, loader := watchFixture(t)
 	ctx := context.Background()
