@@ -272,7 +272,7 @@ func TestOwnerCoderRemovalRefusesAgentShellAndSeatPin(t *testing.T) {
 		t.Run(marker, func(t *testing.T) {
 			f := newModelChangeFixture(t, func(f *answerFixture) { f.environment = []string{marker + "=agent-shell"} })
 			id := modelChangeTestID("aaaabbbbcccc")
-			if got := f.serve(f.request(coderRemovalBody(id))); got.Code != http.StatusConflict {
+			if got := f.serve(f.request(coderRemovalBody(id))); got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), boardOwnerIdentityRefusal) {
 				t.Fatalf("agent shell: HTTP %d: %s", got.Code, got.Body.String())
 			}
 			requireNoCoderRemovalSideEffects(t, f, id)

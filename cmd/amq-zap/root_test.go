@@ -111,6 +111,8 @@ func TestOfflineExport(t *testing.T) {
 		}
 		put(t, b+"/agents/local/presence.json", []byte(`{"schema":1,"handle":"local","note":"SENTINEL"}`))
 		put(t, b+"/agents/local/.presence.lock", nil)
+		// #2448 review: the root reply lock is host-local and must not block export.
+		put(t, b+"/meta/reply.lock", nil)
 		// A real session creation left this empty lock and blocked checkpoint export.
 		put(t, b+"/meta/launch/create-0123456789abcdef01234567.lock", nil)
 	})

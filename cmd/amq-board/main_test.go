@@ -22,7 +22,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
-	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
@@ -124,6 +123,13 @@ func buildAMQTestBinary() {
 
 // Owner-action tests start with the environment of a plain owner terminal.
 // Individual tests add a named harness marker when that is the case under test.
+var boardOwnerIdentityEnvironment = []string{
+	"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID",
+	sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv,
+	sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv,
+	sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv,
+}
+
 func clearOwnerActionTestEnvironment() {
 	for _, name := range sessionguard.AgentSessionMarkers() {
 		_ = os.Unsetenv(name)
@@ -167,12 +173,12 @@ func TestMain(m *testing.M) {
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
 	}
-	// Only the parent test runner gets a plain owner identity. Forwarded AMQ
-	// helpers re-exec above and must keep the route pins supplied by the board.
-	// The team fake command runs as a test below, so its marker is the opt-out.
+	// Child command modes above and the Team fake keep their forwarded route
+	// pins. The actual test runner starts without the caller's owner identity.
 	if os.Getenv("AMQ_TEST_TEAM_CONTROL") != "1" {
-		testenv.ClearSessionRouting()
-		_ = os.Unsetenv("AM_ME")
+		for _, name := range boardOwnerIdentityEnvironment {
+			_ = os.Unsetenv(name)
+		}
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }

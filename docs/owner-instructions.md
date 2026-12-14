@@ -187,6 +187,32 @@ the requested origin check only and never grants execution permission.
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
 
+## Owner write identity
+
+The shared owner-proof guard checks the acting terminal before owner evidence
+and board mutations. When set, `AM_ME` must be canonical. The guard refuses a
+set-but-empty or noncanonical pin, reserved `user` assertions, and marked
+agent sessions for owner-only actions. It binds `AM_ROOT` to the exact
+physical queue tree. There is no force path.
+
+`amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
+retro assignment, Claude list binding changes, browser answers, owner actions,
+owner session launches, and gate denials. It checks the board store's base root before session routing. The
+session router owns the child root after that check. Read-only `catalogue` and
+snapshot reads remain available to agent sessions.
+
+Browser checks use the identity of the `amq-board serve` process, not the
+process that sends the HTTP POST. Any local process that can read the served
+page can copy its write token and post as the serving owner. Start the board
+only in the intended owner terminal and keep its URL private. Browser identity
+refusals return HTTP 403 with a fixed public reason. Detailed root paths stay
+in CLI errors, never in the page response.
+
+A retry of a committed owner action returns its saved terminal result without
+the identity check. An ID conflict also resolves before that check. Pending
+recovery and every new mutation still require owner proof. Seat-pinned browser
+checks still apply to saved retries.
+
 ## Verify an answer delivered to your seat
 
 Run `amq instruction answer <message-id> --json` from the recipient seat.

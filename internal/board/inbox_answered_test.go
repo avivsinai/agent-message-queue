@@ -4,7 +4,36 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
+
+func TestInboxShowsQuestionSettledInChat(t *testing.T) {
+	question := requestMessage("ask-chat", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))
+	chat := requestMessage("owner-chat", "status", "terminal-chat", reservedHuman, []string{"lead"}, "owner", requestNow.Add(-2*time.Hour))
+	chat.Copies = []MessageCopy{{Root: t.TempDir(), Session: "owner", Agents: []string{reservedHuman, "lead"}}}
+	writeOwnerChatFile(t, chat.Copies[0].Root, format.Header{ID: chat.ID, To: chat.To, Thread: chat.Thread, Kind: chat.Kind, Created: chat.Created})
+	settlement := recordEnvelope(requestMessage("settle-chat", "decision", question.Thread, reservedHuman, []string{reservedHuman}, "owner", requestNow.Add(-time.Hour), question.ID))
+	settlement.Labels = []string{"settled-through"}
+	settlement.Context = map[string]any{"settled_for": "lead", "settlement_reason": "answered in the terminal", "settled_in_chat": chat.ID}
+	m := requestSnapshot(question, chat, settlement).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 0 {
+		t.Fatalf("settled question still waits: %+v", m.Inbox.Items)
+	}
+	if len(m.Inbox.Answered) != 1 {
+		t.Fatalf("settled chat rows = %+v", m.Inbox.Answered)
+	}
+	got := m.Inbox.Answered[0]
+	if got.Answer != "settled in chat" || got.Read == nil || !strings.Contains(got.Read.Command, "terminal-chat") {
+		t.Fatalf("settled chat = %+v", got)
+	}
+	text, page := renderFaces(t, m, "inbox")
+	for face, out := range map[string]string{"text": text, "html": page} {
+		if !strings.Contains(out, "settled in chat") || strings.Contains(out, "delivered, not read yet") {
+			t.Errorf("%s settled chat rendering:\n%s", face, out)
+		}
+	}
+}
 
 func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	question := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", requestNow.Add(-3*time.Hour))

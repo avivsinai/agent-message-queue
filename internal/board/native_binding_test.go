@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -238,9 +239,17 @@ func TestPublicClaudeBindingCommandExecutesInProject(t *testing.T) {
 	if action == nil {
 		t.Fatal("projected source has no binding command")
 	}
-	out, err := p.runPrinted(t, action.Command, "foreign", "")
+	dir := filepath.Join(p.dir, "nested", "copy-location")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", action.Command)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
+		"PATH=" + p.binDir + string(os.PathListSeparator) + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1", "AM_ME=user"}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("printed binding command: %v\n%s", err, out)
+		t.Fatalf("printed binding command %q: %v\n%s", action.Command, err, out)
 	}
 	wantKey := ClaudeListKey(home, fixtureClaudeList)
 	printed := strings.TrimSpace(string(out))

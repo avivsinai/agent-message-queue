@@ -169,14 +169,13 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 }
 
 func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	const refusal = "Restart the board from the service or an owner terminal"
-	for _, marker := range sessionguard.AgentSessionMarkers() {
+	const refusal = boardOwnerIdentityRefusal
+	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		runner := f.env.Run.(execRunner)
 		runner.amqEnv = append(slices.Clone(runner.amqEnv), marker+"=agent-session")
 		f.env.Run = runner
@@ -205,12 +204,10 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := plain.env.Run.(execRunner)
-	runner.amqEnv = append(runner.amqEnv, "CLAUDE_CODE_SESSION_ID=agent-session")
-	plain.env.Run = runner
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
 	result := submitAnswer(t.Context(), plain.store, plain.env, state,
 		board.AnswerRequest{Action: "answer", Item: plain.key, Option: "Later"}, func(context.Context) bool { return true })
-	if result.Reason != refusal || result.ID != "" || result.CheckThread != "" || len(plain.answers(t)) != 0 {
+	if result.Reason != boardOwnerIdentityRefusal || result.ID != "" || result.CheckThread != "" || len(plain.answers(t)) != 0 {
 		t.Fatalf("marked board accepted an option-label answer: %+v", result)
 	}
 }

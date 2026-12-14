@@ -21,6 +21,7 @@ import (
 
 const amqChanged = "installed amq changed or is unavailable; restart the board"
 const answerTimeout = 90 * time.Second
+const boardOwnerIdentityRefusal = "owner terminal identity check refused the write"
 
 func ownerAnswerNotice(env board.Env) string {
 	actor := env.Run.(execRunner).initialActor
@@ -41,6 +42,9 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+		if result, done := ownerAnswerPreflight(store, env, q); done {
+			return result
+		}
 		ctx, cancel := context.WithTimeout(ctx, answerTimeout)
 		defer cancel()
 		var result board.AnswerResult
@@ -54,7 +58,107 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	}
 }
 
+func guardBoardOwnerWrite(store board.Store) error {
+	return guardBoardOwnerRoot(store.BaseRoot)
+}
+
+func guardBoardOwnerRoot(root string) error {
+	// SHORTCUT: any local process that can read the page can post as the
+	// owner; upgrade: keep the write token out of the page the read token serves.
+	// The base root is the pre-routing identity for named sessions. The session
+	// router owns the child root selected for delivery.
+	return ownerproof.GuardWrite(root, thread.HumanHandle)
+}
+
+func boardOwnerWriteRefusal(store board.Store) (string, bool) {
+	if guardBoardOwnerWrite(store) != nil {
+		// The detailed CLI error can contain physical roots. Keep it out of the page.
+		return boardOwnerIdentityRefusal, true
+	}
+	return "", false
+}
+
+func boardOwnerWriteRefusalWithEnv(store board.Store, env board.Env) (string, bool) {
+	if reason, refused := boardOwnerWriteRefusal(store); refused {
+		return reason, true
+	}
+	// The browser runner can carry markers from an explicit child environment.
+	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
+	// owner proof must resist a hostile same-user process, not just confusion.
+	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+		return boardOwnerIdentityRefusal, true
+	}
+	return "", false
+}
+
+func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
+	switch action {
+	case board.ActionSendHandle:
+		return ownerSendSpec(), true
+	case board.ActionChangeModel:
+		return ownerModelChangeSpec(), true
+	case board.ActionRemoveCoder:
+		return ownerCoderRemovalSpec(), true
+	}
+	if board.IsDispatchAction(action) {
+		return ownerDispatchSpec(), true
+	}
+	return ownerActionSpec{}, false
+}
+
+func savedResultPrecedesOwnerProof(action string) bool {
+	if action == board.ActionCloseSession || action == board.ActionResumeSession {
+		return true
+	}
+	_, ok := ownerActionReplaySpec(action)
+	return ok
+}
+
+func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (board.AnswerResult, bool) {
+	saved, found, lookupErr := store.LookupOwnerAction(q)
+	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
+		result := board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}
+		if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
+			result.Recipient = q.Session
+		}
+		return result, true
+	}
+	if lookupErr != nil || !found {
+		return board.AnswerResult{}, false
+	}
+	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
+		return board.OwnerLaunchReplay(q, saved)
+	}
+	spec, ok := ownerActionReplaySpec(q.Action)
+	if !ok {
+		return board.AnswerResult{}, false
+	}
+	return spec.replay(q, saved)
+}
+
+func ownerAnswerPreflight(store board.Store, env board.Env, q board.AnswerRequest) (board.AnswerResult, bool) {
+	// Terminal replays and ID conflicts are read-only. Pending recovery and
+	// every new mutation still require owner proof before their action journal.
+	if savedResultPrecedesOwnerProof(q.Action) {
+		if notice := ownerAnswerNotice(env); notice != "" {
+			return board.AnswerResult{Reason: notice}, true
+		}
+		if result, resolved := savedOwnerResultBeforeProof(store, q); resolved {
+			return result, true
+		}
+	}
+	if reason, refused := boardOwnerWriteRefusalWithEnv(store, env); refused {
+		result := board.AnswerResult{Reason: reason}
+		result.MarkOwnerIdentityRefusal()
+		return result, true
+	}
+	return board.AnswerResult{}, false
+}
+
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+	if result, done := ownerAnswerPreflight(store, env, q); done {
+		return result
+	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
@@ -76,13 +180,6 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
-	}
-	// Every owner message write needs this confused-agent guard. An exact
-	// option label is not an exception. Separate owner actions have their flows.
-	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
-	// owner proof must resist a hostile same-user process, not just confusion.
-	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
-		return refuse("Restart the board from the service or an owner terminal")
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
