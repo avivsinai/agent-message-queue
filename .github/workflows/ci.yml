@@ -108,7 +108,8 @@ jobs:
   # Cross-compilation cannot exercise the bug: os.Root.Rename on Windows is
   # handle-based and lets every concurrent claimer succeed. Scope stays
   # focused on the claim path; the broader suite has known unrelated Windows
-  # failures tracked separately.
+  # failures tracked separately. The job also runs internal/testenv to cover
+  # the private test home on native Windows.
   windows-claim-test:
     runs-on: windows-latest
     timeout-minutes: 20
