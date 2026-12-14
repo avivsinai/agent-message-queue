@@ -36,7 +36,7 @@ func runGateDeniedHook(home string, data []byte, in permissionInput) int {
 		learningDiagnostic(scope.readErr)
 		return 0
 	}
-	facts, err := gateHookFacts(in, scope.policy)
+	facts, err := gateHookFacts(in, scope.policy, scope.factScope())
 	if err != nil {
 		learningDiagnostic(err)
 		return 0
