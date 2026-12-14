@@ -151,7 +151,6 @@ function key(value, target, extra) {
   return event;
 }
 function newRow(door) { makeRow(door); }
-function scenario(name, fn) { if (!process.env.LP2_CASE || process.env.LP2_CASE === name) fn(); }
 function click(target) { clicks.forEach(fn => fn({target:target, preventDefault(){}})); }
 
 newRow("");
@@ -205,7 +204,8 @@ newRow("");
 key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener");
 
-scenario("F1", function(){
+// Focused controls keep their native Enter behavior.
+{
   newRow("");
   const focused = key("Enter", optionButtons[1]);
   assert.strictEqual(focused.defaultPrevented, undefined, "focused button Enter was swallowed");
@@ -216,9 +216,10 @@ scenario("F1", function(){
   assert.strictEqual(typed.defaultPrevented, undefined, "free-text Send was swallowed");
   row.answerButton.click(); tick(15000);
   assert.strictEqual(sends[sends.length - 1].text, "wait for CI", "typed answer was dropped");
-});
+}
 
-scenario("F2", function(){
+// Modified keys and editable fields never answer.
+{
   newRow("");
   const modified = key("1", row, {metaKey:true});
   assert.strictEqual(row.dataset.armedOption, undefined, "Meta+digit armed an option");
@@ -229,31 +230,34 @@ scenario("F2", function(){
   const ce = {isContentEditable:true, closest(selector){return selector === "[data-question]" ? row : null;}};
   key("2", ce); key("Enter", ce); tick(15000);
   assert.strictEqual(sends.length, count, "contenteditable triggered an answer");
-});
+}
 
-scenario("F4", function(){
+// Navigation still works while another row holds an answer.
+{
   newRow(""); const a = row;
   key("Enter");
   makeRow(""); const b = row; inbox.rows = [a, b];
   key("j", a);
   assert.strictEqual(activeElement, b, "j did not move focus during a hold");
   key("z", b); tick(15000);
-});
+}
 
-scenario("P2", function(){
+// A recommended denial needs an explicit digit.
+{
   newRow(""); optionButtons.reverse();
   key("Enter");
   assert.strictEqual(row.dataset.delivery, undefined, "recommended denial started a hold");
   assert.ok(result.textContent.toLowerCase().includes("pick 1-9 first"), "recommended denial hint is missing");
-});
+}
 
-scenario("UNDO", function(){
+// The Undo button cancels before any request.
+{
   newRow(""); key("Enter");
   const undo = controls.children[0].children[1];
   undo.closest = function(selector){if (selector === "[data-undo-answer]") return this; if (selector === "[data-question]") return row; return null;};
   click(undo); tick(15000);
   assert.ok(result.textContent.includes("cancelled"), "Undo button did not cancel");
-});
+}
 
 newRow("");
 const editable = {closest(selector){if (selector === "[data-question]") return row; return selector.includes("input") ? this : null;}};
