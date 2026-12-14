@@ -74,7 +74,7 @@ func Parse(data []byte, now time.Time) (Event, error) {
 	found := false
 	for _, key := range []string{"command", "file_path", "url", "pattern", "path", "query", "prompt"} {
 		if text, ok := payload.ToolInput[key].(string); ok {
-			analysisText = text
+			analysisText = Redact(text)
 			found = true
 			break
 		}
@@ -84,7 +84,7 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		if err != nil {
 			return Event{}, fmt.Errorf("permission tool input: %w", err)
 		}
-		analysisText = string(raw)
+		analysisText = Redact(string(raw))
 	}
 	// Stored shapes never retain arbitrary input values.
 	event.Shape = nonBashShape(payload.ToolName)
