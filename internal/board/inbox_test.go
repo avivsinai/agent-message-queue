@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -79,7 +80,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 func TestInboxQuestionShowsTriage(t *testing.T) {
 	now := requestNow
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now.Add(-time.Hour))
-	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"}]}}`
+	context := `{"decision":{"options":[{"label":"Go"},{"label":"Wait"}]},"triage":{"look_for":"Check <price> & \"contrast\".","effort":"minutes","links":[{"label":"Open <preview>","url":"https://example.com/preview?a=1&b=2"},{"label":"Punycode","url":"https://xn--exmple-cua.com/x"}]}}`
 	if err := json.Unmarshal([]byte(context), &ask.Context); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 		t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
 	}
 	it := m.Inbox.Items[0]
-	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 1 || it.Links[0].Label != "Open <preview>" {
+	if it.LookFor != `Check <price> & "contrast".` || it.Effort != "minutes" || len(it.Links) != 2 || it.Links[0].Label != "Open <preview>" {
 		t.Fatalf("triage = look_for %q, effort %q, links %+v", it.LookFor, it.Effort, it.Links)
 	}
 	if len(it.Answer) == 0 {
@@ -123,6 +124,60 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("Inbox page lacks %q", want)
+		}
+	}
+	var terminal strings.Builder
+	if err := WriteViewText(&terminal, m, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		" · about 5 min\n",
+		"    Look for: Check <price> & \"contrast\".\n",
+		"    Open <preview> (example.com): https://example.com/preview?a=1&b=2\n",
+		"    Punycode (xn--exmple-cua.com): https://xn--exmple-cua.com/x\n",
+	} {
+		if !strings.Contains(terminal.String(), want) {
+			t.Errorf("terminal Inbox lacks %q:\n%s", want, terminal.String())
+		}
+	}
+}
+
+func TestTerminalInboxTriageCleansEveryValue(t *testing.T) {
+	longURL := "https://example.com/" + strings.Repeat("long-path-", 20)
+	model := Model{GeneratedAt: requestNow, Inbox: Inbox{Items: []OwnerItem{{
+		ID: "question/terminal", Kind: "question", Title: "Check the terminal", Since: requestNow.Add(-time.Hour),
+		LookFor: "check\u202ethis", Effort: "minutes",
+		Links: []format.Link{
+			{Label: "danger\x1b[31m", URL: longURL},
+			{Label: "bad URL", URL: "https://example.com/\x1b[31m"},
+		},
+	}}}}
+	var out strings.Builder
+	if err := WriteViewText(&out, model, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"    Look for: check?this\n",
+		"    danger?[31m (example.com): " + longURL + "\n",
+		"    bad URL (): https://example.com/?[31m\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("terminal Inbox lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.ContainsAny(out.String(), "\x1b\u202e") {
+		t.Fatalf("terminal Inbox emitted a raw control character: %q", out.String())
+	}
+	var overview strings.Builder
+	if err := writeOverview(&overview, model, 80); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(overview.String(), "  1 h · Check the terminal\n") {
+		t.Fatalf("overview changed the item without triage facts:\n%s", overview.String())
+	}
+	for _, unwanted := range []string{"about 5 min", "Look for", "danger", longURL} {
+		if strings.Contains(overview.String(), unwanted) {
+			t.Errorf("overview exposes triage fact %q:\n%s", unwanted, overview.String())
 		}
 	}
 }
