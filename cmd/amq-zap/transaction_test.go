@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -165,6 +166,40 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	if view.Phase != "active" || gate.State != zapgate.StateOpen {
 		t.Fatalf("recover: phase=%s gate=%s output=%s", view.Phase, gate.State, printed)
+	}
+}
+
+func TestAbortRefusalDirectsInspectionToStatus(t *testing.T) {
+	dir := t.TempDir()
+	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, zapgate.SlotAdd(root, control, "demo", "local"))
+	tx := strings.Repeat("1", 32)
+	h := zaptx.Hello{Proto: 1, Tx: tx, Env: "demo", SrcSlot: "local", DstSlot: "remote", Role: zaptx.Destination,
+		Epoch: 1, Predecessor: strings.Repeat("a", 64), Nonce: strings.Repeat("b", 32)}
+	mustOK(t, zaptx.Start(root, "peer", h, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+		return zaptx.Slot{Env: "demo", Local: "local", Remote: "remote", Role: zaptx.Source, Peer: "peer"}, zaptx.History{GrantHash: h.Predecessor}, nil
+	}))
+	gate, marker, err := zapgate.Status(root)
+	mustOK(t, err)
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
+	mustOK(t, zaptx.FenceSource(marker, tx, gate))
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "sealed", Digest: strings.Repeat("d", 64)}))
+	prepared := zaptx.Prepared{Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32)}
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "prepared", Digest: prepared.Digest, Nonce: prepared.Nonce}))
+	begin := zaptx.Begin{Env: h.Env, Role: zaptx.Source, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Peer: "peer", Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
+	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "granted", GrantHash: zaptx.GrantDigest(tx, begin, prepared)}))
+	out, err := os.CreateTemp(t.TempDir(), "advice")
+	mustOK(t, err)
+	stderr := os.Stderr
+	os.Stderr = out
+	code := zapRunInspection("abort", []string{"--root", root, tx}, false)
+	os.Stderr = stderr
+	mustOK(t, out.Close())
+	advice, err := os.ReadFile(out.Name())
+	mustOK(t, err)
+	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), "amq-zap status --tx") {
+		t.Fatalf("exit %d, advice %s", code, advice)
 	}
 }
 
