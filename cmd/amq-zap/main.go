@@ -181,7 +181,7 @@ func zapUsageText() string {
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
   amq-zap abort --root R TX       (read-only advice)
-  amq-zap recover --root R TX     (resume prepared activation)
+  amq-zap recover --root R TX     (resume granted/active destination activation)
   amq-zap reclaim ENV             (two terminal confirmations)
   amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
   amq-zap serve --stdio --root R

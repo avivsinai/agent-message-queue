@@ -159,25 +159,34 @@ of 32 lowercase hexadecimal digits.
 ```sh
 amq-zap status --root "$root" --tx "$tx" --json
 amq-zap abort --root "$root" "$tx" --json
-amq-zap recover --root "$root" "$tx" --json
 ```
 
-All three commands are read-only. They inspect the local journal and gate.
-They never contact a peer, change ownership, or reopen the queue. Omit
-`--json` for text output.
+`status` and `abort` are read-only. They inspect the local journal and gate.
+`recover` resumes a granted or active destination activation. It may install
+files and worktrees and open the destination gate. None of these commands
+contacts a peer. Omit `--json` for text output.
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
   the slot and any offline stage.
 - `abort` reports whether the source can still abort. If a grant is already
-  recorded or abort is unsafe, the command exits 6. Use `recover` to inspect
-  the next step.
-- `recover` reports the next step for the local side of the transfer.
-  If the journal and gate leave that step uncertain, the command exits 6.
-  Inspect the journal and gate before continuing.
+  recorded or abort is unsafe, the command exits 6. Use `status --tx` to
+  inspect the next step.
+Successful `status --tx` and `abort` commands return `read_only: true` and
+`next` in JSON.
 
-A successful advice command returns `read_only: true` and `next` in JSON.
-Exit 0 means that the command printed advice. No step has run.
+## Resume destination activation
+
+After inspecting the transaction, resume a granted or interrupted active
+destination activation explicitly:
+
+```sh
+amq-zap recover --root "$root" "$tx" --json
+```
+
+`recover` installs the recorded plan and may install files and worktrees and
+open the destination gate. It returns the resulting transaction view, not
+read-only advice.
 
 ## Reclaim a retired owner
 
