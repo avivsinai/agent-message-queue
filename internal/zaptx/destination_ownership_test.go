@@ -62,9 +62,14 @@ func TestDestinationOwnsRequiresActiveDestinationGrant(t *testing.T) {
 	if err := os.MkdirAll(child, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// FamilyBase returns the physical parent even when TMPDIR is a symlink.
+	want, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	base, err := zapgate.FamilyBase(child)
-	if err != nil || base != root {
-		t.Fatalf("base %s want %s err %v", base, root, err)
+	if err != nil || base != want {
+		t.Fatalf("base %s want %s err %v", base, want, err)
 	}
 	if owned, err := DestinationOwns(child); err != nil || !owned {
 		t.Fatalf("session under activated family: owned=%v err=%v", owned, err)
