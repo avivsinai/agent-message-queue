@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
+	"github.com/creack/pty"
 )
 
 type sourceRecoveryPeer struct {
@@ -218,6 +219,12 @@ func TestSourceRecoveryReplaysRecordedGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A local settlement must never retire durable grant evidence.
+			if phase == "grant" {
+				if _, err := zaptx.InspectLocalAbort(root, tx); !errors.Is(err, zaptx.ErrConflict) {
+					t.Fatalf("granted transaction eligible for local settlement: %v", err)
+				}
+			}
 			peer := &sourceRecoveryPeer{drop: phase}
 			if err := resumeGrantedSource(context.Background(), peer, root, e); !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("dropped reply: %v", err)
@@ -258,6 +265,54 @@ func TestSourceRecoveryReplaysRecordedGrant(t *testing.T) {
 			}
 			if got := bytes.Count(journal, []byte(`"phase":"acked"`)); got != 1 {
 				t.Fatalf("acked records %d, journal %s", got, journal)
+			}
+		})
+	}
+}
+
+// With an unreachable peer, only the owner can release an unconfirmed abort.
+func TestOwnerSettlesPendingSourceAbort(t *testing.T) {
+	for _, phase := range []string{"begin", "sealed"} {
+		t.Run(phase, func(t *testing.T) {
+			src := beginTestSource(t)
+			root, tx := src.slot.Root, src.hello.Tx
+			wantGate := src.plan.Source
+			// Review found local settlement stranded a sealed source after peer loss.
+			if phase == "sealed" {
+				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
+				mustOK(t, zaptx.FenceSource(src.marker, tx, src.plan.Source))
+				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "sealed", Digest: strings.Repeat("d", 64)}))
+				wantGate.Generation += 2 // Close and reopen.
+			}
+			peer := &sourceRecoveryPeer{drop: "abort"}
+			err := abortSourceDial(t.Context(), root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+				return run(ctx, peer)
+			})
+			if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), tx+" --settle-local") {
+				t.Fatalf("missing settlement remedy: %v", err)
+			}
+			if _, err := zaptx.NextHistory(root); !errors.Is(err, zaptx.ErrBusy) {
+				t.Fatalf("missing peer did not block transfer: %v", err)
+			}
+			master, slave, err := pty.Open()
+			mustOK(t, err)
+			defer func() { _ = master.Close(); _ = slave.Close() }()
+			in, out := os.Stdin, os.Stdout
+			defer func() { os.Stdin, os.Stdout = in, out }()
+			os.Stdin, os.Stdout = slave, slave
+			_, err = master.WriteString("settle-local " + tx + "\n")
+			mustOK(t, err)
+			if code := run([]string{"abort", "--root", root, tx, "--settle-local"}); code != 0 {
+				t.Fatalf("local settlement exit %d", code)
+			}
+			history, err := zaptx.NextHistory(root)
+			mustOK(t, err)
+			gate, _, err := zapgate.Status(root)
+			mustOK(t, err)
+			view, err := zaptx.Read(root, tx)
+			mustOK(t, err)
+			if history.Epoch != 0 || gate != wantGate || view.Phase != "aborted" || view.Next != "none" || peer.aborts != 1 {
+				t.Fatalf("history %+v gate %+v transfer %+v requests %d", history, gate, view, peer.aborts)
 			}
 		})
 	}

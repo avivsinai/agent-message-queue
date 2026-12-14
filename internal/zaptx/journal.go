@@ -446,7 +446,7 @@ func Start(root, authenticatedPeer string, h Hello, authority Authority) error {
 		return ErrUnauthorized
 	}
 	b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
-	return appendStep(root, h.Tx, Record{Phase: "begin", Begin: &b}, func(c *fsq.DeliveryRoot, s state) error {
+	return appendStep(root, h.Tx, Record{Phase: "begin", Begin: &b}, func(c *fsq.DeliveryRoot, s state, _ zapgate.Gate, _ index) error {
 		slot, history, err := authority(c)
 		if err != nil {
 			return err
@@ -475,7 +475,7 @@ func Append(root, tx string, r Record) error {
 	return appendStep(root, tx, r, nil)
 }
 
-func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, state) error) error {
+func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, state, zapgate.Gate, index) error) error {
 	if !ValidTx(tx) {
 		return ErrConflict
 	}
@@ -489,7 +489,7 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		}
 
 		if authorize != nil {
-			if err := authorize(c, s); err != nil {
+			if err := authorize(c, s, g, idx); err != nil {
 				return err
 			}
 		}
