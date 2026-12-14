@@ -456,27 +456,21 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 	defer func() { _ = layer.Close() }()
 	defer func() { _ = teams.Close() }()
 	writeRecords := func() (returnErr error) {
-		write := func(value Record, manifest bool) error {
+		marshal := func(value Record) ([]byte, error) {
 			if err := value.validate(); err != nil {
-				return fmt.Errorf("invalid team record: %w", err)
+				return nil, fmt.Errorf("invalid team record: %w", err)
 			}
 			if err := value.validateCurrentModels(); err != nil {
-				return fmt.Errorf("invalid team record: %w", err)
+				return nil, fmt.Errorf("invalid team record: %w", err)
 			}
 			data, err := json.MarshalIndent(value, "", "  ")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if len(data)+1 > maxRecordBytes {
-				return errors.New("team record exceeds 256 KiB")
+				return nil, errors.New("team record exceeds 256 KiB")
 			}
-			if manifest {
-				if err := writeManifest(layer); err != nil {
-					return err
-				}
-			}
-			_, err = teams.WriteFileAtomic(".", value.Name+".json", append(data, '\n'), 0o600)
-			return err
+			return data, nil
 		}
 		stored, readErr := readRecord(teams, record.Name+".json")
 		if readErr == nil && stored.Origin != record.Origin {
@@ -487,6 +481,43 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 		}
 		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 			return fmt.Errorf("read team record %s: %w", record.Name, readErr)
+		}
+		manifest := false
+		if readErr == nil {
+			if stored.Origin == OriginDeclared && record.State == "closed" {
+				if recordsEqual(stored, record) {
+					return nil
+				}
+				if stored.State != "open" {
+					return fmt.Errorf("%w: closed declaration is preserved", ErrRecordExists)
+				}
+				reopened := record
+				reopened.State, reopened.ClosedUTC = "open", ""
+				if !recordsEqual(stored, reopened) {
+					return fmt.Errorf("%w: close changes only declaration lifecycle", ErrRecordExists)
+				}
+			} else {
+				updated, err := mergeModelChanges(stored, record, modelHistoryClock())
+				if err != nil {
+					return err
+				}
+				if recordsEqual(stored, updated) {
+					return nil
+				}
+				record = updated
+			}
+		} else {
+			for _, seat := range record.seats() {
+				if len(seat.Models) > 0 {
+					return errors.New("invalid team record: model history is owned by internal/team")
+				}
+			}
+			record.initModelHistory()
+			manifest = true
+		}
+		finalData, err := marshal(record)
+		if err != nil {
+			return err
 		}
 		if record.Origin == OriginDeclared {
 			var locked *declaredSessionLease
@@ -512,37 +543,13 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 				return err
 			}
 		}
-		if readErr == nil {
-			if stored.Origin == OriginDeclared && record.State == "closed" {
-				if recordsEqual(stored, record) {
-					return nil
-				}
-				if stored.State != "open" {
-					return fmt.Errorf("%w: closed declaration is preserved", ErrRecordExists)
-				}
-				reopened := record
-				reopened.State, reopened.ClosedUTC = "open", ""
-				if !recordsEqual(stored, reopened) {
-					return fmt.Errorf("%w: close changes only declaration lifecycle", ErrRecordExists)
-				}
-				return write(record, false)
-			}
-			updated, err := mergeModelChanges(stored, record, modelHistoryClock())
-			if err != nil {
+		if manifest {
+			if err := writeManifest(layer); err != nil {
 				return err
 			}
-			if recordsEqual(stored, updated) {
-				return nil
-			}
-			return write(updated, false)
 		}
-		for _, seat := range record.seats() {
-			if len(seat.Models) > 0 {
-				return errors.New("invalid team record: model history is owned by internal/team")
-			}
-		}
-		record.initModelHistory()
-		return write(record, true)
+		_, err = teams.WriteFileAtomic(".", record.Name+".json", append(finalData, '\n'), 0o600)
+		return err
 	}
 	if record.Origin == OriginDeclared {
 		return launch.WithSessionCreationLock(root, record.Session, func() error {

@@ -85,8 +85,10 @@ to `amq launch close --session <session>`.
 Every declared write also stores a launch-owned name reservation in the base
 root under `WithSessionCreationLock`. The reservation survives child removal,
 keeps open and closed names unavailable for launch, and is written before the
-team record. Public Apply checks it before publishing a replacement child and
-before launching into an existing child.
+team record. Final model history is validated and marshaled before either
+launch blocker is published, so an oversized record leaves no fact, reservation,
+or team record. Public Apply checks the reservation before publishing a
+replacement child and before launching into an existing child.
 `CheckLaunchAllowed` refuses both open and closed declared records because
 this record model has no new-generation field. It does not adopt a declared
 record or remap its seats. Declared records point to the launch-owned,

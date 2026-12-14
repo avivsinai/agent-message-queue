@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +104,48 @@ func TestDeclarationReplayMigratesMissingLaunchFact(t *testing.T) {
 	}
 	if _, err := os.Stat(factPath); err != nil {
 		t.Fatalf("replayed declaration did not restore the launch fact: %v", err)
+	}
+}
+
+func TestDeclarationRejectsOversizedHistoryBeforePublishing(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declaration := declaredTestRecord(root)
+	declaration.Coders = make([]Seat, 70)
+	for i := range declaration.Coders {
+		declaration.Coders[i] = Seat{
+			Handle: fmt.Sprintf("writer-%02d", i), Program: "claude",
+			Model: strings.Repeat("m", 1000), Worktree: strings.Repeat("/w", 1000),
+		}
+	}
+	declaration, err := NewRecord(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := json.MarshalIndent(declaration, "", "  ")
+	if err != nil || len(initial)+1 >= maxRecordBytes {
+		t.Fatalf("initial fixture size = %d, %v", len(initial)+1, err)
+	}
+	withHistory := declaration
+	withHistory.Coders = slices.Clone(declaration.Coders)
+	for i, seat := range withHistory.Coders {
+		withHistory.Coders[i].Models = []SeatModel{{Model: seat.Model, Since: declaration.CreatedUTC}}
+	}
+	final, err := json.MarshalIndent(withHistory, "", "  ")
+	if err != nil || len(final)+1 <= maxRecordBytes {
+		t.Fatalf("final fixture size = %d, %v", len(final)+1, err)
+	}
+	if err := EnsureRecord(root, declaration); err == nil || !strings.Contains(err.Error(), "team record exceeds 256 KiB") {
+		t.Fatalf("oversized declaration error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "alpha", launch.DeclaredFactPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed declaration published its fact: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, launch.DeclaredReservationPath("alpha"))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed declaration published its reservation: %v", err)
+	}
+	if present, err := RecordEntryExists(root, "alpha"); err != nil || present {
+		t.Fatalf("failed declaration published a record: present=%t, %v", present, err)
 	}
 }
 
