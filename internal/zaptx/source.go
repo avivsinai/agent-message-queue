@@ -23,7 +23,7 @@ func NextHistory(root string) (History, error) {
 		if idx.pending != "" {
 			return ErrBusy
 		}
-		h = History{Epoch: idx.epoch, GrantHash: idx.grant}
+		h = History{Epoch: idx.epoch, GrantHash: idx.grant, Reclaimed: idx.reclaimed()}
 		if h.Epoch == 0 {
 			h.GrantHash = strings.Repeat("0", 64)
 		}
@@ -122,16 +122,7 @@ func ReadSourceEvidence(root, tx string) (SourceEvidence, error) {
 		if s.begin.Role != Source {
 			return ErrUnauthorized
 		}
-		evidence.View = s.view(g)
-		evidence.Generation = s.generation
-		for _, r := range s.records {
-			if r.Phase == "fenced" {
-				evidence.Intent = r.Intent
-			}
-		}
-		evidence.Begin = s.begin
-		evidence.Prepared = s.prepared
-		evidence.Grant = Grant{Tx: tx, Epoch: s.begin.Epoch, GrantHash: GrantDigest(tx, s.begin, s.prepared)}
+		evidence = s.sourceEvidence(g)
 		return nil
 	})
 	return evidence, err
@@ -207,4 +198,80 @@ func CommitSealLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, digest string) er
 		return ErrConflict
 	}
 	return appendTransferLocked(c, g, tx, Record{Phase: "sealed", Digest: digest, At: time.Now().UTC()})
+}
+
+// PullHistory permits only a return to the previous source. An interrupted
+// handshake can reuse its own begin, never a push or an already fenced grant.
+func PullHistory(root, peer string, req Pull) (History, error) {
+	var h History
+	err := withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		set, err := validateJournalSet(c, g)
+		if err != nil {
+			return err
+		}
+		idx := set.idx
+		if idx.superseded(req.Env, peer, req.DstSlot, req.Epoch) {
+			return ErrSuperseded
+		}
+		if req.Env != g.Env || req.Epoch == 0 || req.Epoch != idx.epoch || idx.activeEpoch != idx.epoch || idx.grant != g.GrantHash || g.State != zapgate.StateOpen || g.Reason != "" || peer != idx.lastPeer || req.DstSlot != idx.lastRemote {
+			return ErrUnauthorized
+		}
+		h = History{Epoch: idx.epoch, GrantHash: idx.grant}
+		if idx.pending != "" {
+			s := set.states[idx.pending]
+			b := s.begin
+			if s.phase != "begin" || s.records[0].PullHello == "" || s.generation != g.Generation || b.Role != Source || b.Peer != peer || b.DstSlot != req.DstSlot || b.Epoch != req.Epoch+1 || b.Predecessor != idx.grant {
+				return ErrBusy
+			}
+			h.PendingTx, h.Pending = idx.pending, &b
+		}
+		return nil
+	})
+	return h, err
+}
+
+// PullSourceEvidence binds recovery to a pull on the authenticated slot.
+// Never let a recovery request turn an ordinary push into a remote abort.
+func PullSourceEvidence(root, peer string, req Pull) (SourceEvidence, error) {
+	var e SourceEvidence
+	if !ValidTx(req.ResumeTx) || req.Epoch == ^uint64(0) {
+		return e, ErrUnauthorized
+	}
+	err := withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		s, idx, err := scan(c, g, req.ResumeTx)
+		if err != nil {
+			return err
+		}
+		if idx.superseded(req.Env, peer, req.DstSlot, req.Epoch) {
+			return ErrSuperseded
+		}
+		b := s.begin
+		if s.phase == "" || s.phase == "superseded" || s.records[0].PullHello == "" || b.Role != Source || b.SrcSlot != g.Incarnation || b.Peer != peer || b.Env != req.Env || b.DstSlot != req.DstSlot || b.Epoch != req.Epoch+1 {
+			return ErrUnauthorized
+		}
+		if idx.pending != req.ResumeTx && (idx.pending != "" || !s.terminal() || s.phase == "acked" && idx.epoch != b.Epoch || s.phase == "aborted" && idx.grant != b.Predecessor) {
+			return ErrConflict
+		}
+		if req.AbortOnly && (s.phase == "granted" || s.phase == "acked") {
+			return ErrConflict
+		}
+		e = s.sourceEvidence(g)
+		return nil
+	})
+	return e, err
+}
+
+func (s state) sourceEvidence(g zapgate.Gate) SourceEvidence {
+	var evidence SourceEvidence
+	evidence.View = s.view(g)
+	evidence.Generation = s.generation
+	for _, r := range s.records {
+		if r.Phase == "fenced" {
+			evidence.Intent = r.Intent
+		}
+	}
+	evidence.Begin = s.begin
+	evidence.Prepared = s.prepared
+	evidence.Grant = Grant{Tx: s.tx, Epoch: s.begin.Epoch, GrantHash: GrantDigest(s.tx, s.begin, s.prepared)}
+	return evidence
 }

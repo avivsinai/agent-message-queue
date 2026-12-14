@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -13,59 +13,97 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
-// ReclaimLocked changes the local binding after zaptx has durably recorded
-// the attestation and superseding journal record. It never opens admission.
-func ReclaimLocked(m Marker, g Gate, incarnation string) (Gate, error) {
-	if m.Env != g.Env || (m.Incarnation != g.Incarnation && m.Incarnation != incarnation) || incarnation == "" || g.Generation == ^uint64(0) {
-		return Gate{}, ErrClosed
-	}
-	want := Gate{State: StateClosed, Reason: ReasonRecovery, Generation: g.Generation + 1, Env: g.Env, Incarnation: incarnation}
-	if g.State == StateClosed && g.Reason == ReasonRecovery && g.Incarnation == incarnation {
-		return g, nil
-	}
-	if g.State != StateClosed || (g.Reason != ReasonTransferFence && g.Reason != ReasonSurrendered) {
-		return Gate{}, ErrClosed
+// RecoverBindingLocked keeps family writers and admission locked while commit
+// records the retirement and replaces the slot. Ordinary admission refuses
+// the intermediate marker until the matching recovery gate is durable.
+func RecoverBindingLocked(c *fsq.DeliveryRoot, m Marker, g Gate, commit func() (Gate, error)) error {
+	if c.Base() != m.Control || g.State != StateClosed || g.Generation == ^uint64(0) ||
+		(g.Reason != ReasonTransferFence && g.Reason != ReasonSurrendered && g.Reason != ReasonRecovery) {
+		return ErrClosed
 	}
 	base, err := FamilyBase(m.RootPath)
 	if err != nil || base != m.RootPath {
-		return Gate{}, ErrClosed
+		return ErrClosed
 	}
-	if err := requireNoStage(m); err != nil {
-		return Gate{}, err
-	}
-	return want, withIdleWriters(base, func() error {
-		return lock.WithExclusiveFileLock(filepath.Join(m.Control, AdmissionLockName), func() error {
-			next := m
-			next.Incarnation = incarnation
-			raw, err := json.Marshal(next)
-			if err != nil {
-				return err
+	return withIdleWriters(base, func() error {
+		admission, info, err := c.OpenRegularNoFollow(AdmissionLockName)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = admission.Close() }()
+		if !fsq.SingleLink(info) {
+			return ErrClosed
+		}
+		if err := lock.Lock(admission); err != nil {
+			return err
+		}
+		after, err := c.Lstat(AdmissionLockName)
+		if err != nil || !os.SameFile(info, after) {
+			return ErrClosed
+		}
+		now, current, err := ReadReclaimGate(base)
+		if err != nil || now != m || current != g || c.VerifyBase() != nil {
+			return ErrClosed
+		}
+		if err := requireNoStage(m); err != nil {
+			return err
+		}
+		next, err := commit()
+		if err != nil {
+			return err
+		}
+		if g.Reason == ReasonRecovery {
+			if next != g || m.Env != g.Env || m.Incarnation != g.Incarnation {
+				return ErrClosed
 			}
-			if _, err := fsq.WriteStateFile(filepath.Join(base, "meta"), MarkerName, raw, 0600); err != nil {
-				return err
-			}
-			return WriteGate(m.Control, want)
-		})
+			return c.SyncDir(".")
+		}
+		if next.Env == "" || next.Incarnation == "" || next.Incarnation == g.Incarnation ||
+			next != (Gate{State: StateClosed, Reason: ReasonRecovery, Generation: g.Generation + 1, Env: next.Env, Incarnation: next.Incarnation}) {
+			return ErrClosed
+		}
+		if (m.Env != g.Env || m.Incarnation != g.Incarnation) && (m.Env != next.Env || m.Incarnation != next.Incarnation) {
+			return ErrClosed
+		}
+		m.Env, m.Incarnation = next.Env, next.Incarnation
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		if _, err := fsq.WriteStateFile(filepath.Join(base, "meta"), MarkerName, raw, 0600); err != nil {
+			return err
+		}
+		return replaceGate(c, next)
 	})
 }
 
 // ReadReclaimGate reads both records without imposing the retired gate's
 // incarnation on the new slot during a crash replay.
 func ReadReclaimGate(root string) (Marker, Gate, error) {
-	m, present, err := LoadMarker(root)
-	if err != nil || !present {
+	var m Marker
+	meta, err := canonical(filepath.Join(root, "meta"))
+	if err != nil {
 		return Marker{}, Gate{}, err
+	}
+	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(meta, MarkerName), 64<<10)
+	if err != nil || format.RejectDuplicateJSONKeysFold(raw, "") != nil || json.Unmarshal(raw, &m) != nil ||
+		!bytes.Equal(bytes.TrimSpace(raw), mustJSON(m)) || meta != filepath.Join(m.RootPath, "meta") || !filepath.IsAbs(m.Control) {
+		return Marker{}, Gate{}, errors.New("SLOT_INVALID: malformed marker")
 	}
 	if err := VerifyBinding(root, m); err != nil {
 		return Marker{}, Gate{}, err
 	}
-	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(m.Control, GateName), 4096)
-	if err != nil || format.RejectDuplicateJSONKeysFold(raw, "") != nil {
+	raw, err = fsq.ReadRegularNoFollowBounded(filepath.Join(m.Control, GateName), 4096)
+	var g Gate
+	if err != nil || format.RejectDuplicateJSONKeysFold(raw, "") != nil || json.Unmarshal(raw, &g) != nil || !bytes.Equal(bytes.TrimSpace(raw), mustJSON(g)) {
 		return Marker{}, Gate{}, errors.New("SLOT_INVALID: malformed gate")
 	}
-	var g Gate
-	if json.Unmarshal(raw, &g) != nil || !bytes.Equal(bytes.TrimSpace(raw), mustJSON(g)) || g.Env != m.Env || (g.Incarnation != m.Incarnation && g.State != StateClosed) {
-		return Marker{}, Gate{}, fmt.Errorf("SLOT_INVALID: malformed gate")
+	// A marker can precede its gate only while the predecessor is fenced.
+	// The recovery caller verifies both identities against the journal.
+	if g.Env != m.Env || g.Incarnation != m.Incarnation {
+		if g.State != StateClosed || (g.Reason != ReasonSurrendered && g.Reason != ReasonTransferFence) {
+			return Marker{}, Gate{}, ErrClosed
+		}
 	}
 	return m, g, nil
 }

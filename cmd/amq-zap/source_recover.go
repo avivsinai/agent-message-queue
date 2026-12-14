@@ -21,6 +21,9 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 	if err != nil {
 		return zaptx.View{}, err
 	}
+	if e.View.PullCaller != "" {
+		return zaptx.View{}, pullCallerRemedy(e.View)
+	}
 	switch e.View.Phase {
 	case "fenced", "sealed", "prepared", "granted":
 	case "acked", "aborted":
@@ -81,7 +84,7 @@ func reconnectSource(ctx context.Context, root string, e zaptx.SourceEvidence, d
 	if slot.Root != root || slot.PeerHostID != e.Begin.Peer || slot.Incarnation != e.Begin.SrcSlot {
 		return zaptx.ErrUnauthorized
 	}
-	h := zaptx.Hello{Proto: 1, Env: e.Begin.Env, Role: zaptx.Source, Tx: e.View.Tx, SrcSlot: e.Begin.SrcSlot, DstSlot: e.Begin.DstSlot, Epoch: e.Begin.Epoch, Predecessor: e.Begin.Predecessor, Nonce: e.Begin.Nonce, Versions: zapwire.LocalVersions(version)}
+	h := sourceHello(e)
 	return dial(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
 		ok, err := conn.Hello(ctx, h)
 		if err != nil {
@@ -109,7 +112,11 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 	}
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
 		if _, checkErr := zaptx.InspectLocalAbort(root, tx); checkErr == nil {
-			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry amq-zap recover --root %q %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, root, tx, root, tx)
+			retry := fmt.Sprintf("amq-zap recover --root %q %s", root, tx)
+			if e.View.Pull {
+				retry = fmt.Sprintf("amq-zap recover %s on %s", tx, e.Begin.Peer)
+			}
+			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, retry, root, tx)
 		}
 		return err
 	}
@@ -125,4 +132,8 @@ func isSourceRecoveryPhase(view zaptx.View) bool {
 
 func errSourcePreGrantRecovery(root, tx string) error {
 	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %q %s", tx, root, tx)
+}
+
+func pullCallerRemedy(v zaptx.View) error {
+	return fmt.Errorf("UNSETTLED_STATE: run amq-zap recover %s on %s", v.Tx, v.PullCaller)
 }

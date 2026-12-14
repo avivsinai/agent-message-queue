@@ -56,11 +56,24 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		return runLocalAbort(*root, tx, jsonOut)
 	}
 	view, err := zaptx.Read(*root, tx)
+	if op != "status" && (errors.Is(err, zaptx.ErrUnknown) || err == nil && view.Pull && view.Role == zaptx.Destination) {
+		if err := recoverPull(zapCommandContext(), *root, tx, op == "abort"); err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		view, err = zaptx.Read(*root, tx)
+		if err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		return zapPrintTransaction(view, jsonOut)
+	}
 	if err != nil {
 		return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 	}
 	if op == "status" {
 		return zapPrintTransaction(view, jsonOut)
+	}
+	if op == "recover" && view.PullCaller != "" {
+		return reportRootError(pullCallerRemedy(view), exitcode.ExitActionRequired, jsonOut)
 	}
 	if view.Next == "inspect" && op != "recover" {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
@@ -121,6 +134,9 @@ func zapPrintTransaction(view zaptx.View, jsonOut bool) int {
 	fmt.Printf("tx %s role %s phase %s epoch %d gate %s", view.Tx, view.Role, view.Phase, view.Epoch, view.Gate)
 	if view.Digest != "" {
 		fmt.Printf(" digest %s", view.Digest)
+	}
+	if view.PullCaller != "" {
+		fmt.Printf(" caller %s", view.PullCaller)
 	}
 	fmt.Printf(" can_abort %t next %s\n", view.CanAbort(), view.Next)
 	return 0

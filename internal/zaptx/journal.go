@@ -160,7 +160,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	if err != nil {
 		return History{}, err
 	}
-	if _, retired := set.retired[h.Tx]; retired {
+	if _, retired := set.retired[h.Tx]; retired || set.idx.superseded(h.Env, authenticatedPeer, h.SrcSlot, h.Epoch) {
 		return History{}, ErrSuperseded
 	}
 	if slot.Local != marker.Incarnation {
@@ -174,6 +174,11 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 	if idx.epoch == 0 {
 		history.GrantHash = "0000000000000000000000000000000000000000000000000000000000000000"
 	}
+	// Only the first push from the pinned source can seed a replacement
+	// destination. Authorize still verifies the peer and both slot bindings.
+	if idx.journals == 0 && slot.Role == Destination && gate.State == zapgate.StateOpen && gate.Reason == "" && h.Epoch > 1 && h.Predecessor != history.GrantHash {
+		history.Epoch, history.GrantHash = h.Epoch-1, h.Predecessor
+	}
 	if idx.pending != "" && !current.terminal() {
 		if idx.pending != h.Tx {
 			return History{}, ErrBusy
@@ -184,7 +189,7 @@ func AuthorizedHistory(root, authenticatedPeer string, h Hello, slot Slot) (Hist
 		pending := current.begin
 		history.Pending = &pending
 		if idx.epoch == 0 {
-			history.GrantHash = current.begin.Predecessor
+			history.Epoch, history.GrantHash = current.begin.Epoch-1, current.begin.Predecessor
 		}
 	}
 	if current.terminal() {
@@ -207,6 +212,11 @@ type SourceSeal struct {
 	Artifacts  []Artifact
 }
 
+func initialLineage(b Begin, priorJournals int) bool {
+	zero := b.Predecessor == strings.Repeat("0", 64)
+	return b.Epoch == 1 && zero || b.Epoch > 1 && !zero && priorJournals == 0
+}
+
 // PrepareLineageLocked runs inside zapgate.WithTransferFamily before staging.
 // A nil seal on success means first import. A return must reverse the same
 // pair of slots and descend from the most recent acknowledged source grant.
@@ -219,16 +229,16 @@ func PrepareLineageLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (Begin
 		return Begin{}, nil, err
 	}
 	b := s.begin
-	if idx.pending != tx || s.phase != "begin" || b.Role != Destination || !s.destinationGate(g) || b.Epoch != idx.epoch+1 {
+	if idx.pending != tx || s.phase != "begin" || b.Role != Destination || !s.destinationGate(g) {
 		return Begin{}, nil, ErrConflict
 	}
 	if idx.epoch == 0 {
-		if s.prior.State != zapgate.StateOpen || b.Predecessor != strings.Repeat("0", 64) {
+		if s.prior.State != zapgate.StateOpen || !initialLineage(b, idx.journals-1) {
 			return Begin{}, nil, ErrConflict
 		}
 		return b, nil, nil
 	}
-	if !idx.acked || s.prior.Reason != zapgate.ReasonSurrendered || b.Predecessor != idx.grant ||
+	if b.Epoch != idx.epoch+1 || !idx.acked || s.prior.Reason != zapgate.ReasonSurrendered || b.Predecessor != idx.grant ||
 		b.Peer != idx.lastPeer || b.SrcSlot != idx.lastRemote {
 		return Begin{}, nil, ErrConflict
 	}
@@ -263,6 +273,8 @@ func (s *SourceSeal) readManifest(c *fsq.DeliveryRoot) error {
 }
 
 type index struct {
+	journals             int
+	retiredOwners        []Begin
 	seal                 SourceSeal
 	lastPeer, lastRemote string
 	acked                bool
@@ -318,6 +330,8 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		return journalSet{}, err
 	}
 	var peer string
+	set.idx.journals = len(entries)
+	var retirements []state
 	for _, file := range entries {
 		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
 		if !ok || !hexID(id, 32) {
@@ -333,54 +347,14 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 			return journalSet{}, ErrConflict
 		}
 		if item.phase == "superseded" {
-			if set.reclaimed != nil {
-				return journalSet{}, ErrJournal
-			}
-			copy := item
-			set.reclaimed = &copy
+			retirements = append(retirements, item)
 			continue
 		}
 		set.states[id] = item
 	}
-	if set.reclaimed != nil {
-		r := set.reclaimed
-		if r.begin.Env != g.Env {
-			return journalSet{}, ErrConflict
-		}
-		for id, item := range set.states {
-			if item.begin.Env != r.begin.Env || item.begin.Peer != r.begin.Peer {
-				return journalSet{}, ErrConflict
-			}
-			switch item.begin.local() {
-			case r.begin.local():
-				if item.generation > r.generation || (item.phase != "aborted" && !item.terminal()) {
-					return journalSet{}, ErrJournal
-				}
-				set.retired[id] = item
-			case r.records[len(r.records)-1].ReclaimIncarnation:
-				// Proven successor records are indexed normally below.
-			default:
-				return journalSet{}, ErrConflict
-			}
-		}
-		set.retired[r.tx] = *r
-		if g.Incarnation == r.begin.local() {
-			if r.priorGate == nil || g != *r.priorGate {
-				return journalSet{}, ErrConflict
-			}
-		} else if g.Incarnation == r.records[len(r.records)-1].ReclaimIncarnation {
-			if g.Env != r.begin.Env || g.Generation != r.generation+1 {
-				return journalSet{}, ErrConflict
-			}
-			hasSuccessor := false
-			for _, item := range set.states {
-				hasSuccessor = hasSuccessor || item.begin.local() == g.Incarnation
-			}
-			if hasSuccessor && g != reclaimSuccessor(*r, r.records[len(r.records)-1]) {
-				return journalSet{}, ErrConflict
-			}
-		} else {
-			return journalSet{}, ErrConflict
+	if len(retirements) > 0 {
+		if err := set.validateRetirements(g, retirements); err != nil {
+			return journalSet{}, err
 		}
 	}
 	consumed := make(map[uint64]bool)
@@ -442,11 +416,32 @@ type Authority func(*fsq.DeliveryRoot) (Slot, History, error)
 // Start records the first step only after authorization. A replay can
 // retrieve the earlier result but can never create a fresh grant.
 func Start(root, authenticatedPeer string, h Hello, authority Authority) error {
+	return start(root, authenticatedPeer, h, authority, "")
+}
+
+// StartPull records the hello before sending it. A retry must match even
+// the fields outside Begin, including component versions and tracker name.
+func StartPull(root, peer string, h Hello, authority Authority) error {
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(raw)
+	return start(root, peer, h, authority, hex.EncodeToString(digest[:]))
+}
+
+func start(root, authenticatedPeer string, h Hello, authority Authority, pullHello string) error {
 	if authority == nil {
 		return ErrUnauthorized
 	}
 	b := Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: opposite(h.Role), Peer: authenticatedPeer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
-	return appendStep(root, h.Tx, Record{Phase: "begin", Begin: &b}, func(c *fsq.DeliveryRoot, s state, _ zapgate.Gate, _ index) error {
+	return appendStep(root, h.Tx, Record{Phase: "begin", Begin: &b, PullHello: pullHello}, func(c *fsq.DeliveryRoot, s state, g zapgate.Gate, idx index) error {
+		if idx.superseded(b.Env, authenticatedPeer, b.remote(), b.Epoch) {
+			return ErrSuperseded
+		}
+		if pullHello != "" && b.Role == Source && (g.State != zapgate.StateOpen || g.Reason != "" || idx.lastPeer != authenticatedPeer || idx.lastRemote != h.DstSlot || idx.activeEpoch != idx.epoch || idx.grant != g.GrantHash || s.phase != "" && (s.phase != "begin" || s.generation != g.Generation || idx.pending != h.Tx)) {
+			return ErrConflict
+		}
 		slot, history, err := authority(c)
 		if err != nil {
 			return err
@@ -500,7 +495,7 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 				if idx.pending != "" {
 					return ErrBusy
 				}
-				fresh := idx.epoch == 0 && g.State == zapgate.StateOpen
+				fresh := idx.epoch == 0 && g.State == zapgate.StateOpen && initialLineage(*r.Begin, idx.journals)
 				returning := idx.acked && g.Reason == zapgate.ReasonSurrendered
 				if !validPrior(g) || !fresh && !returning {
 					return ErrConflict
@@ -587,10 +582,11 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 // Observation describes durable local evidence without taking control.lock.
 // It cannot substitute for an authorization check at transaction start.
 type Observation struct {
-	Surrendered bool
-	Fenced      bool
-	Activated   bool
-	Epoch       uint64
+	LastPeer, LastRemote, GrantHash string
+	Surrendered                     bool
+	Fenced                          bool
+	Activated                       bool
+	Epoch                           uint64
 }
 
 // TenureStart returns the activation time of the latest local destination
@@ -636,8 +632,10 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{}, ErrBusy
 	}
-	return Observation{Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
+	return Observation{GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
+
+var ErrUnknown = errors.New("TX_UNKNOWN: no local transaction record")
 
 // withTransaction runs fn under control.lock with the scanned state for tx,
 // after validating tx and rejecting an unknown transaction. Read and
@@ -652,7 +650,7 @@ func withTransaction(root, tx string, fn func(s state, g zapgate.Gate) error) er
 			return err
 		}
 		if s.phase == "" {
-			return errors.New("TX_UNKNOWN: no local transaction record")
+			return ErrUnknown
 		}
 		if s.phase == "superseded" {
 			return ErrSuperseded

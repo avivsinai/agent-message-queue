@@ -41,16 +41,17 @@ func TestReviewReclaimIgnoresRetiredConsumedTransaction(t *testing.T) {
 	current := strings.Repeat("4", 32)
 	incarnation := strings.Repeat("f", 32)
 	must(WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		begin := Begin{Env: "demo", SrcSlot: "a", DstSlot: "b", Peer: "other", Role: Source, Epoch: 2, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("5", 32)}
+		begin := Begin{Env: "demo", SrcSlot: "a", DstSlot: "b", Peer: "other", Role: Source, Epoch: 2, Predecessor: GrantDigest(old, begin, prepared), Nonce: strings.Repeat("5", 32)}
 		at := time.Now().UTC()
-		if err := writeReviewRecords(c, current, g.Generation, []Record{{Phase: "begin", Begin: &begin, At: at}, {Phase: "fenced", At: at.Add(time.Second)}}); err != nil {
+		p := Prepared{Tx: current, Digest: prepared.Digest, Nonce: prepared.Nonce}
+		if err := writeReviewRecords(c, current, g.Generation, []Record{{Phase: "begin", Begin: &begin, At: at}, {Phase: "fenced", At: at}, {Phase: "sealed", Digest: p.Digest, At: at}, {Phase: "prepared", Digest: p.Digest, Nonce: p.Nonce, At: at}, {Phase: "granted", GrantHash: GrantDigest(current, begin, p), At: at}, {Phase: "acked", At: at}}); err != nil {
 			return err
 		}
 		evidence, err := InspectReclaimLocked(c, g)
 		if err != nil || evidence.Tx != current {
 			t.Fatalf("current selection: %+v err=%v", evidence, err)
 		}
-		if _, _, err := ReclaimLocked(c, g, evidence, incarnation, at, at); err != nil {
+		if _, _, err := RecoverOwnershipLocked(c, g, evidence, incarnation, at, at, ""); err != nil {
 			return err
 		}
 		replay, err := InspectReclaimLocked(c, g)

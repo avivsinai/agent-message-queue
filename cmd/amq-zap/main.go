@@ -15,10 +15,12 @@
 //	amq-zap pause --root R
 //	amq-zap resume --root R
 //	amq-zap status --root R [--tx TX]
+//	amq-zap pull ENV --from HOST
 //	amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
 //	amq-zap abort --root R TX [--settle-local]
 //	amq-zap recover --root R TX
-//	amq-zap reclaim ENV
+//	amq-zap reclaim [--root R] ENV
+//	amq-zap fork --root R ENV --as NEWENV
 //	amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
 //
 //	   amq-zap serve --stdio --root R [--peer HOST]
@@ -78,15 +80,15 @@ func run(args []string) int {
 	switch args[0] {
 	case "reconcile":
 		return zapRunReconcile(args[1:])
-	case "reclaim":
-		return zapRunReclaim(args[1:])
+	case "reclaim", "fork":
+		return zapRunRecovery(args)
 	case "root":
 		return runRoot(args[1:])
 	case "serve":
 		return zapRunServe(args[1:])
 	case "worktree":
 		return runWorktree(args[1:])
-	case "plan", "slot", "push", "pause", "resume", "status", "abort", "recover":
+	case "plan", "slot", "push", "pull", "pause", "resume", "status", "abort", "recover":
 		return runSlot(args)
 	default:
 		zapUsage()
@@ -158,6 +160,8 @@ func runSlot(args []string) int {
 			zapUsage()
 			return 2
 		}
+	case "pull":
+		return zapRunPull(args[1:], jsonOut)
 	case "push":
 		return zapRunPush(args[1:], jsonOut)
 	case "pause":
@@ -180,13 +184,15 @@ func zapUsageText() string {
   amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
   amq-zap slot list [--json]
   amq-zap slot remove ENV [--json]
+  amq-zap pull ENV --from HOST
   amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R [--tx TX]
   amq-zap abort --root R TX [--settle-local]       (request pre-grant abort)
   amq-zap recover --root R TX     (resume a durable transfer decision)
-  amq-zap reclaim ENV             (two terminal confirmations)
+  amq-zap reclaim --root R ENV   (also reclaim ENV, two terminal confirmations)
+  amq-zap fork --root R ENV --as NEWENV   (one terminal confirmation)
   amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
   amq-zap serve --stdio --root R [--peer HOST]
   amq-zap root export --root B FILE
@@ -194,7 +200,8 @@ func zapUsageText() string {
   amq-zap root discard --root B --digest HASH
   amq-zap --version
 
-All commands accept --json. A usage error exits 2. A typed refusal
+Reclaim, fork and reconciliation require typed confirmations for changes.
+A usage error exits 2. A typed refusal
 prints one line and exits 6.`
 }
 
