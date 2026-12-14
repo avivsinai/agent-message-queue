@@ -227,12 +227,29 @@ func TestRecordEventDropsOldestAtCap(t *testing.T) {
 	if _, err := root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hot.At = t0.Add(23 * time.Hour)
+	hot.At = t0.Add(time.Minute)
+	if _, err := RecordEvent(root, hot); err != nil {
+		t.Fatal(err)
+	}
+	state, err = readRecordedState(root)
+	if err != nil || !state.Records[hotKey].LastSeen.Equal(t0) {
+		t.Fatalf("recent repeat at cap rewrote LastSeen: %+v, %v", state.Records[hotKey], err)
+	}
+	hot.Denied = true
+	hot.At = t0.Add(2 * time.Minute)
+	if _, err := RecordEvent(root, hot); err != nil {
+		t.Fatal(err)
+	}
+	state, err = readRecordedState(root)
+	if err != nil || !state.Records[hotKey].LastSeen.Equal(hot.At) || !containsSource(state.Records[hotKey].Sources, SourceDenied) {
+		t.Fatalf("source change at cap was not recorded: %+v, %v", state.Records[hotKey], err)
+	}
+	hot.At = t0.Add(25 * time.Hour)
 	if _, err := RecordEvent(root, hot); err != nil {
 		t.Fatal(err)
 	}
 	newEvent := recordedEvent(t, "new-project")
-	newEvent.At = t0.Add(23*time.Hour + 30*time.Minute)
+	newEvent.At = t0.Add(25*time.Hour + 30*time.Minute)
 	if _, err := RecordEvent(root, newEvent); err != nil {
 		t.Fatal(err)
 	}
