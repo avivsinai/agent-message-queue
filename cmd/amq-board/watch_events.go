@@ -317,7 +317,7 @@ type watchFallback struct {
 	cause string
 }
 
-// recordFallback turns three minute-scale fallbacks in one hour into one
+// recordFallback turns three fallbacks in one hour into one
 // retained board source fact. The immediate pass publishes that fact rather
 // than waiting for another fallback; a later storm updates the same source.
 func (s *eventScheduler) recordFallback(now time.Time, cause string) {
@@ -331,7 +331,7 @@ func (s *eventScheduler) recordFallback(now time.Time, cause string) {
 		return
 	}
 	s.fallbacks = s.fallbacks[:0]
-	detail := "full pass runs each minute: " + cause
+	detail := "repeated full passes: " + cause
 	s.report("amq-board: %s\n", detail)
 	s.run.setWatcherHealth(board.NamedResult{Name: "board-watcher", Result: board.Result{
 		Status: board.StatusDegraded, ObservedAt: now, Detail: detail,
@@ -350,7 +350,7 @@ func (s *eventScheduler) failCause(cause string) {
 		return
 	}
 	s.lastCause = cause
-	s.report("amq-board: directory watch unavailable; a full pass runs each minute until it works again: %s\n", cause)
+	s.report("amq-board: directory watch unavailable; full passes retry until it works again: %s\n", cause)
 }
 
 func causeOfWatchError(err error) string {
