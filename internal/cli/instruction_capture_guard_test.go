@@ -22,21 +22,15 @@ type ownerProofWriterCase struct {
 }
 
 func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
-	lifecycleActor := func() string {
-		if os.Getenv(envMe) == thread.HumanHandle {
-			return thread.HumanHandle
-		}
-		return "lead"
-	}
 	return []ownerProofWriterCase{
 		{path: "instruction configure", name: "instruction configure", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
 		}},
 		{path: "instruction promote", name: "lifecycle promote", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"promote", "--root", root, "--me", lifecycleActor(), "--json", evidence.EventID})
+			return runInstruction([]string{"promote", "--root", root, "--me", "user", "--json", evidence.EventID})
 		}},
 		{path: "instruction resolve", name: "lifecycle resolve", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"resolve", "--root", root, "--me", lifecycleActor(), "--state", "done", "--expected", "missing", "--json", evidence.EventID})
+			return runInstruction([]string{"resolve", "--root", root, "--me", "user", "--state", "done", "--expected", "missing", "--json", evidence.EventID})
 		}},
 		{path: "instruction supersede", name: "lifecycle supersede", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
 			return runInstruction([]string{"supersede", "--root", root, "--me", "user", "--expected", "missing", "--body-sha256", instruction.Digest("x"), "--successor", "other", "--json", evidence.EventID})
@@ -361,20 +355,17 @@ func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 					}
 				}
 				evidence := writeInstructionCLICapture(t, beta, "session-pin-"+operation, "preserve beta evidence\n", time.Now().UTC())
-				setOptionalEnv(t, envMe, "lead", true)
+				setOptionalEnv(t, envMe, "user", true)
 				expected := "missing"
 				if operation == "resolve" {
 					stdout, _ := captureOutput(t, func() error {
-						return runInstruction([]string{"promote", "--root", beta, "--me", "lead", "--json", evidence.EventID})
+						return runInstruction([]string{"promote", "--root", beta, "--me", "user", "--json", evidence.EventID})
 					})
 					var promoted instructionCLIResult
 					if err := json.Unmarshal([]byte(stdout), &promoted); err != nil || promoted.Lifecycle.CurrentID == "" {
 						t.Fatalf("setup promotion = %q, %v", stdout, err)
 					}
 					expected = promoted.Lifecycle.CurrentID
-				}
-				if operation == "configure" {
-					setOptionalEnv(t, envMe, "user", true)
 				}
 				t.Setenv(envRoot, alpha)
 				t.Setenv(envBaseRoot, base)
@@ -390,9 +381,9 @@ func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 				_, _ = captureOutput(t, func() error {
 					switch operation {
 					case "promote":
-						callErr = runInstruction([]string{"promote", "--me", "lead", "--session", "beta", "--json", evidence.EventID})
+						callErr = runInstruction([]string{"promote", "--me", "user", "--session", "beta", "--json", evidence.EventID})
 					case "resolve":
-						callErr = runInstruction([]string{"resolve", "--me", "lead", "--session", "beta", "--state", "done", "--expected", expected, "--json", evidence.EventID})
+						callErr = runInstruction([]string{"resolve", "--me", "user", "--session", "beta", "--state", "done", "--expected", expected, "--json", evidence.EventID})
 					case "configure":
 						callErr = runInstruction([]string{"configure", "--me", "user", "--session", "beta", "--seat", "lead", "--disable", "--json"})
 					}
@@ -472,8 +463,8 @@ func TestLifecycleRejectsMalformedAMME(t *testing.T) {
 	}
 	evidence := writeInstructionCLICapture(t, root, "owner-proof-malformed-pin", "preserve owner evidence\n", time.Now().UTC())
 	err := runInstruction([]string{"promote", "--root", root, "--json", evidence.EventID})
-	if err == nil || GetExitCode(err) != ExitContextMismatch {
-		t.Fatalf("malformed AM_ME error = %v, want context mismatch", err)
+	if err == nil || GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "invalid handle") {
+		t.Fatalf("malformed non-owner AM_ME error = %v (exit %d), want handle validation", err, GetExitCode(err))
 	}
 	if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
 		t.Fatalf("malformed AM_ME changed owner evidence: %v", err)
