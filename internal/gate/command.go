@@ -23,7 +23,7 @@ func classify(policy Policy, facts Facts) (match, error) {
 			for _, words := range splitCommands(command) {
 				matches = append(matches, classifyWords(words, policy, facts, &directoryChanges)...)
 			}
-			if directoryChanges > 0 && mentionsCDPATH(command) {
+			if directoryChanges > 0 && mentionsCDPATH(command) && cdpathSensitiveDirectoryChange(command) {
 				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
 			}
 		}
@@ -1922,11 +1922,20 @@ func outsideDirectory(path string, facts Facts) bool {
 		return true
 	}
 	key, _, _ := DirectoryResolutionTarget(cwd, path)
-	resolved, ok := facts.ResolvedDirectories[key]
-	if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
-		return true
+	keys := []string{key}
+	if !DirectoryChainTrusted(facts) {
+		keys = append(keys, key+OriginalCwdKey)
 	}
-	return resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical)
+	for _, key := range keys {
+		resolved, ok := facts.ResolvedDirectories[key]
+		if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+			return true
+		}
+		if resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical) {
+			return true
+		}
+	}
+	return false
 }
 
 func outsidePath(path string, facts Facts) bool {
@@ -1934,6 +1943,7 @@ func outsidePath(path string, facts Facts) bool {
 }
 
 func outsidePathAfterDirectoryChange(path string, facts Facts, afterDirectoryChange bool) bool {
+	afterDirectoryChange = afterDirectoryChange && DirectoryChainTrusted(facts)
 	root := facts.Repository.ResolvedWorktree
 	cwd := facts.Cwd
 	if cwd == "" {
@@ -1956,16 +1966,25 @@ func outsidePathAfterDirectoryChange(path string, facts Facts, afterDirectoryCha
 		}
 	}
 	key, _, _, leaf := DeletionResolutionTarget(cwd, path)
-	resolved, ok := facts.ResolvedDirectories[key]
-	if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
-		return true
+	keys := []string{key}
+	if !DirectoryChainTrusted(facts) {
+		keys = append(keys, key+OriginalCwdKey)
 	}
-	logical, physical := resolved.Logical, resolved.Physical
-	if leaf != "" {
-		logical = filepath.Join(logical, leaf)
-		physical = filepath.Join(physical, leaf)
+	for _, key := range keys {
+		resolved, ok := facts.ResolvedDirectories[key]
+		if !ok || !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+			return true
+		}
+		logical, physical := resolved.Logical, resolved.Physical
+		if leaf != "" {
+			logical = filepath.Join(logical, leaf)
+			physical = filepath.Join(physical, leaf)
+		}
+		if resolvedPathOutside(root, logical) || resolvedPathOutside(root, physical) {
+			return true
+		}
 	}
-	return resolvedPathOutside(root, logical) || resolvedPathOutside(root, physical)
+	return false
 }
 
 // DeletionResolutionTarget returns one lookup key and the logical and physical
@@ -1999,6 +2018,30 @@ func DirectoryResolutionTarget(cwd, operand string) (key, logicalPath, physicalP
 		path = cwd + string(filepath.Separator) + path
 	}
 	return path, filepath.Clean(path), path
+}
+
+func cdpathSensitiveDirectoryChange(command string) bool {
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			continue
+		}
+		switch program(part[0]) {
+		case "cd", "pushd":
+			operand, hasOperand, validOperand := directoryOperand(part)
+			if validOperand && hasOperand && !cdpathExemptOperand(operand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cdpathExemptOperand(operand string) bool {
+	operand = filepath.FromSlash(operand)
+	return filepath.IsAbs(operand) || operand == "." || operand == ".." ||
+		strings.HasPrefix(operand, "."+string(filepath.Separator)) ||
+		strings.HasPrefix(operand, ".."+string(filepath.Separator))
 }
 
 func mentionsCDPATH(command string) bool {

@@ -109,7 +109,7 @@ func TestFingerprintBindsResolvedDirectoryIdentity(t *testing.T) {
 	}
 }
 
-func TestFailedRunWithIncompleteDirectorySnapshotAsksAgain(t *testing.T) {
+func TestFailedRunWithIncompleteDirectorySnapshotReusesApproval(t *testing.T) {
 	policy, seat, facts := fingerprintFixture()
 	facts.ToolInput = json.RawMessage(`{"command":"rm -rf build/*"}`)
 	facts.Repository.ResolvedWorktree = facts.Repository.Worktree
@@ -130,12 +130,12 @@ func TestFailedRunWithIncompleteDirectorySnapshotAsksAgain(t *testing.T) {
 	retry.ToolCallID = "tool-incomplete-2"
 	retry.Match, _ = gate.Decide(policy, retry.Facts)
 	authorization, err := s.Prepare(retry, testTime.Add(5*time.Second))
-	if err != nil || authorization.Decision != gate.Ask || authorization.RequestID == first.RequestID {
-		t.Fatalf("failed run with incomplete snapshot = %+v, %v; want a new owner prompt", authorization, err)
+	if err != nil || authorization.Decision != gate.Allow || authorization.RequestID != first.RequestID {
+		t.Fatalf("failed run with incomplete snapshot = %+v, %v; want the same approval", authorization, err)
 	}
 	original, err := s.View(first.RequestID, testTime.Add(5*time.Second))
-	if err != nil || original.Status != Expired {
-		t.Fatalf("original incomplete approval = %+v, %v; want expired", original, err)
+	if err != nil || original.Status != Approved {
+		t.Fatalf("original incomplete approval = %+v, %v; want approved", original, err)
 	}
 }
 

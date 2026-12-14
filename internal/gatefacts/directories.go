@@ -43,6 +43,7 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 	facts.ResolvedDirectories = make(map[string]gate.ResolvedDirectory, len(operations))
 	complete := facts.Repository.ResolvedWorktree != ""
 	logicalCwd, physicalCwd := cwd, cwd
+	chain := gate.DirectoryChainTrusted(facts)
 	for _, operation := range operations {
 		switch operation.Kind {
 		case gate.DirectoryChangeOperation:
@@ -54,10 +55,16 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 			resolved := valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalTarget, physicalTarget)
 			complete = resolved && complete
 			if resolved {
-				logicalCwd = facts.ResolvedDirectories[key].Logical
-				physicalCwd = facts.ResolvedDirectories[key].Physical
+				// Bash keeps the unresolved logical cwd. Filesystem operations
+				// start at the real target selected by that cd.
+				logicalCwd = logicalTarget
+				physicalCwd = facts.ResolvedDirectories[key].Logical
 			} else {
 				logicalCwd, physicalCwd = "", ""
+			}
+			if !chain {
+				_, originalLogical, originalPhysical := gate.DirectoryResolutionTarget(cwd, operation.Operand)
+				complete = resolvableOperand(cwd, operation.Operand) && resolveDirectory(ctx, facts.ResolvedDirectories, key+gate.OriginalCwdKey, originalLogical, originalPhysical) && complete
 			}
 		case gate.DeletionOperation:
 			key, _, _, _ := gate.DeletionResolutionTarget(facts.Cwd, operation.Operand)
@@ -65,6 +72,10 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 			_, _, physicalParent, _ := gate.DeletionResolutionTarget(physicalCwd, operation.Operand)
 			valid := resolvableOperand(logicalCwd, operation.Operand) && resolvableOperand(physicalCwd, operation.Operand)
 			complete = valid && resolveDirectory(ctx, facts.ResolvedDirectories, key, logicalParent, physicalParent) && complete
+			if !chain {
+				_, originalLogical, originalPhysical, _ := gate.DeletionResolutionTarget(cwd, operation.Operand)
+				complete = resolvableOperand(cwd, operation.Operand) && resolveDirectory(ctx, facts.ResolvedDirectories, key+gate.OriginalCwdKey, originalLogical, originalPhysical) && complete
+			}
 		}
 	}
 	facts.DirectoryResolutionComplete = complete
