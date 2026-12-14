@@ -11,6 +11,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
+const testWalkCeilingEnv = "AMQ_TEST_WALK_CEILING"
+
 // RunWithPrivateHome runs a package's tests with every default queue, home,
 // and Go temporary path under one private tree. Go build and module caches
 // keep their configured locations. Optional cleanup runs after the tests and
@@ -73,7 +75,7 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 		{"AM_ROOT", filepath.Join(root, "queue")},
 		{"AMQ_GLOBAL_ROOT", filepath.Join(root, "global")},
 		{"AMQ_CACHE_DIR", filepath.Join(root, "cache")},
-		{route.TestWalkCeilingEnv, root},
+		{testWalkCeilingEnv, root},
 	} {
 		if err := os.Setenv(value.name, value.value); err != nil {
 			_ = os.RemoveAll(root)
@@ -81,6 +83,7 @@ func RunWithPrivateHome(m *testing.M, cleanup ...func()) {
 			os.Exit(1)
 		}
 	}
+	route.SetTestWalkCeiling(root)
 	code := m.Run()
 	for _, fn := range cleanup {
 		fn()

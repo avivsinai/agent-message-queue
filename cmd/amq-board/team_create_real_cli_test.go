@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -95,6 +96,9 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 			t.Fatal(err)
 		}
 		projects[name] = projectRoot
+		if out, err := exec.Command("git", "init", "-q", projectRoot).CombinedOutput(); err != nil {
+			t.Fatalf("git init project: %v: %s", err, out)
+		}
 		trustedRoots = append(trustedRoots, map[string]any{
 			"name": name, "project_root": projectRoot, "base": "HEAD", "harness": "claude",
 			"models":         map[string]string{"alternate": "other-example-model", "standard": "example-model"},
@@ -122,7 +126,7 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	}
 	exe := buildAnswerCLI(t)
 	env := board.Env{Dir: baseParent, Now: time.Now, Run: execRunner{
-		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"},
+		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + os.Getenv("PATH"), "AM_ROOT=" + base, "AMQ_NO_UPDATE_CHECK=1"},
 		amqValidate: func(context.Context) error { return nil },
 	}}
 	run := func(args ...string) []byte {

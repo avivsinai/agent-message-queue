@@ -42,7 +42,7 @@ func TestPrivateHomeContainsTempAndStatePaths(t *testing.T) {
 	if err != nil || !testPathWithin(base, root) {
 		t.Fatal("private root is outside the caller's temp directory")
 	}
-	if ceiling := os.Getenv(route.TestWalkCeilingEnv); ceiling != root {
+	if ceiling := os.Getenv(testWalkCeilingEnv); ceiling != root {
 		t.Fatalf("walk ceiling = %q, want private root %q", ceiling, root)
 	}
 	if homeInfo.Mode().Perm() != 0o700 {

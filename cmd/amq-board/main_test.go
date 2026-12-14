@@ -118,6 +118,35 @@ func buildAMQTestBinary() {
 	})
 }
 
+func TestProductionAMQChildIgnoresTestWalkCeiling(t *testing.T) {
+	buildAMQTestBinary()
+	outer := filepath.Join(t.TempDir(), "outer")
+	project := filepath.Join(outer, "repo", "nested")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	invalid := filepath.Join(outer, ".amqrc")
+	if err := os.WriteFile(invalid, []byte("not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ceiling string) []byte {
+		t.Helper()
+		cmd := exec.Command(amqTestExe, "env", "--json")
+		cmd.Dir = project
+		cmd.Env = append(os.Environ(), "AM_ROOT=", "AM_ME=", "AMQ_TEST_WALK_CEILING="+ceiling)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("production child accepted ancestor state with ceiling %q: %s", ceiling, out)
+		}
+		return out
+	}
+	withoutCeiling := run("")
+	withCeiling := run(filepath.Join(outer, "repo"))
+	if !bytes.Equal(withCeiling, withoutCeiling) || !strings.Contains(string(withCeiling), invalid) {
+		t.Fatalf("test-only ceiling changed production discovery:\nwithout: %s\nwith: %s", withoutCeiling, withCeiling)
+	}
+}
+
 // Owner-action tests start with the environment of a plain owner terminal.
 // Individual tests add a named harness marker when that is the case under test.
 func clearOwnerActionTestEnvironment() {
