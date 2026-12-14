@@ -2,4 +2,4 @@
 
 package passkey
 
-func platformStore() Store { return unsupportedStore{} }
+func platformStore(string) Store { return unsupportedStore{} }

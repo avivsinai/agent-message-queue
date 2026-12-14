@@ -13,11 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,25 +29,54 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
+	"github.com/creack/pty"
 )
 
 type fakePasskeyStore struct {
-	metadata passkey.Metadata
-	err      error
-	saves    int
-	deletes  int
-	onSave   func()
+	metadata   passkey.Metadata
+	err        error
+	saves      int
+	creates    int
+	deletes    int
+	loads      int
+	onSave     func()
+	onCreate   func()
+	afterLoad  func()
+	loadCtx    context.Context
+	loadCtxErr error
 }
 
-func (f *fakePasskeyStore) Load(context.Context) (passkey.Metadata, error) {
-	if f.err != nil {
-		return passkey.Metadata{}, f.err
+func (f *fakePasskeyStore) Load(ctx context.Context) (passkey.Metadata, error) {
+	f.loads++
+	f.loadCtx = ctx
+	f.loadCtxErr = ctx.Err()
+	m, err := f.metadata, f.err
+	if err == nil {
+		err = m.Validate()
 	}
-	if err := f.metadata.Validate(); err != nil {
+	if f.afterLoad != nil {
+		f.afterLoad()
+	}
+	if err != nil {
 		return passkey.Metadata{}, err
 	}
-	return f.metadata, nil
+	return m, nil
 }
+func (f *fakePasskeyStore) Create(_ context.Context, m passkey.Metadata) error {
+	f.creates++
+	if f.err == nil {
+		return passkey.ErrItemExists
+	}
+	if !errors.Is(f.err, passkey.ErrNoKey) {
+		return f.err
+	}
+	f.metadata, f.err = m, nil
+	if f.onCreate != nil {
+		f.onCreate()
+	}
+	return nil
+}
+
 func (f *fakePasskeyStore) Save(_ context.Context, m passkey.Metadata) error {
 	f.saves++
 	f.metadata, f.err = m, nil
@@ -78,6 +110,23 @@ func clearPasskeyOwnerEnv(t *testing.T) {
 	}
 }
 
+func TestPasskeyStatusJSONSanitizesStoreErrors(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	const raw = "raw OS error /private/keychain/path"
+	store := &fakePasskeyStore{err: errors.New(raw)}
+	var out bytes.Buffer
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"status", "--json"}, strings.NewReader(""), &out, store, passkeyTestEnv(t)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), raw) || strings.Contains(logs.String(), raw) || !strings.Contains(out.String(), `"state":"unavailable"`) || !strings.Contains(out.String(), "Passkey metadata is unavailable.") {
+		t.Fatalf("status JSON = %q, logs = %q", out.String(), logs.String())
+	}
+}
+
 func TestPasskeyAgentSessionCannotWrite(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
@@ -103,6 +152,31 @@ func TestPasskeyAgentSessionCannotWrite(t *testing.T) {
 type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+
+func passkeyTestTerminal(t *testing.T, input string) (master, slave *os.File) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("pseudo-terminal is unavailable on Windows")
+	}
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(master, input); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
+	return master, slave
+}
+
+func passkeyTerminalOutput(t *testing.T, master *os.File) string {
+	t.Helper()
+	if err := setPasskeyTerminalNonblocking(master); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(master)
+	return string(raw)
+}
 
 func TestPasskeyRegistrationNeedsCLIChallenge(t *testing.T) {
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
@@ -315,6 +389,27 @@ func TestPasskeyReplacementRechecksStoredOldKey(t *testing.T) {
 	}
 }
 
+func TestPasskeyFirstRegistrationRefusesItemCreatedAfterRead(t *testing.T) {
+	const origin = "http://localhost:43777"
+	challenge := []byte("new enrollment")
+	clientData, attestation, _ := passkeyTestRegistrationSeed(t, "new passkey", challenge, origin)
+	otherCD, otherAtt, _ := passkeyTestRegistrationSeed(t, "other passkey", []byte("other enrollment"), origin)
+	otherKey, err := passkey.VerifyRegistration([]byte("other enrollment"), "localhost", origin, otherCD, otherAtt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	store.afterLoad = func() {
+		store.metadata = passkey.Metadata{Key: otherKey, RegisteredAt: time.Now()}
+		store.err = nil
+	}
+	p := &passkeyPage{store: store, challenge: challenge, origin: origin, now: time.Now}
+	err = p.finish(base64.RawURLEncoding.EncodeToString(clientData), base64.RawURLEncoding.EncodeToString(attestation), "", "")
+	if !errors.Is(err, passkey.ErrItemExists) || store.creates != 1 || store.saves != 0 || store.metadata.Key.SPKI != otherKey.SPKI {
+		t.Fatalf("create-only race: err=%v creates=%d saves=%d", err, store.creates, store.saves)
+	}
+}
+
 func TestPasskeyReportRejectsDifferentReadBackKey(t *testing.T) {
 	const origin = "http://localhost:43777"
 	cd, att, _ := passkeyTestRegistrationSeed(t, "saved key", []byte("enrollment"), origin)
@@ -332,6 +427,27 @@ func TestPasskeyReportRejectsDifferentReadBackKey(t *testing.T) {
 	p := &passkeyPage{store: store, saved: &saved}
 	if err := p.report(context.Background(), nil, ioDiscard{}); err == nil || !strings.Contains(err.Error(), "duplicate Keychain item") {
 		t.Fatalf("read-back error = %v", err)
+	}
+}
+
+func TestPasskeyReportUsesFreshBoundedContextAfterCancellation(t *testing.T) {
+	const origin = "http://localhost:43777"
+	cd, att, _ := passkeyTestRegistrationSeed(t, "saved key", []byte("enrollment"), origin)
+	key, err := passkey.VerifyRegistration([]byte("enrollment"), "localhost", origin, cd, att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := passkey.Metadata{Key: key, RegisteredAt: time.Now()}
+	store := &fakePasskeyStore{metadata: saved}
+	p := &passkeyPage{store: store, saved: &saved}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := p.report(ctx, nil, ioDiscard{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline, bounded := store.loadCtx.Deadline()
+	if store.loadCtxErr != nil || !bounded || time.Until(deadline) <= 0 || time.Until(deadline) > 5*time.Second {
+		t.Fatalf("read-back context: err=%v deadline=%v", store.loadCtxErr, deadline)
 	}
 }
 
@@ -362,7 +478,7 @@ func TestPasskeyRegistrationPrintsFingerprintAndTimeAfterSaveCancellation(t *tes
 	reader, writer := io.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	store.onSave = cancel
+	store.onCreate = cancel
 	result := make(chan error, 1)
 	go func() { result <- runPasskeyPage(ctx, store, nil, writer) }()
 	buffered := bufio.NewReader(reader)
@@ -440,6 +556,10 @@ func TestPasskeyRegistrationPrintsFingerprintAndTimeAfterSaveCancellation(t *tes
 	registered := store.metadata.RegisteredAt.UTC().Format(time.RFC3339)
 	if !strings.Contains(string(output), "Fingerprint: "+fingerprint) || !strings.Contains(string(output), "Registered: "+registered) {
 		t.Fatalf("registration output = %q", output)
+	}
+	deadline, bounded := store.loadCtx.Deadline()
+	if store.loadCtxErr != nil || !bounded || time.Until(deadline) <= 0 || time.Until(deadline) > 5*time.Second {
+		t.Fatalf("read-back context: err=%v deadline=%v", store.loadCtxErr, deadline)
 	}
 }
 
@@ -550,12 +670,12 @@ func TestPasskeyServeHTTPGates(t *testing.T) {
 			p := &passkeyPage{store: store, token: "token", origin: origin, challenge: challenge,
 				deadline: start.Add(2 * time.Minute), now: func() time.Time { return start.Add(tc.age) }, done: make(chan error, 1)}
 			response := passkeyPageRequest(t, p, cd, att, nil, nil, tc.origin, tc.host)
-			wantSaves := 0
+			wantCreates := 0
 			if tc.want == http.StatusOK {
-				wantSaves = 1
+				wantCreates = 1
 			}
-			if response.Code != tc.want || store.saves != wantSaves {
-				t.Fatalf("HTTP %d saves=%d; want HTTP %d saves=%d", response.Code, store.saves, tc.want, wantSaves)
+			if response.Code != tc.want || store.creates != wantCreates {
+				t.Fatalf("HTTP %d creates=%d; want HTTP %d creates=%d", response.Code, store.creates, tc.want, wantCreates)
 			}
 		})
 	}
@@ -572,8 +692,8 @@ func TestPasskeyServeHTTPSingleUseAndExistingKey(t *testing.T) {
 	if response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777"); response.Code != http.StatusOK {
 		t.Fatalf("first response = %d", response.Code)
 	}
-	if response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777"); response.Code != http.StatusConflict || store.saves != 1 {
-		t.Fatalf("reuse = HTTP %d saves=%d", response.Code, store.saves)
+	if response := passkeyPageRequest(t, p, cd, att, nil, nil, origin, "localhost:43777"); response.Code != http.StatusConflict || store.creates != 1 {
+		t.Fatalf("reuse = HTTP %d creates=%d", response.Code, store.creates)
 	}
 
 	existing := &fakePasskeyStore{metadata: store.metadata}
@@ -633,8 +753,8 @@ func TestPasskeyRegisterAndRemoveWithCurrentKey(t *testing.T) {
 	if err := p.finish(base64.RawURLEncoding.EncodeToString(cd), base64.RawURLEncoding.EncodeToString(att), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if store.saves != 1 || store.metadata.Key.Origin != "http://localhost:43777" || !store.metadata.RegisteredAt.Equal(now) {
-		t.Fatalf("registered metadata = %+v, saves=%d", store.metadata, store.saves)
+	if store.creates != 1 || store.saves != 0 || store.metadata.Key.Origin != "http://localhost:43777" || !store.metadata.RegisteredAt.Equal(now) {
+		t.Fatalf("registered metadata = %+v, creates=%d saves=%d", store.metadata, store.creates, store.saves)
 	}
 
 	challenge = bytes.Repeat([]byte{2}, 32)
@@ -663,6 +783,78 @@ func passkeyTestSPKI(t *testing.T, name string) string {
 	return base64.RawURLEncoding.EncodeToString(der)
 }
 
+func TestPasskeyMutationLockFailsFastBeforeRead(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	for _, tc := range []struct {
+		name, word string
+		args       []string
+	}{
+		{name: "register", word: "REGISTER", args: []string{"register"}},
+		{name: "lost remove", word: "LOST", args: []string{"remove", "--lost"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseRoot := t.TempDir()
+			release, err := lockPasskeyMutation(baseRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := passkeyTestEnv(t)
+			raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
+			env.Run = ownerSendFunc(func([]string) ([]byte, error) { return []byte(raw), nil })
+			store := &fakePasskeyStore{err: passkey.ErrNoKey}
+			_, terminal := passkeyTestTerminal(t, tc.word+"\n")
+			if _, err := runPasskeyWithEnv(context.Background(), tc.args, terminal, terminal, store, env); err == nil || !strings.Contains(err.Error(), "another passkey change is running") || store.loads != 0 {
+				t.Fatalf("second mutation: err=%v loads=%d", err, store.loads)
+			}
+			release()
+			second, err := lockPasskeyMutation(baseRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second()
+			info, err := os.Stat(filepath.Join(baseRoot, "meta", "passkey-mutation.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Fatalf("lock mode = %v", info.Mode())
+			}
+		})
+	}
+}
+
+func TestPasskeyStatusDoesNotTakeMutationLock(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	baseRoot := t.TempDir()
+	release, err := lockPasskeyMutation(baseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	env := passkeyTestEnv(t)
+	raw := `{"root":"` + t.TempDir() + `","root_id":"root","base_root":"` + baseRoot + `","base_root_id":"base","me":"user"}`
+	var routeArgs []string
+	env.Run = ownerSendFunc(func(args []string) ([]byte, error) { routeArgs = args; return []byte(raw), nil })
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"status", "--session", "crew"}, strings.NewReader(""), ioDiscard{}, store, env); err != nil || store.loads != 1 {
+		t.Fatalf("read-only status: err=%v loads=%d", err, store.loads)
+	}
+	if !strings.Contains(strings.Join(routeArgs, " "), "--session crew") {
+		t.Fatalf("status route args = %q", routeArgs)
+	}
+}
+
+func TestPasskeyRegisterConsentPrecedesRead(t *testing.T) {
+	clearPasskeyOwnerEnv(t)
+	for _, input := range []string{"\n", "WRONG\n"} {
+		store := &fakePasskeyStore{err: passkey.ErrNoKey}
+		_, terminal := passkeyTestTerminal(t, input)
+		if _, err := runPasskeyWithEnv(context.Background(), []string{"register"}, terminal, terminal, store, passkeyTestEnv(t)); err == nil || store.loads != 0 || store.saves != 0 {
+			t.Fatalf("input %q: err=%v loads=%d saves=%d", input, err, store.loads, store.saves)
+		}
+	}
+}
+
 func TestPasskeyLostFromNonOwnerTerminalRefused(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
@@ -682,12 +874,9 @@ func TestPasskeyLostRecoveryReadsOneLineFromOpenInput(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{CredentialID: "id", SPKI: passkeyTestSPKI(t, "lost"), Alg: -8,
 		RPID: "localhost", Origin: "http://localhost:43777"}, RegisteredAt: time.Now()}}
-	reader, writer := io.Pipe()
-	defer func() { _ = writer.Close() }()
-	go func() {
-		_, _ = io.WriteString(writer, "LOST\n")
-	}()
-	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, ioDiscard{}, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
+	master, slave := passkeyTestTerminal(t, "LOST\n")
+	defer func() { _ = master.Close() }()
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, slave, slave, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
 		t.Fatalf("open terminal line: err=%v deletes=%d", err, store.deletes)
 	}
 }
@@ -703,7 +892,8 @@ func TestPasskeyLostRecoveryRefusesNonTerminalFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &fakePasskeyStore{err: passkey.ErrNoKey}
-	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, ioDiscard{}, store, passkeyTestEnv(t)); err == nil || !strings.Contains(err.Error(), "owner terminal") || store.deletes != 0 {
+	_, output := passkeyTestTerminal(t, "")
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, reader, output, store, passkeyTestEnv(t)); err == nil || !strings.Contains(err.Error(), "interactive owner terminal") || store.deletes != 0 {
 		t.Fatalf("nonterminal recovery: err=%v deletes=%d", err, store.deletes)
 	}
 }
@@ -711,14 +901,16 @@ func TestPasskeyLostRecoveryRefusesNonTerminalFile(t *testing.T) {
 func TestPasskeyLostRecoveryNeedsTypedConfirmation(t *testing.T) {
 	clearPasskeyOwnerEnv(t)
 	store := &fakePasskeyStore{metadata: passkey.Metadata{Key: passkey.Key{SPKI: base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3})}}}
-	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, strings.NewReader("no\n"), ioDiscard{}, store, passkeyTestEnv(t)); err == nil || store.deletes != 0 {
+	_, wrong := passkeyTestTerminal(t, "no\n")
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, wrong, wrong, store, passkeyTestEnv(t)); err == nil || store.deletes != 0 {
 		t.Fatalf("unconfirmed recovery: err=%v deletes=%d", err, store.deletes)
 	}
-	var out bytes.Buffer
-	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, strings.NewReader("LOST\n"), &out, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
+	master, slave := passkeyTestTerminal(t, "LOST\n")
+	if _, err := runPasskeyWithEnv(context.Background(), []string{"remove", "--lost"}, slave, slave, store, passkeyTestEnv(t)); err != nil || store.deletes != 1 {
 		t.Fatalf("confirmed recovery: err=%v deletes=%d", err, store.deletes)
 	}
-	if !errors.Is(store.err, passkey.ErrNoKey) || !strings.Contains(out.String(), "WARNING: --lost skips the old-key check") || !strings.Contains(out.String(), "Deny and terminal answers remain available") {
-		t.Fatalf("recovery output=%q store err=%v", out.String(), store.err)
+	out := passkeyTerminalOutput(t, master)
+	if !errors.Is(store.err, passkey.ErrNoKey) || !strings.Contains(out, "WARNING: --lost skips the old-key check") || !strings.Contains(out, "Deny and terminal answers remain available") {
+		t.Fatalf("recovery output=%q store err=%v", out, store.err)
 	}
 }

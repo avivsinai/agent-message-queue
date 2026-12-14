@@ -44,6 +44,9 @@ func TestUnsupportedStoreRefusesAllOperations(t *testing.T) {
 	if _, err := store.Load(t.Context()); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Load error = %v", err)
 	}
+	if err := store.Create(t.Context(), Metadata{}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Create error = %v", err)
+	}
 	if err := store.Save(t.Context(), Metadata{}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("Save error = %v", err)
 	}

@@ -35,31 +35,46 @@ amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 ```
 
-## Touch ID passkey setup
+## Passkey setup
 
-`amq-board passkey register` prepares the public credential metadata used by
-signed board answers. It requires an unpinned owner terminal and prints a
-CLI-issued Touch ID page URL on a random localhost port. The page binds
-`127.0.0.1` and tries `[::1]` on that port. A host without IPv6 continues with
-IPv4 only; an address already in use refuses the page. Normal removal rebinds
-the registered origin's port. No board HTTP route can start registration. The
-authenticator keeps private keys. macOS Keychain stores only the credential ID,
-SPKI, algorithm, relying-party ID, origin, backup-eligibility flag, and
-registration time. Any program that runs as you can read, change or delete this
-Keychain item. Registration and normal removal refuse off macOS. Replacing a
-registered key first creates the new key,
-then requires the old key to sign a fresh `replace` challenge bound to the new
-key's SPKI hash. No new metadata is saved before that assertion verifies.
-This protects against accidents and confused agents, not against a program that runs as you and changes your Keychain.
+`amq-board passkey register` prepares public credential metadata for signed
+board answers. Every mutation first requires an unpinned owner terminal and a
+typed word on that terminal: `REGISTER`, `REMOVE`, or `LOST`. Standard input and
+output must both be terminals. A wrong or empty word makes no change and reads
+no Keychain item. WebAuthn user verification does not prove a specific
+authenticator type.
 
-`amq-board passkey status [--json]` shows the fingerprint and registration
-time, or one fail-closed status line. `amq-board passkey remove` requires the
-current authenticator. If it is lost, `amq-board passkey remove --lost` skips
-the old-key check. It requires a real owner terminal, a loud warning, and typed
-`LOST` confirmation. Deny and terminal
-answers remain available while no key is registered. The served board reads the
-Keychain once at startup. Restart it to show a change. CI uses a fake store and
-never accesses the real Keychain.
+After consent, one kernel file lock per owner profile serializes changes. A
+second mutation fails fast with `another passkey change is running`. The lock
+covers the first read, comparison, mutation, and read-back. First registration
+is create-only. Replacement and removal compare the approved SPKI again before
+committing. The CLI-issued browser page uses a random localhost port on
+`127.0.0.1` and tries `[::1]`. A host without IPv6 continues with IPv4 only;
+another bind error refuses the page. No board HTTP route starts registration.
+
+The Keychain account is `board-signoff-<base_root_id>`. The authenticator keeps
+private keys. Keychain stores only the credential ID, SPKI, algorithm,
+relying-party ID, origin, backup-eligibility flag, and registration time. Any
+program that runs as you can read, change or delete this item. This protects
+against accidents and confused agents, not against a program that runs as you
+and changes your Keychain. Recreating a root creates a new ID and leaves the old
+item orphaned. Remove an old item from an owner terminal with
+`security delete-generic-password -a board-signoff-<old-id> -s io.github.avivsinai.amq-board.passkey`.
+
+Replacing a registered key creates the new credential, then requires the old
+key to sign a fresh `replace` challenge bound to the CLI challenge and the new
+SPKI hash. No new metadata is saved before that assertion verifies. A committed
+save is read back with a fresh five-second context, even after cancellation.
+Keychain and decode errors use fixed sanitized classes. Registration and normal
+removal refuse off macOS.
+
+`amq-board passkey status [--session NAME] [--json]` is read-only and takes no
+lock. It shows the fingerprint and registration time, or one sanitized status.
+Normal removal requires the current authenticator. `remove --lost` skips that
+check, prints and logs a loud warning, and requires typed `LOST`. Deny and
+terminal answers remain available while no key is registered. The served board
+reads Keychain once at startup. Restart it to show a change. CI uses fake stores
+and never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.

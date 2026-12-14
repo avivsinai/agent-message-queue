@@ -8,30 +8,50 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
 const (
-	keychainService = "io.github.avivsinai.amq-board.passkey"
-	keychainAccount = "board-signoff"
-	securityTool    = "/usr/bin/security"
+	keychainService       = "io.github.avivsinai.amq-board.passkey"
+	keychainAccountPrefix = "board-signoff-"
+	securityTool          = "/usr/bin/security"
 )
 
-type keychainStore struct{}
+type keychainStore struct {
+	account  string
+	security string
+}
 
-func platformStore() Store { return keychainStore{} }
+func platformStore(profileID string) Store {
+	return keychainStore{account: keychainAccountPrefix + profileID, security: securityTool}
+}
+
+func (k keychainStore) checkProfile() error {
+	if k.account == "" || k.account == keychainAccountPrefix || k.security == "" {
+		return errors.New("passkey profile is required")
+	}
+	return nil
+}
 
 func (k keychainStore) Load(ctx context.Context) (Metadata, error) {
-	raw, err := k.run(ctx, "find-generic-password", "-a", keychainAccount, "-s", keychainService, "-w")
+	raw, err := k.run(ctx, "find-generic-password", "-a", k.account, "-s", keychainService, "-w")
 	if err != nil {
 		return Metadata{}, err
 	}
 	return decodeMetadata(bytes.TrimSpace(raw))
 }
 
+func (k keychainStore) Create(ctx context.Context, m Metadata) error {
+	return k.save(ctx, m, false)
+}
+
 func (k keychainStore) Save(ctx context.Context, m Metadata) error {
+	return k.save(ctx, m, true)
+}
+
+func (k keychainStore) save(ctx context.Context, m Metadata, update bool) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
@@ -39,33 +59,40 @@ func (k keychainStore) Save(ctx context.Context, m Metadata) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.run(ctx, keychainSaveArgs(hex.EncodeToString(raw))...)
+	// The argv holds public metadata only, so process listings expose no secret.
+	_, err = k.run(ctx, keychainSaveArgs(k.account, hex.EncodeToString(raw), update)...)
 	return err
 }
 
-func keychainSaveArgs(encodedMetadata string) []string {
-	return []string{"add-generic-password", "-a", keychainAccount, "-s", keychainService,
-		"-X", encodedMetadata, "-U"}
+func keychainSaveArgs(account, encodedMetadata string, update bool) []string {
+	args := []string{"add-generic-password", "-a", account, "-s", keychainService, "-X", encodedMetadata}
+	if update {
+		args = append(args, "-U")
+	}
+	return args
 }
 
 func (k keychainStore) Delete(ctx context.Context) error {
-	_, err := k.run(ctx, "delete-generic-password", "-a", keychainAccount, "-s", keychainService)
+	_, err := k.run(ctx, "delete-generic-password", "-a", k.account, "-s", keychainService)
 	return err
 }
 
 func decodeMetadata(raw []byte) (Metadata, error) {
 	var m Metadata
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return Metadata{}, fmt.Errorf("passkey metadata does not decode: %w", err)
+		return Metadata{}, ErrDecodeFailed
 	}
 	if err := m.Validate(); err != nil {
-		return Metadata{}, err
+		return Metadata{}, ErrDecodeFailed
 	}
 	return m, nil
 }
 
 func (k keychainStore) run(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, securityTool, args...)
+	if err := k.checkProfile(); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, k.security, args...)
 	out, err := cmd.Output()
 	if err == nil {
 		return out, nil
@@ -74,12 +101,14 @@ func (k keychainStore) run(ctx context.Context, args ...string) ([]byte, error) 
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
 		return nil, ErrNoKey
 	}
-	var text string
-	if errors.As(err, &exitErr) {
-		text = strings.TrimSpace(string(exitErr.Stderr))
+	if args[0] == "add-generic-password" && !slices.Contains(args, "-U") {
+		var text string
+		if errors.As(err, &exitErr) {
+			text = string(exitErr.Stderr)
+		}
+		if strings.Contains(text, "already exists") {
+			return nil, ErrItemExists
+		}
 	}
-	if text == "" {
-		text = err.Error()
-	}
-	return nil, fmt.Errorf("keychain access failed: %s", text)
+	return nil, ErrKeychainRefused
 }

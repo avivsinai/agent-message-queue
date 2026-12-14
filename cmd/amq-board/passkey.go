@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	passkeylock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -32,12 +34,13 @@ import (
 )
 
 const passkeyUsage = `Usage: amq-board passkey register [--session <name>]
-       amq-board passkey status [--json]
+       amq-board passkey status [--session <name>] [--json]
        amq-board passkey remove [--session <name>] [--lost]
 
-Register or remove the Touch ID passkey for board Allow and one-way answers.
+Register or remove the passkey for board Allow and one-way answers.
 Registration and normal removal require the current authenticator. Lost-key
-recovery requires --lost and typing LOST. Every write requires an owner terminal.
+recovery requires --lost and typing LOST. Every write requires an owner terminal
+and typed confirmation on that terminal.
 `
 
 func runPasskey(args []string, stdin io.Reader, stdout io.Writer) int {
@@ -52,7 +55,7 @@ func runPasskey(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute+10*time.Second)
 	defer cancel()
-	code, err := runPasskeyWithEnv(ctx, args, stdin, stdout, passkey.KeychainStore(), newEnv(dir, execRunner{}))
+	code, err := runPasskeyWithEnv(ctx, args, stdin, stdout, nil, newEnv(dir, execRunner{}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board passkey:", err)
 		return exitcode.GetExitCode(err)
@@ -65,12 +68,19 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 	case "status":
 		flags := flag.NewFlagSet("amq-board passkey status", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
+		session := sessionFlag(flags, "resolve the board in this AMQ session")
 		asJSON := flags.Bool("json", false, "print the sanitized status as JSON")
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
-			return exitUsage, errors.New("usage: amq-board passkey status [--json]")
+			return exitUsage, errors.New("usage: amq-board passkey status [--session NAME] [--json]")
+		}
+		route, err := passkeyRoute(ctx, env, *session)
+		if err != nil {
+			return exitGeneral, err
+		}
+		if store == nil {
+			store = passkey.KeychainStore(route.BaseRootID)
 		}
 		status := passkey.ReadStatus(ctx, store)
-		var err error
 		if *asJSON {
 			return 0, json.NewEncoder(stdout).Encode(status)
 		}
@@ -88,20 +98,30 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || (args[0] == "register" && *lost) {
 			return exitUsage, errors.New("usage: amq-board passkey register|remove [--session NAME] [--lost]")
 		}
-		amq, err := env.LookPath("amq")
-		if err != nil {
-			return exitGeneral, errors.New("installed amq unavailable")
-		}
-		if runner, ok := env.Run.(execRunner); ok {
-			runner.amqExe = amq
-			env.Run = runner
-		}
-		route, err := readBoardRoute(ctx, env, *session)
+		route, err := passkeyRoute(ctx, env, *session)
 		if err != nil {
 			return exitGeneral, err
 		}
 		if err := ownerproof.GuardWrite(route.BaseRoot, thread.HumanHandle); err != nil {
 			return 0, err
+		}
+		word := "REGISTER"
+		if args[0] == "remove" {
+			word = "REMOVE"
+		}
+		if *lost {
+			word = "LOST"
+		}
+		if err := requirePasskeyConsent(word, stdin, stdout); err != nil {
+			return exitGeneral, err
+		}
+		release, err := lockPasskeyMutation(route.BaseRoot)
+		if err != nil {
+			return exitGeneral, err
+		}
+		defer release()
+		if store == nil {
+			store = passkey.KeychainStore(route.BaseRootID)
 		}
 		switch {
 		case args[0] == "register":
@@ -115,20 +135,6 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 				return exitGeneral, err
 			}
 		case *lost:
-			if file, ok := stdin.(*os.File); ok && !term.IsTerminal(int(file.Fd())) {
-				return exitGeneral, errors.New("lost-key recovery requires an owner terminal")
-			}
-			log.Print("WARNING: amq-board passkey remove --lost skips the old-key check")
-			if _, err := fmt.Fprint(stdout, "WARNING: --lost skips the old-key check and removes the board passkey without Touch ID.\nType LOST to remove the board passkey: "); err != nil {
-				return exitGeneral, err
-			}
-			line, err := bufio.NewReader(io.LimitReader(stdin, 32)).ReadString('\n')
-			if err != nil && !errors.Is(err, io.EOF) {
-				return exitGeneral, err
-			}
-			if len(line) == 32 || strings.TrimSpace(line) != "LOST" {
-				return exitGeneral, errors.New("lost-key recovery was not confirmed")
-			}
 			fingerprint := "unavailable"
 			if m, loadErr := store.Load(ctx); loadErr == nil {
 				if value, fingerprintErr := passkey.Fingerprint(m.Key); fingerprintErr == nil {
@@ -151,6 +157,58 @@ func runPasskeyWithEnv(ctx context.Context, args []string, stdin io.Reader, stdo
 	default:
 		return exitUsage, errors.New("usage: amq-board passkey register|status|remove")
 	}
+}
+
+func passkeyRoute(ctx context.Context, env board.Env, session string) (boardContext, error) {
+	amq, err := env.LookPath("amq")
+	if err != nil {
+		return boardContext{}, errors.New("installed amq unavailable")
+	}
+	if runner, ok := env.Run.(execRunner); ok {
+		runner.amqExe = amq
+		env.Run = runner
+	}
+	return readBoardRoute(ctx, env, session)
+}
+
+func requirePasskeyConsent(word string, stdin io.Reader, stdout io.Writer) error {
+	input, inputOK := stdin.(*os.File)
+	output, outputOK := stdout.(*os.File)
+	if !inputOK || !outputOK || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
+		return errors.New("passkey changes require an interactive owner terminal")
+	}
+	if word == "LOST" {
+		log.Print("WARNING: amq-board passkey remove --lost skips the old-key check")
+		if _, err := fmt.Fprint(stdout, "WARNING: --lost skips the old-key check and removes the board passkey without the current authenticator.\n"); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(stdout, "Type %s to change the board passkey: ", word); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(io.LimitReader(stdin, 32)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if len(line) == 32 || strings.TrimSpace(line) != word {
+		return errors.New("passkey change was not confirmed")
+	}
+	return nil
+}
+
+func lockPasskeyMutation(baseRoot string) (func(), error) {
+	dir := filepath.Join(baseRoot, "meta")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	release, ok, err := passkeylock.TryExclusive(filepath.Join(dir, "passkey-mutation.lock"))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("another passkey change is running")
+	}
+	return release, nil
 }
 
 type passkeyPage struct {
@@ -214,7 +272,7 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 		go func() { _ = srv.Serve(listener) }()
 	}
 	defer func() { _ = srv.Shutdown(context.Background()) }()
-	if _, err := fmt.Fprintf(stdout, "Open %s/%s/ to confirm with Touch ID.\n", p.origin, p.token); err != nil {
+	if _, err := fmt.Fprintf(stdout, "Open %s/%s/ to confirm with your authenticator.\n", p.origin, p.token); err != nil {
 		return err
 	}
 	timer := time.NewTimer(time.Until(p.deadline))
@@ -265,9 +323,11 @@ func (p *passkeyPage) report(ctx context.Context, resultErr error, stdout io.Wri
 	if err != nil {
 		return err
 	}
-	status := passkey.ReadStatus(ctx, p.store)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	status := passkey.ReadStatus(readCtx, p.store)
 	if status.State != "ready" {
-		return errors.New("the registered passkey could not be read back")
+		return errors.New("the saved passkey state is unknown; run 'amq-board passkey status --session NAME'")
 	}
 	if status.Fingerprint != want {
 		return errors.New("the Keychain returned a different passkey after saving; check for a duplicate Keychain item")
@@ -427,23 +487,30 @@ func (p *passkeyPage) finishReplacement(result map[string]string) ([]byte, error
 	return nil, nil
 }
 
-func (p *passkeyPage) finish(clientB64, attestationB64, authenticatorB64, signatureB64 string) error {
+func (p *passkeyPage) finish(clientEncoded, attestationEncoded, assertionEncoded, signatureEncoded string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	clientData, err1 := base64.RawURLEncoding.DecodeString(clientB64)
+	clientData, err1 := base64.RawURLEncoding.DecodeString(clientEncoded)
 	if p.key != nil {
-		_, err2 := base64.RawURLEncoding.DecodeString(authenticatorB64)
-		_, err3 := base64.RawURLEncoding.DecodeString(signatureB64)
+		_, err2 := base64.RawURLEncoding.DecodeString(assertionEncoded)
+		_, err3 := base64.RawURLEncoding.DecodeString(signatureEncoded)
 		if err := errors.Join(err1, err2, err3); err != nil {
 			return errors.New("the assertion is not base64url")
 		}
 		originOK := func(origin string) bool { return p.key.Origin != "" && origin == p.key.Origin }
-		if err := passkey.VerifyAssertion(*p.key, p.challenge, originOK, authenticatorB64, clientB64, signatureB64); err != nil {
+		if err := passkey.VerifyAssertion(*p.key, p.challenge, originOK, assertionEncoded, clientEncoded, signatureEncoded); err != nil {
 			return err
+		}
+		current, err := p.store.Load(ctx)
+		if err != nil {
+			return err
+		}
+		if current.Key.SPKI != p.key.SPKI {
+			return errors.New("the registered passkey changed during removal; nothing was deleted")
 		}
 		return p.store.Delete(ctx)
 	}
-	attestation, err := base64.RawURLEncoding.DecodeString(attestationB64)
+	attestation, err := base64.RawURLEncoding.DecodeString(attestationEncoded)
 	if err := errors.Join(err1, err); err != nil {
 		return errors.New("the registration is not base64url")
 	}
@@ -457,7 +524,7 @@ func (p *passkeyPage) finish(clientB64, attestationB64, authenticatorB64, signat
 		return err
 	}
 	m := passkey.Metadata{Key: key, RegisteredAt: p.now().UTC()}
-	if err := p.store.Save(ctx, m); err != nil {
+	if err := p.store.Create(ctx, m); err != nil {
 		return err
 	}
 	p.saved = &m
@@ -484,7 +551,7 @@ const c=await navigator.credentials.get({publicKey:{challenge:d(%q),rpId:'localh
 await send({authenticator_data:e(c.response.authenticatorData),client_data_json:e(c.response.clientDataJSON),signature:e(c.response.signature)});
 }catch(x){st('Not removed: '+x);}};`, challenge, p.key.CredentialID)
 	}
-	body := `<h1>` + html.EscapeString(action) + `</h1><p>This CLI-issued page at ` + html.EscapeString(p.origin) + ` changes public passkey metadata.</p><button id="b">Confirm with Touch ID</button><div id="s"></div>`
+	body := `<h1>` + html.EscapeString(action) + `</h1><p>This CLI-issued page at ` + html.EscapeString(p.origin) + ` changes public passkey metadata.</p><button id="b">Confirm with authenticator</button><div id="s"></div>`
 	return `<!doctype html><html><head><meta charset="utf-8"><title>amq-board passkey</title><style nonce="` + p.nonce + `">body{font:15px system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}button{font-size:1rem;padding:.5rem 1rem}#s{margin-top:1rem}</style></head><body>` + body + `<script nonce="` + p.nonce + `">
 const d=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 const e=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');

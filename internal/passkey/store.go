@@ -15,6 +15,13 @@ var ErrNoKey = errors.New("no passkey registered")
 // ErrUnsupported reports that this platform has no macOS Keychain metadata store.
 var ErrUnsupported = errors.New("passkey registration requires macOS Keychain")
 
+// Fixed error classes keep raw OS and decode text out of the CLI and logs.
+var (
+	ErrItemExists      = errors.New("keychain item exists")
+	ErrKeychainRefused = errors.New("keychain refused")
+	ErrDecodeFailed    = errors.New("passkey metadata decode failed")
+)
+
 // Metadata is the public credential state kept in macOS Keychain.
 // Private keys never leave the authenticator.
 type Metadata struct {
@@ -25,16 +32,18 @@ type Metadata struct {
 // Store persists passkey metadata. CI uses fakes; production uses Keychain.
 type Store interface {
 	Load(context.Context) (Metadata, error)
+	Create(context.Context, Metadata) error
 	Save(context.Context, Metadata) error
 	Delete(context.Context) error
 }
 
-// KeychainStore returns the macOS Keychain metadata store for this platform.
-func KeychainStore() Store { return platformStore() }
+// KeychainStore returns the metadata store for one owner profile.
+func KeychainStore(profileID string) Store { return platformStore(profileID) }
 
 type unsupportedStore struct{}
 
 func (unsupportedStore) Load(context.Context) (Metadata, error) { return Metadata{}, ErrUnsupported }
+func (unsupportedStore) Create(context.Context, Metadata) error { return ErrUnsupported }
 func (unsupportedStore) Save(context.Context, Metadata) error   { return ErrUnsupported }
 func (unsupportedStore) Delete(context.Context) error           { return ErrUnsupported }
 

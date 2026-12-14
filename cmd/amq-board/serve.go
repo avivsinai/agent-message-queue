@@ -101,7 +101,7 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
-	passkeyStatus := passkey.ReadStatus(ctx, passkey.KeychainStore())
+	passkeyStatus := passkey.ReadStatus(ctx, passkey.KeychainStore(store.BaseRootID))
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
