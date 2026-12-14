@@ -70,7 +70,7 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 		if err != nil {
 			return err
 		}
-		if err := installEntries(root, tx, plan.Entries, options.AfterOp); err != nil {
+		if err := installEntries(root, tx, plan, options.AfterOp); err != nil {
 			return err
 		}
 		for i, worktree := range plan.Worktrees {
@@ -132,7 +132,7 @@ func appendTransferLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx string, r Reco
 	return c.SyncDirChain("tx")
 }
 
-func installEntries(root, tx string, entries []PlanEntry, after func(string, int) error) error {
+func installEntries(root, tx string, plan Plan, after func(string, int) error) error {
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		return err
@@ -142,7 +142,7 @@ func installEntries(root, tx string, entries []PlanEntry, after func(string, int
 		return err
 	}
 	defer func() { _ = r.Close() }()
-	for i, entry := range entries {
+	for i, entry := range plan.Entries {
 		if err := installEntry(r, tx, entry); err != nil {
 			return fmt.Errorf("REPAIR_REQUIRED: op %d %s: %w", i, entry.Target, err)
 		}
@@ -150,6 +150,12 @@ func installEntries(root, tx string, entries []PlanEntry, after func(string, int
 			if err := after("entry", i); err != nil {
 				return err
 			}
+		}
+	}
+	// Re-sync even on replay after an interrupted directory creation.
+	for _, box := range plan.Mailboxes {
+		if err := r.EnsureAgentDirsTransfer(box.Session, box.Agent); err != nil {
+			return fmt.Errorf("REPAIR_REQUIRED: mailbox %q in session %q: %w", box.Agent, box.Session, err)
 		}
 	}
 	return nil

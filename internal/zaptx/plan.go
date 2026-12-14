@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
 const (
@@ -23,10 +25,18 @@ type Plan struct {
 	Digest    string         `json:"digest"`
 	Entries   []PlanEntry    `json:"entries"`
 	Epoch     uint64         `json:"epoch"`
+	Mailboxes []PlanMailbox  `json:"mailboxes,omitempty"`
 	Nonce     string         `json:"nonce"`
 	Tx        string         `json:"tx"`
 	Version   int            `json:"version"`
 	Worktrees []PlanWorktree `json:"worktrees"`
+}
+
+// PlanMailbox records membership even when the archive has no files for
+// this seat. An empty session names the base queue.
+type PlanMailbox struct {
+	Agent   string `json:"agent"`
+	Session string `json:"session"`
 }
 
 // PlanEntry describes one queue file or directory. Op is keep, place, or
@@ -97,6 +107,17 @@ func ReadPlan(r io.Reader, limit int64) (Plan, error) {
 func (p Plan) Validate() error {
 	if p.Version != PlanVersion || !ValidTx(p.Tx) || !hexID(p.Digest, 64) || !hexID(p.Nonce, 32) || p.Epoch == 0 || p.Entries == nil || p.Worktrees == nil {
 		return errors.New("PLAN_MISMATCH: invalid plan envelope")
+	}
+	for i, box := range p.Mailboxes {
+		if fsq.ValidateHandle(box.Agent) != nil || box.Session != "" && !zapstate.Session(box.Session) {
+			return errors.New("PLAN_MISMATCH: invalid mailbox")
+		}
+		if i > 0 {
+			prev := p.Mailboxes[i-1]
+			if box.Session < prev.Session || box.Session == prev.Session && box.Agent <= prev.Agent {
+				return errors.New("PLAN_MISMATCH: mailboxes are not ordered by unique session and agent")
+			}
+		}
 	}
 	previous := ""
 	for i, entry := range p.Entries {
