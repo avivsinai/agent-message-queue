@@ -151,42 +151,50 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 
 After activation on the destination, run plain `amq launch --session SESSION` in the project to create the declared team layout with a fresh local binding. If the moved environment has no team record, start its seats by hand. `LauncherPane`, focus, and OS window position are not restored.
 
-## Inspect a transfer
+## Inspect a transfer and choose a recovery action
 
 Use the queue root and the transaction ID from the transfer. The ID consists
 of 32 lowercase hexadecimal digits.
 
 ```sh
 amq-zap status --root "$root" --tx "$tx" --json
-amq-zap abort --root "$root" "$tx" --json
 ```
 
-`status` and `abort` are read-only. They inspect the local journal and gate.
-`recover` resumes a granted or active destination activation. It may install
-files and worktrees and open the destination gate. None of these commands
-contacts a peer. Omit `--json` for text output.
+`status` is read-only. `abort` and `recover` use the local journal and
+contact the authenticated peer when needed. Omit `--json` for
+text output.
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
   the slot and any offline stage.
-- `abort` reports whether the source can still abort. If a grant is already
-  recorded or abort is unsafe, the command exits 6. Use `status --tx` to
-  inspect the next step.
-Successful `status --tx` and `abort` commands return `read_only: true` and
-`next` in JSON.
+- `abort` records a pending pre-grant abort, then reconnects with the
+  original transaction and asks the destination to abort. A lost connection
+  blocks a new transfer even if the source has yet to close its gate.
+  Run `recover` to confirm peer cleanup and release any source fence.
+  After peer confirmation, the source removes the aborted transfer archive.
+  After a grant, abort exits 6. Use `status --tx` to inspect the next step.
+- `recover` replays a granted source transaction from its recorded begin,
+  prepared nonce and grant. It reconnects, replays the grant, waits for
+  activation and finishes ack/surrender. A source `acked` record replays only
+  its local gate effect. Destination recovery replays the recorded activation
+  and may install files and worktrees and open the destination gate.
+  Incomplete pre-grant states require an explicit `abort`.
 
-## Resume destination activation
+To cancel a source transfer before a grant, run the abort command.
 
-After inspecting the transaction, resume a granted or interrupted active
-destination activation explicitly:
+```sh
+amq-zap abort --root "$root" "$tx" --json
+```
+
+To finish a recorded decision, run the recovery command.
 
 ```sh
 amq-zap recover --root "$root" "$tx" --json
 ```
 
-`recover` installs the recorded plan and may install files and worktrees and
-open the destination gate. It returns the resulting transaction view, not
-read-only advice.
+Status JSON retains `read_only: true`. Successful abort and recovery return
+the resulting transaction view. An uncertain outcome exits nonzero without
+reopening source admission.
 
 ## Reclaim a retired owner
 
@@ -258,8 +266,8 @@ a repository with a linked worktree at `trees/app` can declare this scope.
 }
 ```
 
-Use workspace-relative paths for linked worktrees. The main checkout cannot
-be a transfer target. Name every child session and seat. A Beads
+Use workspace-relative paths for linked worktrees. The main checkout stays
+in place as the anchor. Name every child session and seat. A Beads
 tracker with open work needs a shared remote. Set `kind` to `beads` and
 `remote` to its configured name. Both hosts must be able to use it.
 
@@ -269,3 +277,16 @@ probe uses the pinned connection. It does not begin a transaction. The plan
 does not create Git refs or objects, pause the queue, or export any data.
 A successful plan is a point-in-time observation. Preparation still has to
 verify the content of each artifact.
+
+## Push a transfer
+
+Run `amq-zap push ENV --to HOST [--json]` with the same handoff waivers as
+the plan. The destination must advertise `zap_push` version 1 on its probe.
+A receiver with only planning support refuses the transfer before a source
+transaction starts or receipts change. Push repairs pending receipts, checks both slots again, and closes
+the source to writes before sealing the queue and selected worktrees.
+
+The source records the grant before it sends it. If the connection fails,
+use `amq-zap status --root R --tx TX` with the reported transaction ID.
+After a grant, keep the source closed even if the destination has yet to
+confirm activation. A completed push leaves the source surrendered.

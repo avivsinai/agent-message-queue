@@ -167,6 +167,11 @@ func (s *state) advance(r Record) error {
 		if !src || s.phase != "granted" {
 			return ErrConflict
 		}
+	case "aborting":
+		// An open gate is not evidence that the destination released its reservation.
+		if !src || (s.phase != "begin" && s.phase != "fenced" && s.phase != "sealed" && s.phase != "prepared") {
+			return ErrConflict
+		}
 	case "aborted":
 		if s.phase == "" || s.phase == "granted" || s.terminal() || !label(r.Reason) {
 			return ErrConflict
@@ -235,6 +240,11 @@ func (s state) view(g zapgate.Gate) View {
 		}
 	}
 	switch s.phase {
+	case "aborting":
+		if g.State == zapgate.StateOpen && g.Reason == "" && g.Generation >= s.generation || g.Generation == s.generation && g.Reason == zapgate.ReasonTransferFence {
+			v.Next = "abort"
+		}
+		return v
 	case "active", "acked", "aborted":
 		// Terminal evidence is written before the gate effect. On an
 		// unchanged fence we cannot infer that the effect completed.
@@ -245,6 +255,9 @@ func (s state) view(g zapgate.Gate) View {
 	case "begin", "fenced":
 		if s.begin.Role == Source && (g.State == zapgate.StateOpen || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
 			v.Next = "fence"
+			if s.phase == "begin" && g.State == zapgate.StateOpen {
+				v.Next = "hello"
+			}
 		}
 	}
 	if g.State != zapgate.StateClosed || g.Reason != zapgate.ReasonTransferFence {
@@ -253,7 +266,7 @@ func (s state) view(g zapgate.Gate) View {
 	switch s.phase {
 	case "begin":
 		if v.Role == Source {
-			v.Next = "fence"
+			v.Next = "hello"
 		} else {
 			v.Next = "prepare"
 		}

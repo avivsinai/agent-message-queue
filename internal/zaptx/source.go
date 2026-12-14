@@ -64,12 +64,6 @@ func FinishSource(root, tx string) error {
 		if s.begin.Role != Source || !s.terminal() {
 			return ErrConflict
 		}
-		if s.view(g).Next == "none" {
-			return nil
-		}
-		if s.generation != g.Generation || g.Generation == ^uint64(0) || idx.pending != tx || g.Reason != zapgate.ReasonTransferFence {
-			return ErrConflict
-		}
 		// A previous append may have lost its final sync. Never reopen
 		// admission on the strength of bytes that are merely readable.
 		if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
@@ -77,6 +71,22 @@ func FinishSource(root, tx string) error {
 		}
 		if err := c.SyncDirChain("tx"); err != nil {
 			return err
+		}
+		// A confirmed abort has no return lineage. Retry cleanup even when
+		// the source was still open or a previous finalization already reopened it.
+		if s.phase == "aborted" {
+			if err := c.RemoveAllDirectChild("seal-" + tx); err != nil {
+				return err
+			}
+			if err := c.SyncDir("."); err != nil {
+				return err
+			}
+		}
+		if s.view(g).Next == "none" {
+			return nil
+		}
+		if s.generation != g.Generation || g.Generation == ^uint64(0) || idx.pending != tx || g.Reason != zapgate.ReasonTransferFence {
+			return ErrConflict
 		}
 		switch {
 		case s.phase == "acked" && g.State == zapgate.StateClosed:
@@ -87,4 +97,49 @@ func FinishSource(root, tx string) error {
 			return ErrConflict
 		}
 	})
+}
+
+// SourceEvidence is the complete durable continuation of one source transfer.
+// Prepared and Grant are already bound to Begin; callers never reconstruct
+// them from a peer response after a crash.
+type SourceEvidence struct {
+	View     View
+	Begin    Begin
+	Prepared Prepared
+	Grant    Grant
+}
+
+// ReadSourceEvidence returns one source transaction under control.lock. It is
+// recovery evidence, not permission to start a different transaction.
+func ReadSourceEvidence(root, tx string) (SourceEvidence, error) {
+	var evidence SourceEvidence
+	err := withTransaction(root, tx, func(s state, g zapgate.Gate) error {
+		if s.begin.Role != Source {
+			return ErrUnauthorized
+		}
+		evidence.View = s.view(g)
+		evidence.Begin = s.begin
+		evidence.Prepared = s.prepared
+		evidence.Grant = Grant{Tx: tx, Epoch: s.begin.Epoch, GrantHash: GrantDigest(tx, s.begin, s.prepared)}
+		return nil
+	})
+	return evidence, err
+}
+
+// CompleteSourceAck durably records the destination's acknowledgement and
+// applies the surrendered gate effect. It is idempotent after a lost append.
+func CompleteSourceAck(root, tx string) error {
+	evidence, err := ReadSourceEvidence(root, tx)
+	if err != nil {
+		return err
+	}
+	if evidence.View.Phase != "acked" {
+		if evidence.View.Phase != "granted" {
+			return ErrConflict
+		}
+		if err := Append(root, tx, Record{Phase: "acked"}); err != nil {
+			return err
+		}
+	}
+	return FinishSource(root, tx)
 }

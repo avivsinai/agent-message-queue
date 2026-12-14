@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 
+	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
-// Transaction commands inspect local evidence. Recover replays durable prepared operations; status and abort remain read-only.
+// Status reads evidence. Recover replays durable operations; abort acts only before grant.
 func zapRunInspection(op string, args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet(op, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -51,8 +54,19 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
 	}
 	if op == "recover" {
-		if err := zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees}); err != nil {
-			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		if isSourceRecoveryPhase(view) {
+			view, err = recoverSource(zapCommandContext(), *root, tx)
+		} else if view.Role == zaptx.Source {
+			err = errSourcePreGrantRecovery(*root, tx)
+		} else {
+			err = zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
+		}
+		if err != nil {
+			code := exitcode.ExitActionRequired
+			if errors.Is(err, context.DeadlineExceeded) || commanddial.IsIdleTimeout(err) {
+				code = exitcode.ExitTimeout
+			}
+			return reportRootError(err, code, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)
 		if err != nil {
@@ -64,21 +78,24 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		fmt.Printf("recovered %s phase %s epoch %d\n", tx, view.Phase, view.Epoch)
 		return 0
 	}
-	next := view.Next
 	if op == "abort" {
 		if !view.CanAbort() {
 			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --tx to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
 		}
-		next = "abort"
+		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		view, err = zaptx.Read(*root, tx)
+		if err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		if jsonOut {
+			return zapPrintJSON(view)
+		}
+		fmt.Printf("aborted %s; source admission reopened\n", tx)
+		return 0
 	}
-	if jsonOut {
-		return zapPrintJSON(struct {
-			Next     string `json:"next"`
-			ReadOnly bool   `json:"read_only"`
-		}{next, true})
-	}
-	fmt.Printf("read-only advice for %s, next step %s\n", tx, next)
-	return 0
+	return reportRootError(usage, exitcode.ExitUsage, jsonOut)
 }
 
 func zapPrintTransaction(view zaptx.View, jsonOut bool) int {

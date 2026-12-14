@@ -21,7 +21,7 @@ func zapRunPlan(args []string, jsonOut bool) int {
 	if err != nil {
 		return reportRootError(err, exitcode.ExitUsage, jsonOut)
 	}
-	p, err := planTransfer(zapCommandContext(), env, peer, waivers)
+	p, err := planTransfer(zapCommandContext(), env, peer, waivers, nil)
 	if err != nil {
 		code := exitcode.ExitActionRequired
 		if errors.Is(err, context.DeadlineExceeded) || commanddial.IsIdleTimeout(err) {
@@ -57,7 +57,7 @@ func zapRunPlan(args []string, jsonOut bool) int {
 	return 0
 }
 
-func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Handoff]bool) (planReport, error) {
+func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Handoff]bool, push *zapslot.Slot) (planReport, error) {
 	p := planReport{Peer: peer, Version: version}
 	slot, err := zapslot.Load(env)
 	if err != nil {
@@ -90,18 +90,10 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	if err != nil {
 		return p, err
 	}
-	if err := p.inspectQueue(m); err != nil {
-		return p, err
-	}
-	if err := p.inspectGit(ctx, slot.Workspace, slot.Control); err != nil {
-		return p, err
-	}
-	if err := p.Scope.checkTracker(ctx, slot.Workspace); err != nil {
-		return p, err
-	}
-	p.Handoffs, err = planHandoffs(slot.Root, p.roots, waivers)
-	if err != nil {
-		return p, err
+	if push == nil {
+		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
+			return p, err
+		}
 	}
 	probe := zaptx.Probe{Proto: 1, Env: env, SrcSlot: slot.Incarnation, TrackerRemote: p.Scope.Tracker.Remote}
 	var dst zaptx.ProbeOK
@@ -126,5 +118,31 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	if err := p.checkDestination(m, dst); err != nil {
 		return p, err
 	}
+	if push != nil {
+		if *push != slot {
+			return p, zapslot.ErrMoved
+		}
+		if err := p.settlePush(slot); err != nil {
+			return p, err
+		}
+		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
+			return p, err
+		}
+	}
 	return p, nil
+}
+
+func (p *planReport) inspectLocal(ctx context.Context, slot zapslot.Slot, m zapgate.Marker, waivers map[zapstate.Handoff]bool) error {
+	if err := p.inspectQueue(m); err != nil {
+		return err
+	}
+	if err := p.inspectGit(ctx, slot.Workspace, slot.Control); err != nil {
+		return err
+	}
+	if err := p.Scope.checkTracker(ctx, slot.Workspace); err != nil {
+		return err
+	}
+	var err error
+	p.Handoffs, err = planHandoffs(slot.Root, p.roots, waivers)
+	return err
 }

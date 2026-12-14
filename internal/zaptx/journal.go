@@ -557,8 +557,9 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		}
 		fenced := g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonTransferFence
 		openSource := s.begin.Role == Source && g.State == zapgate.StateOpen && g.Reason == ""
-		closingAbort := r.Phase == "aborted" && s.begin.Role == Source && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
-		allowedOpen := openSource && (r.Phase == "begin" || r.Phase == "fenced" || r.Phase == "aborted")
+		abort := r.Phase == "aborting" || r.Phase == "aborted"
+		closingAbort := abort && s.begin.Role == Source && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
+		allowedOpen := openSource && (r.Phase == "begin" || r.Phase == "fenced" || abort)
 		if s.prior != nil {
 			if !s.destinationGate(g) || !fenced && r.Phase != "begin" && r.Phase != "aborted" {
 				return ErrConflict
