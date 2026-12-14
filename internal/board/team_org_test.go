@@ -302,6 +302,7 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			{Session: "omega", Agents: []RosterAgent{
 				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-lead"}},
 				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-1"}},
+				{RosterEntry: RosterEntry{Session: "omega", Handle: "omega-unmeasured"}},
 			}},
 			{Session: "psi", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "psi", Handle: "psi-lead"}}}},
 			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder"}}}},
@@ -340,13 +341,24 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			team = &m.TeamPage.Org.Teams[i]
 		}
 	}
-	if team == nil || team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 2 || len(team.Coders) != 0 {
+	if team == nil || team.LeadNote != "no lead recorded" || team.SeatNote != "" || len(team.Others) != 3 || len(team.Coders) != 0 {
 		t.Fatalf("role-less team classification = %+v", team)
 	}
 	for _, seat := range team.Others {
+		if seat.Handle == "omega-unmeasured" {
+			if seat.Target != "" {
+				t.Fatalf("unmeasured role-less seat acquired a station target = %+v", seat)
+			}
+			continue
+		}
 		if seat.Target != stationPlateID("omega", seat.Handle) {
 			t.Fatalf("role-less seat target = %+v", seat)
 		}
+	}
+	var text strings.Builder
+	writeTeam(&text, m.TeamPage)
+	if !strings.Contains(text.String(), "role not declared: omega-unmeasured") {
+		t.Fatalf("recorded seat is missing its Role not declared group: %s", text.String())
 	}
 	m.LaunchSessions = []SessionInfo{{Name: "psi", Agents: []string{"psi-lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}}}
 	m.Conversations = []Conversation{{Session: "psi", Handle: "psi-lead", ID: "saved-psi", Source: "launch", State: "ready"}}

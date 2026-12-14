@@ -37,8 +37,38 @@ func (s Snapshot) fillTeam(m *Model) {
 		}
 	}
 	sessionIndex := make(map[string]int, len(seats.Sessions))
+	projectedSeats := make(map[usage.RosterKey]bool)
 	for i, session := range seats.Sessions {
 		sessionIndex[session.Session] = i
+		for _, seat := range session.Agents {
+			projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
+		}
+	}
+	for _, seat := range seats.NotOnTeam {
+		projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
+	}
+	// The shared projection drops unmeasured role-less seats. Recover only
+	// exact nonhuman roster seats backed by an open record for this Team view.
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			key := usage.RosterKey{Session: agent.Session, Handle: agent.Handle}
+			record, recorded := records[agent.Session]
+			if agent.Human || agent.Role != "" || projectedSeats[key] || !recorded || record.closed {
+				continue
+			}
+			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
+			if model, declared := record.models[key]; declared {
+				seat.Model = model
+			}
+			i, exists := sessionIndex[agent.Session]
+			if !exists {
+				i = len(seats.Sessions)
+				sessionIndex[agent.Session] = i
+				seats.Sessions = append(seats.Sessions, TeamSession{Session: agent.Session, Agents: []TeamSeat{}})
+			}
+			seats.Sessions[i].Agents = append(seats.Sessions[i].Agents, seat)
+			projectedSeats[key] = true
+		}
 	}
 	// Team-only recovery: a record keeps its exact role-less roster seats on
 	// Team. The launch check below decides closed-record eligibility. Coders
