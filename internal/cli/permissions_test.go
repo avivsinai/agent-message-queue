@@ -26,7 +26,7 @@ func permissionTestHome(t *testing.T) string {
 	if err := os.MkdirAll(amqhome.Under(home), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", binding.EnvPath} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)

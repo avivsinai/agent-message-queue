@@ -180,7 +180,7 @@ func TestGateLearningUnboundQueueRecordsWithoutPublishing(t *testing.T) {
 func TestGateLearningDisabledPolicyCreatesNoStateOrLock(t *testing.T) {
 	home, cwd, queue := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
-	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", binding.EnvPath} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
@@ -214,7 +214,7 @@ func TestGateLearningDisabledPolicyCreatesNoStateOrLock(t *testing.T) {
 func TestGateLearningBindingErrorKeepsGateDenial(t *testing.T) {
 	home, queue, cwd := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
-	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", binding.EnvPath} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
