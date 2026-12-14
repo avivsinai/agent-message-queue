@@ -416,7 +416,7 @@ func (x requestIndex) request(key string, now time.Time) Request {
 	r := Request{Message: m, Summary: summary, Age: RequestUndated, Recipients: []RequestRecipient{}, Tasks: x.tasks[key], Ruling: slices.Contains(m.Labels, "ruling")}
 	r.ReplyBy = replyTime(m)
 	created, dated := messageTime(m)
-	if dated && !r.Ruling && slices.Contains(m.To, reservedHuman) {
+	if dated && m.Kind == format.KindQuestion && !r.Ruling && slices.Contains(m.To, reservedHuman) {
 		r.ReplyBy = pausedDeadline(created, r.ReplyBy, x.s.AwayPeriods)
 	}
 	if dated && !created.After(now) {

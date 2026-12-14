@@ -148,16 +148,27 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 	if err := s.validateAwayPeriods(); err != nil {
 		return err
 	}
-	_, asks, _, _, _, _, _ := s.projectAsksAndDoorsAt(DefaultConfig(), time.Time{}, time.Time{})
 	type clock struct {
 		created time.Time
 		paused  time.Time
 	}
-	clocks := make([]clock, 0, len(asks))
-	for _, ask := range asks {
-		if ask.Human && !ask.Ruling && !ask.ReplyBy.IsZero() {
-			clocks = append(clocks, clock{created: ask.Opened, paused: pausedDeadline(ask.Opened, ask.ReplyBy, s.AwayPeriods)})
+	var clocks []clock
+	// Dismissal hides a row, but does not close its obligation. Retain every
+	// still-open non-ruling owner-question clock before that presentation filter.
+	for key, obligation := range s.allObligations(time.Time{}) {
+		if !obligation.Open() || obligation.Owner.Handle != reservedHuman {
+			continue
 		}
+		message := s.messageEnvelope(key)
+		if message.Kind != format.KindQuestion || slices.Contains(message.Labels, "ruling") {
+			continue
+		}
+		replyBy := replyTime(message)
+		if replyBy.IsZero() {
+			continue
+		}
+		created := obligation.Opener.RawTime.UTC()
+		clocks = append(clocks, clock{created: created, paused: pausedDeadline(created, replyBy, s.AwayPeriods)})
 	}
 	window := decidedWindow(s.Input.Config)
 	var historyErr error

@@ -212,6 +212,119 @@ func TestAwayRetentionKeepsIndexedDecisionAfterIncrementalCommit(t *testing.T) {
 	}
 }
 
+func TestAwayDoesNotPauseOwnerTodoDeadline(t *testing.T) {
+	created := requestNow.Add(-2 * time.Hour)
+	original := requestNow
+	todo := awayOwnerQuestion("owner-todo-deadline", created, original, true)
+	todo.Kind = format.KindTodo
+	state := requestSnapshot(todo)
+	state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: created.Add(time.Hour)}}
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	foundRequest := false
+	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
+		for _, request := range list {
+			if request.Message.ID == todo.ID {
+				foundRequest = true
+				if !request.ReplyBy.Equal(original) {
+					t.Fatalf("Requests moved todo deadline to %s, want %s", request.ReplyBy, original)
+				}
+			}
+		}
+	}
+	if !foundRequest {
+		t.Fatal("owner todo missing from Requests")
+	}
+	foundInbox := false
+	for _, item := range model.Inbox.Items {
+		if item.Title == todo.Subject {
+			foundInbox = true
+			if item.ReplyBy == nil || !item.ReplyBy.Equal(original) {
+				t.Fatalf("Inbox moved todo deadline to %v, want %s", item.ReplyBy, original)
+			}
+		}
+	}
+	if !foundInbox {
+		t.Fatal("owner todo missing from Inbox")
+	}
+	if got := state.Messages[todo.Key].ReplyBy; got != original.Format(time.RFC3339Nano) {
+		t.Fatalf("stored todo deadline changed to %s", got)
+	}
+}
+
+func TestAwayDismissCommitReattachKeepsPausedDeadline(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	created := now.Add(-2 * time.Hour)
+	original := now
+	entry := thread.Entry{ID: "dismissed-away-question", Thread: "p2p/lead__user", From: "lead", To: []string{"user"}, Kind: "question", Subject: "Keep paused", Body: "Choose", Created: created.Format(time.RFC3339Nano), ReplyBy: original.Format(time.RFC3339Nano)}
+	wire, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(wire))
+	if err := store.Commit(ctx, Acquisition{ProjectID: project, Messages: []Message{question}, Evidence: [][]byte{wire}, Input: Input{Config: DefaultConfig(), Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.update(ctx, func(state *Snapshot) error {
+		state.AwayPeriods = []AwayPeriod{{StartedAt: created, Until: created.Add(time.Hour)}}
+		state.Tasks["away-task"] = Task{ID: "away-task", Title: "Away task", Authority: "operator", OwnerFact: Item{Title: "Away task", State: StateRequested}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Apply(ctx, OwnerAction{Kind: "dismiss", MessageKey: question.Key}); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := thread.Entry{ID: "dismiss-commit-overlay", Thread: "work", From: "builder", To: []string{"lead"}, Kind: "status", Body: "next\n", Created: now.Format(time.RFC3339Nano)}
+	unrelatedWire, err := json.Marshal(unrelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedMessage := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", unrelated, evidenceDigest(unrelatedWire))
+	if err := store.Commit(ctx, Acquisition{ProjectID: project, Messages: []Message{unrelatedMessage}, Evidence: [][]byte{unrelatedWire}, Input: Input{Config: DefaultConfig(), Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: "away-task", MessageKey: question.Key}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 {
+		t.Fatal("dismiss and commit dropped the open question's away period")
+	}
+	model := state.Project(DefaultConfig(), now, "test")
+	paused := original.Add(time.Hour)
+	found := false
+	for _, list := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {
+		for _, request := range list {
+			if request.Message.ID == question.ID {
+				found = true
+				if !request.ReplyBy.Equal(paused) {
+					t.Fatalf("reattached question deadline = %s, want paused %s", request.ReplyBy, paused)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("reattached question missing from Requests")
+	}
+	foundInbox := false
+	for _, item := range model.Inbox.Items {
+		if item.Title == entry.Subject {
+			foundInbox = true
+			if item.ReplyBy == nil || !item.ReplyBy.Equal(paused) {
+				t.Fatalf("reattached Inbox deadline = %v, want paused %s", item.ReplyBy, paused)
+			}
+		}
+	}
+	if !foundInbox {
+		t.Fatal("reattached question missing from Inbox")
+	}
+}
+
 func TestAwayRetentionDropsPeriodsOutsideStaleQuestion(t *testing.T) {
 	for _, withDeadline := range []bool{true, false} {
 		created := requestNow.Add(-30 * 24 * time.Hour)
