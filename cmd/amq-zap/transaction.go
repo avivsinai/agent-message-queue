@@ -67,11 +67,11 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "recover" {
 		if isSourceRecoveryPhase(view) {
-			view, err = recoverSource(context.Background(), *root, tx)
+			view, err = recoverSource(zapCommandContext(), *root, tx)
 		} else if view.Role == zaptx.Source {
 			err = errSourcePreGrantRecovery(*root, tx)
 		} else {
-			err = zaptx.Activate(context.Background(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
+			err = zaptx.Activate(zapCommandContext(), *root, tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees})
 		}
 		if err != nil {
 			code := exitcode.ExitActionRequired
@@ -92,9 +92,9 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "abort" {
 		if !view.CanAbort() {
-			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap recover to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --tx to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
 		}
-		if err := abortSource(context.Background(), *root, tx); err != nil {
+		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}
 		view, err = zaptx.Read(*root, tx)

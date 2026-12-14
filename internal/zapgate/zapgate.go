@@ -87,7 +87,10 @@ func (r *Refusal) Error() string {
 	return fmt.Sprintf("ZAP_GATE_CLOSED: %s gate %s/%s; %s", r.Root, r.State, r.Reason, r.Remedy)
 }
 
-func remedyFor(reason, base string) string {
+func remedyFor(reason, base, env string) string {
+	if reason == ReasonRecovery && env != "" {
+		return "run amq-zap reconcile " + env
+	}
 	if reason == ReasonManualPause {
 		return "run amq-zap resume --root " + base
 	}
@@ -226,7 +229,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 		return nil, err
 	}
 	if g.State != StateOpen {
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	lockPath := filepath.Join(m.Control, AdmissionLockName)
 	// No O_CREATE: slot add already created the lock file.
@@ -248,7 +251,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 	if g.State != StateOpen {
 		_ = lock.Unlock(f)
 		_ = f.Close()
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	pinned, err := holdBase(base, m)
 	if err != nil {
@@ -784,7 +787,7 @@ func AcquireWriterLease(root string) (_ *WriterLease, admissionErr error) {
 	if g.State != StateOpen {
 		_ = lock.Unlock(f)
 		_ = f.Close()
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	// Hold the family base in zapfence.
 	pinned, err := holdBase(base, m)

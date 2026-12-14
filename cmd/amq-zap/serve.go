@@ -40,7 +40,7 @@ func zapRunServe(args []string) int {
 		zapUsage()
 		return 2
 	}
-	if err := zapServe(context.Background(), *root, os.Stdin, os.Stdout, nil); err != nil {
+	if err := zapServe(zapCommandContext(), *root, os.Stdin, os.Stdout, nil); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 6
 	}

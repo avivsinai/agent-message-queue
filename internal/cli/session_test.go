@@ -47,7 +47,7 @@ func TestSessionCreatePrefersLaunchRoster(t *testing.T) {
 	writeKnownAgentsConfig(t, base, []string{"alice"})
 	project := isolateSessionProject(t)
 	writeProjectAmqrc(t, project)
-	writeLaunchRoster(t, project, `{"schema":1,"agents":[{"handle":"claude","command":["claude"]}]}`)
+	writeLaunchRoster(t, project, `{"schema":1,"external":["observer"],"agents":[{"handle":"claude","command":["claude"]}]}`)
 	t.Chdir(project)
 
 	output, err := captureEnvStdout(t, func() error {
@@ -60,8 +60,12 @@ func TestSessionCreatePrefersLaunchRoster(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &result); err != nil {
 		t.Fatalf("decode: %v (%s)", err, output)
 	}
-	if !reflect.DeepEqual(result.Agents, []string{"claude"}) {
-		t.Fatalf("agents = %#v, want [claude] from launch.json", result.Agents)
+	// Review found that only the initial session provisioned external mailboxes.
+	if !reflect.DeepEqual(result.Agents, []string{"claude", "observer"}) {
+		t.Fatalf("agents = %#v, want [claude observer] from launch.json", result.Agents)
+	}
+	if _, err := os.Stat(filepath.Join(result.Path, "agents", "observer", "inbox", "new")); err != nil {
+		t.Fatalf("observer mailbox: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(result.Path, "agents", "claude", "inbox", "new")); err != nil {
 		t.Fatalf("claude mailbox: %v", err)

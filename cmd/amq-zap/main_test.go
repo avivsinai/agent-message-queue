@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -233,6 +234,53 @@ func TestZapSlotArgumentErrors(t *testing.T) {
 	for _, args := range [][]string{{"status", "--root", root, "unexpected"}, {"pause", "--root", root, "--control", root}} {
 		if code := run(args); code != 2 {
 			t.Errorf("%v: exit %d, want usage", args, code)
+		}
+	}
+}
+
+// Review found hundreds of config subprocesses in one zap transfer.
+func TestZapExportBoundsConfigReadsPerCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX Git shim")
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "init", "--allow-empty"},
+		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "side")},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "calls")
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	shim := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + quote(log) + "\nexec " + quote(git) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"first", "second"} {
+		if code := run([]string{"worktree", "export", "--repo", repo, filepath.Join(dir, name+".tar")}); code != 0 {
+			t.Fatalf("export exit %d", code)
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		global := strings.Count(string(calls), "config --global --get core.excludesFile")
+		filters := strings.Count(string(calls), "config --includes --null --name-only --get-regexp")
+		// Each checkout gets one metadata lookup and one fresh status lookup.
+		if global != 1 || filters != 4 {
+			t.Fatalf("export read global config %d times and filter config %d times", global, filters)
+		}
+		if err := os.Remove(log); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

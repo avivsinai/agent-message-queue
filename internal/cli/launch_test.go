@@ -369,3 +369,11 @@ func TestLaunchCloseUnknownFlagEmitsOneJSONDocument(t *testing.T) {
 		t.Fatalf("usage error: %v, output %q", err, out)
 	}
 }
+
+// Issue #2496: help omitted the interactive backends.
+func TestLaunchHelpListsBackends(t *testing.T) {
+	out, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"--help"}) })
+	if err != nil || !strings.Contains(out, "auto, cmux, ghostty, rex, tmux, commands") {
+		t.Fatalf("launcher help: %v\n%s", err, out)
+	}
+}

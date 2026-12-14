@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // ReclaimLocked changes the local binding after zaptx has durably recorded
@@ -72,4 +73,61 @@ func ReadReclaimGate(root string) (Marker, Gate, error) {
 func mustJSON(v any) []byte {
 	raw, _ := json.Marshal(v)
 	return raw
+}
+
+// WithRecoveryLocked admits only reconciliation of the journaled recovery
+// gate. The caller holds the environment and control locks. A true return
+// from reconcile means a separate discharge record is already durable.
+func WithRecoveryLocked(c *fsq.DeliveryRoot, m Marker, g Gate, reconcile func(*fsq.DeliveryRoot) (bool, error)) error {
+	if g.State != StateClosed || g.Reason != ReasonRecovery || g.Generation == ^uint64(0) || c.Base() != m.Control {
+		return ErrClosed
+	}
+	base := m.RootPath
+	return withIdleWriters(base, func() error {
+		return lock.WithExclusiveFileLock(filepath.Join(m.Control, AdmissionLockName), func() error {
+			verify := func() error {
+				if err := c.VerifyBase(); err != nil {
+					return err
+				}
+				now, marker, err := Status(base)
+				if err != nil || now != g || marker != m {
+					return ErrClosed
+				}
+				return requireNoStage(m)
+			}
+			if err := verify(); err != nil {
+				return err
+			}
+			id, err := fsq.SnapshotDeliveryRoot(base)
+			if err != nil {
+				return err
+			}
+			b, err := fsq.OpenDeliveryRoot(base, id)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = b.Close() }()
+			if err := CheckOutside(base, c.FileInfo()); err != nil {
+				return err
+			}
+			if err := CheckOutside(c.Base(), b.FileInfo()); err != nil {
+				return err
+			}
+			held, err := holdBase(base, m)
+			if err != nil {
+				return err
+			}
+			defer zapfence.Drop(held)
+			open, err := reconcile(b)
+			if err != nil || !open {
+				return err
+			}
+			if err := verify(); err != nil {
+				return err
+			}
+			g.State, g.Reason = StateOpen, ""
+			g.Generation++
+			return replaceGate(c, g)
+		})
+	})
 }
