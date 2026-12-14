@@ -36,7 +36,7 @@ func (s *commandStdin) start() {
 	}
 	_ = s.reader.Close()
 	s.result = make(chan error, 1)
-	// SHORTCUT: a reader that never reaches EOF keeps this goroutine alive;
+	// SHORTCUT: a reader that blocks in Read blocks the runner in finish;
 	// current callers use in-memory readers. Use an interruptible reader
 	// before adding streaming input.
 	go func() {
@@ -57,14 +57,10 @@ func (s *commandStdin) close() {
 	_ = s.writer.Close()
 }
 
-func (s *commandStdin) resultErr() error {
+func (s *commandStdin) finish() error {
 	if s == nil || s.result == nil {
 		return nil
 	}
-	select {
-	case err := <-s.result:
-		return err
-	default:
-		return nil
-	}
+	_ = s.writer.Close()
+	return <-s.result
 }

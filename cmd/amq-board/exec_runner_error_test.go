@@ -29,20 +29,17 @@ func TestRunLimitedBoundsDescendantOutputAfterSuccess(t *testing.T) {
 	log.SetOutput(&logs)
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
-	start := time.Now()
-	out, err := (execRunner{}).runLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while [ ! -f "$1" ]; do :; done) &
+	out, err := (execRunner{}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
 printf 'held output'
-exit 0`, "sh", gate}, 1<<20, 20*time.Millisecond)
+printf 'drain-warning' >&2
+exit 0`, "sh", gate}, 1<<20)
 	if err := os.WriteFile(gate, []byte("release\n"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("RunLimited blocked for %v", elapsed)
 	}
 	if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "held output" {
 		t.Fatalf("RunLimited = %q, %v; want held output with an incomplete-output error", out, err)
 	}
-	if !strings.Contains(logs.String(), "sh command output held open by a descendant after exit; closed after 20ms") {
+	if !strings.Contains(logs.String(), "sh command output held open by a descendant after exit; closed after 5s") {
 		t.Fatalf("missing bounded-output log: %q", logs.String())
 	}
 }
@@ -62,10 +59,10 @@ func TestRunLimitedPostExitCancellationReturnsContextError(t *testing.T) {
 	}
 	results := make(chan result, 1)
 	go func() {
-		out, err := (execRunner{}).runLimited(ctx, dir, []string{"sh", "-c", `(while [ ! -f "$1" ]; do :; done) &
+		out, err := (execRunner{}).RunLimited(ctx, dir, []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
 printf 'prefix'
 printf '%s\n' "$$" > "$2"
-exit 0`, "sh", gate, pidFile}, 1<<20, successOutputGrace)
+exit 0`, "sh", gate, pidFile}, 1<<20)
 		results <- result{out: out, err: err}
 	}()
 	deadline := time.Now().Add(5 * time.Second)

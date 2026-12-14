@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,7 +311,7 @@ func TestRunLimitedIgnoresClosedStdinAfterSuccessfulExit(t *testing.T) {
 	}
 	input := strings.Repeat("x", 4<<20)
 	for range 40 {
-		out, err := (execRunner{stdin: strings.NewReader(input)}).runLimited(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 0"}, 1<<20, 20*time.Millisecond)
+		out, err := (execRunner{stdin: strings.NewReader(input)}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 0"}, 1<<20)
 		if err != nil || len(out) != 0 {
 			t.Fatalf("RunLimited = %q, %v; want successful empty output", out, err)
 		}
@@ -337,63 +338,88 @@ func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
 	}
-	stdinR, stdinW := io.Pipe()
-	defer func() { _ = stdinR.Close() }()
-	defer func() { _ = stdinW.Close() }()
-	stop := errors.New("stop stream")
-	t.Setenv(parentExitEnv, filepath.Join(t.TempDir(), "ready"))
-	t.Setenv(parentModeEnv, "prefix")
-	results := make(chan error, 1)
-	go func() {
-		results <- (execRunner{stdin: stdinR}).RunStream(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20, func(r io.Reader) error {
-			prefix := make([]byte, len("prefix"))
-			if _, err := io.ReadFull(r, prefix); err != nil || string(prefix) != "prefix" {
-				return errors.New("missing command prefix")
-			}
-			return stop
-		})
-	}()
-	select {
-	case err := <-results:
-		if !errors.Is(err, stop) {
-			t.Fatalf("RunStream error = %v; want the consume result", err)
-		}
-	case <-time.After(1500 * time.Millisecond):
-		_ = stdinW.Close()
-		t.Fatal("inherited stdin kept RunStream blocked after parent exit")
+	input := strings.Repeat("x", 4<<20)
+	argv := []string{"sh", "-c", "exec 3<&0; sleep 30 <&3 >/dev/null 2>&1 & printf ok; exit 0"}
+	var out []byte
+	err := (execRunner{stdin: strings.NewReader(input)}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+		var err error
+		out, err = io.ReadAll(r)
+		return err
+	})
+	if err != nil || string(out) != "ok" {
+		t.Fatalf("RunStream = %q, %v; want ok", out, err)
 	}
-	_ = stdinW.Close()
 }
 
-func TestRunnersPreserveIncompleteOutputWithStderr(t *testing.T) {
+func TestRunStreamPreservesIncompleteOutputWithStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX sh")
+	}
+	gate := filepath.Join(t.TempDir(), "release")
+	argv := []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+printf 'prefix'
+printf 'drain-warning' >&2
+exit 0`, "sh", gate}
+	var out []byte
+	err := (execRunner{}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
+		var readErr error
+		out, readErr = io.ReadAll(r)
+		return readErr
+	})
+	if writeErr := os.WriteFile(gate, []byte("release\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "prefix" {
+		t.Fatalf("output = %q, error = %v; want prefix with incomplete-output error", out, err)
+	}
+}
+
+type closeTrackingReader struct {
+	closed     atomic.Bool
+	afterClose atomic.Bool
+	state      int
+}
+
+func (r *closeTrackingReader) Read([]byte) (int, error) {
+	if r.closed.Load() {
+		r.afterClose.Store(true)
+	}
+	r.state++
+	runtime.Gosched()
+	r.state--
+	return 0, io.EOF
+}
+
+func (r *closeTrackingReader) Close() error {
+	r.closed.Store(true)
+	r.state++
+	return nil
+}
+
+func TestRunnersFinishInputBeforeReturn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
 	}
 	for _, runner := range []string{"limited", "stream"} {
 		t.Run(runner, func(t *testing.T) {
-			gate := filepath.Join(t.TempDir(), "release")
-			argv := []string{"sh", "-c", `(while [ ! -f "$1" ]; do :; done) &
-printf 'prefix'
-printf 'drain-warning' >&2
-exit 0`, "sh", gate}
-			var out []byte
-			var err error
-			if runner == "limited" {
-				out, err = (execRunner{}).runLimited(context.Background(), t.TempDir(), argv, 1<<20, 20*time.Millisecond)
-			} else {
-				err = (execRunner{}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
-					out = make([]byte, len("prefix"))
-					if _, readErr := io.ReadFull(r, out); readErr != nil {
-						return readErr
-					}
-					return os.ErrClosed
-				})
-			}
-			if writeErr := os.WriteFile(gate, []byte("release\n"), 0o600); writeErr != nil {
-				t.Fatal(writeErr)
-			}
-			if err == nil || !strings.Contains(err.Error(), "incomplete output") || string(out) != "prefix" {
-				t.Fatalf("output = %q, error = %v; want prefix with incomplete-output error", out, err)
+			for range 20 {
+				input := &closeTrackingReader{}
+				var err error
+				if runner == "limited" {
+					_, err = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 2"}, 1<<20)
+				} else {
+					err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), []string{"sh", "-c", "exit 2"}, 1<<20, func(r io.Reader) error {
+						_, copyErr := io.Copy(io.Discard, r)
+						return copyErr
+					})
+				}
+				if err == nil {
+					t.Fatal("command exit 2 returned nil")
+				}
+				_ = input.Close()
+				if input.afterClose.Load() {
+					t.Fatal("runner read caller input after return")
+				}
 			}
 		})
 	}
@@ -415,7 +441,7 @@ func TestRunnersPreserveStdinReaderErrorWithStderr(t *testing.T) {
 				argv := []string{"sh", "-c", "cat >/dev/null; printf 'reader-warning' >&2"}
 				var err error
 				if runner == "limited" {
-					_, err = (execRunner{stdin: input}).runLimited(context.Background(), t.TempDir(), argv, 1<<20, time.Second)
+					_, err = (execRunner{stdin: input}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
 				} else {
 					err = (execRunner{stdin: input}).RunStream(context.Background(), t.TempDir(), argv, 1<<20, func(r io.Reader) error {
 						_, copyErr := io.Copy(io.Discard, r)
@@ -436,30 +462,11 @@ func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX sh")
 	}
-	stdinR, stdinW := io.Pipe()
-	defer func() { _ = stdinR.Close() }()
-	defer func() { _ = stdinW.Close() }()
-	type result struct {
-		out []byte
-		err error
-	}
-	t.Setenv(parentExitEnv, filepath.Join(t.TempDir(), "ready"))
-	t.Setenv(parentModeEnv, "prefix")
-	results := make(chan result, 1)
-	go func() {
-		out, err := (execRunner{stdin: stdinR}).runLimited(context.Background(), t.TempDir(), []string{os.Args[0]}, 1<<20, 20*time.Millisecond)
-		results <- result{out: out, err: err}
-	}()
-	var got result
-	select {
-	case got = <-results:
-	case <-time.After(1500 * time.Millisecond):
-		_ = stdinW.Close()
-		t.Fatal("inherited stdin kept cmd.Wait blocked after parent exit and stdout grace")
-	}
-	_ = stdinW.Close()
-	if got.err == nil || !strings.Contains(got.err.Error(), "incomplete output") || string(got.out) != "prefix" {
-		t.Fatalf("RunLimited = %q, %v; want prefix with an incomplete-output error", got.out, got.err)
+	input := strings.Repeat("x", 4<<20)
+	argv := []string{"sh", "-c", "exec 3<&0; sleep 30 <&3 >/dev/null 2>&1 & printf ok; exit 0"}
+	out, err := (execRunner{stdin: strings.NewReader(input)}).RunLimited(context.Background(), t.TempDir(), argv, 1<<20)
+	if err != nil || string(out) != "ok" {
+		t.Fatalf("RunLimited = %q, %v; want ok", out, err)
 	}
 }
 

@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -485,10 +484,10 @@ const successOutputGrace = 5 * time.Second
 // process group is killed and the pipes close within pipeCloseDelay, so a
 // descendant that holds stdout cannot carry the call past its deadline.
 func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error) {
-	return r.runLimited(ctx, dir, argv, maxOut, successOutputGrace)
+	return r.runLimited(ctx, dir, argv, maxOut)
 }
 
-func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, maxOut int, successGrace time.Duration) ([]byte, error) {
+func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	program := argv[0]
@@ -552,10 +551,8 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 	_ = stderrWriter.Close()
 	commandIn.start()
 	closeInput := commandIn.close
-	var forcedClose atomic.Bool
 	closeReaders := func() {
 		closeInput()
-		forcedClose.Store(true)
 		_ = stdoutReader.Close()
 		_ = stderrReader.Close()
 	}
@@ -592,7 +589,7 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 		time.AfterFunc(pipeCloseDelay, closeReaders)
 		<-copied
 	} else {
-		grace := time.NewTimer(successGrace)
+		grace := time.NewTimer(successOutputGrace)
 		select {
 		case <-copied:
 			_ = grace.Stop()
@@ -602,25 +599,23 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 			default:
 				closeReaders()
 				<-copied
-				log.Printf("amq-board: %s command output held open by a descendant after exit; closed after %s", argv[0], successGrace)
+				log.Printf("amq-board: %s command output held open by a descendant after exit; closed after %s", argv[0], successOutputGrace)
 			}
 		}
 	}
+	inputErr := commandIn.finish()
 	preserveError := false
 	outputErr := errors.Join(<-copyResults, <-copyResults)
-	if err == nil && (forcedClose.Load() || outputErr != nil) {
+	if err == nil && outputErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
 		} else {
-			if outputErr == nil {
-				outputErr = errors.New("output pipe closed before EOF")
-			}
 			err = fmt.Errorf("%s: incomplete output: %w", argv[0], outputErr)
 			preserveError = true
 		}
 	}
 	if err == nil {
-		if inputErr := commandIn.resultErr(); inputErr != nil {
+		if inputErr != nil {
 			err = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
 			preserveError = true
 		}
@@ -637,6 +632,7 @@ func (r execRunner) runLimited(ctx context.Context, dir string, argv []string, m
 			return nil, err
 		}
 		if preserveError {
+			logPrivateCommandError(argv, err)
 			return stdout.buf, err
 		}
 		// Structured JSON errors such as bd's no_beads_directory belong to
@@ -700,39 +696,87 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 		return err
 	}
 	defer commandIn.close()
-	pipe, err := cmd.StdoutPipe()
+	pipeReader, pipeWriter, err := os.Pipe()
 	if err != nil {
 		return err
 	}
+	defer func() { _ = pipeReader.Close() }()
+	defer func() { _ = pipeWriter.Close() }()
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stderrReader.Close() }()
+	defer func() { _ = stderrWriter.Close() }()
 	var stderr tailBuffer
-	cmd.Stderr = &stderr
+	cmd.Stdout, cmd.Stderr = pipeWriter, stderrWriter
 	killProcessGroupOnCancel(cmd)
-	cmd.WaitDelay = pipeCloseDelay
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	_ = pipeWriter.Close()
+	_ = stderrWriter.Close()
+	stderrDone := make(chan struct{})
+	stderrResults := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(&stderr, stderrReader)
+		stderrResults <- copyErr
+		close(stderrDone)
+	}()
 	commandIn.start()
 	stopInputClose := context.AfterFunc(ctx, func() {
 		time.AfterFunc(pipeCloseDelay, commandIn.close)
 	})
 	defer stopInputClose()
-	lr := &limitReader{r: pipe, max: maxOut, overflow: cancel}
+	consumeDone := make(chan struct{})
+	type waitResult struct {
+		err        error
+		incomplete bool
+	}
+	waitResults := make(chan waitResult, 1)
+	drainDone := make(chan struct{})
+	go func() {
+		<-consumeDone
+		<-stderrDone
+		close(drainDone)
+	}()
+	go func() {
+		waitErr := cmd.Wait()
+		timer := time.NewTimer(pipeCloseDelay)
+		incomplete := false
+		select {
+		case <-drainDone:
+			_ = timer.Stop()
+		case <-timer.C:
+			incomplete = waitErr == nil
+			_ = pipeReader.Close()
+			_ = stderrReader.Close()
+		}
+		waitResults <- waitResult{err: waitErr, incomplete: incomplete}
+	}()
+	lr := &limitReader{r: pipeReader, max: maxOut, overflow: cancel}
 	consumeErr := consume(lr)
 	cancelledByConsume := false
 	if consumeErr != nil {
 		cancelledByConsume = true
-		cancel()
 	} else {
-		_, _ = io.Copy(io.Discard, lr)
+		_, consumeErr = io.Copy(io.Discard, lr)
 	}
-	waitErr := cmd.Wait()
+	close(consumeDone)
+	if consumeErr != nil {
+		cancel()
+	}
+	wait := <-waitResults
+	waitErr := wait.err
+	stderrErr := <-stderrResults
+	inputErr := commandIn.finish()
 	preserveWaitErr := false
-	if errors.Is(waitErr, exec.ErrWaitDelay) || errors.Is(consumeErr, os.ErrClosed) {
-		waitErr = fmt.Errorf("%s: incomplete output: %w", argv[0], errors.Join(waitErr, consumeErr))
+	if wait.incomplete && errors.Join(consumeErr, stderrErr) != nil {
+		waitErr = fmt.Errorf("%s: incomplete output: %w", argv[0], errors.Join(consumeErr, stderrErr))
 		preserveWaitErr = true
 	}
 	if waitErr == nil {
-		if inputErr := commandIn.resultErr(); inputErr != nil {
+		if inputErr != nil {
 			waitErr = fmt.Errorf("%s: stdin: %w", argv[0], inputErr)
 			preserveWaitErr = true
 		}
