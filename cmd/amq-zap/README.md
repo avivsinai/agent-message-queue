@@ -184,6 +184,50 @@ amq-bridge dial set --root "$root" --peer hostb \
 amq-bridge dial show --root "$root" --peer hostb
 ```
 
+### Local command transport (no SSH)
+
+The saved dial is any operator command, not only `ssh`. `amq-bridge peer
+pair` and `amq-bridge dial set` both accept any trailing `-- ARGV`. The
+only contract is that the command must start `amq-zap serve` inside the
+destination sandbox and pass a binary stream over stdin/stdout with no
+terminal attached. A container exec or a small wrapper script that
+switches into the sandbox root both satisfy this.
+
+Use this path when the destination sandbox has no SSH daemon (for
+example, a container scheduled by an external orchestrator). The
+operator pre-stages the destination before pairing: one checkout, one
+empty queue, one durable control directory, and one registered slot.
+Automatic provisioning, trust enrollment, and live surrender are out of
+scope for this recipe.
+
+1. On the destination, prepare the checkout, the empty queue root, the
+   control directory and the slot (see [Register the
+   slots](#register-the-slots)). Note the absolute queue root and the
+   absolute path to `amq-bridge` inside the sandbox.
+2. On A, pair with a command that runs the remote `amq-zap` inside the
+   prepared sandbox. The example uses a generic wrapper; replace it with
+   your container exec or equivalent.
+
+   ```sh
+   amq-bridge peer pair --root "$root" --dial hostb \
+     --allow-in builder --remote-allow-in builder \
+     --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+     /usr/local/bin/sandbox-exec --sandbox demo
+   ```
+
+3. Save the dial with the same command. Pairing does not save it.
+
+   ```sh
+   amq-bridge dial set --root "$root" --peer hostb \
+     --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+     /usr/local/bin/sandbox-exec --sandbox demo
+   ```
+
+Reconnects reuse the same saved dial, the same slot, the same identity
+and the same journal. A new allocation with a different identity cannot
+continue a move: the pinned peer key refuses the handshake
+(`PEER_NOT_PINNED`, covered by `internal/zapwire/transport_test.go`).
+
 ### Hand off work and stop writers
 
 On the current owner, have each seat save its files and send itself a
