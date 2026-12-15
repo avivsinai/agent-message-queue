@@ -3,6 +3,7 @@ package board
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -74,9 +75,21 @@ func (s Store) OwnerInstructionStateRevision() (string, error) {
 	if !info.Mode().IsRegular() || info.Size() > ownerInstructionStateLimit {
 		return "unavailable", nil
 	}
-	version, _, err := fsq.LstatVersion(path, time.Now())
+	version, stable, err := fsq.LstatVersion(path, time.Now())
 	if err != nil {
 		return "", err
+	}
+	if !stable {
+		data, err := fsq.ReadRegularNoFollowBounded(path, ownerInstructionStateLimit)
+		if err != nil {
+			return "unavailable", nil
+		}
+		var doc ownerInstructionState
+		if json.Unmarshal(data, &doc) != nil || doc.Schema != ownerInstructionStateSchema || doc.Revision != revision {
+			return "unavailable", nil
+		}
+		sum := sha256.Sum256(data)
+		return revision + " content:" + hex.EncodeToString(sum[:]), nil
 	}
 	identity, err := json.Marshal(version.Fields())
 	if err != nil {
