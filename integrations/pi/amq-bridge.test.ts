@@ -804,16 +804,23 @@ for (const mode of ["saved", "refused"] as const) {
 		fs.mkdirSync(dir, { mode: 0o700 });
 		const helper = path.join(dir, "helper.cjs");
 		fs.writeFileSync(helper, mode === "refused"
-			? `process.stdout.write("refused\\n");`
-			: `process.stdout.write("ready\\n");
-let input = "";
+			? `process.stdout.write("ref");
+setImmediate(() => process.stdout.write("used\\n"));`
+			: `let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { input += chunk; });
-process.stdin.on("end", () => {
-  if (input !== "owner instruction") process.exitCode = 2;
-  process.stdout.write("saved\\n");
+process.stdout.write("re");
+setImmediate(() => {
+  process.stdout.write("ady\\n");
+  process.stdin.on("end", () => {
+    if (input !== "owner instruction") process.exitCode = 2;
+    process.stdout.write("sa");
+    setImmediate(() => process.stdout.write("ved\\n"));
+  });
 });`);
 		let calls = 0;
+		let ready = false;
+		let earlyWords = "";
 		let finish: () => void = () => {};
 		const completion = new Promise<void>((resolve) => { finish = resolve; });
 		t.mock.method(childProcess, "execFile", (
@@ -823,15 +830,23 @@ process.stdin.on("end", () => {
 			callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
 		) => {
 			calls += 1;
-			return realExecFile(process.execPath, [helper], options, (error, stdout, stderr) => {
+			const child = realExecFile(process.execPath, [helper], options, (error, stdout, stderr) => {
 				callback(error, stdout, stderr);
 				finish();
 			});
+			child.stdout?.on("data", (chunk: Buffer) => {
+				if (String(chunk) === "ready\n") ready = true;
+			});
+			child.stdin?.on("data", (chunk: Buffer) => {
+				if (!ready) earlyWords += String(chunk);
+			});
+			return child;
 		});
 		try {
 			await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
 			await completion;
 			assert.equal(calls, 1, "the expected real helper invocation arrived");
+			assert.equal(earlyWords, "", "no words precede the readiness newline");
 			assert.deepEqual(h.notices, []);
 		} finally {
 			await h.done();
