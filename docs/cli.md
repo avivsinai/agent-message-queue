@@ -1545,7 +1545,7 @@ Usage:
 
 List owner records and their lifecycle. --state open selects explicitly promoted open records.
 Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
-The open filter reads current headers; file size and mtime never substitute for lifecycle evidence.
+The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
 Options:
   -ignore-session-pin

@@ -189,20 +189,23 @@ Run `amq instruction list --json` from the owner terminal to read every record
 and its lifecycle in one command. It uses the same owner-routing and pinned-root
 checks as `instruction show`, does not claim messages, and returns `[]` when no
 records exist. Add `--state open` to read only explicitly promoted open records.
-That mode reads every current candidate header before using lifecycle
-evidence. Size and modification time do not prove that a replaced file is
-unchanged, so no cached negative flag can hide a new promotion. Empty and
-legacy-only roots write no derived files. The board runs this command only
-when its held publication contains lifecycle evidence. An unreadable source
-uses the existing not-read state and never retains stale open rows. No mailbox
-message is modified. Only candidate records get the fail-closed lifecycle
-projection.
+That mode reuses a header only when its settled device, inode and ctime
+identity is unchanged. A recent file is always read, so same-size,
+same-mtime replacement cannot hide a new promotion. Platforms without a
+kernel change time always read. Empty and legacy-only roots write no derived
+files. The board runs this command only when its held publication contains
+lifecycle evidence, and an idle watch with no history delta reuses the held
+owner result without starting the child. An unreadable source uses the
+existing not-read state and never retains stale open rows. No mailbox message
+is modified. Only candidate records get the fail-closed lifecycle projection.
 
 Instruction rows are owner-only. They stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
-no instruction rows in static HTML or JSON. A missing, corrupt, or mismatched
-sidecar is not-read evidence. The sidecar uses the same local OS-user trust
+no instruction rows in static HTML or JSON. Shared history `derived.summary`
+can retain capture words on main and in this version; that existing storage
+limit is unchanged. A missing, corrupt, or mismatched sidecar is not-read
+evidence. The sidecar uses the same local OS-user trust
 model as the queue files; another process running as that user can forge it.
 Floor alerts name the instruction and elapsed time but never its words;
 details stay in the authenticated owner view. Progress resets only for the
