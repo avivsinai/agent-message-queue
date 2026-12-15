@@ -260,6 +260,7 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	// the text of the granted request whose stub raised it.
 	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, captureSeats, stderr))
 	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, c.root, captureSeats, stderr))
+	server.SetCaptureSeats(captureSeats, *me)
 	ep.SetBindingChangedHandler(server.RevokeCaptureBindings)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

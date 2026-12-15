@@ -720,25 +720,33 @@ func SessionForPID(pid int) (Session, error) {
 // is a reused pid's leftover, never this process's, and is refused; so is a
 // missing entry.
 func SessionOfProcess(configDir string, pid int, started time.Time) (Session, error) {
-	reg, err := readSessionRegistry(configDir, pid)
+	reg, err := sessionRegistryForProcess(configDir, pid, started)
 	if err != nil {
 		return Session{}, err
 	}
+	return sessionOf(configDir, reg), nil
+}
+
+func sessionRegistryForProcess(configDir string, pid int, started time.Time) (*sessionRegistry, error) {
+	reg, err := readSessionRegistry(configDir, pid)
+	if err != nil {
+		return nil, err
+	}
 	if reg == nil {
-		return Session{}, fmt.Errorf("no Claude session registry entry for pid %d", pid)
+		return nil, fmt.Errorf("no Claude session registry entry for pid %d", pid)
 	}
 	written := time.UnixMilli(reg.UpdatedAt)
 	if reg.UpdatedAt <= 0 {
 		fi, err := os.Lstat(filepath.Join(registryDir(configDir), strconv.Itoa(pid)+".json"))
 		if err != nil {
-			return Session{}, err
+			return nil, err
 		}
 		written = fi.ModTime()
 	}
 	if written.Before(started) {
-		return Session{}, fmt.Errorf("the Claude session registry entry for pid %d predates its process", pid)
+		return nil, fmt.Errorf("the Claude session registry entry for pid %d predates its process", pid)
 	}
-	return sessionOf(configDir, reg), nil
+	return reg, nil
 }
 
 // sessionOf is the session reg names under the Claude config dir dir.

@@ -14,6 +14,14 @@ import (
 // state directory. It is a variable so link add tests record the start
 // instead of running the test binary as the endpoint.
 var startEndpoint = func(root, stateDir string) error {
+	return startEndpointWithArgs(root, stateDir, nil)
+}
+
+var startCaptureEndpoint = func(root, stateDir, seat string) error {
+	return startEndpointWithArgs(root, stateDir, []string{"--me", "remote", "--capture-seat", seat})
+}
+
+func startEndpointWithArgs(root, stateDir string, extra []string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -26,7 +34,8 @@ var startEndpoint = func(root, stateDir string) error {
 		return err
 	}
 	defer func() { _ = logFile.Close() }()
-	cmd := exec.Command(self, "up", "--root", root)
+	args := append([]string{"up", "--root", root}, extra...)
+	cmd := exec.Command(self, args...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

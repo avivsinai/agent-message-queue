@@ -51,11 +51,19 @@ The default is the endpoint's `--me` handle. Use the endpoint's own `remote`
 handle and list capture seats explicitly. Running with `--me lead` makes the
 endpoint import lead's mailbox, including ordinary mail.
 
+On macOS, `amq-remote instruction capture setup --root ROOT --seat SEAT`
+proves the seat's managed wake owner against the live Claude process, attaches
+without a phone binding, and writes capture configuration from the live
+attachment. It never installs a hook. A running endpoint must already allow
+the seat; otherwise setup refuses before writing and prints the restart command
+with the endpoint's reported union of capture seats.
+
 ## Commands
 
 ```text
 amq-remote serve
 amq-remote up
+amq-remote instruction capture setup
 amq-remote sessions
 amq-remote inspect TARGET
 amq-remote submit TARGET

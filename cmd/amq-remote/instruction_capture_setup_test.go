@@ -1,0 +1,306 @@
+//go:build darwin
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/remote/core"
+	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
+	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
+	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+)
+
+type captureSetupFixture struct {
+	rootPath  string
+	stateDir  string
+	home      string
+	candidate registry.Candidate
+	native    claude.Session
+	server    *ipc.Server
+}
+
+func newCaptureSetupFixture(t *testing.T, seats ...string) *captureSetupFixture {
+	t.Helper()
+	rootPath := testenv.ShortSocketDir(t, "cs")
+	if err := fsq.EnsureRootDirs(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(rootPath, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(rootPath, "meta", "config.json"), config.Config{Agents: []string{"lead", "team-lead"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	for _, env := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(env, "")
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("AM_ROOT", rootPath)
+	t.Setenv("AM_ME", "user")
+	t.Setenv("AMQ_GLOBAL_ROOT", filepath.Join(home, ".amq-global"))
+	fakeClaudeSocket(t, home, rootPath)
+	stateDir := filepath.Join(rootPath, stateDirName)
+	raw, err := json.Marshal(map[string]any{"pid": os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := claude.Factory(context.Background(), registry.FactoryConfig{StateDir: stateDir, Target: "cc-owner", Config: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := requests.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := core.New(core.Config{Store: store})
+	ep.Register(attachment)
+	server, err := ipc.Listen(stateDir, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetRegistrar(liveRegistrar(rootPath, stateDir, "remote", ep))
+	server.SetCaptureSeats(seats, "remote")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = server.Serve(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; _ = ep.Close(); _ = store.Close() })
+	candidate := registry.Candidate{Kind: "claude", Target: "cc-owner", Config: raw}
+	native := claude.Session{ID: "sess-abc"}
+	oldCandidate := captureOwnerCandidateForSetup
+	captureOwnerCandidateForSetup = func(string, string) (registry.Candidate, claude.Session, error) {
+		return candidate, native, nil
+	}
+	t.Cleanup(func() { captureOwnerCandidateForSetup = oldCandidate })
+	return &captureSetupFixture{rootPath: rootPath, stateDir: stateDir, home: home, candidate: candidate, native: native, server: server}
+}
+
+func (f *captureSetupFixture) call(t *testing.T, seat string) (map[string]any, int, error) {
+	t.Helper()
+	out, code, err := runInstructionCaptureSetup([]string{"--root", f.rootPath, "--seat", seat, "--json"}, &jsonProbe{})
+	result, _ := out.(map[string]any)
+	return result, code, err
+}
+
+func (f *captureSetupFixture) readConfig(t *testing.T, seat string) instruction.CaptureConfig {
+	t.Helper()
+	identity, err := fsq.SnapshotDeliveryRoot(f.rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(f.rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	cfg, err := instruction.ReadCaptureConfig(root, seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	out, code, err := fixture.call(t, "lead")
+	if err != nil || code != 0 {
+		t.Fatalf("setup code=%d err=%v", code, err)
+	}
+	cfg := fixture.readConfig(t, "lead")
+	attachment := out["attachment"].(map[string]any)
+	if !cfg.Enabled || cfg.TargetID != "cc-owner" || cfg.NativeSession != "sess-abc" || cfg.Instance != attachment["instance"] {
+		t.Fatalf("capture config = %#v, attachment = %#v", cfg, attachment)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.home, ".amq", "remote", "binding.json")); !os.IsNotExist(err) {
+		t.Fatalf("setup created a phone binding: %v", err)
+	}
+	manifestFile, err := manifest.Load(manifest.DefaultPath(fixture.stateDir))
+	if err != nil || len(manifestFile.Adapters) != 1 {
+		t.Fatalf("manifest = %#v, err=%v", manifestFile, err)
+	}
+	out, code, err = fixture.call(t, "lead")
+	if err != nil || code != 0 || out["configuration_changed"] != false {
+		t.Fatalf("idempotent setup out=%#v code=%d err=%v", out, code, err)
+	}
+	manifestFile, err = manifest.Load(manifest.DefaultPath(fixture.stateDir))
+	if err != nil || len(manifestFile.Adapters) != 1 {
+		t.Fatalf("second run duplicated manifest entry: %#v, %v", manifestFile, err)
+	}
+}
+
+func TestInstructionCaptureSetupNeedsOnlyRootAndSeat(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	out, code, err := runInstructionCaptureSetup([]string{"--root", fixture.rootPath, "--seat", "lead"}, &jsonProbe{})
+	if err != nil || code != 0 || out == nil {
+		t.Fatalf("ROOT+SEAT setup out=%#v code=%d err=%v", out, code, err)
+	}
+}
+
+func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	identity, err := fsq.SnapshotDeliveryRoot(fixture.rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(fixture.rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead", RootNamespace: fixture.rootPath,
+		Harness: "claude", NativeSession: "old-session", TargetID: "old-target", Instance: "old-instance",
+		MaxRecords: instruction.DefaultMaxRecords, MaxAgeSeconds: 100}
+	if err := instruction.WriteCaptureConfig(root, old); err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	out, code, err := fixture.call(t, "lead")
+	if err != nil || code != 0 || out["previous_binding"] == nil {
+		t.Fatalf("previous binding out=%#v code=%d err=%v", out, code, err)
+	}
+	cfg := fixture.readConfig(t, "lead")
+	if cfg.TargetID != "cc-owner" || cfg.MaxAgeSeconds != 100 {
+		t.Fatalf("replacement did not preserve retention: %#v", cfg)
+	}
+}
+
+func TestInstructionCaptureSetupRefusesSecondSeatBeforeWrites(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	_, code, err := fixture.call(t, "team-lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "--capture-seat 'lead' --capture-seat 'team-lead'") {
+		t.Fatalf("second-seat refusal code=%d err=%v", code, err)
+	}
+	if _, statErr := os.Stat(manifest.DefaultPath(fixture.stateDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("preflight wrote manifest: %v", statErr)
+	}
+	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
+		t.Fatal("preflight wrote capture config")
+	}
+}
+
+func TestInstructionCaptureSetupRechecksAllowlistAfterAttach(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "team-lead")
+	oldFeatures := captureEndpointFeatures
+	calls := 0
+	captureEndpointFeatures = func(stateDir string) (ipc.Features, bool, error) {
+		calls++
+		if calls == 2 {
+			return ipc.Features{EndpointHandle: "remote", CaptureSeats: []string{"lead"}}, true, nil
+		}
+		return oldFeatures(stateDir)
+	}
+	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
+	_, code, err := fixture.call(t, "team-lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "allowlist changed") {
+		t.Fatalf("allowlist race code=%d err=%v", code, err)
+	}
+	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
+		t.Fatal("allowlist race wrote capture config")
+	}
+}
+
+func TestInstructionCaptureSetupRejectsOldEndpointBeforeWrites(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	oldFeatures := captureEndpointFeatures
+	captureEndpointFeatures = func(string) (ipc.Features, bool, error) { return ipc.Features{}, true, nil }
+	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
+	_, code, err := fixture.call(t, "lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "cannot prove its capture seats") {
+		t.Fatalf("old endpoint code=%d err=%v", code, err)
+	}
+	if _, statErr := os.Stat(manifest.DefaultPath(fixture.stateDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("old-endpoint refusal wrote manifest: %v", statErr)
+	}
+}
+
+func TestInstructionCaptureSetupRejectsNativeMismatch(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	oldCandidate := captureOwnerCandidateForSetup
+	captureOwnerCandidateForSetup = func(string, string) (registry.Candidate, claude.Session, error) {
+		return fixture.candidate, claude.Session{ID: "different-session"}, nil
+	}
+	t.Cleanup(func() { captureOwnerCandidateForSetup = oldCandidate })
+	_, code, err := fixture.call(t, "lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "expected \"different-session\"") {
+		t.Fatalf("native mismatch code=%d err=%v", code, err)
+	}
+	if cfg := fixture.readConfig(t, "lead"); cfg.Enabled {
+		t.Fatal("native mismatch wrote capture config")
+	}
+}
+
+func TestInstructionCaptureSetupReportsPromptRemovedWithoutInstalling(t *testing.T) {
+	fixture := newCaptureSetupFixture(t, "lead")
+	settings := filepath.Join(fixture.home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(fixture.home, "amq-remote")
+	if _, err := claude.OptInPromptHook(fixture.home, settings, bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := claude.OptOutHook(settings, claude.HookPrompt); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, code, err := fixture.call(t, "lead")
+	if err != nil || code != 0 {
+		t.Fatalf("prompt_removed setup code=%d err=%v", code, err)
+	}
+	hook := out["hook"].(map[string]any)
+	if hook["prompt_removed"] != true || !strings.Contains(hook["note"].(string), "automatic repair will not restore") {
+		t.Fatalf("hook output = %#v", hook)
+	}
+	after, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("setup installed or changed the prompt hook")
+	}
+}
+
+func TestCaptureOwnerCandidateRequiresWakeOwner(t *testing.T) {
+	root := t.TempDir()
+	if _, _, err := captureOwnerCandidate(root, "lead"); err == nil || !strings.Contains(err.Error(), "no verified live AMQ wake owner") {
+		t.Fatalf("missing wake owner error = %v", err)
+	}
+}
+
+func TestCaptureAttachmentInstanceRefusesDuplicateMatches(t *testing.T) {
+	old := capturePromptEndpoints
+	capturePromptEndpoints = func(string, string) []claude.PromptEndpoint {
+		return []claude.PromptEndpoint{{StateDir: "/root/extensions/remote", Target: "cc", Instance: "one"},
+			{StateDir: "/root/extensions/remote", Target: "cc", Instance: "two"}}
+	}
+	t.Cleanup(func() { capturePromptEndpoints = old })
+	if _, err := captureAttachmentInstance("/root/extensions/remote", "cc", "sess"); err == nil {
+		t.Fatal("duplicate attachment sentinels were accepted")
+	}
+}
+
+func TestInstructionCaptureSetupRefusesUnsupportedPlatform(t *testing.T) {
+	old := captureSetupGOOS
+	captureSetupGOOS = "windows"
+	t.Cleanup(func() { captureSetupGOOS = old })
+	root := t.TempDir()
+	out, code, err := runInstructionCaptureSetup([]string{"--root", root, "--seat", "lead", "--json"}, &jsonProbe{})
+	if out != nil || code == 0 || err == nil || !strings.Contains(err.Error(), "unsupported") {
+		t.Fatalf("unsupported platform out=%#v code=%d err=%v", out, code, err)
+	}
+}

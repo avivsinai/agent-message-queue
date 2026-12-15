@@ -27,6 +27,27 @@ provenance remains `missing_provenance`.
 
 ## Observe an owner terminal
 
+On macOS, an unpinned owner can configure a live managed Claude tab with one
+command:
+
+```sh
+amq-remote instruction capture setup --root /path/to/queue --seat lead
+```
+
+The seat must have a live AMQ wake owner. Setup proves that owner against the
+native process and its registry entry, attaches the tab without creating a
+phone binding, takes the attachment instance from its sentinel, and writes the
+existing capture configuration. The endpoint runs under its own `remote`
+handle. If a running endpoint does not allow the seat, setup refuses before
+writing and prints the restart command with the endpoint's reported seat union.
+It rechecks the allowlist after attachment before writing configuration.
+
+Setup enables AMQ inspect, submit, IPC, and the prompt-capture sentinel for the
+tab. It does not install or repair hooks. Its output reports the prompt-hook
+state and any explicit installation remedy, including when the owner previously
+removed the hook. It also prints a JSON group for a tab started with custom
+`--settings`.
+
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
 owner authority from a name, role, paragraph, or the reserved `user` handle.
