@@ -7,15 +7,36 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
+	home, err := amqhome.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A host-owned user role also exposes its wrapper before trust. Keep the
+	// project-symlink assertions below, then remove that shadow for this check.
+	wrapperPath := filepath.Join(t.TempDir(), "provider-gateway")
+	if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := `{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume","wrapper":{"executable":` + strconv.Quote(wrapperPath) + `,"args":["--profile","team-gateway"]}}`
+	userRole := filepath.Join(home, "roles", "claude.json")
+	if err := os.MkdirAll(filepath.Dir(userRole), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userRole, []byte(role), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	launchIsTerminal = func() bool { return true }
 	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
 	// The seat names a role whose file is a symbolic link; the trust question
@@ -55,6 +76,37 @@ func TestLaunchPathDeclaredPlanOnlyEmitsCoopExec(t *testing.T) {
 	if !strings.Contains(stdout, `"role": "claude"`) || !strings.Contains(stdout, `"role_file": `+string(roleFile)) ||
 		!strings.Contains(stdout, `"role_file_resolved": `+string(roleFileResolved)) {
 		t.Fatalf("trust question did not name the role and its files: %s", stdout)
+	}
+	if !strings.Contains(stdout, "coop exec") {
+		t.Fatalf("project-role plan_only launch did not emit coop exec: %s", stdout)
+	}
+	if err := os.Remove(roleLink); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err = captureEnvOutput(t, func() error { return runLaunch([]string{}) })
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("user-role launch exit=%d err=%v output=%s", GetExitCode(err), err, stdout)
+	}
+	roleFile, _ = json.Marshal(userRole)
+	if !strings.Contains(stdout, `"role_file": `+string(roleFile)) {
+		t.Fatalf("trust question did not name the user role: %s", stdout)
+	}
+	var preview struct {
+		Agents []struct {
+			Wrapper *launch.Wrapper `json:"wrapper"`
+		} `json:"agents"`
+	}
+	start, end := strings.Index(stdout, "{"), strings.LastIndex(stdout, "}")
+	if start < 0 || end <= start {
+		t.Fatalf("user-role trust question has no JSON plan: %s", stdout)
+	}
+	if err := json.Unmarshal([]byte(stdout[start:end+1]), &preview); err != nil {
+		t.Fatalf("decode user-role trust preview: %v\n%s", err, stdout)
+	}
+	if len(preview.Agents) != 1 || preview.Agents[0].Wrapper == nil ||
+		preview.Agents[0].Wrapper.Executable != wrapperPath ||
+		!slices.Equal(preview.Agents[0].Wrapper.Args, []string{"--profile", "team-gateway"}) {
+		t.Fatalf("trust question did not name the user role wrapper: %s", stdout)
 	}
 	if !strings.Contains(stdout, "coop exec") {
 		t.Fatalf("plan_only launch did not emit coop exec: %s", stdout)
