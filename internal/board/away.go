@@ -254,7 +254,11 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 			historyErr = err
 			return false
 		}
-		if !s.awayPausedDecision(message, now) {
+		if !slices.Contains(message.To, reservedHuman) {
+			return true
+		}
+		decision, ok, _ := readDecision(message)
+		if !ok || decision.Decided == "" || decision.IsOneWayDoor() {
 			return true
 		}
 		clocks = append(clocks, clock{created: created, paused: paused})

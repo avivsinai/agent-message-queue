@@ -2223,6 +2223,7 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	// direct owner replies without retaining unrelated history.
 	now := time.Now().UTC()
 	pausedDecisions := map[string]bool{}
+	pausedThreads := map[string]bool{}
 	p.HistoryRange(func(m Message) bool {
 		if m.Kind != format.KindDecision || m.From == reservedHuman {
 			return true
@@ -2243,6 +2244,7 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 		}
 		if s.awayPausedDecision(full, now) {
 			pausedDecisions[m.ID] = true
+			pausedThreads[m.Thread] = true
 			held[m.Key] = true
 		}
 		return true
@@ -2250,8 +2252,8 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	if loadErr != nil {
 		return nil, loadErr
 	}
-	if len(pausedDecisions) > 0 {
-		p.HistoryRange(func(m Message) bool {
+	for thread := range pausedThreads {
+		p.HistoryThread(thread, func(m Message) bool {
 			if m.From != reservedHuman {
 				return true
 			}

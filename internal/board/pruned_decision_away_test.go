@@ -53,7 +53,7 @@ func TestPrunedDecisionAndSurvivingReplyKeepAwayPeriod(t *testing.T) {
 	indexed := state
 	indexed.Messages = nil
 	history := newMockWatchHistory(state.Messages, nil)
-	held, err := indexed.heldMessagesWithHistory(ctx, history)
+	held, err := indexed.heldMessagesWithHistory(ctx, metadataOnlyHistory{history})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,4 +120,15 @@ func TestPrunedDecisionAndSurvivingReplyKeepAwayPeriod(t *testing.T) {
 	if !found {
 		t.Fatal("pruned decision left the paused overrule view")
 	}
+}
+
+// metadataOnlyHistory matches the real watch index: thread metadata has no
+// refs, so reply discovery must load the owner envelope.
+type metadataOnlyHistory struct{ *mockWatchHistory }
+
+func (h metadataOnlyHistory) HistoryThread(thread string, yield func(Message) bool) {
+	h.mockWatchHistory.HistoryThread(thread, func(m Message) bool {
+		m.Refs = nil
+		return yield(m)
+	})
 }
