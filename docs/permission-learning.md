@@ -251,6 +251,8 @@ after a successful write. Corrupt or unavailable state suppresses publication.
 never automatic. Reset of an unreadable state cannot run forget and drops
 every record after preserving that file. A crash, manual deletion, or such an
 unreadable reset can therefore orphan a sidecar reference after these
-safeguards. In that case AMQ reports manual cleanup;
+safeguards. A crash between the settings rename and the sidecar identity
+transition can also leave ownership uncertain. In that case AMQ reports
+manual cleanup;
 the owner inspects `.amq-permission-rules.json` beside the final settings file
 and removes only a rule whose ownership is known.
