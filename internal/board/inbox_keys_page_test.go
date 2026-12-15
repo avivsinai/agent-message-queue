@@ -37,7 +37,7 @@ func TestAnswerHoldReachesPage(t *testing.T) {
 
 func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow)
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go","effect":"allow"},{"label":"Deny deploy","effect":"deny"},{"label":"Deny.","effect":"deny"},{"label":"Denylist","effect":"allow"},{"label":"Keep blocked","effect":"deny"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go","effect":"allow"},{"label":"Deny deploy","effect":"deny"},{"label":"Deny.","effect":"deny"},{"label":"Denylist","effect":"allow"},{"label":"Keep blocked","effect":"deny"},{"label":"Uppercase","effect":"ALLOW"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
 		t.Fatal(err)
 	}
 	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
@@ -51,6 +51,7 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 		`data-option="Deny deploy" data-effect="deny" data-deny class="recommended-choice"`,
 		`data-option="Keep blocked" data-effect="deny" data-deny`,
 		`data-option="Go" data-effect="allow"`,
+		`data-option="Uppercase" data-effect="" data-deny hidden`,
 		`data-option="Deny." data-effect="deny" data-deny hidden`,
 		`data-option="Denylist" data-effect="allow" hidden`,
 	} {
