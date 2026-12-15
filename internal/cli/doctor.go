@@ -71,6 +71,7 @@ func runDoctor(args []string) error {
 		"  - Binary location",
 		"  - .amqrc configuration",
 		"  - Mailbox directory permissions",
+		"  - Owner evidence prune conflicts",
 		"  - Agent configuration (config.json)",
 		"  - Extension metadata manifests and diagnostics",
 		"  - Skill installation (Claude Code / Codex / Grok Build / agy)",
@@ -193,6 +194,8 @@ func runDoctor(args []string) error {
 	// Check 3: Root directory
 	if root != "" {
 		result.Checks = append(result.Checks, checkRootDir(root))
+		result.Checks = append(result.Checks, checkInstructionPruneConflicts(root))
+		result.Checks = append(result.Checks, checkInstructionStagedCaptures(root))
 		_, sessionPresent := os.LookupEnv(envSession)
 		_, rootIDPresent := os.LookupEnv(envRootID)
 		_, baseIDPresent := os.LookupEnv(envBaseRootID)

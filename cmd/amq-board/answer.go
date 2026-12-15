@@ -255,6 +255,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		if err != nil || route.Root != current.root || route.Session != current.session || route.Me != thread.HumanHandle {
 			return refuse("owner mailbox route changed")
 		}
+		if err := ownerproof.GuardWrite(current.root, thread.HumanHandle); err != nil {
+			return refuse("Restart the board from the service or an owner terminal")
+		}
 		if i == 0 {
 			switch q.Action {
 			case "answer":
