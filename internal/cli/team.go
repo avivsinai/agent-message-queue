@@ -92,7 +92,11 @@ func runTeamList(args []string) error {
 	if fs.NArg() != 0 {
 		return UsageError("team list accepts no positional arguments")
 	}
-	listing, err := team.ReadAll(baseRootOf(resolveRoot(common.Root)))
+	root := baseRootOf(resolveRoot(common.Root))
+	if err := warnListSessionMismatchForCommand(common, root, false); err != nil {
+		return err
+	}
+	listing, err := team.ReadAll(root)
 	if err != nil {
 		return err
 	}

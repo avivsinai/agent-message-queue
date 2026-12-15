@@ -61,6 +61,35 @@ func teamCLIFixture(t *testing.T, name, origin string) (string, team.Record) {
 	return base, declaration
 }
 
+// PR2580 review: team list must preserve read-only inspection on a pin
+// mismatch, with the same warning contract as mailbox list.
+func TestTeamListWarnsOnPinnedRootMismatch(t *testing.T) {
+	otherBase, _ := teamCLIFixture(t, "other", team.OriginDeclared)
+	pinnedRoot := filepath.Join(otherBase, "session1")
+	if err := fsq.EnsureAgentDirs(pinnedRoot, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, pinnedRoot, "worker")
+	t.Setenv(envRoot, pinnedRoot)
+	t.Setenv(envBaseRoot, otherBase)
+	t.Setenv(envSession, "session1")
+	t.Setenv(envMe, "worker")
+
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runTeamList([]string{"--root", otherBase, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("team list inspection failed: %v", err)
+	}
+	if !strings.Contains(stdout, `"name": "other"`) {
+		t.Fatalf("team list omitted the target record: %s", stdout)
+	}
+	if !strings.Contains(stderr, "warning: session context mismatch") ||
+		!strings.Contains(stderr, otherBase) || !strings.Contains(stderr, pinnedRoot) {
+		t.Fatalf("team list did not warn about actual and pinned roots: %s", stderr)
+	}
+}
+
 func TestTeamCloseUsesTheOwnerRouteAndKeepsHistory(t *testing.T) {
 	base, declaration := teamCLIFixture(t, "alpha", team.OriginDeclared)
 	before, err := team.ReadAll(base)

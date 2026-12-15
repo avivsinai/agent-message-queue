@@ -40,6 +40,75 @@ func (l listItem) GetRawTime() time.Time {
 	return l.SortKey
 }
 
+func warnListSessionMismatch(common *commonFlags, root string) error {
+	return warnListSessionMismatchForCommand(common, root, true)
+}
+
+func warnListSessionMismatchForCommand(common *commonFlags, root string, allowOwnBase bool) error {
+	pin, pinErr := loadSessionPin()
+	if pinErr != nil {
+		if GetExitCode(pinErr) != ExitContextMismatch {
+			return pinErr
+		}
+		decision := sessionGuardDecisionForContext(
+			sessionguard.KindList,
+			sessionguard.ChannelExit5,
+			sessionguard.PinInvalid,
+			&SessionContextError{Message: pinErr.Error()},
+			sessionguard.Flags{},
+		)
+		if decision.Verdict != sessionguard.WarnContinue {
+			return pinErr
+		}
+		_ = writeStderr("warning: %v\n", pinErr)
+		return nil
+	}
+	mismatch, checkErr := sessionPinMismatchWithPin(root, pin)
+	if checkErr != nil {
+		if GetExitCode(checkErr) != ExitContextMismatch {
+			return checkErr
+		}
+		decision := sessionGuardDecisionForContext(
+			sessionguard.KindList,
+			sessionguard.ChannelExit5,
+			sessionguard.PinInvalid,
+			&SessionContextError{Message: checkErr.Error()},
+			sessionguard.Flags{},
+		)
+		if decision.Verdict != sessionguard.WarnContinue {
+			return checkErr
+		}
+		_ = writeStderr("warning: %v\n", checkErr)
+		return nil
+	}
+	if mismatch == nil {
+		return nil
+	}
+	if allowOwnBase && isExplicitOwnBaseRootInspectionWithPin(common, root, pin) {
+		decision := sessionguard.Decide(sessionguard.Input{
+			Kind: sessionguard.KindList,
+			Pin:  sessionGuardPinStateFor(pin), Relation: sessionguard.TargetOwnPinnedBase,
+			Flags: sessionguard.Flags{ExplicitRoot: true},
+		})
+		if decision.Verdict != sessionguard.Allow {
+			return ContextMismatchError("list pinned-base inspection was not authorized")
+		}
+		return nil
+	}
+	decision := sessionGuardDecisionForContext(
+		sessionguard.KindList,
+		sessionguard.ChannelExit5,
+		sessionGuardPinStateFor(pin),
+		mismatch,
+		sessionguard.Flags{},
+	)
+	if decision.Verdict != sessionguard.WarnContinue {
+		return ContextMismatchError("list context warning was not authorized")
+	}
+	_ = writeStderr("warning: %s\n", mismatch.Error())
+	return nil
+}
+
 func runList(args []string) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	common := addCommonFlags(fs)
@@ -132,63 +201,8 @@ func runList(args []string) error {
 		}
 	}
 	if !routed {
-		pin, pinErr := loadSessionPin()
-		if pinErr != nil {
-			if GetExitCode(pinErr) != ExitContextMismatch {
-				return pinErr
-			}
-			decision := sessionGuardDecisionForContext(
-				sessionguard.KindList,
-				sessionguard.ChannelExit5,
-				sessionguard.PinInvalid,
-				&SessionContextError{Message: pinErr.Error()},
-				sessionguard.Flags{},
-			)
-			if decision.Verdict != sessionguard.WarnContinue {
-				return pinErr
-			}
-			_ = writeStderr("warning: %v\n", pinErr)
-		} else {
-			mismatch, checkErr := sessionPinMismatchWithPin(root, pin)
-			if checkErr != nil {
-				if GetExitCode(checkErr) != ExitContextMismatch {
-					return checkErr
-				}
-				decision := sessionGuardDecisionForContext(
-					sessionguard.KindList,
-					sessionguard.ChannelExit5,
-					sessionguard.PinInvalid,
-					&SessionContextError{Message: checkErr.Error()},
-					sessionguard.Flags{},
-				)
-				if decision.Verdict != sessionguard.WarnContinue {
-					return checkErr
-				}
-				_ = writeStderr("warning: %v\n", checkErr)
-			} else if mismatch != nil {
-				if isExplicitOwnBaseRootInspectionWithPin(common, root, pin) {
-					decision := sessionguard.Decide(sessionguard.Input{
-						Kind: sessionguard.KindList,
-						Pin:  sessionGuardPinStateFor(pin), Relation: sessionguard.TargetOwnPinnedBase,
-						Flags: sessionguard.Flags{ExplicitRoot: true},
-					})
-					if decision.Verdict != sessionguard.Allow {
-						return ContextMismatchError("list pinned-base inspection was not authorized")
-					}
-				} else {
-					decision := sessionGuardDecisionForContext(
-						sessionguard.KindList,
-						sessionguard.ChannelExit5,
-						sessionGuardPinStateFor(pin),
-						mismatch,
-						sessionguard.Flags{},
-					)
-					if decision.Verdict != sessionguard.WarnContinue {
-						return ContextMismatchError("list context warning was not authorized")
-					}
-					_ = writeStderr("warning: %s\n", mismatch.Error())
-				}
-			}
+		if err := warnListSessionMismatch(common, root); err != nil {
+			return err
 		}
 	}
 	if err := requireMailbox(root, me); err != nil {
