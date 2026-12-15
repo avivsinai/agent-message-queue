@@ -519,11 +519,21 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool) error
 				if err := json.Unmarshal(raw, &document); err != nil {
 					return err
 				}
+				for key := range document {
+					if strings.EqualFold(key, "state") || strings.EqualFold(key, "closed_utc") {
+						delete(document, key)
+					}
+				}
 				document["state"] = json.RawMessage(`"open"`)
-				delete(document, "closed_utc")
 				finalData, err = json.MarshalIndent(document, "", "  ")
 				if err == nil && len(finalData)+1 > maxRecordBytes {
 					err = errors.New("team record exceeds 256 KiB")
+				}
+				if err == nil {
+					_, err = decodeRecord(append(finalData, '\n'))
+				}
+				if err != nil {
+					return fmt.Errorf("invalid team record: %w", err)
 				}
 			}
 		case readErr == nil && stored.Origin == OriginDeclared && record.State == "closed":
