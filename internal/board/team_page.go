@@ -57,6 +57,7 @@ type TeamSessionPage struct {
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
 	closed            bool
+	recordReadNote    string
 	sessionLaunchView `json:"-"`
 }
 
@@ -78,6 +79,8 @@ type teamAgentFace struct {
 	ObservedModel *ObservedModel         `json:"observed_model,omitempty"`
 	ModelRequest  *CoderModelRequest     `json:"model_request,omitempty"`
 	ModelChange   *CoderRow              `json:"-"`
+
+	modelDisplay string
 }
 
 func teamSessionID(session string) string {
@@ -194,17 +197,23 @@ func teamAgentStateWord(agent teamAgentFace) string {
 }
 
 func teamRoleLine(agent teamAgentFace) string {
-	if agent.RoleLabel == "Coder" && agent.Model != "" {
-		model := agent.Model
+	label := agent.modelDisplay
+	if label == "" && agent.Model != "" {
+		label = modelLabelText(agent.Model)
+	}
+	if label == "" {
+		return agent.RoleLabel
+	}
+	if agent.RoleLabel == "Coder" && label == agent.Model {
+		model := label
 		if slash := strings.LastIndex(model, "/"); slash >= 0 {
 			model = model[slash+1:]
 		}
-		if model != agent.Model {
-			return "Coder · " + model + " (" + agent.Model + ")"
+		if model != label {
+			return "Coder · " + model + " (" + label + ")"
 		}
-		return "Coder · " + model
 	}
-	return agent.RoleLabel
+	return agent.RoleLabel + " · " + label
 }
 
 func teamAskLine(questions []TeamOwnerQuestion) string {
@@ -216,6 +225,13 @@ func teamAskLine(questions []TeamOwnerQuestion) string {
 		line += fmt.Sprintf(" (and %d more)", len(questions)-1)
 	}
 	return line
+}
+
+func (page TeamSessionPage) RecordFallbackNote() string {
+	if page.recordReadNote != "" {
+		return page.recordReadNote
+	}
+	return "record unreadable."
 }
 
 func writeTeam(b *strings.Builder, view TeamViewPage) {
@@ -233,7 +249,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
 		if session.RecordReadError {
-			b.WriteString("  record unreadable.\n")
+			b.WriteString("  " + clean(session.RecordFallbackNote()) + "\n")
 		}
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
 		for _, detail := range session.QuestionErrors {
