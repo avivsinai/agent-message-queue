@@ -108,8 +108,11 @@ to the paths selected by its preview. The preview binds each approved path
 to its verified bytes and physical file identity. Execution revalidates the
 complete current copy group against that approved plan. Discovery accounts
 for every sibling before parsing or approval filtering, including groups
-with only parked copies and no visible original. An unreadable or
-unverifiable discovered sibling keeps its whole group. An added, changed,
+with only parked copies and no visible original. Ordinary and parked copies
+are assembled before deletion selection and compared with one verified
+source. A single parked record relies on its record verification and expiry
+rule; it has no sibling agreement to check. An unreadable, unverifiable, or
+disagreeing sibling keeps its whole group. An added, changed,
 replaced, unapproved, or unverifiable copy keeps that whole group and reports
 a per-group error; an independent approved group can still be removed,
 including a group from another capture seat. An unreadable copy stops the

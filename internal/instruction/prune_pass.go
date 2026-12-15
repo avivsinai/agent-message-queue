@@ -194,9 +194,11 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 }
 
 func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]CapturePruneApproval, deadline time.Time) ([]pruneEvidenceFile, error) {
-	var selected, unverified []pruneEvidenceFile
+	var selected, readable, unverified []pruneEvidenceFile
 	selectedGroups := map[string]bool{}
 	approvedGroups := map[string]bool{}
+	expiredGroups := map[string]bool{}
+	blockedGroups := map[string]bool{}
 	for _, approval := range approved {
 		if approval.RecordID != "" {
 			approvedGroups[approval.RecordID] = true
@@ -239,6 +241,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			return nil
 		}
 		if record.MessageID == newID || protected[record.MessageID] {
+			blockedGroups[record.MessageID] = true
 			return nil
 		}
 		created, err := time.Parse(time.RFC3339Nano, record.Created)
@@ -246,29 +249,43 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			keepUnverified(record.MessageID, err)
 			return nil
 		}
-		expired := created.Add(time.Duration(cfg.MaxAgeSeconds) * time.Second).Before(now)
-		if !removeIDs[record.MessageID] && !expired {
-			return nil
+		if created.Add(time.Duration(cfg.MaxAgeSeconds) * time.Second).Before(now) {
+			expiredGroups[record.MessageID] = true
 		}
 		expected := pruneEvidenceFile{header: msg.Header, words: msg.Body, raw: raw}
 		if verified, ok := verifiedByID[record.MessageID]; ok {
 			expected = verified
+		} else {
+			// With no visible original, the first verified parked copy is the
+			// single comparison source for every ordinary and parked sibling.
+			// Directory order is safe because any disagreement preserves the group.
+			// A group of one relies on the record check and expiry rule alone.
+			verifiedByID[record.MessageID] = expected
 		}
 		expected.id, expected.path = record.MessageID, path
-		selected = append(selected, expected)
-		selectedGroups[record.MessageID] = true
+		readable = append(readable, expected)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	// A parked-only group has no visible original to populate removeIDs.
-	// Decide membership after every readable sibling has been discovered so
-	// directory order cannot hide an unverifiable member of that group.
+	// Assemble complete groups before choosing any deletion. One expired or
+	// approved member selects every sibling; protected and new records select none.
+	for id := range expiredGroups {
+		if !blockedGroups[id] {
+			removeIDs[id] = true
+		}
+	}
+	for _, f := range readable {
+		if !blockedGroups[f.id] && (removeIDs[f.id] || approvedGroups[f.id]) {
+			selected = append(selected, f)
+			selectedGroups[f.id] = true
+		}
+	}
 	// Valid approvals carry RecordID, so approvedGroups covers an approved
 	// path even when that file is unreadable. Invalid approvals fail separately.
 	for _, f := range unverified {
-		if removeIDs[f.id] || selectedGroups[f.id] || approvedGroups[f.id] {
+		if !blockedGroups[f.id] && (removeIDs[f.id] || selectedGroups[f.id] || approvedGroups[f.id]) {
 			selected = append(selected, f)
 		}
 	}

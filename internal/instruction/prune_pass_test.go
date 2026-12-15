@@ -313,7 +313,11 @@ func TestPublicCleanupReportsRemovedPathsOnLaterRecordError(t *testing.T) {
 
 func writeExpiredPruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg CaptureConfig, id string, at time.Time) string {
 	t.Helper()
-	words := "conflicting owner words " + id
+	return writePruneConflict(t, root, cfg, id, "conflicting owner words "+id, "0123456789abcdef", at)
+}
+
+func writePruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg CaptureConfig, id, words, token string, at time.Time) string {
+	t.Helper()
 	proof := Capture{Schema: CaptureSchema, Type: captureType, CapturedAt: at.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(words),
 		Source: Source{Channel: ChannelTerminal, Harness: cfg.Harness, NativeSession: cfg.NativeSession, Seat: cfg.Seat,
 			RootNamespace: root.Base(), TargetID: cfg.TargetID, Instance: cfg.Instance, EventID: id, Method: "UserPromptSubmit"}}
@@ -325,7 +329,7 @@ func writeExpiredPruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg Capture
 		t.Fatal(err)
 	}
 	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-	name := pruneStagePrefix + id + ".md.conflict-0123456789abcdef"
+	name := pruneStagePrefix + id + ".md.conflict-" + token
 	if _, err := root.WriteFileAtomic(directory, name, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -451,6 +455,93 @@ func TestPruneSelectedCapturesRejectsUnverifiableSiblingAfterPreview(t *testing.
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("unverifiable sibling group lost %s: %v", path, err)
 		}
+	}
+}
+
+func TestPruneSelectedCapturesAssemblesMixedOrdinaryAndParkedGroup(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	parked := writeExpiredPruneConflict(t, root, cfg, "mixed-complete-group", old)
+	raw, err := root.ReadFile(parked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "mixed-complete-group.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(ordinary), filepath.Base(ordinary), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("mixed-group preview = %v, %v; want ordinary and parked paths", plan, err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err != nil || len(removed) != 2 {
+		t.Fatalf("mixed-group cleanup = %v, %v", removed, err)
+	}
+	for _, path := range []string{ordinary, parked} {
+		if _, err := root.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("mixed-group member remains at %s: %v", path, err)
+		}
+	}
+}
+
+func TestPrunePreviewRejectsChangedOrdinaryInParkedOnlyGroup(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	parked := writeExpiredPruneConflict(t, root, cfg, "mixed-changed-group", old)
+	raw, err := root.ReadFile(parked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, []byte("changed\n")...)
+	ordinary := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "mixed-changed-group.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(ordinary), filepath.Base(ordinary), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, true)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("changed mixed-group preview = %v, %v", paths, err)
+	}
+	for _, path := range []string{ordinary, parked} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("changed mixed group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPrunePreviewRejectsDisagreeingParkedOnlyGroup(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
+			root, _, cfg, input := captureFixture(t)
+			cfg.MaxAgeSeconds = 1
+			if err := WriteCaptureConfig(root, cfg); err != nil {
+				t.Fatal(err)
+			}
+			old := input.ObservedAt.Add(-time.Hour)
+			firstWords, secondWords := "first verified words", "different verified words"
+			if reverse {
+				firstWords, secondWords = secondWords, firstWords
+			}
+			first := writePruneConflict(t, root, cfg, "parked-byte-disagreement", firstWords, "0123456789abcdef", old)
+			second := writePruneConflict(t, root, cfg, "parked-byte-disagreement", secondWords, "fedcba9876543210", old)
+			paths, err := PruneCaptures(root, input.ObservedAt, true)
+			if err == nil {
+				t.Fatalf("disagreeing parked-only preview = %v, %v", paths, err)
+			}
+			for _, path := range []string{first, second} {
+				if _, err := root.Stat(path); err != nil {
+					t.Fatalf("disagreeing parked-only group lost %s: %v", path, err)
+				}
+			}
+		})
 	}
 }
 

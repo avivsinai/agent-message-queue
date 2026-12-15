@@ -672,6 +672,12 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	if surviving > cfg.MaxRecords-reserve {
 		return nil, ErrCaptureLimit
 	}
+	// Discover parked copies first so mixed ordinary/parked groups share one
+	// verified comparison source and one deletion decision.
+	conflicts, err := selectPruneConflicts(root, cfg, now, removeIDs, protected, verifiedByID, newID, approved, deadline)
+	if err != nil {
+		return nil, err
+	}
 	var selected []pruneEvidenceFile
 	for _, f := range all {
 		if f.id == newID || !removeIDs[f.id] {
@@ -684,10 +690,6 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		f.words = verified.words
 		f.raw = verified.raw
 		selected = append(selected, f)
-	}
-	conflicts, err := selectPruneConflicts(root, cfg, now, removeIDs, protected, verifiedByID, newID, approved, deadline)
-	if err != nil {
-		return nil, err
 	}
 	selected = append(selected, conflicts...)
 	if approved != nil {
