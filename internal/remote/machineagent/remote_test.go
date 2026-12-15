@@ -25,6 +25,7 @@ import (
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // remoteEndpoint runs a real endpoint socket with att and returns the AMQ
@@ -61,11 +62,7 @@ func remoteEndpoint(t *testing.T, att core.Attachment, crash core.CrashPoint, re
 // on macOS). A TMPDIR too long for it fails setup and names the limit.
 func endpointRoot(t *testing.T) string {
 	t.Helper()
-	root, err := os.MkdirTemp("", "r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testenv.ShortSocketDir(t, "r")
 	if sock := ipc.SocketPath(filepath.Join(root, remoteStateDir)); runtime.GOOS != "windows" && len(sock) >= 104 {
 		t.Fatalf("endpoint socket %s is %d bytes, over the 104-byte Unix socket path limit; set a shorter TMPDIR", sock, len(sock))
 	}

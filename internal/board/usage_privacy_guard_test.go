@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -627,6 +628,8 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	markedApprovals := markNativeStrings(reflect.ValueOf(approvals).Elem(), "Snapshot.ToolApprovals", marked, true).Interface().(ToolApprovals)
 	attachToolApprovals(&model, &markedApprovals)
 	attachToolApprovals(&teamModel, &markedApprovals)
+	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Fingerprint: "fingerprint", RegisteredAt: "registered", Detail: "detail"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
+	model.Passkey = &passkeyStatus
 	const ownerNoticeID = "PageOwnerNotice.ID"
 	marked[ownerNoticeID] = true
 	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true})

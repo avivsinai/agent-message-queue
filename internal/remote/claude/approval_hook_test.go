@@ -991,6 +991,26 @@ func TestGatePermissionRefusesUnreadablePolicyBeforeOwnerChoice(t *testing.T) {
 	}
 }
 
+func TestGatePermissionRefusesUnreadableQueuePolicyBeforeOwnerChoice(t *testing.T) {
+	repo, home := setupSharedCheckoutApproval(t)
+	dir, err := dialog.DirFor("gate-native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, input := approvalFixtureAtHome(t, home, dir, repo, "git restore .")
+	if err := os.WriteFile(filepath.Join(os.Getenv("AM_ROOT"), "meta", "config.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("unreadable queue policy decision = %v", decision)
+	}
+	requireNoGateDialog(t, dir)
+}
+
 func TestGatePermissionRefusesPolicyReadFailureWhileOwnerWaits(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {

@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // Regression: agent-message-queue-4ip, a Codex TUI on the shared
@@ -137,11 +138,7 @@ type fakeCall struct {
 
 func newFakeNamingDaemon(t *testing.T) *fakeNamingDaemon {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "amqcxn")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcxn")
 	d := &fakeNamingDaemon{sock: filepath.Join(dir, "d.sock")}
 	l, err := net.Listen("unix", d.sock)
 	if err != nil {

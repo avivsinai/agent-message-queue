@@ -799,6 +799,34 @@ func FindBinding(root, handle, session string) (string, error) {
 	return nativeName, nil
 }
 
+// FindMailboxBinding returns one positively live mailbox binding that exactly
+// matches the canonical root and handle. Unknown liveness and native bindings
+// never qualify. Generic FindBinding keeps its broader discovery behavior.
+func FindMailboxBinding(root, handle, _ string) (string, error) {
+	list, err := binding.List()
+	if err != nil {
+		if errors.Is(err, binding.ErrNone) || errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	root = canonical(root)
+	found := ""
+	for _, bound := range list {
+		if root == "" || handle == "" || !bound.Mailbox() || bound.Handle != handle || canonical(bound.Root) != root {
+			continue
+		}
+		if state, _ := bound.Liveness(); state != binding.Live {
+			continue
+		}
+		if found != "" {
+			return "", fmt.Errorf("multiple live mailbox bindings for %s", handle)
+		}
+		found = bound.Name
+	}
+	return found, nil
+}
+
 // OpenRequestsBounded scans at most maxScan entries in dir/requests and reads
 // at most maxRead open, unanswered, posted request files that satisfy keep
 // without reading resolved, answered, or unposted request bodies. It returns
