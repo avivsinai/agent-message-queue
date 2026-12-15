@@ -1784,6 +1784,7 @@
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
     snapshot = page.model;
+    ownerOverlayCleared = false;
     document.title = page.document.title;
     secondary = document.querySelector(".secondary-nav");
     timeNode = document.querySelector(".mast-gen time");
@@ -1808,7 +1809,9 @@
     stateError(false);
     stateText("");
   }
+  var ownerOverlayCleared = false;
   function clearOwnerOverlay() {
+    ownerOverlayCleared = true;
     var section = document.getElementById("view-instructions");
     if (section) { section.textContent = "Owner instructions not read."; }
   }
@@ -1826,7 +1829,7 @@
     }).then(function (model) {
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
-      var overlayChanged = (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
+      var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
       if (publicationError) {
         if (overlayChanged) {

@@ -371,7 +371,9 @@ metadata requires a bounded, validated content hash and a failed read is
 unavailable. The model, pane, and embedded page model carry an opaque
 `overlay_revision` hash so an open tab refreshes when only this state changes.
 Observed invalidation clears the instructions DOM before the HTML refresh;
-a failed or mismatched response leaves the old revision unaccepted for retry.
+a failed or mismatched response leaves the new revision unaccepted for retry. A
+cleared overlay is retried even when the server returns to the last accepted
+revision before a matching page arrives.
 A degraded reload clears owner rows while retaining public facts; recovery
 uses the same signal. Shared history `derived.summary`
 can retain capture words on main and in this version; that existing storage
