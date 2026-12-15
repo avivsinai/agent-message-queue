@@ -2,6 +2,7 @@
   "reviewed_derived_fields": [
     "ProjectPane.AnswerHoldMS",
     "Snapshot.Input.Config.AnswerHold",
+    "Snapshot.Input.Config.OwnerQuestionReminder",
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
     "Snapshot.AwayPeriods"

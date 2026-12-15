@@ -167,6 +167,16 @@ one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. B
 this setting with the rest of the board configuration, and an open page uses
 the refreshed value for new holds after a live update.
 
+## Owner question reminders
+
+`owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a
+queue into a default deadline for questions to the owner that have no
+explicit `reply_by`. For example, `{"owner_question_reminder":"48h"}`
+creates a `reply_overdue` problem after 48 hours and uses the existing
+notification path. Unset keeps the previous behavior: no default deadline.
+Explicit reply clocks and non-owner questions are unchanged. A malformed or
+non-positive duration is ignored with a warning.
+
 ## Hot reload
 
 A long-running AMQ process must re-read its configuration while it runs.

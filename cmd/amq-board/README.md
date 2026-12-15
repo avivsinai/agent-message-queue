@@ -1252,7 +1252,9 @@ but their notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
-  ruling.
+  ruling. Set `owner_question_reminder` (for example `48h`) to give owner
+  questions without an explicit deadline a default clock. Unset leaves
+  those questions without a default, and explicit clocks are unchanged.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.
@@ -1849,7 +1851,8 @@ Native acquisition does not use model inference.
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
-`3m`), `shipped_window` (default `7d`), `answer_hold` (default `15s`,
+`3m`), `shipped_window` (default `7d`), `owner_question_reminder` (default
+unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
 `decided_window` (default 24 h), and user-only
 `usage`. Sync and serve reload configuration; a refused edit keeps
