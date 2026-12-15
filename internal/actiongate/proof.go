@@ -81,7 +81,13 @@ func validateOwnerDecisionForRequest(proof ownerDecision, request Request) error
 }
 
 func readOwnerDecisionForRequest(request Request) (ownerDecision, error) {
-	return readOwnerDecisionMode(request.DialogBinding, request.DialogID, request.ID, request.ToolCallID, request.PrivateDecision)
+	proof, err := readOwnerDecisionMode(request.DialogBinding, request.DialogID, request.ID, request.ToolCallID, request.ToolDigest, request.PrivateDecision)
+	if err == nil && proof.Channel == "board" {
+		proof.OwnerKeyDigest = request.OwnerKeyDigest
+		proof.OwnerChannel = request.OwnerChannel
+		proof.OwnerProofBy = request.OwnerProofBy
+	}
+	return proof, err
 }
 
 func validateDialogBindingIdentity(request dialog.Request, dialogID, requestID, toolCallID string) error {
@@ -98,14 +104,16 @@ func validateOwnerDialogForRequest(dialogRequest dialog.Request, request Request
 	if dialogRequest.Tool != request.ToolName {
 		return fmt.Errorf("%w: dialog tool changed", errOwnerEvidenceMismatch)
 	}
-	return validateOwnerDecisionForRequest(ownerDecision{Dialog: dialogRequest}, request)
+	return validateOwnerDecisionForRequest(ownerDecision{Dialog: dialogRequest,
+		OwnerKeyDigest: request.OwnerKeyDigest, OwnerChannel: request.OwnerChannel, OwnerProofBy: request.OwnerProofBy,
+		LinkCredentialDigest: request.LinkCredentialDigest, LinkDocumentDigest: request.LinkDocumentDigest}, request)
 }
 
 func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (ownerDecision, error) {
-	return readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, false)
+	return readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, "", false)
 }
 
-func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID string, requirePrivate bool) (ownerDecision, error) {
+func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, toolDigest string, requirePrivate bool) (ownerDecision, error) {
 	dir, err := dialog.DirRead(bindingName)
 	if err != nil {
 		return ownerDecision{}, err
@@ -169,11 +177,17 @@ func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID string, 
 		proof.OwnerChannel = owner.Channel
 		proof.OwnerProofBy = dialog.ByBuzz
 	case dialog.ByBoard:
-		if resolved.Outcome != dialog.OutcomeDenied {
-			return ownerDecision{}, fmt.Errorf("%w: board approval is not owner evidence", errOwnerEvidenceMismatch)
-		}
-		if err := validateBoardEvidence(bindingName, dialogID, requestID, toolCallID, request, answer, resolved); err != nil {
-			return ownerDecision{}, err
+		if resolved.Outcome == dialog.OutcomeDenied {
+			if err := validateBoardEvidence(bindingName, dialogID, requestID, toolCallID, request, answer, resolved); err != nil {
+				return ownerDecision{}, err
+			}
+		} else {
+			if toolDigest == "" {
+				return ownerDecision{}, fmt.Errorf("%w: board approval has no tool digest", errOwnerEvidenceMismatch)
+			}
+			if err := validateBoardEvidenceDigest(bindingName, dialogID, requestID, toolCallID, request, answer, resolved, toolDigest); err != nil {
+				return ownerDecision{}, err
+			}
 		}
 		proof.Channel = "board"
 	case dialog.ByLink:
