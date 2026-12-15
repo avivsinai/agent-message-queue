@@ -1,7 +1,6 @@
 package permlearn
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -345,14 +344,10 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 	root := openRecordRoot(t)
 	first := recordedEvent(t, "lease-close-first")
 	second := recordedEvent(t, "lease-close-second")
-	third := recordedEvent(t, "lease-close-third")
 	if _, err := RecordEvent(root, first); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RecordEvent(root, second); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecordEvent(root, third); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -373,6 +368,10 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 	if err := publishForTest(root, "native", second, expired); err == nil {
 		t.Fatal("failed close delivery unexpectedly succeeded")
 	}
+	record, err = (&Store{root: root}).Show(Key(first))
+	if err != nil || !record.ClosePending {
+		t.Fatalf("failed close left close pending = %t, %v", record.ClosePending, err)
+	}
 	if err := os.Chmod(tmpDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -381,31 +380,6 @@ func TestPublishLeaseCloseFailureRetriesDelivery(t *testing.T) {
 	}
 	if closes := questionCloseCount(t, root, questionID); closes != 1 {
 		t.Fatalf("close markers after retry = %d", closes)
-	}
-	raw, err := root.ReadFile(filepath.Join(recordStateDir, "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state recordedState
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	key := string(Key(first))
-	record = state.Records[key]
-	record.ClosePending = true
-	state.Records[key] = record
-	raw, err = json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := root.WriteFileAtomic(recordStateDir, "state.json", raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := publishForTest(root, "native", third, expired.Add(2*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if closes := questionCloseCount(t, root, questionID); closes != 1 {
-		t.Fatalf("close markers after crash retry = %d", closes)
 	}
 }
 

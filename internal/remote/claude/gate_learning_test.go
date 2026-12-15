@@ -349,6 +349,99 @@ func TestGateLearningPhoneGuardEndToEnd(t *testing.T) {
 	}
 }
 
+func learningQuestionMailboxFixture(t *testing.T) (string, string) {
+	t.Helper()
+	home, queue := t.TempDir(), t.TempDir()
+	store, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(binding.EnvPath, filepath.Join(store, "binding.json"))
+	for _, name := range []string{"AM_ROOT", "AM_ME", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, handle := range []string{"agent", "user"} {
+		if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(queue, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(queue, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "amq-remote")
+	if err := os.WriteFile(bin, []byte("fixture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := OptInGateHook(home, settings, bin); err != nil || !changed {
+		t.Fatalf("install gate = %t, %v", changed, err)
+	}
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	if err := binding.WriteNamed(binding.Binding{Carrier: binding.CarrierMailbox, Root: queue, Handle: "agent", Holder: holder, Name: "queue", Label: "queue"}); err != nil {
+		t.Fatal(err)
+	}
+	return home, queue
+}
+
+func requireLearningQuestionMailbox(t *testing.T, home, queue, want string) {
+	t.Helper()
+	name, err := LearningQuestionMailbox(home, queue, "agent", "")
+	if err != nil || name != want {
+		t.Fatalf("learning question mailbox = %q, %v; want %q", name, err, want)
+	}
+}
+
+// A direct ownership check keeps openGateScope's policy guard from hiding a
+// missing policy predicate in LearningQuestionMailbox.
+func TestLearningQuestionMailboxPolicyGuard(t *testing.T) {
+	home, queue := learningQuestionMailboxFixture(t)
+	requireLearningQuestionMailbox(t, home, queue, "queue")
+	if err := os.WriteFile(filepath.Join(queue, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireLearningQuestionMailbox(t, home, queue, "")
+}
+
+// The enabled policy stays satisfied so only the complete-hook predicate can
+// refuse ownership after one required hook is removed.
+func TestLearningQuestionMailboxHookGuard(t *testing.T) {
+	home, queue := learningQuestionMailboxFixture(t)
+	requireLearningQuestionMailbox(t, home, queue, "queue")
+	settings := SettingsPath(home)
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	delete(document["hooks"].(map[string]any), "PermissionDenied")
+	raw, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireLearningQuestionMailbox(t, home, queue, "")
+}
+
 func TestGateLearningAllowCreatesNoStateOrLock(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
