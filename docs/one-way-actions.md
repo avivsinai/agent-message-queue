@@ -272,8 +272,8 @@ once state. The policy revision is part of the fingerprint; restoring the exact
 policy within the TTL can reuse its failed approval only with complete,
 verified directory evidence. An incomplete observation grants one execution;
 a failed result expires it, and a fresh call asks even when no completion
-arrives. Replaying the expired completion identity denies against its original
-record and never creates a second request. Identical failed completion replay
+arrives. Replaying an expired or spent completion identity denies against its
+original record and never creates a second request. Identical failed completion replay
 is idempotent and leaves the record expired. Terminal native failure also
 expires it. Current call evidence protects records saved before the one-time
 marker existed. A recognized directory change with an unresolved destination

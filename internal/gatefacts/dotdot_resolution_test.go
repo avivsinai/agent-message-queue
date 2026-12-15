@@ -81,6 +81,9 @@ func TestDotDotUsesDeepestExistingAncestor(t *testing.T) {
 		"ln -s ../outside nl && cd ./nl && rm -rf ../victim",
 		"mkdir -p ./a2/../link/../evil && cd -P ./a2/../link/../evil && rm -rf ../victim",
 		"mkdir -p ./a2/../link/../evil && rm -rf ./a2/../link/../evil/../victim",
+		"mkdir -p ./link/../evil && rm -rf ./link/../evil/../victimdir/y",
+		"mkdir -p ./link/../evil && cd -P ./link/../evil && cd -P ../victimdir && rm -rf y",
+		"mkdir -p ./link/../evil && cd ./link/../evil && cd ../victimdir && rm -rf y",
 	} {
 		if result := decide(command); result.Decision != gate.Ask {
 			t.Fatalf("missing tail after a link %q = %+v", command, result)

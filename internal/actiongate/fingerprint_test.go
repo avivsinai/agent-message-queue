@@ -236,6 +236,62 @@ func TestFailedCompletionReplayAfterOneTimeExpiry(t *testing.T) {
 	}
 }
 
+func TestOneTimeReplayAfterSuccessStaysBound(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		replayRunning bool
+	}{
+		{name: "normal success"},
+		{name: "late success after replay expiry", replayRunning: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy, seat, facts := fingerprintFixture()
+			facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+			facts.ToolInput = json.RawMessage(`{"command":"cd missing && rm -f ../x"}`)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			facts = gatefacts.ResolveDirectories(ctx, facts)
+			call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-one-time-success", PermissionMode: "default"}
+			call.Match, _ = gate.Decide(policy, facts)
+			s := newTestStore(t)
+			first, err := s.Prepare(call, testTime)
+			if err != nil || first.Decision != gate.Ask {
+				t.Fatalf("first request = %+v, %v", first, err)
+			}
+			approve(t, s, call, first.RequestID, dialog.ByBuzz)
+			if test.replayRunning {
+				if got, err := s.Prepare(call, testTime.Add(4*time.Second)); err != nil || got.Decision != gate.Deny {
+					t.Fatalf("replay while running = %+v, %v", got, err)
+				}
+			}
+			if err := s.Finish(first.RequestID, call.ToolCallID, true, testTime.Add(5*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Prepare(call, testTime.Add(6*time.Second))
+			if err != nil || got.Decision != gate.Deny || got.RequestID != first.RequestID || requestCountAt(t, s, testTime.Add(6*time.Second)) != 1 {
+				t.Fatalf("same-call replay after success = %+v, %v; want denial on original", got, err)
+			}
+			fresh := call
+			fresh.ToolCallID = "tool-one-time-success-fresh"
+			if got, err := s.Prepare(fresh, testTime.Add(7*time.Second)); err != nil || got.Decision != gate.Ask || got.RequestID == first.RequestID {
+				t.Fatalf("fresh call after success = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func requestCountAt(t *testing.T, s *Store, now time.Time) int {
+	t.Helper()
+	count := 0
+	if err := s.transaction(now, func(state *State) error {
+		count = len(state.Requests)
+		return errReadOnly
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
 func TestUnresolvedDirectoryChangeCreatesOneTimeRequest(t *testing.T) {
 	for _, test := range []struct {
 		name     string

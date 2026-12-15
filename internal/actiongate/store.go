@@ -202,27 +202,27 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 				}
 			}
 		}
-		var expiredReplay *Request
+		var closedReplay *Request
 		for _, r := range state.Requests {
-			if r.Status != Expired || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
+			if r.Status != Expired && r.Status != Spent || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
 				r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness ||
 				!r.DirectoryEvidenceIncomplete && !incompleteDirectorySnapshot(call.Facts) {
 				continue
 			}
 			attempt := state.attempt(r.Attempt)
 			if attempt == nil {
-				return fmt.Errorf("expired approval has no current audit attempt")
+				return fmt.Errorf("closed one-time approval has no current audit attempt")
 			}
 			if attempt.ToolCall != call.ToolCallID {
 				continue
 			}
-			if expiredReplay != nil {
+			if closedReplay != nil {
 				return fmt.Errorf("two one-time approvals match one completion identity")
 			}
 			copy := r
-			expiredReplay = &copy
+			closedReplay = &copy
 		}
-		if expiredReplay != nil {
+		if closedReplay != nil {
 			// A completion identity stays bound to its original one-time record.
 			// Only a fresh tool call may create another request.
 			id, err := newAttemptID()
@@ -230,9 +230,9 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 				return err
 			}
 			reason := "one-time approval replay requires a fresh tool call"
-			a := appendAttempt(state, *expiredReplay, call.ToolCallID, now, gate.Deny, reason, "", id)
-			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: expiredReplay.Action, Target: expiredReplay.Target,
-				RequestID: expiredReplay.ID, AttemptID: a.ID, Fingerprint: expiredReplay.Fingerprint, ExpiresAt: expiredReplay.ExpiresAt}
+			a := appendAttempt(state, *closedReplay, call.ToolCallID, now, gate.Deny, reason, "", id)
+			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: closedReplay.Action, Target: closedReplay.Target,
+				RequestID: closedReplay.ID, AttemptID: a.ID, Fingerprint: closedReplay.Fingerprint, ExpiresAt: closedReplay.ExpiresAt}
 			return nil
 		}
 		if external != nil {
