@@ -66,3 +66,26 @@ func TestInvalidMailboxNamesAreBoundedCoverageGaps(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyHistoryRootRetainsCoverageGap(t *testing.T) {
+	base := t.TempDir()
+	const id = "2026-12-15T12-00-00.000Z_pid1_1234abcd"
+	root := filepath.Join(base, "s")
+	msg := board.Message{Key: base + "#" + id, Namespace: base, Root: root, Session: "s", Thread: "work/item", ID: id, Copies: []board.MessageCopy{{Root: root, Session: "s", Agents: []string{}}}}
+	for _, mode := range []string{"full", "watch"} {
+		t.Run(mode, func(t *testing.T) {
+			runner := &streamMockRunner{listJSON: buildListJSON(base, map[string][]board.Message{msg.Thread: {msg}})}
+			env := board.Env{Dir: base, Now: func() time.Time { return time.Unix(1800000000, 0) }, Run: runner}
+			var result board.Result
+			if mode == "full" {
+				result, _, _, _ = ReadHistory(context.Background(), env, base, nil, nil)
+			} else {
+				var watcher WatchHistory
+				result, _, _, _, _ = watcher.Read(context.Background(), env, base, nil, 1, nil)
+			}
+			if result.Status != board.StatusDegraded || !result.Coverage.Partial() || !strings.Contains(result.Coverage.Detail, "history root has no agents") || runner.exportCalls != 0 {
+				t.Fatalf("empty root result = %+v, export calls = %d", result, runner.exportCalls)
+			}
+		})
+	}
+}

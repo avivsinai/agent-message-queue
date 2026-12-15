@@ -76,25 +76,9 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 	}
 	invalidNames := 0
 	for i := range index.Threads {
-		for j := range index.Threads[i].Roots {
-			root := &index.Threads[i].Roots[j]
-			if root.Agents == nil {
-				continue
-			}
-			var skipped int
-			root.Agents, skipped = validMailboxNames(root.Agents)
-			invalidNames += skipped
-		}
-	}
-	for i := range index.Threads {
-		record := &index.Threads[i]
-		roots := record.Roots[:0]
-		for _, root := range record.Roots {
-			if root.Agents == nil || len(root.Agents) > 0 {
-				roots = append(roots, root)
-			}
-		}
-		record.Roots = roots
+		var skipped int
+		index.Threads[i].Roots, skipped = filterInvalidHistoryRoots(index.Threads[i].Roots)
+		invalidNames += skipped
 	}
 	recordInvalidMailboxGap(&result.Coverage, invalidNames)
 	if pruned != nil {
@@ -566,6 +550,26 @@ type watchThreadRoot struct {
 	MessageIDs []string `json:"message_ids"`
 }
 
+// filterInvalidHistoryRoots preserves a genuinely empty agent list for the
+// exporter's existing diagnostic. Only invalid-only roots are skipped.
+func filterInvalidHistoryRoots(roots []watchThreadRoot) ([]watchThreadRoot, int) {
+	valid := roots[:0]
+	skipped := 0
+	for _, root := range roots {
+		if len(root.Agents) == 0 {
+			valid = append(valid, root)
+			continue
+		}
+		var invalid int
+		root.Agents, invalid = validMailboxNames(root.Agents)
+		skipped += invalid
+		if len(root.Agents) > 0 {
+			valid = append(valid, root)
+		}
+	}
+	return valid, skipped
+}
+
 func validMailboxNames(agents []string) ([]string, int) {
 	valid := agents[:0]
 	skipped := 0
@@ -656,21 +660,9 @@ func (w *WatchHistory) Read(
 	)
 
 	onThread := func(rec watchThreadRecord) {
-		for i := range rec.Roots {
-			if rec.Roots[i].Agents == nil {
-				continue
-			}
-			var skipped int
-			rec.Roots[i].Agents, skipped = validMailboxNames(rec.Roots[i].Agents)
-			invalidNames += skipped
-		}
-		roots := rec.Roots[:0]
-		for _, root := range rec.Roots {
-			if root.Agents == nil || len(root.Agents) > 0 {
-				roots = append(roots, root)
-			}
-		}
-		rec.Roots = roots
+		var skipped int
+		rec.Roots, skipped = filterInvalidHistoryRoots(rec.Roots)
+		invalidNames += skipped
 		if pruned != nil {
 			roots := rec.Roots[:0]
 			for _, root := range rec.Roots {
