@@ -1761,6 +1761,7 @@
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });
+      if (typeof amqSignoffPreserveRows === "function") { amqSignoffPreserveRows(view, nextView); }
       view.replaceWith(nextView);
     });
     views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
@@ -1853,5 +1854,8 @@
       stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
     }).finally(function () { refreshBusy(false); });
   }); });
+  window.addEventListener("pagehide", function () {
+    if (typeof amqSignoffCancelAll === "function") { amqSignoffCancelAll(); }
+  });
   window.setInterval(check, 15000);
 })();

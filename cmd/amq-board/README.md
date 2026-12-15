@@ -74,7 +74,8 @@ A named option on a one-way-door question needs a passkey assertion and a
 15-second Undo hold. The server verifies the assertion, consumes the challenge,
 and starts the hold after successful verification. The browser sends no answer
 during the hold; Undo cancels the verified record on the server and sends no
-answer. Verified records expire after 60 seconds. The final dispatch checks the current
+answer. Verified records expire after 60 seconds. Live refresh keeps an active
+signoff row visible; a removed row or page hide cancels it. The final dispatch checks the current
 question, options, route, one-way mark, and credential, then rechecks the pinned
 key inside the owner answer lock before writing.
 Wrong origins, relying parties, assertions, digests, replays, and expired or

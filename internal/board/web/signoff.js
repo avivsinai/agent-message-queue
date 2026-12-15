@@ -1,3 +1,22 @@
+var amqSignoffActiveRows = new Set();
+
+function amqSignoffCancelAll() {
+  Array.from(amqSignoffActiveRows).forEach(function (row) {
+    if (row.amqSignoffCancel) { row.amqSignoffCancel(); }
+  });
+}
+
+function amqSignoffPreserveRows(current, next) {
+  var replacements = new Map();
+  next.querySelectorAll(".owner-item").forEach(function (row) { replacements.set(row.id, row); });
+  current.querySelectorAll(".owner-item").forEach(function (row) {
+    if (!row.amqSignoffCancel) { return; }
+    var replacement = replacements.get(row.id);
+    if (replacement) { replacement.replaceWith(row); }
+    else { row.amqSignoffCancel(); }
+  });
+}
+
 function amqSignoffBytes(value) {
   var text = String(value).replace(/-/g, "+").replace(/_/g, "/");
   while (text.length % 4) { text += "="; }
@@ -13,103 +32,150 @@ function amqSignoffBase64(value) {
 }
 
 function amqSignoffFlow(deps) {
-  function post(path, body, token) {
-    return deps.fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": token}, body: JSON.stringify(body)});
+  function post(path, body, token, keepalive) {
+    var options = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": token}, body: JSON.stringify(body)};
+    if (keepalive) { options.keepalive = true; }
+    return deps.fetch(path, options);
   }
   return async function (row, payload, report) {
-    if (!deps.credentials || typeof deps.credentials.get !== "function") {
-      report("Not sent: passkey support is unavailable. Use the terminal or phone answer path.", true);
-      return null;
-    }
     var token = row.closest("[data-write-token]").dataset.writeToken;
-    var challengeResponse;
-    try {
-      challengeResponse = await post("signoff/challenge", payload, token);
-    } catch (_) {
-      report("Not sent: the board did not issue a passkey challenge.", true);
-      return null;
-    }
-    var challenge = await challengeResponse.json().catch(function () { return null; });
-    if (!challengeResponse.ok || !challenge) {
-      report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true);
-      return null;
-    }
-    var credential;
-    try {
-      credential = await deps.credentials.get({publicKey: {
-        challenge: amqSignoffBytes(challenge.challenge),
-        allowCredentials: [{id: amqSignoffBytes(challenge.credential_id), type: "public-key"}],
-        rpId: challenge.rp_id,
-        timeout: 60000,
-        userVerification: "required"
-      }});
-    } catch (_) {
-      report("Not sent: passkey confirmation failed. Use the terminal or phone answer path.", true);
-      return null;
-    }
-    if (!credential) {
-      report("Not sent: no passkey assertion was created.", true);
-      return null;
-    }
-    var answer = {
-      action: payload.action,
-      item: payload.item,
-      option: payload.option,
-      text: payload.text || "",
-      nonce: challenge.nonce,
-      credential_id: amqSignoffBase64(credential.rawId),
-      client_data_json: amqSignoffBase64(credential.response.clientDataJSON),
-      authenticator_data: amqSignoffBase64(credential.response.authenticatorData),
-      signature: amqSignoffBase64(credential.response.signature)
-    };
-    var verification;
-    try {
-      verification = await post("signoff/verify", answer, token);
-    } catch (_) {
-      report("Not sent: the board could not verify the passkey. Use the terminal or phone answer path.", true);
-      return null;
-    }
-    var verified = await verification.json().catch(function () { return null; });
-    if (!verification.ok) {
-      report("Not sent: " + ((verified && verified.reason) || "passkey verification failed") + ".", true);
-      return null;
-    }
-    var controls = row.querySelector(".answer-controls");
-    var undo = document.createElement("button");
-    undo.type = "button";
-    undo.className = "signoff-undo";
-    undo.textContent = "Undo";
-    controls.appendChild(undo);
-    report("Passkey confirmed. Undo for 15 seconds; no answer has been sent.", false);
-    var cancelled = await new Promise(function (resolve) {
-      var finished = false;
-      function finish(value) {
-        if (finished) { return; }
-        finished = true;
-        deps.clearTimeout(timer);
-        if (undo.parentNode) { undo.parentNode.removeChild(undo); }
-        resolve(value);
+    var state = {cancelled: false, nonce: "", finish: null, cancelPromise: null, final: false};
+    function sendCancel() {
+      if (!state.nonce) { return Promise.resolve(); }
+      if (!state.cancelPromise) {
+        state.cancelPromise = post("signoff/cancel", {nonce: state.nonce}, token, true).then(function (response) {
+          if (!response.ok) { throw new Error("cancel refused"); }
+        });
       }
-      var timer = deps.setTimeout(function () { finish(false); }, 15000);
-      undo.addEventListener("click", function () { finish(true); }, {once: true});
-    });
-    if (cancelled) {
+      return state.cancelPromise;
+    }
+    function cancel() {
+      if (state.cancelled || state.final) { return; }
+      state.cancelled = true;
+      if (state.finish) { state.finish(true); }
+      sendCancel().catch(function () {});
+    }
+    row.amqSignoffCancel = cancel;
+    amqSignoffActiveRows.add(row);
+    try {
+      if (!deps.credentials || typeof deps.credentials.get !== "function") {
+        report("Not sent: passkey support is unavailable. Use the terminal or phone answer path.", true);
+        return null;
+      }
+      var challengeResponse;
       try {
-        var cancellation = await post("signoff/cancel", {nonce: answer.nonce}, token);
-        if (!cancellation.ok) { throw new Error("cancel refused"); }
-        report("Undone. No answer was sent.", false);
+        challengeResponse = await post("signoff/challenge", payload, token);
       } catch (_) {
-        report("No answer was sent, but the board did not confirm Undo.", true);
+        report("Not sent: the board did not issue a passkey challenge.", true);
+        return null;
       }
-      return null;
-    }
-    report("Sending the signed one-way answer…", false);
-    try {
-      var response = await post("signoff/answer", {action: answer.action, item: answer.item, option: answer.option, text: answer.text, nonce: answer.nonce}, token);
-      var reply = await response.json().catch(function () { return null; });
-      return {response: response, reply: reply};
-    } catch (_) {
-      return {response: null, reply: null};
+      var challenge = await challengeResponse.json().catch(function () { return null; });
+      if (challenge) { state.nonce = challenge.nonce || ""; }
+      if (state.cancelled) {
+        try { await sendCancel(); } catch (_) {}
+        report("Undone. No answer was sent.", false);
+        return null;
+      }
+      if (!challengeResponse.ok || !challenge) {
+        report("Not sent: " + ((challenge && challenge.reason) || "the board refused the passkey challenge") + ".", true);
+        return null;
+      }
+      var credential;
+      try {
+        credential = await deps.credentials.get({publicKey: {
+          challenge: amqSignoffBytes(challenge.challenge),
+          allowCredentials: [{id: amqSignoffBytes(challenge.credential_id), type: "public-key"}],
+          rpId: challenge.rp_id,
+          timeout: 60000,
+          userVerification: "required"
+        }});
+      } catch (_) {
+        report("Not sent: passkey confirmation failed. Use the terminal or phone answer path.", true);
+        return null;
+      }
+      if (state.cancelled) {
+        try { await sendCancel(); } catch (_) {}
+        report("Undone. No answer was sent.", false);
+        return null;
+      }
+      if (!credential) {
+        report("Not sent: no passkey assertion was created.", true);
+        return null;
+      }
+      var answer = {
+        action: payload.action,
+        item: payload.item,
+        option: payload.option,
+        text: payload.text || "",
+        nonce: challenge.nonce,
+        credential_id: amqSignoffBase64(credential.rawId),
+        client_data_json: amqSignoffBase64(credential.response.clientDataJSON),
+        authenticator_data: amqSignoffBase64(credential.response.authenticatorData),
+        signature: amqSignoffBase64(credential.response.signature)
+      };
+      var verification;
+      try {
+        verification = await post("signoff/verify", answer, token);
+      } catch (_) {
+        report("Not sent: the board could not verify the passkey. Use the terminal or phone answer path.", true);
+        return null;
+      }
+      var verified = await verification.json().catch(function () { return null; });
+      if (state.cancelled) {
+        // Verify may have completed after the first cancel. Cancel its record too.
+        try { await post("signoff/cancel", {nonce: answer.nonce}, token, true); } catch (_) {}
+        report("Undone. No answer was sent.", false);
+        return null;
+      }
+      if (!verification.ok) {
+        report("Not sent: " + ((verified && verified.reason) || "passkey verification failed") + ".", true);
+        return null;
+      }
+      var controls = row.querySelector(".answer-controls");
+      var undo = document.createElement("button");
+      undo.type = "button";
+      undo.className = "signoff-undo";
+      undo.textContent = "Undo";
+      controls.appendChild(undo);
+      report("Passkey confirmed. Undo for 15 seconds; no answer has been sent.", false);
+      var cancelled = await new Promise(function (resolve) {
+        var finished = false;
+        function finish(value) {
+          if (finished) { return; }
+          finished = true;
+          state.finish = null;
+          deps.clearTimeout(timer);
+          if (undo.parentNode) { undo.parentNode.removeChild(undo); }
+          resolve(value);
+        }
+        var timer = deps.setTimeout(function () { finish(false); }, 15000);
+        state.finish = finish;
+        undo.addEventListener("click", cancel, {once: true});
+      });
+      if (cancelled || state.cancelled) {
+        try {
+          await sendCancel();
+          report("Undone. No answer was sent.", false);
+        } catch (_) {
+          report("No answer was sent, but the board did not confirm Undo.", true);
+        }
+        return null;
+      }
+      report("Sending the signed one-way answer…", false);
+      state.final = true;
+      amqSignoffActiveRows.delete(row);
+      delete row.amqSignoffCancel;
+      try {
+        var response = await post("signoff/answer", {action: answer.action, item: answer.item, option: answer.option, text: answer.text, nonce: answer.nonce}, token);
+        var reply = await response.json().catch(function () { return null; });
+        return {response: response, reply: reply};
+      } catch (_) {
+        return {response: null, reply: null};
+      }
+    } finally {
+      state.finish = null;
+      amqSignoffActiveRows.delete(row);
+      delete row.amqSignoffCancel;
     }
   };
 }

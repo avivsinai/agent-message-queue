@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// Maintainer #2549 11:26 UTC: live replacement must not strand an active Undo flow.
 func TestSignoffPageHoldAndUndo(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -15,6 +16,15 @@ func TestSignoffPageHoldAndUndo(t *testing.T) {
 	raw, err := os.ReadFile("web/signoff.js")
 	if err != nil {
 		t.Fatal(err)
+	}
+	page, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preserveAt := strings.Index(string(page), "amqSignoffPreserveRows(view, nextView)")
+	replaceAt := strings.Index(string(page), "view.replaceWith(nextView)")
+	if preserveAt < 0 || replaceAt < preserveAt || !strings.Contains(string(page), "pagehide\", function () {\n    if (typeof amqSignoffCancelAll") {
+		t.Fatal("live replacement or pagehide is not wired to signoff cancellation")
 	}
 	harness := string(raw) + `
 global.atob = function (value) { return Buffer.from(value, "base64").toString("binary"); };
@@ -28,7 +38,7 @@ function button() {
 }
 global.document = {createElement: function () { return button(); }};
 var controls = button();
-var row = {closest() { return {dataset: {writeToken: "token"}}; }, querySelector() { return controls; }};
+var row = {id: "item", closest() { return {dataset: {writeToken: "token"}}; }, querySelector() { return controls; }};
 function fixture() {
   var timers = [], answers = [], verifications = [], cancels = [], reports = [];
   var deps = {
@@ -65,15 +75,42 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
   var undo = controls.children[controls.children.length - 1];
   undo.listeners.click();
   if (await pending !== null || undone.answers.length !== 0 || undone.verifications.length !== 1 || undone.cancels.length !== 1 || undone.cancels[0].nonce !== "nonce" || !undone.timers[0].cleared) { throw new Error("Undo did not cancel exactly once without an answer"); }
-  console.log("signoff hold and Undo passed");
+
+  var refreshed = fixture();
+  flow = amqSignoffFlow(refreshed.deps);
+  pending = flow(row, {action: "answer", item: "item", option: "go"}, function () {});
+  await flush();
+  var replacement = {id: "item", replaceWith(node) { this.preserved = node; }};
+  amqSignoffPreserveRows({querySelectorAll() { return [row]; }}, {querySelectorAll() { return [replacement]; }});
+  if (replacement.preserved !== row) { throw new Error("refresh detached the active row"); }
+  undo = controls.children[controls.children.length - 1];
+  undo.listeners.click();
+  if (await pending !== null || refreshed.answers.length !== 0 || refreshed.cancels.length !== 1) { throw new Error("Undo after refresh posted an answer or missed cancel"); }
+
+  var hidden = fixture();
+  flow = amqSignoffFlow(hidden.deps);
+  pending = flow(row, {action: "answer", item: "item", option: "go"}, function () {});
+  await flush();
+  amqSignoffCancelAll();
+  if (await pending !== null || hidden.answers.length !== 0 || hidden.cancels.length !== 1) { throw new Error("pagehide posted an answer or missed cancel"); }
+
+  var resolved = fixture();
+  flow = amqSignoffFlow(resolved.deps);
+  pending = flow(row, {action: "answer", item: "item", option: "go"}, function () {});
+  await flush();
+  resolved.timers[0].fn();
+  amqSignoffCancelAll();
+  if (await pending !== null || resolved.answers.length !== 0 || resolved.cancels.length !== 1) { throw new Error("cancel after the timer lost to the final answer"); }
+  console.log("signoff hold, refresh, Undo, and pagehide passed");
 })().catch(function (err) { console.error(err); process.exit(1); });
 `
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("signoff page: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "signoff hold and Undo passed") {
+	if !strings.Contains(string(output), "signoff hold, refresh, Undo, and pagehide passed") {
 		t.Fatalf("signoff page output: %s", output)
 	}
 }
