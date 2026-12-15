@@ -11,27 +11,30 @@ a different key because its settings can differ.
 Non-Bash tools use fixed allowlisted shapes. Tool input values are
 analysis-only and are not stored. Unknown tools store no raw input values.
 
-Permission learning asks once about each new pattern and remembers the first verified answer.
-An allow answer to a question that shows an exact auto-mode rule also writes
-that rule to the owner's user settings and verifies its presence. Tool and
-Teach remain remembered-only. No answer changes the current permission check,
-generates a tool, or bypasses managed policy.
+Permission learning asks once about each new pattern and remembers the first
+verified answer. `Remember only` is the default and writes no settings. Only
+the separate `Remember and write user rule` answer writes the exact shown
+rule to the owner's user settings and verifies its presence. That option shows
+the full rule, final settings path, user-wide persistence, classifier-prose
+scope, and the absence of an enforced project boundary. `Deny` writes no
+settings. No answer changes the current permission check, generates a tool,
+or bypasses managed policy.
 
 ## Questions and decisions
 
 Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
-owner. Options come from `Offered(Class(event))`:
+owner. A soft class has three answers:
 
-- `Allow and remember` when an exact rule is shown
-- `Allow (remember only)` otherwise
-- `Tool (remember only)`
-- `Teach (remember only)`
-- `Keep blocked`
+- `Remember only` (the default)
+- `Remember and write user rule`, with the exact rule and final settings path
+  in its signed option text, when a faithful bounded rule exists
+- `Deny`
 
-Hard and unknown classes do not publish allow, tool, or teach choices. They
-remain block-only. Questions committed before exact auto-mode rules existed
-also remain remembered-only, including their allow answers.
+The write option is absent when the approved action has no faithful bounded
+shape. Hard and unknown classes do not publish write choices. They remain
+block-only. Questions committed before this consent flow existed remain
+remembered-only, including their legacy Allow, Tool, and Teach answers.
 
 ## Auto-mode allow rules
 
@@ -50,13 +53,17 @@ The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the stored structurally masked command part,
 and the canonical full project path. It does not reconstruct raw tool input.
 Controls and newlines become spaces, backticks are escaped, wildcards and
-shapes over 200 bytes are refused. Tool names must match
+shapes over 200 bytes are refused. An empty, wildcard, masked, or unbounded
+shape produces no write option. Tool names must match
 `^[A-Za-z0-9_-]{1,64}$`; the project path must be clean and absolute. Unsafe
 names produce a remembered-only question. The signed question digest binds
 the exact rule text. Approving in one full path does not approve another
 repository with the same folder name. The user settings file and the learning
 record therefore contain that local path. Symlink aliases of the same
-settings file count as one shared destination.
+settings file count as one shared destination. One AMQ-home registry keyed by
+that canonical final settings identity tracks write intent and verified AMQ
+ownership across every queue root. A queue record alone is not proof that no
+other live queue uses the rule.
 
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
@@ -144,19 +151,22 @@ amq permissions reset
 sessions are refused through `ownerproof.GuardWrite`. Identical replays are
 idempotent and conflicting decisions are refused.
 
-`amq permissions forget <key>` removes only the exact rule that AMQ added and
-whose text is unchanged. It leaves `$defaults`, lookalike rules, and every
-other setting in place. If the same rule existed before AMQ's answer or an
-unforgotten decision for the same full-path rule uses it, forget leaves it
-and says why. The last forget can remove an AMQ-added shared rule. A missing
-or owner-edited exact rule produces no removal claim. After successful
-removal or retention, the stored decision has `applied=false`.
+`amq permissions forget <key>` removes only the exact rule that AMQ verifiably
+added and whose text is unchanged. It leaves `$defaults`, lookalike rules, and
+every other setting in place. If the same rule existed before AMQ's answer or
+an unforgotten decision in any queue uses it, forget leaves it and says why.
+The last verified shared reference can remove an AMQ-added rule. A missing or
+owner-edited exact rule produces no removal claim. After successful removal or
+retention, the stored decision has `applied=false`.
 
-The ownership and write-intent markers also let forget recover a crash between
-the settings write and the state update. The removal decision re-reads current
-state under the settings lock. Removal, absence verification, and the
-forgotten-state commit hold that same lock. A durable forgotten marker refuses
-a delayed answer retry or verification that would otherwise reapply the rule.
+The shared registry takes its own lock and fails closed when unreadable.
+Pre-existing, pending, and crash-uncertain entries are never deleted. AMQ
+records ownership only after exact settings verification; write intent alone
+is not ownership. The removal decision re-reads the registry and current queue
+state under the settings lock. Removal, absence verification, reference
+cleanup, and the forgotten-state commit hold that same lock. A durable
+forgotten marker refuses a delayed answer retry or verification that would
+otherwise reapply the rule.
 Forget is permanent for that pattern while learning state is retained: no new
 question opens and apply refuses the tombstone. Reset drops this history and
 leaves settings unchanged. Before deleting state, reset prints every
