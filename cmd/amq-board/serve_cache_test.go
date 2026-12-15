@@ -196,6 +196,84 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	}
 }
 
+func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
+	for _, name := range []string{"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_SESSION",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	pass := func(read bool, held board.Snapshot, expectError bool) board.Snapshot {
+		t.Helper()
+		amq := board.Result{Status: board.StatusOK}
+		if read {
+			amq.InstructionsRead = true
+			amq.Instructions = []board.OwnerInstruction{{ID: "quiet-live-order", Root: base, Type: "instruction", State: "open",
+				Created: now.Format(time.RFC3339Nano), Words: "Quiet live owner wording."}}
+		}
+		state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig(),
+			Results: []board.NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}}}, held, clock)
+		if (err != nil) != expectError {
+			t.Fatalf("quiet pass error = %v, want error = %v", err, expectError)
+		}
+		return state
+	}
+	cache := &serveSnapshot{store: &store, now: clock}
+	build := serveBuilder(cache, clock, t.Logf, func() { t.Fatal("unexpected stop") })
+	cfg := board.DefaultFileConfig()
+	assertRows := func(wantRead bool, want int) {
+		t.Helper()
+		model := build(t.Context(), cfg, false)
+		if model.InstructionsRead != wantRead || len(model.Instructions) != want {
+			t.Fatalf("cached owner instructions = read %v rows %d, want %v %d", model.InstructionsRead, len(model.Instructions), wantRead, want)
+		}
+	}
+	first := pass(true, initial, false)
+	assertRows(true, 1)
+	failed := pass(false, first, false)
+	if failed.Generation != first.Generation {
+		t.Fatalf("quiet owner update advanced generation %d to %d", first.Generation, failed.Generation)
+	}
+	assertRows(false, 0)
+	populated := pass(true, failed, false)
+	assertRows(true, 1)
+
+	// The revision must invalidate the cached rows even when the following
+	// sidecar replacement fails. The directory makes that write fail closed.
+	sidecar := filepath.Join(store.Dir, "owner-instructions.json")
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sidecar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pass(false, populated, true)
+	assertRows(false, 0)
+}
+
 func hasDegradedBoardSource(m board.Model) bool {
 	for _, s := range m.Sources {
 		if s.Name == "board-state" && s.Status == board.StatusDegraded {

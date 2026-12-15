@@ -23,14 +23,15 @@ type serveSnapshot struct {
 
 	probe board.GenerationMemo
 
-	mu         sync.Mutex
-	generation uint64
-	bucket     int64
-	cfg        board.Config
-	state      board.Snapshot
-	memo       *board.RequestMemo
-	model      board.Model
-	fresh      board.Freshness
+	mu            sync.Mutex
+	generation    uint64
+	bucket        int64
+	cfg           board.Config
+	state         board.Snapshot
+	memo          *board.RequestMemo
+	model         board.Model
+	fresh         board.Freshness
+	ownerRevision string
 
 	history              func() (edge.HistoryViewPersistence, error)
 	historyStore         edge.HistoryViewPersistence
@@ -161,11 +162,15 @@ func (c *serveSnapshot) ready(ctx context.Context, cfg board.Config, generation 
 	if err != nil {
 		return false
 	}
+	ownerRevision, err := c.store.OwnerInstructionStateRevision()
+	if err != nil {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	at := c.now()
 	fresh := c.store.Freshness()
-	return current == generation && c.fresh == fresh && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
+	return current == generation && c.fresh == fresh && ownerRevision == c.ownerRevision && generation == c.generation && bucket == at.Unix()/int64(board.ServeEvery/time.Second) && bucket == c.bucket && reflect.DeepEqual(cfg, c.cfg) && c.historyMatches()
 }
 
 func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf func(string, ...any), stop func()) board.Model {
@@ -174,13 +179,15 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	generation, probeErr := c.store.PublishedGeneration(ctx, &c.probe)
+	ownerRevision, ownerErr := c.store.OwnerInstructionStateRevision()
+	probeErr = errors.Join(probeErr, ownerErr)
 	fresh := c.store.Freshness()
 	// History uses a separate failure flag, never the plan-facts error.
-	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && c.historyMatches() {
+	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && c.historyMatches() {
 		return c.model
 	}
 	state, err := c.state, error(nil)
-	if c.state.Schema == "" || probeErr != nil || generation != c.generation {
+	if c.state.Schema == "" || probeErr != nil || generation != c.generation || ownerRevision != c.ownerRevision {
 		state, err = c.store.ReadView(ctx)
 		if err == nil {
 			c.memo = board.NewRequestMemo()
@@ -273,7 +280,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
 		c.state, c.cfg = retained, cfg.Board
-		c.fresh = fresh
+		c.fresh, c.ownerRevision = fresh, ownerRevision
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
 		}

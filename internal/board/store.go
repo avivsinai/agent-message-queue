@@ -1109,7 +1109,9 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 }
 
 func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh *passFreshness) error {
-	s.publishOwnerInstructions(state)
+	if err := s.publishOwnerInstructions(state); err != nil {
+		return err
+	}
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}
@@ -1627,7 +1629,9 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		// Instruction rows are outside the facts digest, so a quiet pass
 		// still refreshes the owner state of the held generation.
-		s.publishOwnerInstructions(&Snapshot{Generation: held.Generation, Input: Input{Results: a.Input.Results}})
+		if err := s.publishOwnerInstructions(&Snapshot{Generation: held.Generation, Input: Input{Results: a.Input.Results}}); err != nil {
+			return Snapshot{}, err
+		}
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
