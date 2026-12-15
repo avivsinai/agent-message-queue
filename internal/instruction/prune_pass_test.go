@@ -316,6 +316,15 @@ func writeExpiredPruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg Capture
 	return writePruneConflict(t, root, cfg, id, "conflicting owner words "+id, "0123456789abcdef", at)
 }
 
+func writePruneOwnerOutboxCopy(t *testing.T, root *fsq.DeliveryRoot, id string, raw []byte) string {
+	t.Helper()
+	path := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), id+".md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(path), filepath.Base(path), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func writePruneConflict(t *testing.T, root *fsq.DeliveryRoot, cfg CaptureConfig, id, words, token string, at time.Time) string {
 	t.Helper()
 	proof := Capture{Schema: CaptureSchema, Type: captureType, CapturedAt: at.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(words),
@@ -383,6 +392,7 @@ func TestPruneConflictPreviewRequiresProofAndCapturingSeat(t *testing.T) {
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	own := writeExpiredPruneConflict(t, root, cfg, "preview-own-conflict", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "preview-own-conflict", readPruneBytes(t, root, own))
 	foreignCfg := cfg
 	foreignCfg.Seat = "other-seat"
 	foreign := writeExpiredPruneConflict(t, root, foreignCfg, "preview-foreign-conflict", old)
@@ -391,10 +401,18 @@ func TestPruneConflictPreviewRequiresProofAndCapturingSeat(t *testing.T) {
 	if _, err := root.WriteFileAtomic(directory, filepath.Base(invalid), []byte("not owner evidence"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PruneCaptures(root, input.ObservedAt, true)
-	want := filepath.Join(root.Base(), own)
-	if err != nil || len(preview) != 1 || preview[0] != want {
-		t.Fatalf("conflict preview = %v, want only %s, %v", preview, want, err)
+	preview, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(preview) != 2 {
+		t.Fatalf("conflict preview = %v, want canonical and parked copies, %v", preview, err)
+	}
+	for _, path := range []string{own, visible} {
+		found := false
+		for _, approval := range preview {
+			found = found || approval.Path == filepath.Join(root.Base(), path)
+		}
+		if !found {
+			t.Errorf("conflict preview omitted %s", path)
+		}
 	}
 	for _, path := range []string{foreign, invalid} {
 		if _, err := root.Stat(path); err != nil {
@@ -470,19 +488,20 @@ func TestPruneSelectedCapturesAssemblesMixedOrdinaryAndParkedGroup(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	visible := writePruneOwnerOutboxCopy(t, root, "mixed-complete-group", raw)
 	ordinary := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "mixed-complete-group.md")
 	if _, err := root.WriteFileAtomic(filepath.Dir(ordinary), filepath.Base(ordinary), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
-	if err != nil || len(plan) != 2 {
-		t.Fatalf("mixed-group preview = %v, %v; want ordinary and parked paths", plan, err)
+	if err != nil || len(plan) != 3 {
+		t.Fatalf("mixed-group preview = %v, %v; want ordinary, canonical, and parked paths", plan, err)
 	}
 	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
-	if err != nil || len(removed) != 2 {
+	if err != nil || len(removed) != 3 {
 		t.Fatalf("mixed-group cleanup = %v, %v", removed, err)
 	}
-	for _, path := range []string{ordinary, parked} {
+	for _, path := range []string{ordinary, visible, parked} {
 		if _, err := root.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("mixed-group member remains at %s: %v", path, err)
 		}
@@ -498,8 +517,9 @@ func TestPruneSelectedCapturesKeepsParkedOnlyGroupNoLongerSelected(t *testing.T)
 	old := input.ObservedAt.Add(-time.Hour)
 	first := writePruneConflict(t, root, cfg, "parked-unselected", "same verified words", "0123456789abcdef", old)
 	second := writePruneConflict(t, root, cfg, "parked-unselected", "same verified words", "fedcba9876543210", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "parked-unselected", readPruneBytes(t, root, first))
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
-	if err != nil || len(plan) != 2 {
+	if err != nil || len(plan) != 3 {
 		t.Fatalf("preview = %v, %v", plan, err)
 	}
 	cfg.MaxAgeSeconds = int64(365 * 24 * time.Hour / time.Second)
@@ -510,9 +530,9 @@ func TestPruneSelectedCapturesKeepsParkedOnlyGroupNoLongerSelected(t *testing.T)
 	if err == nil || len(removed) != 0 {
 		t.Fatalf("cleanup of a group the settings no longer select = %v, %v", removed, err)
 	}
-	for _, path := range []string{first, second} {
+	for _, path := range []string{first, second, visible} {
 		if _, err := root.Stat(path); err != nil {
-			t.Fatalf("unselected parked-only group lost %s: %v", path, err)
+			t.Fatalf("unselected parked group lost %s: %v", path, err)
 		}
 	}
 }
@@ -525,8 +545,9 @@ func TestPruneSelectedCapturesChecksOrdinaryAddedToUnselectedParkedGroup(t *test
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	parked := writeExpiredPruneConflict(t, root, cfg, "parked-unselected-added-copy", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "parked-unselected-added-copy", readPruneBytes(t, root, parked))
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
-	if err != nil || len(plan) != 1 {
+	if err != nil || len(plan) != 2 {
 		t.Fatalf("preview = %v, %v", plan, err)
 	}
 	cfg.MaxAgeSeconds = int64(365 * 24 * time.Hour / time.Second)
@@ -542,10 +563,139 @@ func TestPruneSelectedCapturesChecksOrdinaryAddedToUnselectedParkedGroup(t *test
 	if err == nil || len(removed) != 0 {
 		t.Fatalf("cleanup with an added ordinary sibling = %v, %v", removed, err)
 	}
-	for _, path := range []string{parked, ordinary} {
+	for _, path := range []string{parked, visible, ordinary} {
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("group with added ordinary sibling lost %s: %v", path, err)
 		}
+	}
+}
+
+func TestPruneKeepsParkedInboxSingletonWithoutOwnerOutboxProof(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	parked := writeExpiredPruneConflict(t, root, cfg, "parked-inbox-only", input.ObservedAt.Add(-time.Hour))
+	inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), filepath.Base(parked))
+	if err := root.RenameNoReplace(parked, inbox); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, false)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("parked inbox-only cleanup = %v, %v", paths, err)
+	}
+	if _, err := root.Stat(inbox); err != nil {
+		t.Fatalf("parked inbox-only evidence is gone: %v", err)
+	}
+}
+
+func TestPruneRejectsFilenameHeaderIDMismatch(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	writeExpiredPruneRecord(t, root, cfg, "filename-group", old)
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "filename-group.md")
+	message, err := format.ReadMessageFileRoot(root, visible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.ID = "different-header-record"
+	raw, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatch := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "filename-group.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(mismatch), filepath.Base(mismatch), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, false)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("filename/header mismatch cleanup = %v, %v", paths, err)
+	}
+	for _, path := range []string{visible, mismatch} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("filename/header mismatch group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneKeepsOrdinaryGroupWithForeignProject(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "ordinary-foreign-project", input.ObservedAt.Add(-time.Hour))
+	visible := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent), "ordinary-foreign-project.md")
+	message, err := format.ReadMessageFileRoot(root, visible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.FromProject = "other"
+	raw, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(visible), filepath.Base(visible), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inbox := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "ordinary-foreign-project.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(inbox), filepath.Base(inbox), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, false)
+	if len(paths) != 0 {
+		t.Fatalf("foreign-project ordinary group was removed: %v, %v", paths, err)
+	}
+	for _, path := range []string{visible, inbox} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("foreign-project ordinary group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestVerifyPruneCaptureRecordRejectsForeignProject(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	parked := writeExpiredPruneConflict(t, root, cfg, "shared-project-check", input.ObservedAt.Add(-time.Hour))
+	message, err := format.ReadMessageFileRoot(root, parked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.FromProject = "other"
+	if _, err := verifyPruneCaptureRecord(root, message, message.Header.ID); err == nil {
+		t.Fatal("shared parked verifier accepted a foreign FromProject")
+	}
+}
+
+func TestPruneKeepsParkedSingletonWithForeignProject(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	parked := writeExpiredPruneConflict(t, root, cfg, "parked-foreign-project", input.ObservedAt.Add(-time.Hour))
+	message, err := format.ReadMessageFileRoot(root, parked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Header.FromProject = "other"
+	raw, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Dir(parked), filepath.Base(parked), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, false)
+	if len(paths) != 0 {
+		t.Fatalf("foreign-project parked copy was removed: %v, %v", paths, err)
+	}
+	if _, err := root.Stat(parked); err != nil {
+		t.Fatalf("foreign-project parked copy is gone: %v", err)
 	}
 }
 
@@ -581,23 +731,24 @@ func TestPrunePreviewRejectsChangedOrdinaryInParkedOnlyGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	visible := writePruneOwnerOutboxCopy(t, root, "mixed-changed-group", raw)
 	raw = append(raw, []byte("changed\n")...)
 	ordinary := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxNew), "mixed-changed-group.md")
 	if _, err := root.WriteFileAtomic(filepath.Dir(ordinary), filepath.Base(ordinary), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := PruneCaptures(root, input.ObservedAt, true)
-	if err == nil || len(paths) != 0 {
+	if err == nil {
 		t.Fatalf("changed mixed-group preview = %v, %v", paths, err)
 	}
-	for _, path := range []string{ordinary, parked} {
+	for _, path := range []string{ordinary, visible, parked} {
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("changed mixed group lost %s: %v", path, err)
 		}
 	}
 }
 
-func TestPrunePreviewRejectsDisagreeingParkedOnlyGroup(t *testing.T) {
+func TestPrunePreviewRejectsDisagreeingParkedGroup(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
 			root, _, cfg, input := captureFixture(t)
@@ -612,11 +763,12 @@ func TestPrunePreviewRejectsDisagreeingParkedOnlyGroup(t *testing.T) {
 			}
 			first := writePruneConflict(t, root, cfg, "parked-byte-disagreement", firstWords, "0123456789abcdef", old)
 			second := writePruneConflict(t, root, cfg, "parked-byte-disagreement", secondWords, "fedcba9876543210", old)
+			visible := writePruneOwnerOutboxCopy(t, root, "parked-byte-disagreement", readPruneBytes(t, root, first))
 			paths, err := PruneCaptures(root, input.ObservedAt, true)
 			if err == nil {
 				t.Fatalf("disagreeing parked-only preview = %v, %v", paths, err)
 			}
-			for _, path := range []string{first, second} {
+			for _, path := range []string{first, second, visible} {
 				if _, err := root.Stat(path); err != nil {
 					t.Fatalf("disagreeing parked-only group lost %s: %v", path, err)
 				}
@@ -633,8 +785,9 @@ func TestPruneSelectedCapturesRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	parked := writeExpiredPruneConflict(t, root, cfg, "parked-only-group", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "parked-only-group", readPruneBytes(t, root, parked))
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
-	if err != nil || len(plan) != 1 {
+	if err != nil || len(plan) != 2 {
 		t.Fatalf("parked-only preview = %v, %v", plan, err)
 	}
 	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"parked-only-group.md.conflict-fedcba9876543210")
@@ -645,9 +798,9 @@ func TestPruneSelectedCapturesRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
 	if err == nil || len(removed) != 0 {
 		t.Fatalf("parked-only sibling cleanup = %v, %v", removed, err)
 	}
-	for _, path := range []string{parked, sibling} {
+	for _, path := range []string{parked, visible, sibling} {
 		if _, err := root.Stat(path); err != nil {
-			t.Fatalf("parked-only group lost %s: %v", path, err)
+			t.Fatalf("parked group lost %s: %v", path, err)
 		}
 	}
 }
@@ -660,6 +813,7 @@ func TestPrunePreviewRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	parked := writeExpiredPruneConflict(t, root, cfg, "parked-only-preview", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "parked-only-preview", readPruneBytes(t, root, parked))
 	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"parked-only-preview.md.conflict-fedcba9876543210")
 	if _, err := root.WriteFileAtomic(filepath.Dir(sibling), filepath.Base(sibling), []byte("---json\n{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -668,7 +822,7 @@ func TestPrunePreviewRejectsUnverifiableParkedOnlyGroup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), sibling) || len(paths) != 0 {
 		t.Fatalf("parked-only preview = %v, %v; want sibling path %s", paths, err, sibling)
 	}
-	for _, path := range []string{parked, sibling} {
+	for _, path := range []string{parked, visible, sibling} {
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("parked-only preview lost %s: %v", path, err)
 		}
@@ -682,14 +836,16 @@ func TestPruneSelectedCapturesKeepsUnverifiableSiblingOfUnselectedApproval(t *te
 		t.Fatal(err)
 	}
 	old := input.ObservedAt.Add(-time.Hour)
-	writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", old)
+	parked := writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "unselected-approved-group", readPruneBytes(t, root, parked))
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
-	if err != nil || len(plan) != 1 {
+	if err != nil || len(plan) != 2 {
 		t.Fatalf("parked-only preview = %v, %v", plan, err)
 	}
 	// Make the approved readable copy ineligible for selection after preview.
 	// Its approved record ID must still pull the unreadable sibling into the group.
-	parked := writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", input.ObservedAt)
+	parked = writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", input.ObservedAt)
+	visible = writePruneOwnerOutboxCopy(t, root, "unselected-approved-group", readPruneBytes(t, root, parked))
 	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"unselected-approved-group.md.conflict-fedcba9876543210")
 	if _, err := root.WriteFileAtomic(filepath.Dir(sibling), filepath.Base(sibling), []byte("---json\n{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -698,7 +854,7 @@ func TestPruneSelectedCapturesKeepsUnverifiableSiblingOfUnselectedApproval(t *te
 	if err == nil || !strings.Contains(err.Error(), sibling) || len(removed) != 0 {
 		t.Fatalf("unselected approved group cleanup = %v, %v; want sibling path %s", removed, err, sibling)
 	}
-	for _, path := range []string{parked, sibling} {
+	for _, path := range []string{parked, visible, sibling} {
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("unselected approved group lost %s: %v", path, err)
 		}
@@ -1241,6 +1397,7 @@ func TestPruneSelectedCapturesDeletesOnlyApprovedConflicts(t *testing.T) {
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	own := writeExpiredPruneConflict(t, root, cfg, "approved-own-conflict", old)
+	visible := writePruneOwnerOutboxCopy(t, root, "approved-own-conflict", readPruneBytes(t, root, own))
 	foreignCfg := cfg
 	foreignCfg.Seat = "other-seat"
 	foreign := writeExpiredPruneConflict(t, root, foreignCfg, "approved-foreign-conflict", old)
@@ -1254,15 +1411,17 @@ func TestPruneSelectedCapturesDeletesOnlyApprovedConflicts(t *testing.T) {
 		}
 	}
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
-	if err != nil || len(plan) != 1 {
+	if err != nil || len(plan) != 2 {
 		t.Fatalf("conflict approval plan = %v, %v", plan, err)
 	}
 	removed, err = PruneSelectedCaptures(root, input.ObservedAt, plan)
-	if err != nil || len(removed) != 1 || removed[0] != filepath.Join(root.Base(), own) {
+	if err != nil || len(removed) != 2 {
 		t.Fatalf("approved conflict removal = %v, %v", removed, err)
 	}
-	if _, err := root.Stat(own); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("approved conflict remains: %v", err)
+	for _, path := range []string{own, visible} {
+		if _, err := root.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("approved group member remains at %s: %v", path, err)
+		}
 	}
 	if _, err := root.Stat(foreign); err != nil {
 		t.Fatalf("foreign-seat conflict was removed: %v", err)
@@ -1395,7 +1554,7 @@ func TestPrunePassReplanDoesNotRetryFailedRecord(t *testing.T) {
 	}
 }
 
-func TestPrunePassRemovesExpiredParkedConflictWithoutOriginal(t *testing.T) {
+func TestPrunePassKeepsExpiredParkedConflictWithoutOriginal(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1
 	if err := WriteCaptureConfig(root, cfg); err != nil {
@@ -1403,10 +1562,10 @@ func TestPrunePassRemovesExpiredParkedConflictWithoutOriginal(t *testing.T) {
 	}
 	path := writeExpiredPruneConflict(t, root, cfg, "orphan", input.ObservedAt.Add(-time.Hour))
 	paths, err := PruneCaptures(root, input.ObservedAt, false)
-	if err != nil || len(paths) != 1 || paths[0] != filepath.Join(root.Base(), path) {
-		t.Fatalf("expired conflict cleanup = %v, %v", paths, err)
+	if err == nil || len(paths) != 0 {
+		t.Fatalf("parked-only conflict cleanup = %v, %v", paths, err)
 	}
-	if _, err := root.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expired conflict remains: %v", err)
+	if _, err := root.Stat(path); err != nil {
+		t.Fatalf("parked-only conflict without owner-outbox proof is gone: %v", err)
 	}
 }

@@ -193,6 +193,23 @@ func visitPruneConflicts(root *fsq.DeliveryRoot, visit func(directory *fsq.Deliv
 	return nil
 }
 
+func verifyPruneCaptureRecord(root *fsq.DeliveryRoot, msg format.Message, namedID string) (Record, error) {
+	if msg.Header.ID != namedID {
+		return Record{}, fmt.Errorf("filename and header record IDs differ")
+	}
+	if msg.Header.From != thread.HumanHandle || msg.Header.FromProject != "" {
+		return Record{}, fmt.Errorf("capture record is not from the local owner")
+	}
+	return terminalCaptureRecord(root, msg)
+}
+
+func canonicalPruneCaptureRecord(root *fsq.DeliveryRoot, path string, msg format.Message, namedID string) (Record, error) {
+	if filepath.Dir(path) != fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent) {
+		return Record{}, fmt.Errorf("capture record is outside owner outbox/sent")
+	}
+	return verifyPruneCaptureRecord(root, msg, namedID)
+}
+
 func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, removeIDs, protected map[string]bool, verifiedByID map[string]pruneEvidenceFile, newID string, approved map[string]CapturePruneApproval, deadline time.Time) ([]pruneEvidenceFile, error) {
 	var selected, readable, unverified []pruneEvidenceFile
 	selectedGroups := map[string]bool{}
@@ -227,13 +244,9 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 			keepUnverified(namedID, err)
 			return nil
 		}
-		if original != msg.Header.ID+".md" {
-			keepUnverified(namedID, fmt.Errorf("conflict name does not match its record"))
-			return nil
-		}
-		record, err := terminalCaptureRecord(root, msg)
+		record, err := verifyPruneCaptureRecord(root, msg, namedID)
 		if err != nil {
-			keepUnverified(msg.Header.ID, err)
+			keepUnverified(namedID, err)
 			return nil
 		}
 		if record.Capture.Source.Seat != cfg.Seat {
@@ -256,11 +269,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		if verified, ok := verifiedByID[record.MessageID]; ok {
 			expected = verified
 		} else {
-			// With no visible original, the first verified parked copy is the
-			// single comparison source for every ordinary and parked sibling.
-			// Directory order is safe because any disagreement preserves the group.
-			// A group of one relies on the record check and expiry rule alone.
-			verifiedByID[record.MessageID] = expected
+			expected.verificationErr = fmt.Errorf("retention group %s has no verified owner-outbox source", record.MessageID)
 		}
 		expected.id, expected.path = record.MessageID, path
 		readable = append(readable, expected)

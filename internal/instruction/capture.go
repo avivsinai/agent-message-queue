@@ -512,7 +512,12 @@ func readOwnerHistoryHeaders(directory *fsq.DeliveryRoot, dir string, entries []
 					results[i] = ownerHistoryHeaderResult{file: pruneEvidenceFile{id: strings.TrimSuffix(name, ".md"), path: path}, err: fmt.Errorf("read owner history header %s: %w", path, err), unreadable: true}
 					continue
 				}
-				results[i] = ownerHistoryHeaderResult{file: pruneEvidenceFile{id: header.ID, path: path, header: header}, ok: true}
+				file := pruneEvidenceFile{id: header.ID, path: path, header: header}
+				if header.ID+".md" != name {
+					file.id = strings.TrimSuffix(name, ".md")
+					file.verificationErr = fmt.Errorf("owner history filename and header record IDs differ at %s", path)
+				}
+				results[i] = ownerHistoryHeaderResult{file: file, ok: true}
 			}
 		}()
 	}
@@ -607,8 +612,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			return nil, errPruneBudgetExceeded
 		}
 		_, ownerInput := f.header.Context[CaptureContext]
-		if filepath.Dir(f.path) != sentDir || f.header.From != thread.HumanHandle ||
-			f.header.Kind != format.KindEvent || f.header.Thread != CaptureThread || !ownerInput {
+		if f.verificationErr != nil || filepath.Dir(f.path) != sentDir || !ownerInput {
 			continue
 		}
 		if seen[f.id] {
@@ -619,7 +623,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		if err != nil {
 			continue
 		}
-		r, err := terminalCaptureRecord(root, msg)
+		r, err := canonicalPruneCaptureRecord(root, f.path, msg, f.id)
 		if err != nil || r.Capture.Source.Seat != cfg.Seat {
 			continue
 		}
@@ -685,10 +689,14 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		}
 		// Every physical copy must match the complete verified owner-sent
 		// message, not merely its own header and a same-shaped body.
-		verified := verifiedByID[f.id]
-		f.header = verified.header
-		f.words = verified.words
-		f.raw = verified.raw
+		verified, ok := verifiedByID[f.id]
+		if !ok {
+			f.verificationErr = errors.Join(f.verificationErr, fmt.Errorf("retention group %s has no verified owner-outbox source", f.id))
+		} else {
+			f.header = verified.header
+			f.words = verified.words
+			f.raw = verified.raw
+		}
 		selected = append(selected, f)
 	}
 	selected = append(selected, conflicts...)
