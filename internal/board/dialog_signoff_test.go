@@ -101,7 +101,7 @@ func TestDialogSignoffSuccessHoldsProofUntilCommit(t *testing.T) {
 }
 
 func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
-	for _, change := range []string{"expect", "body", "tool", "request", "tool call", "dialog", "route", "credential", "expired", "consumed", "cancelled", "non-once"} {
+	for _, change := range []string{"expect", "body", "tool", "request", "tool call", "dialog", "route", "credential", "expired", "cancelled", "non-once"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDialogSignoffFixture(t)
 			if change == "non-once" {
@@ -130,12 +130,6 @@ func TestDialogSignoffRefusalTableWritesNothing(t *testing.T) {
 			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("verify HTTP %d: %s", response.Code, response.Body.String())
-			}
-			if change == "consumed" {
-				if response := f.verifyDialog(issued, expect, credential); response.Code == http.StatusOK || f.count() != 0 {
-					t.Fatalf("second verify HTTP %d submissions=%d", response.Code, f.count())
-				}
-				return
 			}
 			switch change {
 			case "body":

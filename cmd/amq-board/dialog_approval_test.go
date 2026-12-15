@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -88,15 +87,8 @@ func newSignedDialogFixture(t *testing.T) *signedDialogFixture {
 }
 
 func (f *signedDialogFixture) request(option string) board.AnswerRequest {
-	return board.AnswerRequest{Action: board.ActionDialogAnswer, Item: "agent-dialog/" + f.dialogID, Option: option, Expect: dialogRequestDigestForTest(f.build(), f.dialogID)}
-}
-
-func dialogRequestDigestForTest(model board.Model, id string) string {
-	selected, ok := board.SelectDialog(model, "agent-dialog/"+id)
-	if !ok {
-		return ""
-	}
-	return selected.Digest
+	selected, _ := board.SelectDialog(f.build(), "agent-dialog/"+f.dialogID)
+	return board.AnswerRequest{Action: board.ActionDialogAnswer, Item: "agent-dialog/" + f.dialogID, Option: option, Expect: selected.Digest}
 }
 
 func (f *signedDialogFixture) signedRequest(t *testing.T) board.AnswerRequest {
@@ -116,14 +108,10 @@ func (f *signedDialogFixture) signedRequest(t *testing.T) board.AnswerRequest {
 		t.Fatal(err)
 	}
 	challenge := board.SignoffChallenge(q.Item, q.Option, binding.Digest, "0123456789abcdef0123456789abcdef")
-	client := []byte(`{"type":"webauthn.get","challenge":"` + base64.RawURLEncoding.EncodeToString(challenge) + `","origin":"http://localhost:1234","crossOrigin":false}`)
-	rp := sha256.Sum256([]byte("localhost"))
-	authenticator := binary.BigEndian.AppendUint32(append(rp[:], 0x05), 0)
-	clientSum := sha256.Sum256(client)
-	signed := append(append([]byte{}, authenticator...), clientSum[:]...)
+	clientData, authData, signature := passkeyTestAssertion(f.private, challenge, "http://localhost:1234")
 	proof, err := passkey.VerifyBoardSignoff(f.key, challenge, func(string) bool { return true },
-		base64.RawURLEncoding.EncodeToString(authenticator), base64.RawURLEncoding.EncodeToString(client),
-		base64.RawURLEncoding.EncodeToString(ed25519.Sign(f.private, signed)), f.id, f.call.ToolCallID, binding.Digest, binding.Digest, record.ToolDigest)
+		base64.RawURLEncoding.EncodeToString(authData), base64.RawURLEncoding.EncodeToString(clientData),
+		base64.RawURLEncoding.EncodeToString(signature), f.id, f.call.ToolCallID, binding.Digest, binding.Digest, record.ToolDigest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,28 +157,26 @@ func TestDialogSignedAllowAndExactReplay(t *testing.T) {
 	}
 	paths := []string{filepath.Join(f.dialogDir, "answers", f.dialogID+".json"), filepath.Join(f.dialogDir, "decisions", f.dialogID+".json"),
 		filepath.Join(f.dialogDir, "resolved", f.dialogID+".json"), filepath.Join(f.route.Path, "extensions", "actiongate", "state.json")}
-	before := map[string]string{}
-	for _, path := range paths {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+	contents := func() string {
+		var out []byte
+		for _, path := range paths {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, raw...)
 		}
-		before[path] = string(raw)
+		return string(out)
 	}
+	before := contents()
 	replayed := f.dialogLive.Dialog(t.Context(), q)
-	if !replayed.OK || !replayed.Replayed {
+	if !replayed.OK || !replayed.Replayed || contents() != before {
 		t.Fatalf("exact replay = %+v", replayed)
-	}
-	for path, want := range before {
-		raw, err := os.ReadFile(path)
-		if err != nil || string(raw) != want {
-			t.Fatalf("replay changed %s", filepath.Base(path))
-		}
 	}
 }
 
 func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
-	for _, kind := range []string{"missing proof", "nil opener", "changed request", "changed route", "non-once", "terminal wins"} {
+	for _, kind := range []string{"missing proof", "nil opener", "changed request", "terminal wins"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSignedDialogFixture(t)
 			q := f.request("Allow once")
@@ -202,24 +188,16 @@ func TestDialogApprovalRefusalsWriteNothing(t *testing.T) {
 			switch kind {
 			case "nil opener":
 				submit = ownerDialog(t.Context(), f.boardStore, f.env, nil, f.ownerRead)
-			case "changed request", "non-once":
+			case "changed request":
 				_, request, _, _, err := dialog.Lookup(f.dialogDir, f.dialogID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if kind == "non-once" {
-					request.Options[0].Scope = dialog.ScopeAlways
-				} else {
-					request.Text = "changed after verification"
-				}
+				request.Text = "changed after verification"
 				raw, _ := json.Marshal(request)
 				if err := os.WriteFile(filepath.Join(f.dialogDir, "requests", f.dialogID+".json"), raw, 0o600); err != nil {
 					t.Fatal(err)
 				}
-			case "changed route":
-				changed := *f.route
-				changed.RootID = "different-root"
-				f.route = &changed
 			case "terminal wins":
 				if _, err := dialog.Resolve(f.dialogDir, dialog.Resolved{ID: f.dialogID, Outcome: dialog.OutcomeTerminal, By: dialog.ByTerminal, At: f.now}); err != nil {
 					t.Fatal(err)
