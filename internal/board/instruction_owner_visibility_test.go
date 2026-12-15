@@ -119,7 +119,7 @@ func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
 		amq := Result{Status: StatusOK}
 		if read {
 			amq.InstructionsRead = true
-			amq.Instructions = []OwnerInstruction{{ID: "quiet-order", Type: "instruction", State: "open", Created: now.Format(time.RFC3339Nano), Words: "Quiet owner wording."}}
+			amq.Instructions = []OwnerInstruction{{ID: "quiet-order", Root: store.BaseRoot, Type: "instruction", State: "open", Created: now.Format(time.RFC3339Nano), Words: "Quiet owner wording."}}
 		}
 		state, err := store.PublishPass(t.Context(), Acquisition{ProjectID: projectID, Input: Input{Now: now, Config: DefaultConfig(),
 			Results: []NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, clock)
@@ -169,7 +169,7 @@ func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
 	beforeIdle = revision()
 	failed = pass(false, failed)
 	if afterIdle := revision(); afterIdle != beforeIdle {
-		t.Fatalf("identical cleared pass changed owner revision %q to %q", beforeIdle, afterIdle)
+		t.Fatalf("identical unreadable pass changed owner revision %q to %q", beforeIdle, afterIdle)
 	}
 	if failed.Generation != first.Generation {
 		t.Fatalf("instruction-only change published %d after %d", failed.Generation, first.Generation)

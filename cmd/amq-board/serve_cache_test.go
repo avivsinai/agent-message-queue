@@ -266,7 +266,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		t.Fatalf("quiet owner update advanced generation %d to %d", first.Generation, failed.Generation)
 	}
 	assertRows(false, 0)
-	_ = pass(true, failed)
+	populated := pass(true, failed)
 	assertRows(true, 1)
 
 	// This is the exact disk state a failed sidecar write leaves: a fresh
@@ -274,6 +274,22 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 	// reject it instead of serving or resurrecting the old owner words.
 	if err := os.WriteFile(filepath.Join(store.Dir, "owner-instructions-revision.json"), []byte("ffeeddccbbaa99887766554433221100\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	assertRows(false, 0)
+
+	// A failed sidecar write keeps the rows unavailable without stopping the
+	// quiet pass, so the board's freshness stamp still advances.
+	sidecar := filepath.Join(store.Dir, "owner-instructions.json")
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sidecar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	pass(true, populated)
+	if stamped := store.Freshness().At; !stamped.Equal(now) {
+		t.Fatalf("quiet pass with a failed owner-state write stamped %v, want %v", stamped, now)
 	}
 	assertRows(false, 0)
 }

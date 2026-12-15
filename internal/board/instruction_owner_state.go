@@ -62,8 +62,8 @@ func (s Store) OwnerInstructionStateRevision() (string, error) {
 }
 
 // publishOwnerInstructions writes the owner state for state.Generation. Only
-// an owner-proof writer can read instructions, so only it writes them. The
-// A pending revision precedes the sidecar, and its matching revision follows
+// an owner-proof writer can read instructions, so only it writes them. A
+// pending revision precedes the sidecar, and its matching revision follows
 // it. Readers never cache a new revision with the previous document. A failed
 // write removes the revision and leaves older rows ineligible.
 func (s Store) publishOwnerInstructions(state *Snapshot) error {
@@ -109,8 +109,7 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 		}
 		data, err := json.Marshal(doc)
 		if err != nil || len(data) > ownerInstructionStateLimit {
-			log.Printf("amq-board: owner instruction state unavailable")
-			return errors.New("owner instruction state unavailable")
+			return s.ownerInstructionStateWriteError(errors.New("owner instruction state unavailable"))
 		}
 		if _, err := s.writeFile(ownerInstructionRevisionFile, []byte(pending+"\n"), 0o600); err != nil {
 			return s.ownerInstructionStateWriteError(err)
