@@ -129,6 +129,11 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if selfTest {
 		return writeGateDecision(stdout, result)
 	}
+	if result.NoOwnerApproval {
+		// A local policy refusal: no approval state, learning question or external notice.
+		gatelog.Log(home, in.ToolName, result)
+		return writeGateDecision(stdout, result)
+	}
 	now := time.Now()
 	call := actiongate.Call{
 		Actor: scope.actor, Policy: scope.policy, Facts: facts, Match: result, ToolCallID: in.ToolUseID,
@@ -136,9 +141,7 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	var auth actiongate.Authorization
 	var authErr error
-	if result.NoOwnerApproval {
-		auth, authErr = actiongate.NewEngine(scope.Store(), scope.actor).Authorize(call, now)
-	} else if external {
+	if external {
 		owner, agent, err := externalMachineIdentity(home)
 		if err != nil {
 			return writeDecision(gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})

@@ -218,17 +218,19 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 }
 
 func missingSubagentModel(facts Facts) bool {
-	if !strings.EqualFold(facts.ToolName, "Agent") && !strings.EqualFold(facts.ToolName, "Task") {
+	if facts.Harness != "claude" || (facts.ToolName != "Agent" && facts.ToolName != "Task") {
 		return false
 	}
-	var input struct {
-		Model        string `json:"model"`
-		SubagentType string `json:"subagent_type"`
-	}
+	// Exact keys, as Claude reads them. A struct decode would also accept "Model".
+	var input map[string]json.RawMessage
 	if err := json.Unmarshal(facts.ToolInput, &input); err != nil {
 		return true
 	}
-	return input.SubagentType != "fork" && strings.TrimSpace(input.Model) == ""
+	var model, subagentType string
+	if json.Unmarshal(input["subagent_type"], &subagentType) == nil && subagentType == "fork" {
+		return false
+	}
+	return json.Unmarshal(input["model"], &model) != nil || strings.TrimSpace(model) == ""
 }
 
 type match struct {

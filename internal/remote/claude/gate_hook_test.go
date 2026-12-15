@@ -255,6 +255,7 @@ func TestGateHookSubagentModelPolicy(t *testing.T) {
 		{name: "no prompt mode still denies", policy: required, tool: "Agent", input: `{"prompt":"research"}`, mode: "bypassPermissions", want: "deny"},
 		{name: "Agent accepts a model", policy: required, tool: "Agent", input: `{"prompt":"research","model":"sonnet"}`, want: "allow"},
 		{name: "Task accepts a model", policy: required, tool: "Task", input: `{"prompt":"research","model":"sonnet"}`, want: "allow"},
+		{name: "model key is exact", policy: required, tool: "Agent", input: `{"prompt":"research","Model":"sonnet"}`, want: "deny"},
 		{name: "fork inherits the parent model", policy: required, tool: "Agent", input: `{"prompt":"research","subagent_type":"fork"}`, want: "allow"},
 		{name: "policy is opt in", policy: `{"enabled":true}`, tool: "Task", input: `{"prompt":"research"}`, want: "allow"},
 	}
@@ -285,9 +286,15 @@ func TestGateHookSubagentModelPolicy(t *testing.T) {
 			if decision != tc.want || reason != "name a model for this subagent (model field)" {
 				t.Fatalf("decision = %q, reason = %q", decision, reason)
 			}
-			requests := pendingGateRequests(t, home)
-			if len(requests) != 1 || requests[0].Action != "subagent_model_required" || requests[0].Status != "denied" {
-				t.Fatalf("requests = %+v; want denied model-required audit", requests)
+			if requests := pendingGateRequests(t, home); len(requests) != 0 {
+				t.Fatalf("requests = %+v; want no approval state", requests)
+			}
+			approvalState := filepath.Join(home, ".amq", "extensions", "actiongate", "state.json")
+			if _, err := os.Stat(approvalState); !os.IsNotExist(err) {
+				t.Fatalf("approval state file: %v; want none", err)
+			}
+			if _, err := os.Stat(gateLearningStatePath(home)); !os.IsNotExist(err) {
+				t.Fatalf("learning state: %v; want none", err)
 			}
 		})
 	}
