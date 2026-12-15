@@ -62,7 +62,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
-		"paths; a missing message exits 3.",
+		"paths; a missing message exits 3 and names the searched root and handle.",
 		"Use --wait-for drained to block until the recipient ingests the reply,",
 		"mirroring amq send --wait-for.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -198,7 +198,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	originalPath, originalBox, err := findMessageDeliveryRoot(sourceFS, me, originalFilename, true)
 	if err != nil {
 		if errors.Is(err, errMessageNotFound) {
-			return NotFoundError("message not found: %s", *idFlag)
+			return NotFoundError("message not found: %s (searched root %s, handle %q); check AM_ROOT and AM_ME", *idFlag, sourceFS.DisplayPath("."), me)
 		}
 		return err
 	}
