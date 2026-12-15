@@ -51,7 +51,7 @@ function inboxRow(id, labels) {
   const controls = element();
   const result = element(), note = element();
   const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}}));
-  return element({id:id || "question-1", dataset:{question:"question-1"}, staleCalls:0,
+  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0,
     closest(s){return s === ".view" ? this.view : null;},
     querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; return null;},
     querySelectorAll(s){return s === "[data-option]" ? buttons : [];}});
@@ -114,9 +114,9 @@ function inboxView(rows) {
   rows.forEach(function(row){row.view = node;});
   return node;
 }
-const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]);
-const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-old", ["Different"])]);
-const fourthInbox = inboxView([inboxRow("question-next"), toolRow("tool-new")]);
+const inbox = inboxView([row]), nextInbox = inboxView([inboxRow("question-1"), inboxRow("question-2")]);
+const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-1", ["Different"])]);
+const fourthInbox = inboxView([toolRow("tool-new"), inboxRow("question-2")]);
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
@@ -220,6 +220,7 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
   assert.strictEqual(nextInbox.rows[0].dataset.armedOption, "2", "the armed option was lost on replacement");
+  assert.strictEqual(nextInbox.rows[1].dataset.armedOption, undefined, "an option armed a different question");
   assert.strictEqual(document.body.dataset.answerHoldMs, "20000", "the open page kept the old answer hold");
   newView.details.open = true;
   activeElement = newView.details.summary;
@@ -274,13 +275,21 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(currentViews[1], thirdInbox, "a poll that started before the hold replaced its card");
   assert.strictEqual(fetches.length, 9, "the pending hold did not stop the fetched page");
   holdPending = false;
+  delete thirdInbox.rows[1].dataset.reselectRequired;
+  thirdInbox.rows[1].dataset.armedOption = "1";
   activeElement = thirdInbox.rows[1];
   nextModel.generation = 6;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(currentViews[1], fourthInbox, "the settled card was not removed");
-  assert.strictEqual(activeElement, fourthInbox.rows[0], "focus stayed on the removed answered card");
+  assert.strictEqual(activeElement, fourthInbox.rows[1], "focus stayed on the removed answered card");
+  assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "focus carried an armed answer to another question");
   assert.strictEqual(fetches.length, 11, "the settled-card update did not finish");
+  nextModel.generation = 7;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
+  assert.strictEqual(fetches.length, 13, "the reselection update did not finish");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

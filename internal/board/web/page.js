@@ -1685,19 +1685,25 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    restoreReplacedInbox = function (focusIndex, armedAnswers) {
+    restoreReplacedInbox = function (focusIndex, armedAnswers, focusArmed) {
       var currentRows = rows();
       var currentInbox = document.getElementById("view-inbox");
       var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
       // A settled card can disappear. Keep keyboard focus at the same position.
       if (focusIndex >= 0 && !document.getElementById(saved.focus) && currentQuestions.length) {
-        currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)].focus();
+        var nextFocus = currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)];
+        nextFocus.focus();
+        if (focusArmed) { nextFocus.dataset.reselectRequired = "true"; }
       }
       restoreAwayControls();
       currentRows.forEach(function (row) {
         if (armedAnswers && armedAnswers.has(row.dataset.question)) {
-          var restored = window.amqInboxKeys && window.amqInboxKeys.restoreOption(row, armedAnswers.get(row.dataset.question));
-          if (!restored) { row.dataset.reselectRequired = "true"; }
+          var label = armedAnswers.get(row.dataset.question);
+          if (label === null) { row.dataset.reselectRequired = "true"; }
+          else {
+            var restored = window.amqInboxKeys && window.amqInboxKeys.restoreOption(row, label);
+            if (!restored) { row.dataset.reselectRequired = "true"; }
+          }
         }
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
@@ -1762,6 +1768,7 @@
     cards.forEach(function (row) {
       var selected = row.querySelectorAll("[data-option]")[Number(row.dataset.armedOption) - 1];
       if (selected) { armedAnswers.set(row.dataset.question, selected.dataset.option); }
+      else if (row.dataset.reselectRequired) { armedAnswers.set(row.dataset.question, null); }
     });
     save();
     var dispatchForms = new Map();
@@ -1828,7 +1835,7 @@
     });
     restoreOrderControls();
     restoreReplacedControls();
-    restoreReplacedInbox(focusIndex, armedAnswers);
+    restoreReplacedInbox(focusIndex, armedAnswers, focusIndex >= 0 && armedAnswers.has(cards[focusIndex].dataset.question));
     restoreContentState(true);
     syncOwnerNoticeButton();
     notifyOwnerItems();
