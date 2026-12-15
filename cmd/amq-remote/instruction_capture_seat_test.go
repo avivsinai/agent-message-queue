@@ -157,7 +157,11 @@ func TestCaptureMalformedConfigIsLocalToSeat(t *testing.T) {
 }
 
 func TestResolveCaptureSeats(t *testing.T) {
-	got, err := resolveCaptureSeats(nil, "remote")
+	got, err := resolveCaptureSeats(nil, "user")
+	if err != nil || !reflect.DeepEqual(got, []string{"user"}) {
+		t.Fatalf("default reserved endpoint seat = %v, %v", got, err)
+	}
+	got, err = resolveCaptureSeats(nil, "remote")
 	if err != nil || !reflect.DeepEqual(got, []string{"remote"}) {
 		t.Fatalf("default seats = %v, %v", got, err)
 	}
@@ -170,6 +174,9 @@ func TestResolveCaptureSeats(t *testing.T) {
 	}
 	if _, err := resolveCaptureSeats([]string{""}, "remote"); err == nil {
 		t.Fatal("empty capture seat silently selected the endpoint handle")
+	}
+	if _, err := resolveCaptureSeats([]string{"Lead"}, "remote"); err == nil {
+		t.Fatal("noncanonical explicit capture seat was accepted")
 	}
 }
 
