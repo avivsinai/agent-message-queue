@@ -207,3 +207,36 @@ func TestHolderWithBoottimeBootIDIsNotStaleUnderUUIDReader(t *testing.T) {
 		t.Fatalf("classifyHolder with another start = %v (%s), want stale", state, evidence)
 	}
 }
+
+func TestLeaseRefusesReservationThroughSessionAlias(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "alpha"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("alpha", filepath.Join(base, "gamma")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	open := func(path string) *fsq.DeliveryRoot {
+		identity, err := fsq.SnapshotDeliveryRoot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := fsq.OpenDeliveryRoot(path, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		return root
+	}
+	if err := WriteDeclaredReservation(open(base), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(open(filepath.Join(base, "gamma")), "")
+	if err == nil {
+		_ = lease.Release()
+		t.Fatal("a symlink alias bypassed the base reservation")
+	}
+	if !strings.Contains(err.Error(), "declared team name reservation") {
+		t.Fatalf("alias lease refusal = %v", err)
+	}
+}

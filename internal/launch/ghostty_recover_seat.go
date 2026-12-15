@@ -113,7 +113,7 @@ func settleGhosttyIntent(r ReconcileRequest, j LaunchJournal, result ReconcileRe
 }
 
 func clearPublishedGhosttyIntent(r ReconcileRequest, j LaunchJournal) (returned error) {
-	lease, err := AcquireLease(r.Root, j.LaunchNonce)
+	lease, err := acquireLeaseWithPreflight(r.Root, j.LaunchNonce, r.Preflight)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (b *GhosttyBackend) recoverOneSeat(r ReconcileRequest, handle, generation s
 	if err != nil {
 		return err
 	}
-	lease, err := AcquireLease(r.Root, nonce)
+	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight)
 	if err != nil {
 		return err
 	}

@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
 type ownerLaunchFakeRunner struct {
@@ -173,6 +178,58 @@ func TestOwnerLaunchRefusesResumeWithoutEverySavedConversation(t *testing.T) {
 	}
 	if len(runner.calls) != 2 {
 		t.Fatalf("unsafe resume dispatched %v", runner.calls)
+	}
+}
+
+func TestOwnerLaunchRefusesDeclaredRecordBeforeReservation(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{
+		Schema: team.SchemaVersion, Name: "source", Session: "source", Repo: "/work/repository",
+		State: "open", Origin: team.OriginDeclared, CreatedUTC: "2026-12-09T20:00:00Z",
+		Lead:   team.Seat{Handle: "director", Program: "claude", Model: "lead-model", Worktree: "/work/lead"},
+		Coders: []team.Seat{{Handle: "writer", Program: "claude", Model: "coder-model", Worktree: "/work/coder"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publishOwnerSendRoster(t, f)
+	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789d1", "")
+	body := fmt.Sprintf(`{"action":"resume.session","action_id":%q,"session":"source"}`, q.ActionID)
+	response := f.serve(f.request(body))
+	want := "session source is reserved by a declared team; launch into a new session"
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("declared owner launch: HTTP %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.store.Dir, "owner-actions", q.ActionID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("declared owner launch reserved an action: %v", err)
+	}
+}
+
+func TestOwnerLaunchRefusesBaseReservationBeforeReservation(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	identity, err := fsq.SnapshotDeliveryRoot(f.store.BaseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := fsq.OpenDeliveryRoot(f.store.BaseRoot, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteDeclaredReservation(base, "source"); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	publishOwnerSendRoster(t, f)
+	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789d2", "")
+	body := fmt.Sprintf(`{"action":"resume.session","action_id":%q,"session":"source"}`, q.ActionID)
+	response := f.serve(f.request(body))
+	want := "session source is reserved by a declared team; launch into a new session"
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("base-reserved owner launch: HTTP %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.store.Dir, "owner-actions", q.ActionID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("base-reserved owner launch reserved an action: %v", err)
 	}
 }
 

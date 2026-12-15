@@ -129,6 +129,16 @@ type LeaseInspection struct {
 }
 
 func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
+	return acquireSessionLease(root, nonce, true)
+}
+
+// AcquireDeclarationLease serializes declaration with launch writers. It does
+// not enforce the declaration fact because declaration owns that fact's write.
+func AcquireDeclarationLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
+	return acquireSessionLease(root, nonce, false)
+}
+
+func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFact bool) (*Lease, error) {
 	if root == nil {
 		return nil, fmt.Errorf("missing pinned session root")
 	}
@@ -154,6 +164,14 @@ func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
 		case LeaseUnverified:
 			return &LeaseUnverifiedError{Evidence: inspection.Evidence}
 		case LeaseStale, LeaseMissing:
+			if enforceDeclaredFact {
+				if err := checkDeclaredReservationForSession(root); err != nil {
+					return err
+				}
+				if err := checkDeclaredFact(root); err != nil {
+					return err
+				}
+			}
 			secret, err = newSecret()
 			if err != nil {
 				return err
@@ -173,6 +191,26 @@ func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
 		return nil, err
 	}
 	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret}
+	return lease, nil
+}
+
+type leasePreflightError struct{ err error }
+
+func (e *leasePreflightError) Error() string { return e.err.Error() }
+func (e *leasePreflightError) Unwrap() error { return e.err }
+
+// acquireLeaseWithPreflight runs caller validation while the session lease is
+// held. A refused preflight releases the lease before returning.
+func acquireLeaseWithPreflight(root *fsq.DeliveryRoot, nonce string, preflight func() error) (*Lease, error) {
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		return nil, err
+	}
+	if preflight != nil {
+		if err := preflight(); err != nil {
+			return nil, &leasePreflightError{err: errors.Join(err, lease.Release())}
+		}
+	}
 	return lease, nil
 }
 

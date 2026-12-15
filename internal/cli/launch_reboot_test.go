@@ -76,6 +76,13 @@ func prepareRebootSession(t *testing.T, project, session, boot string) (generati
 	if err != nil {
 		t.Fatal(err)
 	}
+	if req.Preflight != nil {
+		if err := req.Preflight(); err != nil {
+			// Re-entry fixtures model a declared record left by an older launch.
+			// Seed that historical binding directly, then test the real CLI guard.
+			req.Preflight = nil
+		}
+	}
 	req.Launcher = launch.LauncherTMux
 	req.ConfirmTrust = func(launch.Plan, string) (bool, error) { return true, nil }
 	first, err := launch.Reconcile(req)

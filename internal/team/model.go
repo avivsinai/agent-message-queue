@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Internal writers advance model history at this clock. Tests replace it with
-// a fixed value so canonical timestamps and idempotent writes are reproducible.
+// Model changes and declared-record closure use this clock. Tests replace it
+// with a fixed value so canonical timestamps and writes are reproducible.
 var modelHistoryClock = time.Now
 
 // SeatModel records one model declaration and when it took effect.
@@ -42,16 +42,12 @@ func ModelAt(seat Seat, t time.Time) (model string, ok bool) {
 // history is immutable input and is never reordered or rewritten.
 func (record *Record) initModelHistory() {
 	record.Coders = slices.Clone(record.Coders)
-	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+	for i, seat := range record.seats() {
 		if len(seat.Models) != 0 || seat.Model == "" {
 			continue
 		}
 		seat.Models = []SeatModel{{Model: seat.Model, Since: record.CreatedUTC}}
-		if i == 0 {
-			record.Lead = seat
-		} else {
-			record.Coders[i-1] = seat
-		}
+		record.setSeat(i, seat)
 	}
 }
 
@@ -59,27 +55,26 @@ func (record *Record) initModelHistory() {
 // Supplied history must match stored history exactly; internal/team owns appends.
 func mergeModelChanges(stored, incoming Record, now time.Time) (Record, error) {
 	withoutModels := func(value Record) Record {
-		value.Lead.Model = ""
-		value.Lead.Models = nil
 		value.Coders = slices.Clone(value.Coders)
-		for i := range value.Coders {
-			value.Coders[i].Model = ""
-			value.Coders[i].Models = nil
+		for i, seat := range value.seats() {
+			seat.Model = ""
+			seat.Models = nil
+			value.setSeat(i, seat)
 		}
 		return value
 	}
-	if !recordsEqual(withoutModels(stored), withoutModels(incoming)) {
+	comparableStored := stored
+	if stored.Origin == OriginDeclared && stored.DeclarationFact == "" && incoming.DeclarationFact != "" {
+		comparableStored.DeclarationFact = incoming.DeclarationFact
+	}
+	if !recordsEqual(withoutModels(comparableStored), withoutModels(incoming)) {
 		return Record{}, fmt.Errorf("%w: %s is preserved", ErrRecordExists, stored.Name)
 	}
-	updated := stored
+	updated := comparableStored
 	updated.Coders = slices.Clone(stored.Coders)
-	for i, seat := range append([]Seat{stored.Lead}, stored.Coders...) {
-		var incomingSeat Seat
-		if i == 0 {
-			incomingSeat = incoming.Lead
-		} else {
-			incomingSeat = incoming.Coders[i-1]
-		}
+	incomingSeats := incoming.seats()
+	for i, seat := range stored.seats() {
+		incomingSeat := incomingSeats[i]
 		if len(incomingSeat.Models) > 0 && !slices.Equal(incomingSeat.Models, seat.Models) {
 			return Record{}, fmt.Errorf("%w: caller model history for %s is preserved", ErrRecordExists, stored.Name)
 		}
@@ -95,11 +90,7 @@ func mergeModelChanges(stored, incoming Record, now time.Time) (Record, error) {
 		}
 		seat.Model = incomingSeat.Model
 		seat.Models = append(slices.Clone(seat.Models), SeatModel{Model: seat.Model, Since: since})
-		if i == 0 {
-			updated.Lead = seat
-		} else {
-			updated.Coders[i-1] = seat
-		}
+		updated.setSeat(i, seat)
 	}
 	return updated, nil
 }
