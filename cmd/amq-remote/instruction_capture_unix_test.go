@@ -23,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -84,11 +85,7 @@ func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 	t.Setenv("HOME", home)
 	t.Setenv(binding.EnvPath, "")
 	fakeClaudeSocket(t, home, t.TempDir())
-	stateDir, err := os.MkdirTemp("", "amqh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	stateDir := testenv.ShortSocketDir(t, "amqh")
 	cfg, err := json.Marshal(map[string]any{"pid": os.Getpid(), "home": home})
 	if err != nil {
 		t.Fatal(err)

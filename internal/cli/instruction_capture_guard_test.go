@@ -38,6 +38,12 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "cleanup", name: "destructive capture cleanup", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runCleanup([]string{"--root", root, "--me", "lead", "--history-max-size", "1B", "--yes", "--json"})
 		}},
+		{path: "permissions decide", name: "permission decision as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runPermissionsDecide([]string{"pattern", "block"})
+		}},
+		{path: "permissions reset", name: "permission reset as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runPermissionsReset(nil)
+		}},
 		{path: "send", name: "send as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--body", "forged owner words"})
 		}},
