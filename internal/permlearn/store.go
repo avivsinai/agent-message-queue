@@ -174,7 +174,7 @@ func validateDecision(decision Decision) error {
 		}
 	case "buzz":
 		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == LabelAllow ||
-			decision.Kind == KindBlock && decision.Proof.OptionLabel == legacyLabelBlock
+			decision.Kind == KindBlock && (decision.Proof.OptionLabel == legacyLabelBlock || decision.Proof.OptionLabel == labelBlockNew)
 		if decision.Kind == KindWrite {
 			labelOK = decision.AutoAllowRule != "" && decision.Proof.OptionLabel == WriteDecisionLabel()
 		}

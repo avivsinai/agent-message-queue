@@ -8,12 +8,64 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
+
+//go:linkname autoAllowAfterUnlockForTest github.com/avivsinai/agent-message-queue/internal/remote/claude.autoAllowAfterUnlockForTest
+var autoAllowAfterUnlockForTest func()
+
+func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	record := learningRecord(t, root, event)
+	path := record.Question.SettingsPath
+	autoAllowAfterUnlockForTest = func() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), data, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { autoAllowAfterUnlockForTest = nil })
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
+	state := learningClaimState(t, f, claim.TaskRef)
+	if state.Answer == nil || !state.LearningApplyFailed {
+		t.Fatalf("outside-save apply state = %+v", state)
+	}
+	record = learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Applied {
+		t.Fatalf("outside save became AMQ-owned: %+v", record.Decision)
+	}
+	status, err := claude.VerifyAutoAllowAt(path, record.Question.SettingsVia, nil, record.Question.AutoAllowRule)
+	if err != nil || !status.Present {
+		t.Fatalf("outside-save rule = %+v, %v", status, err)
+	}
+	data, err := os.ReadFile(permlearn.SettingsRuleRegistryPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registry struct {
+		Rules map[string]struct {
+			References map[string]bool `json:"references"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(data, &registry); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range registry.Rules {
+		if len(entry.References) != 0 {
+			t.Fatalf("outside save recorded registry ownership: %+v", entry.References)
+		}
+	}
+}
 
 func setLearningStoredPath(t *testing.T, root *fsq.DeliveryRoot, event permlearn.Event, path string) {
 	t.Helper()

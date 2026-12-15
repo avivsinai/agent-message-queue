@@ -225,7 +225,7 @@ func TestAutoAllowRuleRequiresBoundedActionShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision, ok, err := format.ParseDecision(message.Header.Context)
-	if err != nil || !ok || len(decision.Options) != 2 {
+	if err != nil || !ok || len(decision.Options) != 4 {
 		t.Fatalf("no-shape choices = %+v, %t, %v", decision.Options, ok, err)
 	}
 	for _, option := range decision.Options {
@@ -281,7 +281,7 @@ func TestAutoAllowRuleRequiresExactAction(t *testing.T) {
 			if !tc.allow && (ruleErr == nil || record.Event.ActionExact) {
 				t.Fatalf("partial action generation = %q, %v, stored exact = %t", rule, ruleErr, record.Event.ActionExact)
 			}
-			if len(options) != 2 || record.Question.AutoAllowRule != "" {
+			if len(options) != 4 || record.Question.AutoAllowRule != "" {
 				t.Fatalf("deployed-reader gate = %+v, rule = %q", options, record.Question.AutoAllowRule)
 			}
 		})
@@ -312,7 +312,7 @@ func TestAutoAllowLongRootStillPublishesRememberOnlyQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision, ok, err := format.ParseDecision(message.Header.Context)
-	if err != nil || !ok || len(decision.Options) != 2 {
+	if err != nil || !ok || len(decision.Options) != 4 {
 		t.Fatalf("long-root options = %+v, %t, %v", decision.Options, ok, err)
 	}
 }
@@ -409,7 +409,7 @@ func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
 				return
 			}
 			options := publishedDecisionOptions(t, record)
-			if len(options) != 2 || record.Question.AutoAllowRule != "" {
+			if len(options) != 4 || record.Question.AutoAllowRule != "" {
 				t.Fatalf("command %q deployed-reader options = %d, rule = %q", tc.command, len(options), record.Question.AutoAllowRule)
 			}
 		})
@@ -441,7 +441,7 @@ func TestAutoAllowPhoneBudgetFallsBackToRememberOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options := publishedDecisionOptions(t, record); len(options) != 2 || record.Question.AutoAllowRule != "" {
+	if options := publishedDecisionOptions(t, record); len(options) != 4 || record.Question.AutoAllowRule != "" {
 		t.Fatalf("over-budget phone question = %+v, rule bytes = %d", options, len(record.Question.AutoAllowRule))
 	}
 }

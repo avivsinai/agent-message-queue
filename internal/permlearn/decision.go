@@ -13,23 +13,26 @@ import (
 type Kind string
 
 const (
-	KindAllow    Kind = "allow" // legacy remember-only answer
-	KindTool     Kind = "tool"  // legacy remember-only answer
-	KindTeach    Kind = "teach" // legacy remember-only answer
-	KindRemember Kind = "remember"
-	KindWrite    Kind = "write"
-	KindBlock    Kind = "block"
+	KindAllow       Kind = "allow"    // legacy remember-only answer
+	KindTool        Kind = "tool"     // legacy remember-only answer
+	KindTeach       Kind = "teach"    // legacy remember-only answer
+	KindRemember         = KindAllow  // new writes keep the deployed allow kind
+	kindRememberNew Kind = "remember" // read-only compatibility with earlier questions
+	KindWrite       Kind = "write"
+	KindBlock       Kind = "block"
 )
 
 const (
 	LabelAllow       = "Allow (remember only)" // legacy remember-only answer
 	LabelTool        = "Tool (remember only)"
 	LabelTeach       = "Teach (remember only)"
-	LabelRemember    = "Remember only"
+	LabelRemember    = LabelAllow // new writes keep the deployed answer label
+	labelRememberNew = "Remember only"
 	LabelWrite       = "Remember and write user rule"
 	LabelWritePrefix = format.DecisionSettingsConsentSummaryPrefix
-	LabelBlock       = "Deny"
-	legacyLabelBlock = "Keep blocked"
+	LabelBlock       = "Keep blocked"
+	legacyLabelBlock = LabelBlock
+	labelBlockNew    = "Deny"
 )
 
 // DecisionLabel is the exact owner-visible label for a learning choice.
@@ -37,10 +40,10 @@ func DecisionLabel(kind Kind) (string, bool) {
 	switch kind {
 	case KindRemember:
 		return LabelRemember, true
+	case kindRememberNew:
+		return labelRememberNew, true
 	case KindWrite:
 		return LabelWrite, true
-	case KindAllow:
-		return LabelAllow, true
 	case KindTool:
 		return LabelTool, true
 	case KindTeach:
@@ -109,7 +112,7 @@ func validMessageID(id string) bool {
 }
 
 func kindOffered(event Event, kind Kind) bool {
-	if kind == KindRemember || kind == KindWrite {
+	if kind == KindRemember || kind == kindRememberNew || kind == KindWrite {
 		return len(Offered(Class(event))) > 1
 	}
 	for _, offered := range Offered(Class(event)) {
@@ -120,9 +123,9 @@ func kindOffered(event Event, kind Kind) bool {
 	return false
 }
 
-// Offered retains the legacy validation contract. New questions render only
-// Remember only, explicit write consent when a faithful rule exists, and Deny.
-// Hard classes retain only Deny.
+// Offered retains the legacy validation contract. While readers are mixed,
+// questions keep the old allow and block wire values. Explicit write consent
+// remains unpublished until deployed readers accept its kind, proof, and text.
 func Offered(class RiskClass) []Kind {
 	switch class {
 	case RiskOther, RiskStop, RiskRemoteGit, RiskWrite:

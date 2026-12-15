@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	amqlock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
@@ -87,6 +88,36 @@ func TestEnsureAutoAllowPreservesOtherBytes(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if !bytes.Equal(before, after) {
 		t.Fatal("idempotent ensure rewrote settings")
+	}
+}
+
+func TestEnsureAutoAllowKeepsCommittedIdentityAfterUnlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	writeAutoAllowFixture(t, path, `{}`)
+	identity, err := permlearn.AutoAllowSettingsIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoAllowAfterUnlockForTest = func() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), data, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { autoAllowAfterUnlockForTest = nil })
+	if _, err := EnsureAutoAllowAt(path, "", &identity, testAutoAllowRule, nil); err != nil {
+		t.Fatal(err)
+	}
+	current, err := permlearn.AutoAllowSettingsIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity == current {
+		t.Fatalf("consent identity followed an external replacement: committed=%+v current=%+v", identity, current)
 	}
 }
 
@@ -304,7 +335,7 @@ func TestEnsureAutoAllowRetriesExternalWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeAutoAllowFixture(t, path, `{"model":"external","autoMode":{"allow":[]}}`)
-	if err := writeAutoModeSnapshot(snapshot, edited); !errors.Is(err, errAutoModeSettingsChanged) {
+	if _, err := writeAutoModeSnapshot(snapshot, edited); !errors.Is(err, errAutoModeSettingsChanged) {
 		t.Fatalf("stale snapshot write = %v", err)
 	}
 	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err != nil {

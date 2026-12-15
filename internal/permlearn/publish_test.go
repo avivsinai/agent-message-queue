@@ -597,6 +597,12 @@ func TestPublishPrepareAcceptsChangedTextAfterDelivery(t *testing.T) {
 	}
 }
 
+func TestLearningAnswerWireStaysCompatible(t *testing.T) {
+	if LabelRemember != "Allow (remember only)" || LabelBlock != "Keep blocked" || KindRemember != KindAllow {
+		t.Fatalf("mixed-reader wire values changed: remember=%q block=%q kind=%q", LabelRemember, LabelBlock, KindRemember)
+	}
+}
+
 func TestPublishButtonsAndHardClasses(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "buttons")
@@ -620,7 +626,12 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
 	}
-	want := []string{LabelRemember, LabelBlock}
+	wantOptions := []format.DecisionOption{
+		{Label: LabelAllow, Summary: "Remembered only. No settings change now."},
+		{Label: LabelTool, Summary: "Remembered only. No settings change now."},
+		{Label: LabelTeach, Summary: "Remembered only. No settings change now."},
+		{Label: LabelBlock, Summary: "Keep this pattern blocked."},
+	}
 	for _, option := range decision.Options {
 		if utf8.RuneCountInString(option.Summary) > format.DecisionWriteSummaryMax {
 			t.Fatalf("published summary exceeds the deployed-reader limit: %+v", option)
@@ -633,8 +644,10 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	if strings.Contains(string(context), `"effect"`) {
 		t.Fatalf("published decision wrote an effect before deployed readers accepted it: %s", context)
 	}
-	if !reflect.DeepEqual(labels, want) || decision.Recommended != LabelRemember {
-		t.Fatalf("labels = %v, recommended = %q", labels, decision.Recommended)
+	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
+	if !reflect.DeepEqual(labels, want) || !reflect.DeepEqual(decision.Options, wantOptions) ||
+		decision.Recommended != LabelBlock || decision.Why != "The choice is remembered without changing settings." {
+		t.Fatalf("published decision = %+v", decision)
 	}
 	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])

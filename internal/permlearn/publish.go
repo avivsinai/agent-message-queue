@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -23,6 +22,8 @@ const (
 	ReaskDelay                  = 7 * 24 * time.Hour
 	QuestionLease               = thread.DefaultObligationMaxAge
 	maxLearningQuestionPhoneLen = 3000
+	// SHORTCUT: enable the new consent shape after deployed answer and state readers accept its labels, kinds, proof, and summaries.
+	learningConsentWireEnabled = false
 )
 
 // Publish commits one stable decision-question identity before delivering it.
@@ -116,7 +117,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			}
 		}
 		record.SuppressUntil = time.Time{}
-		if record.Question.AutoAllowRule != "" && utf8.RuneCountInString(WriteDecisionSummary(record.Question)) > format.DecisionWriteSummaryMax {
+		if record.Question.AutoAllowRule != "" && !learningConsentWireEnabled {
 			clearAutoAllowQuestion(record.Question)
 		}
 		candidate, err := questionMessage(record, Class(event))
@@ -238,24 +239,36 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	if question.AutoAllowRule != "" && question.SettingsIdentity == nil {
 		return nil, fmt.Errorf("permission learning settings identity is missing")
 	}
-	options := make([]format.DecisionOption, 0, 3)
-	if len(Offered(class)) > 1 {
-		options = append(options, format.DecisionOption{Label: LabelRemember, Summary: "Default. Record the choice and write no settings."})
-		if question.AutoAllowRule != "" {
-			options = append(options, format.DecisionOption{Label: WriteDecisionLabel(),
-				Summary: WriteDecisionSummary(question)})
-		}
-	}
-	options = append(options, format.DecisionOption{Label: LabelBlock, Summary: "Deny. Write no settings."})
 	part := record.Event.Part
 	if part == "" {
 		part = record.Event.Tool
 	}
 	body := "A repeated permission pattern needs a learning decision.\n\nPattern: " + part +
 		"\nRisk: " + string(class) + "\n"
-	body += "\nRemember only is the default and writes no settings. Deny writes no settings.\n"
-	if question.AutoAllowRule != "" {
-		body += "\nProposed auto-mode rule: " + question.AutoAllowRule +
+	var options []format.DecisionOption
+	recommended, why := LabelBlock, "The choice is remembered without changing settings."
+	if question.AutoAllowRule == "" {
+		// Match the released question exactly while answer and state readers are mixed.
+		options = make([]format.DecisionOption, 0, 4)
+		for _, kind := range Offered(class) {
+			label, _ := DecisionLabel(kind)
+			summary := "Remembered only. No settings change now."
+			if kind == KindBlock {
+				summary = "Keep this pattern blocked."
+			}
+			options = append(options, format.DecisionOption{Label: label, Summary: summary})
+		}
+		body += "\nNo settings change now. A later AMQ update can apply remembered choices. The current permission result does not change.\n"
+	} else {
+		options = []format.DecisionOption{
+			{Label: labelRememberNew, Summary: "Default. Record the choice and write no settings."},
+			{Label: WriteDecisionLabel(), Summary: WriteDecisionSummary(question)},
+			{Label: labelBlockNew, Summary: "Deny. Write no settings."},
+		}
+		recommended = labelRememberNew
+		why = "Remember only is the default. Settings change requires the separate explicit write option."
+		body += "\nRemember only is the default and writes no settings. Deny writes no settings.\n" +
+			"\nProposed auto-mode rule: " + question.AutoAllowRule +
 			"\nUser settings file: " + question.SettingsPath +
 			settingsViaText(question) + settingsIdentityText(question) +
 			"\n\nOnly the explicit Remember and write option writes this exact rule. It is user-wide, persistent classifier prose, " +
@@ -266,9 +279,8 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
 		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
 		Context: map[string]any{
-			format.TaskRefKey: question.Thread,
-			format.DecisionKey: format.Decision{Options: options, Recommended: LabelRemember, Blocking: false, Door: format.DoorTwoWay,
-				Why: "Remember only is the default. Settings change requires the separate explicit write option."},
+			format.TaskRefKey:  question.Thread,
+			format.DecisionKey: format.Decision{Options: options, Recommended: recommended, Blocking: false, Door: format.DoorTwoWay, Why: why},
 		},
 	}, Body: body}
 	return message.Marshal()
@@ -438,11 +450,11 @@ func decisionKindForLabel(question *Question, label string) (Kind, bool) {
 	}
 	switch label {
 	case LabelRemember:
-		return KindRemember, true
-	case LabelBlock, legacyLabelBlock:
-		return KindBlock, true
-	case LabelAllow:
 		return KindAllow, true
+	case labelRememberNew:
+		return kindRememberNew, true
+	case LabelBlock, labelBlockNew:
+		return KindBlock, true
 	case LabelTool:
 		return KindTool, true
 	case LabelTeach:

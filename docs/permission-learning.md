@@ -12,29 +12,28 @@ Non-Bash tools use fixed allowlisted shapes. Tool input values are
 analysis-only and are not stored. Unknown tools store no raw input values.
 
 Permission learning asks once about each new pattern and remembers the first
-verified answer. `Remember only` is the default and writes no settings. Only
-the separate `Remember and write user rule` answer writes the exact shown
+verified answer. `Allow (remember only)` writes no settings. Only the separate
+`Remember and write user rule` answer writes the exact shown
 rule to the owner's user settings and verifies its presence. That option shows
 the full rule, final settings path, user-wide persistence, classifier-prose
-scope, and the absence of an enforced project boundary. `Deny` writes no
-settings. No answer changes the current permission check, generates a tool,
+scope, and the absence of an enforced project boundary. `Keep blocked` writes
+no settings. No answer changes the current permission check, generates a tool,
 or bypasses managed policy.
 
 ## Questions and decisions
 
 Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
-owner. A soft class has three answers:
+owner. While readers are mixed, a soft class publishes the released four
+answers: `Allow (remember only)`, `Tool (remember only)`,
+`Teach (remember only)`, and the recommended `Keep blocked`. Hard and unknown
+classes publish only `Keep blocked`. These answers remain record-only.
 
-- `Remember only` (the default)
-- `Remember and write user rule`, with the exact rule and final settings path
-  in its signed option text, when a faithful bounded rule exists
-- `Deny`
-
-The write option is absent when the approved action has no faithful bounded
-shape. Hard and unknown classes do not publish write choices. They remain
-block-only. Questions committed before this consent flow existed remain
-remembered-only, including their legacy Allow, Tool, and Teach answers.
+The new three-answer shape adds `Remember and write user rule` with the exact
+rule and final settings path in its signed option text. That shape and its
+write kind and proof stay off until deployed answer and state readers accept
+them and their longer summaries. The write option is also absent when the
+approved action has no faithful bounded shape.
 Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
 `<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
 through their normal renderers.
@@ -82,19 +81,21 @@ the exact rule text. Approving in one full path does not approve another
 repository with the same folder name. The user settings file and the learning
 record therefore contain that local path. Settings paths are bounded to 512
 bytes, rules to 1024 bytes, and the signed consent summary to 2300 codepoints.
-The writer offers that option only when its exact summary fits the deployed
-reader limit of 200 codepoints. Otherwise it publishes the two record-only
-choices. The write option is built and validated, but stays off while its
-text exceeds that limit. A later change raises the gate after deployed
-readers accept longer text. Before delivery AMQ also measures the body and
-every option with space for the phone's fixed text. If the whole question exceeds 3000 bytes, it publishes
-only the two record-only choices. Symlink aliases of the same final settings
+The write option is built and validated, but stays off while the mixed-reader
+gate is closed. A later change enables it after deployed readers accept the
+new labels, kinds, proof, and longer text. Before delivery AMQ also measures
+the body and every option with space for the phone's fixed text. If the whole
+question exceeds 3000 bytes, it publishes the released record-only choices. Symlink aliases of the same final settings
 target count as one shared destination; a link that moves after consent is not
 such an alias. The original path is retained before any parent
 canonicalization, so a moved settings-directory symlink also refuses apply and
 forget. One `.amq-permission-rules.json` sidecar beside the final settings file
 tracks write intent and verified AMQ ownership across queue roots and HOMEs.
-Its `.amq-permission-rules.lock` serializes updates. AMQ therefore writes one
+Its `.amq-permission-rules.lock` serializes updates. The atomic rename returns
+the committed temporary-file identity inside the settings lock. After
+unlocking, AMQ verifies the exact rule at that pinned identity before it
+finishes the registry and queue receipts. An outside replacement fails that
+verification, leaves the rule intact, and records no AMQ ownership. AMQ therefore writes one
 sidecar in the Claude config directory, mode 0600. It retains the newest 64
 identity transitions after rule references are gone, so an earlier consent
 still works after a later forget. The sidecar is removed only when both rule

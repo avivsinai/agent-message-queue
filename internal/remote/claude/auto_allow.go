@@ -73,6 +73,9 @@ func resolveAutoModeSettingsFinal(path string) (string, error) {
 
 var errAutoModeSettingsIdentityChanged = errors.New("auto-mode settings file identity changed after consent")
 
+// Test-only race point. Production code never sets this callback.
+var autoAllowAfterUnlockForTest func()
+
 func verifyAutoModeSettingsIdentity(path, via string, identity *permlearn.AutoAllowFileIdentity, allowCreated bool) error {
 	if !permlearn.ValidAutoAllowQuestionSettings(path, via) {
 		return fmt.Errorf("invalid auto-mode settings identity")
@@ -168,23 +171,34 @@ func ensureAutoAllow(path, via string, identity *permlearn.AutoAllowFileIdentity
 					return err
 				}
 			}
+			var committed permlearn.AutoAllowFileIdentity
 			if present {
-				return nil
+				committed, err = observedAutoModeIdentity(snapshot)
+			} else {
+				committed, err = writeAutoModeSnapshot(snapshot, edited)
+				if errors.Is(err, errAutoModeSettingsChanged) {
+					continue
+				}
 			}
-			err = writeAutoModeSnapshot(snapshot, edited)
-			if errors.Is(err, errAutoModeSettingsChanged) {
-				continue
+			if err != nil {
+				return err
 			}
-			return err
+			status, err := autoAllowStatus(edited, rule)
+			if err != nil {
+				return err
+			}
+			if !status.Present {
+				return fmt.Errorf("auto-mode rule is absent from the committed snapshot")
+			}
+			if identity != nil {
+				*identity = committed
+			}
+			return nil
 		}
 		return fmt.Errorf("auto-mode settings changed during every write attempt")
 	})
-	if err == nil && identity != nil {
-		current, currentErr := permlearn.AutoAllowSettingsIdentity(path)
-		if currentErr != nil {
-			return added, currentErr
-		}
-		*identity = current
+	if autoAllowAfterUnlockForTest != nil {
+		autoAllowAfterUnlockForTest()
 	}
 	return added, err
 }
@@ -255,7 +269,7 @@ func CommitAutoAllowForgetAt(path, via string, identity *permlearn.AutoAllowFile
 			if !present {
 				return finish()
 			}
-			err = writeAutoModeSnapshot(snapshot, edited)
+			committed, err := writeAutoModeSnapshot(snapshot, edited)
 			if errors.Is(err, errAutoModeSettingsChanged) {
 				continue
 			}
@@ -264,11 +278,7 @@ func CommitAutoAllowForgetAt(path, via string, identity *permlearn.AutoAllowFile
 			}
 			removed = true
 			if identity != nil {
-				current, currentErr := permlearn.AutoAllowSettingsIdentity(path)
-				if currentErr != nil {
-					return currentErr
-				}
-				*identity = current
+				*identity = committed
 			}
 			return finish()
 		}
@@ -367,17 +377,41 @@ func readAutoModeSnapshot(path string) (autoModeSnapshot, error) {
 
 var errAutoModeSettingsChanged = errors.New("auto-mode settings changed before rename")
 
-func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) error {
+func observedAutoModeIdentity(snapshot autoModeSnapshot) (permlearn.AutoAllowFileIdentity, error) {
+	identity, err := permlearn.AutoAllowSettingsIdentity(snapshot.resolved)
+	if err != nil {
+		return permlearn.AutoAllowFileIdentity{}, err
+	}
+	if snapshot.info == nil {
+		if identity.Exists {
+			return permlearn.AutoAllowFileIdentity{}, errAutoModeSettingsChanged
+		}
+		return identity, nil
+	}
+	info, err := os.Stat(snapshot.resolved)
+	if err != nil {
+		return permlearn.AutoAllowFileIdentity{}, err
+	}
+	if !identity.Exists || !os.SameFile(snapshot.info, info) {
+		return permlearn.AutoAllowFileIdentity{}, errAutoModeSettingsChanged
+	}
+	return identity, nil
+}
+
+// writeAutoModeSnapshot returns the temporary file's identity. The atomic
+// rename moves that exact directory entry to the final path under the same lock.
+func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) (permlearn.AutoAllowFileIdentity, error) {
 	if len(data) > maxAutoModeSettingsBytes {
-		return fmt.Errorf("auto-mode settings edit exceeds %d bytes", maxAutoModeSettingsBytes)
+		return permlearn.AutoAllowFileIdentity{}, fmt.Errorf("auto-mode settings edit exceeds %d bytes", maxAutoModeSettingsBytes)
 	}
 	if !json.Valid(data) {
-		return fmt.Errorf("internal error: invalid auto-mode settings edit")
+		return permlearn.AutoAllowFileIdentity{}, fmt.Errorf("internal error: invalid auto-mode settings edit")
 	}
 	before, err := permlearn.AutoAllowSettingsIdentity(snapshot.resolved)
 	if err != nil {
-		return err
+		return permlearn.AutoAllowFileIdentity{}, err
 	}
+	var after permlearn.AutoAllowFileIdentity
 	_, err = fsq.WriteFileAtomicFollowLinksChecked(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), data, snapshot.perm, func(tmpPath string) error {
 		current, err := readConsentedAutoModeSnapshot(snapshot.path, snapshot.via, snapshot.identity, false)
 		if err != nil {
@@ -386,13 +420,13 @@ func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) error {
 		if !sameAutoModeSnapshot(snapshot, current) {
 			return errAutoModeSettingsChanged
 		}
-		after, err := permlearn.AutoAllowSettingsIdentity(tmpPath)
+		after, err = permlearn.AutoAllowSettingsIdentity(tmpPath)
 		if err != nil {
 			return err
 		}
 		return permlearn.RecordSettingsIdentityReplacement(snapshot.resolved, before, after)
 	})
-	return err
+	return after, err
 }
 
 func sameAutoModeSnapshot(before, after autoModeSnapshot) bool {

@@ -108,11 +108,17 @@ func shortLearningConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event per
 			t.Fatal(err)
 		}
 		decision, ok, err := format.ParseDecision(message.Header.Context)
-		if err != nil || !ok || len(decision.Options) != 2 {
+		if err != nil || !ok || len(decision.Options) != 4 {
 			t.Fatalf("record-only fixture options = %+v, %t, %v", decision.Options, ok, err)
 		}
 		write := format.DecisionOption{Label: permlearn.WriteDecisionLabel(), Summary: permlearn.WriteDecisionSummary(question)}
-		decision.Options = append(decision.Options[:1], append([]format.DecisionOption{write}, decision.Options[1:]...)...)
+		decision.Options = []format.DecisionOption{
+			{Label: permlearn.LabelRemember, Summary: "Default. Record the choice and write no settings."},
+			write,
+			{Label: permlearn.LabelBlock, Summary: "Deny. Write no settings."},
+		}
+		decision.Recommended = permlearn.LabelRemember
+		decision.Why = "Remember only is the default. Settings change requires the separate explicit write option."
 		message.Header.Context[format.DecisionKey] = decision
 		message.Body += "\nProposed auto-mode rule: " + question.AutoAllowRule + "\nUser settings file: " + question.SettingsPath + "\n"
 		if question.SettingsVia != "" {
