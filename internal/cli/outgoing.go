@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -188,7 +189,16 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 	if m.deliveryFS != nil && slices.Contains(m.recipients, thread.HumanHandle) {
 		add(m.deliveryFS, m.refs, false)
 	}
-	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.root.Base(), b.root.Base()) })
+	canonicalPath := func(root *fsq.DeliveryRoot) string {
+		path, err := filepath.EvalSymlinks(root.Base())
+		if err != nil {
+			return root.Base()
+		}
+		return path
+	}
+	slices.SortFunc(roots, func(a, b evidenceRoot) int {
+		return strings.Compare(canonicalPath(a.root), canonicalPath(b.root))
+	})
 	var lockAt func(int) error
 	lockAt = func(index int) error {
 		if index == len(roots) {
