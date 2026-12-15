@@ -103,7 +103,7 @@ function inboxView(rows) {
   node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
     querySelectorAll(s){return s.includes("[data-question]") ? rows : [];},
-    replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
+    replaceWith(next){if (activeElement && activeElement.closest && activeElement.closest(".view") === node) activeElement = document.body; currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   rows.forEach(function(row){row.view = node;});
   return node;
 }
@@ -137,7 +137,7 @@ const document = {
   },
   querySelectorAll(s){
     if (s === ".view" || s === "main#content > section.view") return currentViews;
-    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]") return currentViews[1].rows;
+    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]") return currentViews[1].rows;
     if (s === ".view-search") return [currentViews[0].search];
     if (s === "#refresh, #sidebar-refresh") return [refresh];
     if (s === "#live-state, #sidebar-live-state") return [liveState];

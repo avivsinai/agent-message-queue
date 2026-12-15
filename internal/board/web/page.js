@@ -1685,19 +1685,14 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    restoreReplacedInbox = function () {
-      var active = document.activeElement;
-      if (active && active.id && active.id === saved.focus && !document.getElementById(saved.focus)) {
-        var previousView = active.closest(".view");
-        var selector = "[data-question], [data-overrule], [data-tool-approval]";
-        var previousRows = previousView ? Array.prototype.slice.call(previousView.querySelectorAll(selector)) : [];
-        var index = previousRows.indexOf(active);
-        var currentRows = rows();
-        // A settled card can disappear. Keep keyboard focus at the same position.
-        if (index >= 0 && currentRows.length) { currentRows[Math.min(index, currentRows.length - 1)].focus(); }
+    restoreReplacedInbox = function (focusIndex) {
+      var currentRows = rows();
+      // A settled card can disappear. Keep keyboard focus at the same position.
+      if (focusIndex >= 0 && !document.getElementById(saved.focus) && currentRows.length) {
+        currentRows[Math.min(focusIndex, currentRows.length - 1)].focus();
       }
       restoreAwayControls();
-      rows().forEach(function (row) {
+      currentRows.forEach(function (row) {
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
         if (copies) {
@@ -1755,6 +1750,8 @@
   }
   function applyFreshPage(page) {
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
+    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]"));
+    var focusIndex = cards.indexOf(document.activeElement);
     save();
     var dispatchForms = new Map();
     sendForms = new Map();
@@ -1819,7 +1816,7 @@
     });
     restoreOrderControls();
     restoreReplacedControls();
-    restoreReplacedInbox();
+    restoreReplacedInbox(focusIndex);
     restoreContentState(true);
     syncOwnerNoticeButton();
     notifyOwnerItems();
