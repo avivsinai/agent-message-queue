@@ -62,7 +62,7 @@ func (s Store) recoveryPlan(marker []byte) (func() error, error) {
 		if err != nil {
 			return nil, err
 		}
-		if journal == nil || len(journal) == 0 || journal[len(journal)-1] == '\n' {
+		if len(journal) == 0 || journal[len(journal)-1] == '\n' {
 			return nil, errors.New("board recovery refused: journal append has no trailing partial line")
 		}
 		// A newline makes a record complete and published. Only the bytes after
