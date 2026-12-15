@@ -155,7 +155,7 @@ func TestValidateFullJPEG(t *testing.T) {
 	comAfterScan = append(comAfterScan, valid[len(valid)-2:]...)
 	trailing := append(append([]byte(nil), valid...), 1, 0xff, 0xd9)
 	truncatedScan := append(append([]byte(nil), valid[:len(valid)-3]...), valid[len(valid)-2:]...)
-	if err := validateJPEGEnvelope(insertJPEGAfterSOI(valid, []byte{0xff, 0x00})); err == nil {
+	if err := validateJPEGEnvelope(insertJPEGAfterSOI(valid, []byte{0xff, 0x00, 0x00, 0x04, 'x', 'x'})); err == nil {
 		t.Fatal("FF00 after SOI accepted by the marker walker")
 	}
 	for _, tc := range []struct {

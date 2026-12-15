@@ -99,7 +99,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
-		"Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB at 4 bytes per pixel (about 8 MP); a 12 MP photo or 5K screenshot is refused. Windows refuses with code=platform.",
+		"Owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Windows refuses with code=platform.",
 		"Owner writes require an unpinned owner terminal outside an agent session.",
 		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",
