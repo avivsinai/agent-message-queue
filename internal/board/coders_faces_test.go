@@ -195,7 +195,8 @@ func TestCodersFacesShareFactsWithoutBodies(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Coder | Model | Team | State | Last message to its team lead",
-		"fast / model-alt-1, model-fast-1",
+		// This fixture has no native observation, so the requested label is intentional.
+		"fast requested · not yet reported / model-alt-1, model-fast-1",
 		"Review <ready> & deploy / " + sentAt,
 		"Deployment complete / " + olderSentAt,
 		"fast | model-alt-1, model-fast-1, model-unlisted-1 | $4.00+ | $5.00+ | 4 coders",
