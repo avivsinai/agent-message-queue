@@ -316,7 +316,7 @@ func TestOrdinaryAnswerAcceptsLegacyLoopbackHost(t *testing.T) {
 	req.URL.Path = "/token/signoff/challenge"
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "open http://localhost:1234/") {
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "signed answers need the page opened on localhost; change 127.0.0.1 to localhost in the address bar and answer again") || strings.Contains(response.Body.String(), "http://") {
 		t.Fatalf("legacy signoff origin HTTP %d body=%q", response.Code, response.Body.String())
 	}
 	for _, pair := range [][2]string{{"localhost:1234", "http://127.0.0.1:1234"}, {"127.0.0.1:1234", "http://localhost:1234"}} {

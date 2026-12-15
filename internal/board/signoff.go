@@ -232,7 +232,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host string) bool {
 	parsed, err := url.Parse("http://" + host)
 	if err == nil && parsed.Hostname() == "localhost" && loopbackHostAlias(host, r.Host) && r.Header.Get("Origin") == "http://"+r.Host {
-		writeSignoffError(w, http.StatusForbidden, fmt.Sprintf("signed answers need the page opened on localhost; open http://%s/ and answer again", host))
+		writeSignoffError(w, http.StatusForbidden, "signed answers need the page opened on localhost; change 127.0.0.1 to localhost in the address bar and answer again")
 		return false
 	}
 	if err != nil || parsed.Hostname() != "localhost" || parsed.Port() == "" || r.Host != host ||
