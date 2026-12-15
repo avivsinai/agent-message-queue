@@ -22,7 +22,8 @@ Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
 owner. Options come from `Offered(Class(event))`:
 
-- `Allow and remember`
+- `Allow and remember` when an exact rule is shown
+- `Allow (remember only)` otherwise
 - `Tool (remember only)`
 - `Teach (remember only)`
 - `Keep blocked`
@@ -35,17 +36,23 @@ also remain remembered-only, including their allow answers.
 
 Claude Code documents `autoMode.allow` as an array of prose rules in
 [`~/.claude/settings.json`](https://code.claude.com/docs/en/auto-mode-config#override-the-block-and-allow-rules).
-The [settings documentation](https://code.claude.com/docs/en/settings#settings-files-and-who-they-affect)
-states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. AMQ
-uses that same user path. A relative `CLAUDE_CONFIG_DIR` is refused. AMQ never
-writes project, local, or managed settings.
+The [settings documentation](https://code.claude.com/docs/en/settings#find-or-create-your-settings-files)
+states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. The
+Claude hook records its absolute user-settings path in the question. Apply,
+show, and forget use only that stored path, not the login service or terminal
+environment. A relative `CLAUDE_CONFIG_DIR` produces a remembered-only
+question. AMQ never writes project, local, or managed settings.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the stored structurally masked command part,
 and the redacted project label. It does not reconstruct raw tool input.
 Controls and newlines become spaces, backticks are escaped, wildcards and
-shapes over 200 bytes are refused. The signed question digest binds the exact
-rule text.
+shapes over 200 bytes are refused. Tool names must match
+`^[A-Za-z0-9_-]{1,64}$`; project labels must match
+`^[A-Za-z0-9._-]{1,80}$` and cannot be masked. Unsafe names produce a
+remembered-only question. The signed question digest binds the exact rule
+text. The rule names the folder name, not its full path: two folders with the
+same name and tool pattern share one rule.
 
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
@@ -59,21 +66,22 @@ duplicate-key, or non-object settings are refused without a write and leave
 `applied=false`.
 
 After writing, AMQ re-reads the file and requires the exact rule. Only then
-does it set `applied=true`. This is file verification, not a classifier replay.
-A user allow rule is an exception to soft classifier blocks. It does not
-override managed hard denies or the ordinary permission system. When
-`autoMode.classifyAllShell` is true, `amq permissions show` reports a verified
-Bash rule as suspended instead of applied. To check the live classifier, the
-owner runs `claude auto-mode config`, confirms the effective rule, and then
-runs one approved action in headless auto mode.
+does it set `applied=true`. This verifies file content only; it does not run
+the classifier. A user allow rule is an exception to soft classifier blocks.
+It does not override managed hard denies or the ordinary permission system.
+Claude Code documents `autoMode.classifyAllShell` as \"Send every shell command
+through the auto mode classifier, even ones a narrow allow rule matches.\" The
+classifier still reads `autoMode.allow`, so these rules remain in effect. To
+check the live classifier, the owner runs `claude auto-mode config`, confirms
+the effective rule, and then runs one approved action in headless auto mode.
 
 Answer recording and settings application share the same three-attempt
 backoff. A settings failure leaves the choice remembered with `applied=false`
 and sends `Choice remembered. Auto-mode rule was not verified.` instead of
 claiming that the answer was not recorded.
 
-Publication commits the question ID, thread, creation time, actor, and content
-digest before delivery. A restart after that commit republishes the same bytes
+Publication commits the question ID, thread, creation time, actor, content
+digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes
 and identity. It does not create a second phone ask. After delivery, the
 publisher checks that the record still exists and withdraws the ask if the
 record was evicted. An indeterminate read or write while marking publication
@@ -92,7 +100,9 @@ ask uses a new question identity. Replies to a closed or superseded
 decision-question claim do not decide the newer question.
 
 Only the enrolled owner can answer a decision question. A different signer
-changes no learning state. Reconciliation consumes only a delivered
+changes no learning state. A same-user process that forges the machine agent's
+claim file can cause a settings write; this is not a new privilege boundary
+because that process can already write `settings.json` directly. Reconciliation consumes only a delivered
 decision-question claim and stores its canonical option, question ID and
 question digest, answer message ID,
 signed event ID, and decision time in one transaction. The committed AMQ
@@ -130,14 +140,21 @@ idempotent and conflicting decisions are refused.
 
 `amq permissions forget <key>` removes only the exact rule that AMQ added and
 whose text is unchanged. It leaves `$defaults`, lookalike rules, and every
-other setting in place. If the same rule existed before AMQ's answer, forget
-leaves it and says so. A missing exact rule is already forgotten. After
-successful removal or retention, the stored decision has `applied=false`.
+other setting in place. If the same rule existed before AMQ's answer or an
+unforgotten decision for another same-named project uses it, forget leaves it
+and says why. The last forget can remove an AMQ-added shared rule. A missing
+or owner-edited exact rule produces no removal claim. After successful
+removal or retention, the stored decision has `applied=false`.
+
 The ownership and write-intent markers also let forget recover a crash between
-the settings write and the state update. Removal, absence verification, and
-the forgotten-state commit hold the same settings lock. A durable forgotten
-marker refuses a delayed answer retry or verification that would otherwise
-reapply the rule.
+the settings write and the state update. The removal decision re-reads current
+state under the settings lock. Removal, absence verification, and the
+forgotten-state commit hold that same lock. A durable forgotten marker refuses
+a delayed answer retry or verification that would otherwise reapply the rule.
+Forget is permanent for that pattern while learning state is retained: no new
+question opens and apply refuses the tombstone. Reset drops this history and
+leaves settings unchanged. Before deleting state, reset prints every
+trackable AMQ-added rule still present so the owner can remove it by hand.
 
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means

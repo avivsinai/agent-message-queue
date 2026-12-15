@@ -2,6 +2,7 @@ package permlearn
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,6 +11,11 @@ import (
 const (
 	maxAutoAllowShapeBytes = 200
 	maxAutoAllowRuleBytes  = 1024
+)
+
+var (
+	autoAllowToolName    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	autoAllowProjectName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
 )
 
 // AutoAllowRule returns the exact prose shown in the owner question and, after
@@ -26,15 +32,11 @@ func AutoAllowRule(event Event) (string, error) {
 	}
 	tool := autoAllowText(event.Tool)
 	project := autoAllowText(event.Project)
-	if tool == "" || len(tool) > 64 || len(project) > 80 || !utf8.ValidString(shape+tool+project) {
+	if !autoAllowToolName.MatchString(tool) || !autoAllowProjectName.MatchString(project) || !utf8.ValidString(shape+tool+project) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
-	location := "the " + project + " project"
-	if project == "" {
-		location = "this project"
-	}
 	shape = strings.ReplaceAll(shape, "`", "\\`")
-	return "Running " + tool + " with exactly `" + shape + "` in " + location +
+	return "Running " + tool + " with exactly `" + shape + "` in the " + project + " project" +
 		" is allowed: the owner approved this exact action.", nil
 }
 

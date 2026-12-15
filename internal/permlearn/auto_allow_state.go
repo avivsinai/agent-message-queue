@@ -9,12 +9,13 @@ import (
 
 // AutoAllowState is the durable settings-write state for one verified answer.
 type AutoAllowState struct {
-	Key       PatternKey
-	Rule      string
-	Added     bool
-	Pending   bool
-	Verified  bool
-	Forgotten bool
+	Key          PatternKey
+	Rule         string
+	SettingsPath string
+	Added        bool
+	Pending      bool
+	Verified     bool
+	Forgotten    bool
 }
 
 // AutoAllowForQuestion returns the rule bound to a recorded allow answer. An
@@ -35,10 +36,65 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 		if decision.Kind != KindAllow || decision.AutoAllowRule == "" {
 			return AutoAllowState{}, nil
 		}
-		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, Added: decision.RuleAdded,
+		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, SettingsPath: record.Question.SettingsPath, Added: decision.RuleAdded,
 			Pending: decision.RuleWritePending, Verified: decision.Applied, Forgotten: decision.AutoAllowForgotten}, nil
 	}
 	return AutoAllowState{}, fs.ErrNotExist
+}
+
+// AutoAllowForgetReason explains why an exact settings rule is retained.
+type AutoAllowForgetReason string
+
+const (
+	AutoAllowForgetNone        AutoAllowForgetReason = ""
+	AutoAllowForgetShared      AutoAllowForgetReason = "shared"
+	AutoAllowForgetPreexisting AutoAllowForgetReason = "preexisting"
+	AutoAllowForgetNotWritten  AutoAllowForgetReason = "not_written"
+	AutoAllowForgetAlready     AutoAllowForgetReason = "already_forgotten"
+)
+
+// AutoAllowForgetAction reads the current decision and all references to the
+// same rule in the same settings file. The caller holds that file's lock.
+// The last forget may remove a rule introduced by any now-forgotten decision.
+func (s *Store) AutoAllowForgetAction(key PatternKey, rule, settingsPath string) (bool, AutoAllowForgetReason, error) {
+	state, err := readRecordedState(s.root)
+	if err != nil {
+		return false, AutoAllowForgetNone, err
+	}
+	record, ok := state.Records[string(key)]
+	if !ok || record.Decision == nil || record.Question == nil {
+		return false, AutoAllowForgetNone, fs.ErrNotExist
+	}
+	decision := *record.Decision
+	if decision.Kind != KindAllow || decision.AutoAllowRule != rule || record.Question.SettingsPath != settingsPath {
+		return false, AutoAllowForgetNone, ErrInvalidDecision
+	}
+	if decision.AutoAllowForgotten {
+		return false, AutoAllowForgetAlready, nil
+	}
+	shared := false
+	forgottenAdded := false
+	for otherKey, other := range state.Records {
+		if otherKey == string(key) || other.Decision == nil || other.Question == nil ||
+			other.Question.SettingsPath != settingsPath || other.Decision.AutoAllowRule != rule {
+			continue
+		}
+		if other.Decision.AutoAllowForgotten {
+			forgottenAdded = forgottenAdded || other.Decision.RuleAdded
+		} else {
+			shared = true
+		}
+	}
+	if shared {
+		return false, AutoAllowForgetShared, nil
+	}
+	if decision.RuleAdded || forgottenAdded {
+		return true, AutoAllowForgetNone, nil
+	}
+	if !decision.Applied && !decision.RuleWritePending {
+		return false, AutoAllowForgetNotWritten, nil
+	}
+	return false, AutoAllowForgetPreexisting, nil
 }
 
 // BeginAutoAllow records write intent and ownership before settings can change.

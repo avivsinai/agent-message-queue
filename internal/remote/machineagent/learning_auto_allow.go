@@ -2,7 +2,6 @@ package machineagent
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
@@ -17,20 +16,12 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	if err != nil || application.Rule == "" || application.Verified || application.Forgotten {
 		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	path, err := claude.AutoModeSettingsPath(home)
-	if err != nil {
-		return err
-	}
-	if _, err := claude.EnsureAutoAllow(path, application.Rule, func(added bool) error {
+	if _, err := claude.EnsureAutoAllow(application.SettingsPath, application.Rule, func(added bool) error {
 		return permlearn.BeginAutoAllow(root, application.Key, application.Rule, added)
 	}); err != nil {
 		return err
 	}
-	status, err := claude.VerifyAutoAllow(path, application.Rule)
+	status, err := claude.VerifyAutoAllow(application.SettingsPath, application.Rule)
 	if err != nil {
 		return err
 	}

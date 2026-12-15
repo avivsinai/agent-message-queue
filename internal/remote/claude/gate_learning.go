@@ -100,7 +100,11 @@ func recordGateLearning(scope *gateScope, data []byte, result gate.Result, proje
 	if err == nil {
 		permlearn.LogEvictions(evicted)
 		if scope.phone {
-			err = permlearn.Publish(scope.root, scope.actor, event, time.Now())
+			settingsPath := ""
+			if home, homeErr := os.UserHomeDir(); homeErr == nil {
+				settingsPath, _ = AutoModeSettingsPath(home)
+			}
+			err = permlearn.Publish(scope.root, scope.actor, event, time.Now(), settingsPath)
 		}
 	}
 	if err == nil {

@@ -34,8 +34,7 @@ func AutoModeSettingsPath(home string) (string, error) {
 // AutoAllowStatus describes the user file only. Present does not claim that
 // Claude's classifier ran or that a managed rule cannot block the action.
 type AutoAllowStatus struct {
-	Present          bool
-	ClassifyAllShell bool
+	Present bool
 }
 
 type autoModeSnapshot struct {
@@ -50,10 +49,10 @@ type autoModeSnapshot struct {
 // callback runs before the first write and records whether AMQ introduced the
 // rule. Existing lists keep their entries and their $defaults choice intact.
 func EnsureAutoAllow(path, rule string, beforeWrite func(added bool) error) (added bool, err error) {
-	return ensureAutoAllow(path, rule, beforeWrite, nil)
+	return ensureAutoAllow(path, rule, beforeWrite)
 }
 
-func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error, beforeRecheck func() error) (added bool, err error) {
+func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error) (added bool, err error) {
 	if !permlearn.ValidAutoAllowRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
 	}
@@ -79,7 +78,7 @@ func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error, befo
 			if present {
 				return nil
 			}
-			err = writeAutoModeSnapshot(snapshot, edited, beforeRecheck)
+			err = writeAutoModeSnapshot(snapshot, edited)
 			if errors.Is(err, errAutoModeSettingsChanged) {
 				continue
 			}
@@ -93,17 +92,21 @@ func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error, befo
 // RemoveAutoAllow removes only the exact rule string. It leaves $defaults,
 // lookalike rules, the allow list and every unrelated byte in place.
 func RemoveAutoAllow(path, rule string) (removed bool, err error) {
-	return CommitAutoAllowForget(path, rule, true, nil)
+	return CommitAutoAllowForget(path, rule, func() (bool, error) { return true, nil }, nil)
 }
 
 // CommitAutoAllowForget holds the settings lock through removal, verification,
 // and the caller's state commit. That ordering prevents a waiting apply from
 // writing after removal but before the durable forgotten marker.
-func CommitAutoAllowForget(path, rule string, remove bool, commit func() error) (removed bool, err error) {
+func CommitAutoAllowForget(path, rule string, shouldRemove func() (bool, error), commit func() error) (removed bool, err error) {
 	if !permlearn.ValidAutoAllowRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
 	}
 	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+		remove, err := shouldRemove()
+		if err != nil {
+			return err
+		}
 		if !remove {
 			if commit != nil {
 				return commit()
@@ -135,7 +138,7 @@ func CommitAutoAllowForget(path, rule string, remove bool, commit func() error) 
 			if !present {
 				return finish()
 			}
-			err = writeAutoModeSnapshot(snapshot, edited, nil)
+			err = writeAutoModeSnapshot(snapshot, edited)
 			if errors.Is(err, errAutoModeSettingsChanged) {
 				continue
 			}
@@ -167,12 +170,6 @@ func VerifyAutoAllow(path, rule string) (AutoAllowStatus, error) {
 	status := AutoAllowStatus{}
 	if autoMode == nil {
 		return status, nil
-	}
-	if classify, ok := autoMode.fields["classifyAllShell"]; ok {
-		if classify.value.kind != 't' && classify.value.kind != 'f' {
-			return AutoAllowStatus{}, fmt.Errorf("autoMode.classifyAllShell must be a boolean")
-		}
-		status.ClassifyAllShell = classify.value.text == "true"
 	}
 	allow, ok := autoMode.fields["allow"]
 	if !ok {
@@ -206,6 +203,9 @@ func readAutoModeSnapshot(path string) (autoModeSnapshot, error) {
 			return autoModeSnapshot{}, fmt.Errorf("settings symlink does not resolve to a file")
 		}
 		dir, dirErr := filepath.EvalSymlinks(filepath.Dir(absolute))
+		if errors.Is(dirErr, fs.ErrNotExist) {
+			return autoModeSnapshot{path: absolute, resolved: absolute, data: []byte("{}"), perm: 0o600}, nil
+		}
 		if dirErr != nil {
 			return autoModeSnapshot{}, dirErr
 		}
@@ -239,16 +239,11 @@ func readAutoModeSnapshot(path string) (autoModeSnapshot, error) {
 
 var errAutoModeSettingsChanged = errors.New("auto-mode settings changed before rename")
 
-func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte, beforeRecheck func() error) error {
+func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) error {
 	if !json.Valid(data) {
 		return fmt.Errorf("internal error: invalid auto-mode settings edit")
 	}
 	_, err := fsq.WriteFileAtomicFollowLinksChecked(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), data, snapshot.perm, func() error {
-		if beforeRecheck != nil {
-			if err := beforeRecheck(); err != nil {
-				return err
-			}
-		}
 		current, err := readAutoModeSnapshot(snapshot.path)
 		if err != nil {
 			return err
@@ -285,6 +280,9 @@ func parseAutoMode(data []byte) (jsonSpan, *jsonSpan, error) {
 	}
 	if field.value.kind != '{' {
 		return jsonSpan{}, nil, fmt.Errorf("autoMode must be an object")
+	}
+	if classify, ok := field.value.fields["classifyAllShell"]; ok && classify.value.kind != 't' && classify.value.kind != 'f' {
+		return jsonSpan{}, nil, fmt.Errorf("autoMode.classifyAllShell must be a boolean")
 	}
 	return root, &field.value, nil
 }
@@ -371,7 +369,7 @@ func insertJSONArrayElement(data []byte, array jsonSpan, encoded []byte) []byte 
 	last := array.elements[len(array.elements)-1]
 	addition := append([]byte(", "), encoded...)
 	if strings.Contains(string(data[last.end:array.end]), "\n") {
-		addition = append([]byte(",\n"+jsonLineIndent(data, last.start)), encoded...)
+		addition = append([]byte(","+jsonLineEnding(data)+jsonLineIndent(data, last.start)), encoded...)
 	}
 	return insertJSONBytes(data, last.end, addition)
 }
@@ -383,9 +381,16 @@ func insertJSONObjectProperty(data []byte, object jsonSpan, property []byte) []b
 	last := object.ordered[len(object.ordered)-1]
 	addition := append([]byte(", "), property...)
 	if strings.Contains(string(data[last.value.end:object.end]), "\n") {
-		addition = append([]byte(",\n"+jsonLineIndent(data, last.keyStart)), property...)
+		addition = append([]byte(","+jsonLineEnding(data)+jsonLineIndent(data, last.keyStart)), property...)
 	}
 	return insertJSONBytes(data, last.value.end, addition)
+}
+
+func jsonLineEnding(data []byte) string {
+	if bytes.Contains(data, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 func jsonLineIndent(data []byte, offset int) string {

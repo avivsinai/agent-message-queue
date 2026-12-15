@@ -2,6 +2,7 @@ package claude
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,7 @@ func TestEnsureAutoAllowPreservesOtherBytes(t *testing.T) {
 		t.Fatalf("settings changed beyond insertion\nwant: %q\n got: %q", want, got)
 	}
 	status, err := VerifyAutoAllow(path, testAutoAllowRule)
-	if err != nil || !status.Present || status.ClassifyAllShell {
+	if err != nil || !status.Present {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	// Existing lists keep their ownership and defaults unchanged on a retry.
@@ -95,23 +96,24 @@ func TestAutoAllowSymlinkUsesSameTarget(t *testing.T) {
 func TestEnsureAutoAllowRetriesExternalWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"model":"before","autoMode":{"allow":[]}}`)
-	calls := 0
-	beforeRecheck := func() error {
-		calls++
-		if calls == 1 {
-			return os.WriteFile(path, []byte(`{"model":"external","autoMode":{"allow":[]}}`), 0o600)
-		}
-		return nil
+	snapshot, err := readAutoModeSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ensureAutoAllow(path, testAutoAllowRule, nil, beforeRecheck); err != nil {
+	edited, _, err := editAutoAllow(snapshot.data, testAutoAllowRule, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAutoAllowFixture(t, path, `{"model":"external","autoMode":{"allow":[]}}`)
+	if err := writeAutoModeSnapshot(snapshot, edited); !errors.Is(err, errAutoModeSettingsChanged) {
+		t.Fatalf("stale snapshot write = %v", err)
+	}
+	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
 	if !strings.Contains(string(data), `"model":"external"`) || !strings.Contains(string(data), testAutoAllowRule) {
 		t.Fatalf("external update was lost: %s", data)
-	}
-	if calls < 2 {
-		t.Fatalf("no compare retry: %d", calls)
 	}
 }
 
@@ -146,12 +148,46 @@ func TestRemoveAutoAllowRemovesOnlyExactOwnedRule(t *testing.T) {
 	}
 }
 
-func TestVerifyAutoAllowReportsClassifyAllShell(t *testing.T) {
+func TestVerifyAutoAllowWithClassifyAllShell(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"autoMode":{"classifyAllShell":true,"allow":[`+strconvQuote(testAutoAllowRule)+`]}}`)
 	status, err := VerifyAutoAllow(path, testAutoAllowRule)
-	if err != nil || !status.Present || !status.ClassifyAllShell {
+	if err != nil || !status.Present {
 		t.Fatalf("status = %+v, %v", status, err)
+	}
+}
+
+func TestEnsureAutoAllowRefusesWrongClassifyTypeBeforeWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	original := []byte(`{"autoMode":{"classifyAllShell":"yes","allow":[]}}`)
+	writeAutoAllowFixture(t, path, string(original))
+	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err == nil {
+		t.Fatal("string classifyAllShell was accepted")
+	}
+	got, _ := os.ReadFile(path)
+	if !bytes.Equal(got, original) {
+		t.Fatal("wrong-type settings changed")
+	}
+}
+
+func TestAutoAllowJSONEscapesAndCRLF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	original := "{\r\n  \"autoMode\": {\r\n    \"allow\": [\r\n      \"$defaults\",\r\n      \"https:\\/\\/example.com\\/\\uD83D\\uDE00\"\r\n    ]\r\n  }\r\n}"
+	writeAutoAllowFixture(t, path, original)
+	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !bytes.Contains(data, []byte(",\r\n    ")) || bytes.Contains(bytes.ReplaceAll(data, []byte("\r\n"), nil), []byte("\n")) {
+		t.Fatalf("line endings changed: %q", data)
+	}
+}
+
+func TestRemoveAutoAllowMissingParentIsNoOp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "settings.json")
+	removed, err := RemoveAutoAllow(path, testAutoAllowRule)
+	if err != nil || removed {
+		t.Fatalf("missing parent removal = %v, %v", removed, err)
 	}
 }
 

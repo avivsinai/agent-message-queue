@@ -156,6 +156,9 @@ func TestPermissionsAgentCannotDecideOrReset(t *testing.T) {
 	if err := runPermissions([]string{"decide", key, "block"}); err == nil {
 		t.Fatal("agent decision succeeded")
 	}
+	if err := runPermissions([]string{"forget", key}); err == nil {
+		t.Fatal("agent forget succeeded")
+	}
 	if err := runPermissions([]string{"reset"}); err == nil {
 		t.Fatal("agent reset succeeded")
 	}
@@ -297,7 +300,7 @@ func TestPermissionsTerminalBlockClosesDeliveredUnmarkedQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := permlearn.Publish(root, "native", event, permissionTestTime()); err != nil {
+	if err := permlearn.Publish(root, "native", event, permissionTestTime(), claude.SettingsPath(home)); err != nil {
 		t.Fatal(err)
 	}
 	store := permissionOpenStore(t, home)
@@ -697,7 +700,7 @@ func TestPermissionsQueueStatusReadOnlyStoreKeepsFallback(t *testing.T) {
 }
 
 func TestPermissionsQueueOwnerTerminalCanBlock(t *testing.T) {
-	permissionTestHome(t)
+	home := permissionTestHome(t)
 	rootPath := t.TempDir()
 	if err := fsq.EnsureAgentDirs(rootPath, "agent"); err != nil {
 		t.Fatal(err)
@@ -714,7 +717,7 @@ func TestPermissionsQueueOwnerTerminalCanBlock(t *testing.T) {
 	if _, err := permlearn.RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
-	if err := permlearn.Publish(root, "agent", event, permissionTestTime()); err != nil {
+	if err := permlearn.Publish(root, "agent", event, permissionTestTime(), claude.SettingsPath(home)); err != nil {
 		t.Fatal(err)
 	}
 	_ = root.Close()

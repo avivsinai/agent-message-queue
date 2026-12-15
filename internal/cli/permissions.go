@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -225,23 +226,16 @@ func runPermissionsShow(args []string) error {
 		fmt.Printf("decision: %s at %s by %s\n", record.Decision.Kind, record.Decision.At.UTC().Format(time.RFC3339), record.Decision.Proof.Channel)
 		if record.Decision.AutoAllowRule != "" {
 			fmt.Printf("auto-mode rule: %s\n", record.Decision.AutoAllowRule)
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return err
+			if record.Question == nil {
+				return fmt.Errorf("auto-mode decision has no question settings path")
 			}
-			path, err := claude.AutoModeSettingsPath(home)
-			if err != nil {
-				return err
-			}
-			status, err := claude.VerifyAutoAllow(path, record.Decision.AutoAllowRule)
+			status, err := claude.VerifyAutoAllow(record.Question.SettingsPath, record.Decision.AutoAllowRule)
 			if err != nil {
 				return fmt.Errorf("verify auto-mode rule: %w", err)
 			}
 			switch {
 			case !status.Present:
 				fmt.Println("auto-mode: exact rule is not present in user settings")
-			case record.Event.Tool == "Bash" && status.ClassifyAllShell:
-				fmt.Println("auto-mode: exact rule verified; Bash allow is suspended by autoMode.classifyAllShell")
 			default:
 				fmt.Println("auto-mode: exact rule verified in user settings; classifier not run")
 			}
@@ -324,27 +318,38 @@ func runPermissionsForget(args []string) error {
 	}
 	decision := *record.Decision
 	if decision.AutoAllowForgotten {
-		fmt.Printf("Auto-mode rule already forgotten for %s\n", key)
+		fmt.Printf("Auto-mode rule already forgotten for %s. This pattern will not be asked again while learning state is retained.\n", key)
 		return nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
+	if record.Question == nil {
+		return fmt.Errorf("auto-mode decision has no question settings path")
 	}
-	path, err := claude.AutoModeSettingsPath(home)
-	if err != nil {
-		return err
-	}
-	if _, err := claude.CommitAutoAllowForget(path, decision.AutoAllowRule, decision.RuleAdded, func() error {
+	reason := permlearn.AutoAllowForgetNone
+	removed, err := claude.CommitAutoAllowForget(record.Question.SettingsPath, decision.AutoAllowRule, func() (bool, error) {
+		remove, currentReason, err := store.AutoAllowForgetAction(key, decision.AutoAllowRule, record.Question.SettingsPath)
+		reason = currentReason
+		return remove, err
+	}, func() error {
 		return store.ForgetAutoAllow(key, decision.AutoAllowRule)
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	if !decision.RuleAdded {
-		fmt.Printf("Rule was already present; left unchanged for %s\n", key)
-		return nil
+	switch {
+	case removed:
+		fmt.Printf("Removed auto-mode rule for %s.\n", key)
+	case reason == permlearn.AutoAllowForgetShared:
+		fmt.Println("Rule kept for another project.")
+	case reason == permlearn.AutoAllowForgetPreexisting:
+		fmt.Println("Pre-existing rule left unchanged.")
+	case reason == permlearn.AutoAllowForgetNotWritten:
+		fmt.Println("AMQ wrote no settings rule for this choice.")
+	case reason == permlearn.AutoAllowForgetAlready:
+		fmt.Println("Auto-mode rule was already forgotten.")
+	default:
+		fmt.Println("Exact rule was not present; no settings changed.")
 	}
-	fmt.Printf("Removed auto-mode rule for %s\n", key)
+	fmt.Printf("Permanent forget recorded for %s. This pattern will not be asked again while learning state is retained.\n", key)
 	return nil
 }
 
@@ -360,6 +365,23 @@ func runPermissionsReset(args []string) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
+	remaining := map[string]string{}
+	verifyErrors := 0
+	if records, listErr := store.List(); listErr == nil {
+		for _, record := range records {
+			if record.Decision == nil || !record.Decision.RuleAdded || record.Question == nil {
+				continue
+			}
+			status, verifyErr := claude.VerifyAutoAllow(record.Question.SettingsPath, record.Decision.AutoAllowRule)
+			if verifyErr != nil {
+				verifyErrors++
+				continue
+			}
+			if status.Present {
+				remaining[record.Question.SettingsPath+"\x00"+record.Decision.AutoAllowRule] = record.Question.SettingsPath + "\n  " + record.Decision.AutoAllowRule
+			}
+		}
+	}
 	preserved, err := store.Reset(time.Now())
 	if err != nil {
 		return err
@@ -369,5 +391,19 @@ func runPermissionsReset(args []string) error {
 		return nil
 	}
 	fmt.Println("Permission learning state was reset; the previous file was preserved")
+	if len(remaining) > 0 {
+		fmt.Println("AMQ-added auto-mode rules still in settings; remove them by hand:")
+		keys := make([]string, 0, len(remaining))
+		for key := range remaining {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Println(remaining[key])
+		}
+	}
+	if verifyErrors > 0 {
+		fmt.Printf("Could not verify %d AMQ-added auto-mode rule(s); inspect the stored settings backup before deleting it.\n", verifyErrors)
+	}
 	return nil
 }

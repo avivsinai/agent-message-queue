@@ -1,8 +1,8 @@
 package claude
 
 import (
+	"encoding/json"
 	"fmt"
-	"strconv"
 )
 
 // jsonSpan is a validated JSON value and its exact byte offsets. The settings
@@ -92,8 +92,8 @@ func (p *jsonSpanParser) string() (string, error) {
 		}
 		if p.data[p.pos] == '"' {
 			p.pos++
-			text, err := strconv.Unquote(string(p.data[start:p.pos]))
-			if err != nil {
+			var text string
+			if err := json.Unmarshal(p.data[start:p.pos], &text); err != nil {
 				return "", fmt.Errorf("invalid JSON string: %w", err)
 			}
 			return text, nil

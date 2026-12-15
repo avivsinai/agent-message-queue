@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -25,15 +26,15 @@ const (
 // Repeating the same event reconciles that identity and never opens a second ask.
 // SHORTCUT: this adds one full-state read and lock (bounded at 1,000 records
 // and 4 MiB) after RecordEvent; merge those transactions if hook latency matters.
-func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) error {
-	question, data, ok, err := prepareQuestion(root, actor, event, now)
+func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath string) error {
+	question, data, ok, err := prepareQuestion(root, actor, event, now, settingsPath)
 	if err != nil || !ok {
 		return err
 	}
 	return publishPrepared(root, question, data, now)
 }
 
-func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) (Question, []byte, bool, error) {
+func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath string) (Question, []byte, bool, error) {
 	if root == nil || fsq.ValidateHandle(actor) != nil || now.IsZero() {
 		return Question{}, nil, false, fmt.Errorf("permission learning publisher is unavailable")
 	}
@@ -74,6 +75,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 		if open >= maxOpenQuestions {
 			return len(expired) > 0, nil
 		}
+		createdQuestion := false
 		if record.Question == nil || !record.SuppressUntil.IsZero() {
 			id, err := format.NewMessageID(now)
 			if err != nil {
@@ -81,15 +83,22 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			}
 			digest := sha256.Sum256([]byte(key))
 			record.Question = &Question{ID: id, Thread: "permlearn/" + hex.EncodeToString(digest[:]), From: actor, Created: now.UTC()}
+			createdQuestion = true
 			record.PhoneClosed = false
 			record.ClosePending = false
 		}
 		if record.Question.AutoAllowRule == "" && !record.Published && len(Offered(Class(record.Event))) > 1 {
-			rule, ruleErr := AutoAllowRule(record.Event)
-			if ruleErr != nil {
-				return false, ruleErr
+			bindRule := createdQuestion
+			if !bindRule {
+				exists, known := questionFilePresence(root, record.Question.ID)
+				bindRule = known && !exists
 			}
-			record.Question.AutoAllowRule = rule
+			if bindRule {
+				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && filepath.IsAbs(settingsPath) {
+					record.Question.AutoAllowRule = rule
+					record.Question.SettingsPath = filepath.Clean(settingsPath)
+				}
+			}
 		}
 		record.SuppressUntil = time.Time{}
 		candidate, err := questionMessage(record, Class(event))
@@ -150,6 +159,9 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	options := make([]format.DecisionOption, 0, 4)
 	for _, kind := range Offered(class) {
 		label, _ := DecisionLabel(kind)
+		if kind == KindAllow && question.AutoAllowRule == "" {
+			label = legacyLabelAllow
+		}
 		summary := "Remembered only. No settings change now."
 		if kind == KindAllow && question.AutoAllowRule != "" {
 			summary = "Write the exact auto-mode allow rule below after verification."
@@ -377,7 +389,7 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 			Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
 			AnswerMessageID: answerID, EventID: eventID,
 		}}
-		if kind == KindAllow {
+		if kind == KindAllow && label == LabelAllow {
 			decision.AutoAllowRule = state.Records[string(key)].Question.AutoAllowRule
 		}
 		if err := validateDecision(decision); err != nil {

@@ -87,14 +87,18 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	now := time.Now().UTC()
-	event := permlearn.Event{ProjectID: strings.Repeat("1", 64), Tool: "rg", Part: "rg --count", Shape: "rg --count",
+	event := permlearn.Event{Project: "project", ProjectID: strings.Repeat("1", 64), Tool: "rg", Part: "rg --count", Shape: "rg --count",
 		Denied: true, Risk: permlearn.RiskOther, Reason: "other:rg", At: now}
 	if _, err := permlearn.RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	mention := &learningMentionPosts{posts: f.s.posts}
 	f.s.posts = mention
-	if err := permlearn.Publish(root, binding.Handle, event, now); err != nil {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.Publish(root, binding.Handle, event, now, claude.SettingsPath(home)); err != nil {
 		t.Fatal(err)
 	}
 	f.s.askTick(now)
@@ -178,6 +182,36 @@ func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
 	state := learningClaimState(t, f, claim.TaskRef)
 	if !state.LearningFailed || !state.LearningApplyFailed {
 		t.Fatalf("apply retry state = %+v", state)
+	}
+}
+
+func TestLearningAllowWrongClassifyTypeStaysUnapplied(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := claude.SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"autoMode":{"classifyAllShell":"yes","allow":[]}}`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	first := learningClaimState(t, f, claim.TaskRef)
+	if first.Answer == nil || !first.LearningApplyFailed {
+		t.Fatalf("wrong-type apply = %+v", first)
+	}
+	record := learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Applied || record.Decision.RuleWritePending {
+		t.Fatalf("wrong-type decision = %+v", record.Decision)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(original) {
+		t.Fatalf("wrong-type settings changed: %q, %v", got, err)
 	}
 }
 
