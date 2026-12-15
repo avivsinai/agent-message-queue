@@ -78,7 +78,7 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 	for i := range index.Threads {
 		for j := range index.Threads[i].Roots {
 			root := &index.Threads[i].Roots[j]
-			if len(root.Agents) == 0 {
+			if root.Agents == nil {
 				continue
 			}
 			var skipped int
@@ -90,7 +90,7 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 		record := &index.Threads[i]
 		roots := record.Roots[:0]
 		for _, root := range record.Roots {
-			if len(root.Agents) > 0 {
+			if root.Agents == nil || len(root.Agents) > 0 {
 				roots = append(roots, root)
 			}
 		}
@@ -657,7 +657,7 @@ func (w *WatchHistory) Read(
 
 	onThread := func(rec watchThreadRecord) {
 		for i := range rec.Roots {
-			if len(rec.Roots[i].Agents) == 0 {
+			if rec.Roots[i].Agents == nil {
 				continue
 			}
 			var skipped int
@@ -666,7 +666,7 @@ func (w *WatchHistory) Read(
 		}
 		roots := rec.Roots[:0]
 		for _, root := range rec.Roots {
-			if len(root.Agents) > 0 {
+			if root.Agents == nil || len(root.Agents) > 0 {
 				roots = append(roots, root)
 			}
 		}
