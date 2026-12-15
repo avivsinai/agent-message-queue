@@ -471,6 +471,45 @@ func TestCleanupHistoryDeletesOnlyConfirmedEligibleFiles(t *testing.T) {
 	}
 }
 
+func TestCleanupHistoryKeepsTolerantStoredPictureReferences(t *testing.T) {
+	for name, reference := range map[string]string{
+		"inline historical": "/private/queue/agents/user/remote-files/legacy.png",
+		"native separators": `C:\private\queue\agents\user\remote-files\legacy.png`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newCleanupMailboxRoot(t, reservedHumanHandle)
+			image := filepath.Join(fsq.AgentRemoteFiles(root, reservedHumanHandle), "legacy.png")
+			if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(image, []byte("picture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(image, old, old); err != nil {
+				t.Fatal(err)
+			}
+			message := format.Message{Header: format.Header{
+				Schema: format.CurrentSchema, ID: "legacy", From: "alice", To: []string{reservedHumanHandle},
+				Kind: format.KindQuestion, Created: time.Now().UTC().Format(time.RFC3339Nano),
+			}, Body: "Before [image: " + reference + "] after"}
+			data, err := message.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "legacy.md"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := runCleanup([]string{"--root", root, "--history-older-than", "1h", "--yes"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(image); err != nil {
+				t.Fatalf("stored reference did not protect picture: %v", err)
+			}
+		})
+	}
+}
+
 func TestCleanupHistoryKeepsRetryableDLQPicture(t *testing.T) {
 	root := newCleanupMailboxRoot(t, "alice")
 	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "retry.png")

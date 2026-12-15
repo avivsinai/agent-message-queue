@@ -23,6 +23,9 @@ type RawReference struct {
 	Handle   string
 	Name     string
 	Absolute bool
+
+	start int
+	end   int
 }
 
 // References returns whole-line relative and legacy absolute references.
@@ -35,13 +38,18 @@ func References(body string) []RawReference {
 	return refs
 }
 
-// DisplayReferences retains the loose historical forms used by cleanup.
+// DisplayReferences parses already-stored references tolerantly. It accepts
+// historical inline forms and native path separators. New input admission
+// stays on References and its strict whole-line grammar.
 func DisplayReferences(body string) []RawReference {
-	matches := displayReference.FindAllStringSubmatch(body, -1)
+	matches := displayReference.FindAllStringSubmatchIndex(body, -1)
 	refs := make([]RawReference, 0, len(matches))
 	for _, match := range matches {
-		ref := RawReference{Path: match[1], Name: path.Base(match[1]), Absolute: strings.HasPrefix(match[1], "/")}
-		if canonical := canonicalPath.FindStringSubmatch(ref.Path); canonical != nil {
+		storedPath := body[match[2]:match[3]]
+		normalized := strings.ReplaceAll(storedPath, "\\", "/")
+		absolute := strings.HasPrefix(normalized, "/") || len(normalized) >= 3 && normalized[1] == ':' && normalized[2] == '/'
+		ref := RawReference{Path: storedPath, Name: path.Base(normalized), Absolute: absolute, start: match[0], end: match[1]}
+		if canonical := canonicalPath.FindStringSubmatch(normalized); canonical != nil {
 			ref.Handle = canonical[1]
 		}
 		refs = append(refs, ref)
@@ -80,20 +88,30 @@ func ValidateContext(context map[string]any) error {
 }
 
 // RedactBody removes local paths from public and phone projections while
-// preserving the fact that pictures exist.
+// preserving the fact that pictures exist. It uses the same tolerant stored
+// reference parser as retention.
 func RedactBody(body string) string {
 	if !strings.Contains(body, "[image: ") {
 		return body
 	}
-	return StoredReference.ReplaceAllString(body, "[picture attached]")
+	refs := DisplayReferences(body)
+	if len(refs) == 0 {
+		return body
+	}
+	var redacted strings.Builder
+	last := 0
+	for _, ref := range refs {
+		redacted.WriteString(body[last:ref.start])
+		redacted.WriteString("[picture attached]")
+		last = ref.end
+	}
+	redacted.WriteString(body[last:])
+	return redacted.String()
 }
 
 // RedactText also matches a reference flattened into a display summary.
 func RedactText(text string) string {
-	if !strings.Contains(text, "[image: ") {
-		return text
-	}
-	return displayReference.ReplaceAllString(text, "[picture attached]")
+	return RedactBody(text)
 }
 
 // PublicContext removes picture references and digests from a public face.
