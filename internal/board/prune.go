@@ -199,6 +199,20 @@ func (s *Snapshot) heldMessages() map[string]bool {
 			held[key] = true
 		}
 	}
+	// An answered two-way decision can still be overruled while an away period
+	// pauses its deadline. Keep that decision and its direct owner replies;
+	// unrelated replies continue to age out.
+	now := time.Now().UTC()
+	ownerReplies := ownerReplyIndex(s.Messages)
+	for _, m := range s.Messages {
+		if !s.awayPausedDecision(m, now) {
+			continue
+		}
+		held[m.Key] = true
+		for _, reply := range ownerReplies[m.ID] {
+			held[reply.Key] = true
+		}
+	}
 	return held
 }
 

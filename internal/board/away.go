@@ -29,6 +29,25 @@ func (p AwayPeriod) end() time.Time { return p.Until }
 // pausedDeadline moves a deadline forward by each away overlap. The time
 // left when away starts resumes at its end. A period that starts after the
 // original deadline cannot revive an already-overdue row.
+
+// awayPausedDecision reports whether an away period keeps an answered
+// two-way decision's overrule deadline live. Pruning and away retention use
+// this same predicate so neither can discard the other's live clock.
+func (s Snapshot) awayPausedDecision(m Message, now time.Time) bool {
+	if m.Kind != format.KindDecision || m.From == reservedHuman || !slices.Contains(m.To, reservedHuman) {
+		return false
+	}
+	d, ok, _ := s.messageDecision(m.Key)
+	if !ok || d.Decided == "" || d.IsOneWayDoor() {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, m.Created)
+	if err != nil {
+		return false
+	}
+	return pausedDeadline(created, created.Add(decidedWindow(s.Input.Config)), s.AwayPeriods).After(now)
+}
+
 func pausedDeadline(created, deadline time.Time, periods []AwayPeriod) time.Time {
 	if !created.Before(deadline) || len(periods) == 0 {
 		return deadline
@@ -233,11 +252,7 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 			historyErr = err
 			return false
 		}
-		if !slices.Contains(message.To, reservedHuman) {
-			return true
-		}
-		decision, ok, _ := readDecision(message)
-		if !ok || decision.Decided == "" || decision.IsOneWayDoor() {
+		if !s.awayPausedDecision(message, now) {
 			return true
 		}
 		clocks = append(clocks, clock{created: created, paused: paused})
