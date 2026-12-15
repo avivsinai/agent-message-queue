@@ -63,7 +63,11 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
   the agent drains before it ends its turn. Under a live wake it counts only
   mail that the wake will not ring for (see
   [Wake operations](docs/wake-operations.md)). After 5 blocks in one chain it
-  allows the stop with a notice.
+  allows the stop with a notice. When root `meta/config.json` sets
+  `hooks.loose_owner_question` to `true`, Stop also sends back one final
+  plain-text owner question that was not filed through AMQ, with an
+  instruction to ask through AMQ. The next stop passes. This guard is off by
+  default.
 - **UserPromptSubmit.** It adds one line of context when unread mail waits,
   so the user's own submit tells the model. It prints nothing for the wake's
   own doorbell. Reinstall to add this entry to an earlier hook installation.

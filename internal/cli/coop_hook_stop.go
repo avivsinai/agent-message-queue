@@ -99,8 +99,10 @@ func writeCoopPromptFor(w io.Writer, prompt, root, me, session string) {
 // doorbell will announce. It writes its state only when the state changes.
 func writeCoopStop(stdin io.Reader, w io.Writer) error {
 	var in struct {
-		StopHookActive bool   `json:"stop_hook_active"`
-		AgentID        string `json:"agent_id"`
+		StopHookActive       bool   `json:"stop_hook_active"`
+		AgentID              string `json:"agent_id"`
+		SessionID            string `json:"session_id"`
+		LastAssistantMessage string `json:"last_assistant_message"`
 	}
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&in); err != nil {
 		return nil
@@ -116,6 +118,11 @@ func writeCoopStop(stdin io.Reader, w io.Writer) error {
 			return writeCoopHookJSON(w, map[string]string{"systemMessage": "AMQ context unresolved: AM_ROOT is not an absolute path; pending messages may exist. Resolve the project/session context and drain before stopping."})
 		}
 		return nil
+	}
+	if looseOwnerQuestionEnabled(root) {
+		if out := looseOwnerQuestionStop(root, me, in.SessionID, in.AgentID, in.LastAssistantMessage); out != nil {
+			return writeCoopHookJSON(w, out)
+		}
 	}
 	pending, err := coopStopPending(root, me)
 	if err != nil {

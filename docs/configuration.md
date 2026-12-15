@@ -16,6 +16,25 @@ root: a root on shared storage meets each host's own user scope.
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
 
+## Root hook settings
+
+`meta/config.json` accepts optional hook policy under `hooks`:
+
+```json
+{
+  "hooks": {
+    "loose_owner_question": true
+  }
+}
+```
+
+`loose_owner_question` defaults to `false`. When enabled, the Claude co-op
+Stop hook sends back one final plain-text owner question that was not filed
+through AMQ, with an instruction to include options, a recommendation and a
+default. A separate marker under the seat's agent directory lets the next
+Stop pass. The hook reads the key on every call. Older AMQ versions ignore
+the key and the marker file.
+
 ## Consultant launch seats
 
 `.amq/launch.json` accepts a `consultants` list. Each entry declares `program`,
