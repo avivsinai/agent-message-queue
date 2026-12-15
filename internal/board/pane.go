@@ -47,6 +47,7 @@ type PaneStrip struct {
 type PaneModel struct {
 	Schema              string       `json:"schema"`
 	Generation          uint64       `json:"generation"`
+	OverlayRevision     string       `json:"overlay_revision,omitempty"`
 	GeneratedAt         time.Time    `json:"generated_at"`
 	PublishedAt         time.Time    `json:"published_at"`
 	ConfirmedAt         time.Time    `json:"confirmed_at,omitzero"`
@@ -98,7 +99,7 @@ func paneCommand(command string) bool {
 func ProjectPane(model Model) PaneModel {
 	model = publicPathModel(model)
 	label := paneText(projectLabel(model.Project, model.Dir), 160)
-	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, ConfirmedAt: model.ConfirmedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, AnswerHoldMS: int64(model.Config.AnswerHold / time.Millisecond), Dir: label, Project: label, Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
+	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, OverlayRevision: model.OverlayRevision, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, ConfirmedAt: model.ConfirmedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, AnswerHoldMS: int64(model.Config.AnswerHold / time.Millisecond), Dir: label, Project: label, Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
 	// Needs you counts every Inbox item on every face, in its own order.
 	// card; every other Inbox row names its path-safe id, kind and reason.
 	p.WaitingTotal = len(model.Inbox.Items)

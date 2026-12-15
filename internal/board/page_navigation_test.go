@@ -171,6 +171,8 @@ func runPageScript(t *testing.T, harness, block string) {
 		t.Fatal("Node.js is required to exercise page navigation")
 	}
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
+	// Large live-view harnesses exceed the Linux argv limit. Node reads the
+	// script from stdin, so adding a regression does not move that limit.
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {

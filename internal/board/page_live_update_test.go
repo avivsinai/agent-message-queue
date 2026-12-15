@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// Live owner overlays clear private DOM immediately and retry until a matching page is accepted.
 // Gap map v11 #3: a newer live generation used to wait for another click.
 // The replacement must retain the reader's state without reloading the page.
 func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
@@ -73,6 +74,9 @@ function launchRow(view) {
   return row;
 }
 let currentViews = [];
+const ownerSection = element({id:"view-instructions", innerHTML:"private owner words"});
+Object.defineProperty(ownerSection, "innerHTML", {get(){return this.textContent;}, set(value){this.textContent = value;}});
+let failPage = false, pageOverlayOverride = "", holdPage = null;
 function view(title) {
   let node;
   node = element({id:"view-flow", dataset:{view:"flow", writeToken:title === "Old card" ? "old-token" : "new-token"}, title,
@@ -126,13 +130,13 @@ newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
-const nextModel = {generation:2, answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextModel = {generation:2, overlay_revision:"overlay-1", answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
-  getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
+  getElementById(id){if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
   title:"demo · AMQ",
@@ -162,6 +166,7 @@ const document = {
     return [];
   },
   getElementById(id){
+    if (id === "view-instructions") return ownerSection;
     if (id === "content") return currentContent;
     if (id === "view-flow") return currentViews[0];
     if (id === "view-inbox") return currentViews[1];
@@ -202,10 +207,14 @@ const context = {
   fetch(url){
     fetches.push(url);
     if (url === "pane.json") {
-      const respond = () => ({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, answer_hold_ms:nextModel.answerHoldMs, sources:[]});}});
+      const respond = () => ({ok:true, json(){return Promise.resolve({generation:nextModel.generation, overlay_revision:nextModel.overlay_revision, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, answer_hold_ms:nextModel.answerHoldMs, sources:nextModel.sources || []});}});
       return paneGate ? paneGate.then(respond) : Promise.resolve(respond());
     }
-    if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
+    if (url === "") {
+      if (holdPage) return holdPage;
+      if (failPage) return Promise.reject(new Error("HTML failed"));
+      return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
+    }
     throw new Error("unexpected fetch " + url);
   }
 };
@@ -260,20 +269,103 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(thirdView.send.text.value, "Third card default", "changed target inherited an old draft");
   assert.strictEqual(currentViews[0].dataset.writeToken, "new-token", "write token was not refreshed");
   assert.deepStrictEqual(fetches, ["pane.json", "", "pane.json", "", "pane.json", ""], "the updates did not fetch the rendered generations");
+  let before = fetches.length;
+  nextModel.overlay_revision = "overlay-2";
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "an overlay-only change did not refresh the open tab");
+  before = fetches.length;
+  nextModel.overlay_revision = "overlay-degraded";
+  nextModel.sources = [{name:"board-state", status:"degraded", detail:"owner state unavailable"}];
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "a degraded overlay did not replace the old rows");
+  assert.strictEqual(liveState.textContent, "owner state unavailable", "the degraded reason was not restored");
+  before = fetches.length;
+  nextModel.overlay_revision = "overlay-1";
+  nextModel.sources = [];
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "overlay recovery did not refresh the open tab");
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 1, "an identical overlay refetched the full page");
+  ownerSection.innerHTML = "private owner words";
+  nextModel.overlay_revision = "overlay-failed";
+  failPage = true;
+  let rejectHeld;
+  holdPage = new Promise(function(resolve, reject){rejectHeld = reject;});
+  before = fetches.length;
+  const heldPoll = poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "held HTML retained private DOM");
+  holdPage = null;
+  rejectHeld(new Error("held HTML failed"));
+  await heldPoll;
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "failed HTML was not attempted");
+  before = fetches.length;
+  ownerSection.innerHTML = "private owner words";
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "failed HTML revision was accepted prematurely");
+  assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "retry retained private DOM");
+  failPage = false;
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "HTML recovery did not refresh");
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 1, "recovered revision was not retained");
+  ownerSection.innerHTML = "private owner words";
+  nextModel.overlay_revision = "overlay-mismatch";
+  pageOverlayOverride = "wrong-overlay";
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "mismatched HTML was not attempted");
+  assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "mismatched HTML retained private DOM");
+  before = fetches.length;
+  ownerSection.innerHTML = "private owner words";
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "mismatched HTML revision was accepted prematurely");
+  pageOverlayOverride = "";
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "matched HTML recovery did not refresh");
+  ownerSection.innerHTML = "private owner words";
+  nextModel.overlay_revision = "overlay-transient";
+  pageOverlayOverride = "wrong-overlay";
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "transient overlay mismatch was not attempted");
+  nextModel.overlay_revision = "overlay-mismatch";
+  pageOverlayOverride = "";
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "return to the accepted revision did not restore the cleared overlay");
+  const deliveryBase = fetches.length;
   holdPending = true;
   await poll();
-  assert.strictEqual(fetches.length, 6, "a pending answer hold allowed a snapshot replacement");
+  assert.strictEqual(fetches.length, deliveryBase, "a pending answer hold allowed a snapshot replacement");
   await refreshClick();
-  assert.strictEqual(fetches.length, 6, "refresh ran during a pending answer hold");
+  assert.strictEqual(fetches.length, deliveryBase, "refresh ran during a pending answer hold");
   assert.strictEqual(statuses[statuses.length - 1], "Refresh waits for the pending answer", "refresh silence hid the pending answer");
   holdPending = false;
   await holdEnd();
-  assert.strictEqual(fetches.length, 7, "the last hold end did not resume polling");
+  assert.strictEqual(fetches.length, deliveryBase + 1, "the last hold end did not resume polling");
   nextModel.answerHoldMs = 25000;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(document.body.dataset.answerHoldMs, "25000", "a config-only hold change did not reach the page");
-  assert.strictEqual(fetches.length, 9, "same-generation hold change did not refresh");
+  assert.strictEqual(fetches.length, deliveryBase + 3, "same-generation hold change did not refresh");
   nextModel.generation = 5;
   let releasePane;
   paneGate = new Promise(function(resolve){releasePane = resolve;});
@@ -282,7 +374,7 @@ vm.runInContext(SOURCE, context);
   releasePane(); paneGate = null;
   await pendingCheck;
   assert.strictEqual(currentViews[1], thirdInbox, "a poll that started before the hold replaced its card");
-  assert.strictEqual(fetches.length, 11, "the pending hold did not stop the fetched page");
+  assert.strictEqual(fetches.length, deliveryBase + 5, "the pending hold did not stop the fetched page");
   holdPending = false;
   delete thirdInbox.rows[1].dataset.reselectRequired;
   thirdInbox.rows[1].dataset.armedOption = "1";
@@ -295,13 +387,13 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(activeElement, fourthInbox.rows[1], "focus stayed on the removed answered card");
   assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "focus carried an armed answer to another question");
   assert.strictEqual(fourthInbox.rows[1].dataset.armedOption, undefined, "focus reselection kept an armed answer");
-  assert.strictEqual(fetches.length, 13, "the settled-card update did not finish");
+  assert.strictEqual(fetches.length, deliveryBase + 7, "the settled-card update did not finish");
   nextModel.generation = 7;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
   assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, undefined, "a later update re-armed the reselected card");
-  assert.strictEqual(fetches.length, 15, "the reselection update did not finish");
+  assert.strictEqual(fetches.length, deliveryBase + 9, "the reselection update did not finish");
   for (const [index, state] of ["sending", "sent", "unconfirmed"].entries()) {
     const before = currentViews[1].rows[1];
     activeElement = before;
@@ -332,7 +424,7 @@ vm.runInContext(SOURCE, context);
       assert.strictEqual(check.querySelector("button").dataset.command, "amq trace --id request-1", "Check Thread copy command was lost");
       assert.strictEqual(check.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "Check Thread button text was lost");
     }
-    assert.strictEqual(fetches.length, 17 + index * 2, state + " replacement did not finish");
+    assert.strictEqual(fetches.length, deliveryBase + 11 + index * 2, state + " replacement did not finish");
   }
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
