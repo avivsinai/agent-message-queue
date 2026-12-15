@@ -126,20 +126,6 @@ func resolvePath(ctx context.Context, path string) (string, bool) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", false
 	}
-	// Bash's default logical cd removes dot and dot-dot textually. Apply that
-	// normalization only after raw resolution failed, so an existing symlink
-	// still controls the physical identity before the deepest-ancestor walk.
-	cleaned := filepath.Clean(path)
-	if cleaned != path {
-		path = cleaned
-		resolved, err = filepath.EvalSymlinks(path)
-		if err == nil {
-			return resolved, true
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", false
-		}
-	}
 	trimmed := strings.TrimRight(path, string(filepath.Separator))
 	if trimmed == "" {
 		return "", false
@@ -152,15 +138,20 @@ func resolvePath(ctx context.Context, path string) (string, bool) {
 		if _, lstatErr := os.Lstat(current); !errors.Is(lstatErr, fs.ErrNotExist) {
 			return "", false
 		}
-		base := filepath.Base(current)
-		if base == ".." {
+		// Split the raw text: filepath.Dir would clean "link/.." away before
+		// the link is followed. A missing component is created as a plain
+		// directory or the command fails, so its . and .. apply to the
+		// physical ancestor resolved below.
+		volume := filepath.VolumeName(current)
+		index := strings.LastIndexByte(current, filepath.Separator)
+		if index < len(volume) {
 			return "", false
+		}
+		base, parent := current[index+1:], current[:index]
+		if index == len(volume) {
+			parent = current[:index+1]
 		}
 		tail = append([]string{base}, tail...)
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", false
-		}
 		resolved, err = filepath.EvalSymlinks(parent)
 		if err == nil {
 			if !filepath.IsAbs(resolved) {

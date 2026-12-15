@@ -72,4 +72,14 @@ func TestDotDotUsesDeepestExistingAncestor(t *testing.T) {
 	if result := decide("cd -P link/.."); result.Decision != gate.Ask {
 		t.Fatalf("physical symlink parent = %+v", result)
 	}
+	for _, command := range []string{
+		"mkdir -p ./link/../evil && rm -rf ./link/../evil/../victim",
+		"mkdir -p link/../evil && rm -rf link/../evil/../victim",
+		"mkdir -p ./link/../evil && cd -P ./link/../evil && rm -rf ../victim",
+		"mkdir -p ./link/../evil && cd ./link/../evil && rm -rf ../victim",
+	} {
+		if result := decide(command); result.Decision != gate.Ask {
+			t.Fatalf("missing tail after a link %q = %+v", command, result)
+		}
+	}
 }

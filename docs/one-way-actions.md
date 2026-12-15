@@ -423,11 +423,12 @@ top-level `&&` chain uses that directory; other forms also check the original
 directory. A `cd` operand that does not start with `/`, `./`, or `../` asks
 when a later path operation depends on its target, because the caller shell's
 exported CDPATH is unavailable. A set or unset CDPATH in the hook process
-proves nothing about that shell. A read-only command after one `cd` keeps its
-ordinary outcome. Missing tails resolve beneath the deepest existing ancestor.
-Dot and dot-dot are normalized only after raw symlink resolution fails, so an
-existing symlink still controls the physical identity. Windows junctions and
-bind mounts are not resolved.
+proves nothing about that shell. A command that does not operate on a path
+after one `cd` keeps its ordinary outcome. For a missing tail, the walk keeps
+raw dot and dot-dot components until it finds the deepest existing ancestor.
+It resolves that ancestor's symlinks, then applies the missing tail to the real
+ancestor. A dangling link still refuses. Windows junctions and bind mounts are
+not resolved.
 
 An ordinary origin push to the current non-default, non-protected branch is
 allowed only after local Git discovery verifies origin, its effective push

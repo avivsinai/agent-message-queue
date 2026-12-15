@@ -14,6 +14,13 @@ import (
 )
 
 func classify(policy Policy, facts Facts) (match, error) {
+	if facts.directoryChain == 0 {
+		if DirectoryChainTrusted(facts) {
+			facts.directoryChain = 1
+		} else {
+			facts.directoryChain = -1
+		}
+	}
 	var matches []match
 	if policy.defaultsEnabled() {
 		if command, ok, err := bashCommand(facts); err != nil {
