@@ -837,7 +837,7 @@ func TestPruneSelectedCapturesKeepsUnverifiableSiblingOfUnselectedApproval(t *te
 	}
 	old := input.ObservedAt.Add(-time.Hour)
 	parked := writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", old)
-	visible := writePruneOwnerOutboxCopy(t, root, "unselected-approved-group", readPruneBytes(t, root, parked))
+	writePruneOwnerOutboxCopy(t, root, "unselected-approved-group", readPruneBytes(t, root, parked))
 	plan, err := PlanCapturePruning(root, input.ObservedAt)
 	if err != nil || len(plan) != 2 {
 		t.Fatalf("parked-only preview = %v, %v", plan, err)
@@ -845,7 +845,7 @@ func TestPruneSelectedCapturesKeepsUnverifiableSiblingOfUnselectedApproval(t *te
 	// Make the approved readable copy ineligible for selection after preview.
 	// Its approved record ID must still pull the unreadable sibling into the group.
 	parked = writeExpiredPruneConflict(t, root, cfg, "unselected-approved-group", input.ObservedAt)
-	visible = writePruneOwnerOutboxCopy(t, root, "unselected-approved-group", readPruneBytes(t, root, parked))
+	visible := writePruneOwnerOutboxCopy(t, root, "unselected-approved-group", readPruneBytes(t, root, parked))
 	sibling := filepath.Join(filepath.Dir(parked), pruneStagePrefix+"unselected-approved-group.md.conflict-fedcba9876543210")
 	if _, err := root.WriteFileAtomic(filepath.Dir(sibling), filepath.Base(sibling), []byte("---json\n{"), 0o600); err != nil {
 		t.Fatal(err)
