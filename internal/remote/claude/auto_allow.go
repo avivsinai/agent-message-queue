@@ -93,10 +93,36 @@ func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error, befo
 // RemoveAutoAllow removes only the exact rule string. It leaves $defaults,
 // lookalike rules, the allow list and every unrelated byte in place.
 func RemoveAutoAllow(path, rule string) (removed bool, err error) {
+	return CommitAutoAllowForget(path, rule, true, nil)
+}
+
+// CommitAutoAllowForget holds the settings lock through removal, verification,
+// and the caller's state commit. That ordering prevents a waiting apply from
+// writing after removal but before the durable forgotten marker.
+func CommitAutoAllowForget(path, rule string, remove bool, commit func() error) (removed bool, err error) {
 	if !permlearn.ValidAutoAllowRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
 	}
 	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+		if !remove {
+			if commit != nil {
+				return commit()
+			}
+			return nil
+		}
+		finish := func() error {
+			status, err := VerifyAutoAllow(path, rule)
+			if err != nil {
+				return err
+			}
+			if status.Present {
+				return fmt.Errorf("auto-mode rule is still present after removal")
+			}
+			if commit != nil {
+				return commit()
+			}
+			return nil
+		}
 		for attempt := 0; attempt < autoModeWriteAttempts; attempt++ {
 			snapshot, err := readAutoModeSnapshot(path)
 			if err != nil {
@@ -107,14 +133,17 @@ func RemoveAutoAllow(path, rule string) (removed bool, err error) {
 				return err
 			}
 			if !present {
-				return nil
+				return finish()
 			}
 			err = writeAutoModeSnapshot(snapshot, edited, nil)
 			if errors.Is(err, errAutoModeSettingsChanged) {
 				continue
 			}
-			removed = err == nil
-			return err
+			if err != nil {
+				return err
+			}
+			removed = true
+			return finish()
 		}
 		return fmt.Errorf("auto-mode settings changed during every write attempt")
 	})

@@ -134,8 +134,10 @@ other setting in place. If the same rule existed before AMQ's answer, forget
 leaves it and says so. A missing exact rule is already forgotten. After
 successful removal or retention, the stored decision has `applied=false`.
 The ownership and write-intent markers also let forget recover a crash between
-the settings write and the state update. A durable forgotten marker refuses a
-delayed answer retry or verification that would otherwise reapply the rule.
+the settings write and the state update. Removal, absence verification, and
+the forgotten-state commit hold the same settings lock. A durable forgotten
+marker refuses a delayed answer retry or verification that would otherwise
+reapply the rule.
 
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means

@@ -335,25 +335,14 @@ func runPermissionsForget(args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := claude.CommitAutoAllowForget(path, decision.AutoAllowRule, decision.RuleAdded, func() error {
+		return store.ForgetAutoAllow(key, decision.AutoAllowRule)
+	}); err != nil {
+		return err
+	}
 	if !decision.RuleAdded {
-		if err := store.ForgetAutoAllow(key, decision.AutoAllowRule); err != nil {
-			return err
-		}
 		fmt.Printf("Rule was already present; left unchanged for %s\n", key)
 		return nil
-	}
-	if _, err := claude.RemoveAutoAllow(path, decision.AutoAllowRule); err != nil {
-		return err
-	}
-	status, err := claude.VerifyAutoAllow(path, decision.AutoAllowRule)
-	if err != nil {
-		return err
-	}
-	if status.Present {
-		return fmt.Errorf("auto-mode rule is still present after removal")
-	}
-	if err := store.ForgetAutoAllow(key, decision.AutoAllowRule); err != nil {
-		return err
 	}
 	fmt.Printf("Removed auto-mode rule for %s\n", key)
 	return nil
