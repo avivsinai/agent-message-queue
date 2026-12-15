@@ -28,11 +28,12 @@ func TestRecoverInterruptedPublications(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "new base", marker: "new base pending: generation 1\n", prepare: func(t *testing.T, store Store) {
+		{name: "new base installed", marker: "new base pending: generation 1\n", prepare: func(t *testing.T, store Store) {
 			if err := os.WriteFile(filepath.Join(store.Dir, journalName), []byte("stale journal\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
+		{name: "new base not installed", marker: "new base pending: generation 2\n"},
 		{name: "durability uncertain", marker: "durability uncertain\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

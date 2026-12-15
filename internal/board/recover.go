@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -73,7 +74,11 @@ func (s Store) recoveryPlan(marker []byte) (func() error, error) {
 			return nil, fmt.Errorf("board recovery refused: journal does not continue snapshot: %w", err)
 		}
 		return func() error {
-			if _, err := fsq.WriteStateFile(s.Dir, journalName, kept, 0o600); err != nil {
+			if len(kept) == 0 {
+				if err := os.Remove(filepath.Join(s.Dir, journalName)); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			} else if _, err := fsq.WriteStateFile(s.Dir, journalName, kept, 0o600); err != nil {
 				return err
 			}
 			if err := fsq.SyncDir(s.Dir); err != nil {
@@ -82,8 +87,9 @@ func (s Store) recoveryPlan(marker []byte) (func() error, error) {
 			return os.Remove(filepath.Join(s.Dir, "write-pending"))
 		}, nil
 	case strings.HasPrefix(string(marker), newBasePrefix) && strings.HasSuffix(string(marker), "\n"):
-		var generation uint64
-		if _, err := fmt.Sscanf(string(marker), newBasePrefix+"%d\n", &generation); err != nil || generation == 0 {
+		number := strings.TrimSuffix(strings.TrimPrefix(string(marker), newBasePrefix), "\n")
+		generation, err := strconv.ParseUint(number, 10, 64)
+		if err != nil || generation == 0 {
 			return nil, errors.New("board recovery refused: unknown publication marker")
 		}
 		base, journal, err := s.recoveryPublication(false)
