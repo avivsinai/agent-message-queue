@@ -590,6 +590,15 @@ type document struct {
 }
 
 func (raw rawPublication) document(content publicationContent, needData bool) (document, error) {
+	return raw.documentRecovery(content, needData, "")
+}
+
+// documentRecovery is document with an optional recovery-only project pin:
+// while the existing loop unmarshals each record, any op that would set a
+// different project ID, or delete it, fails with ErrProjectChanged before
+// replay can collapse the foreign intermediate generation away. Ordinary
+// reads pass no pin and behave exactly as before.
+func (raw rawPublication) documentRecovery(content publicationContent, needData bool, project string) (document, error) {
 	var records []journalRecord
 	var lastGeneration uint64
 	if raw.journal != nil {
@@ -601,6 +610,17 @@ func (raw rawPublication) document(content publicationContent, needData bool) (d
 			var r journalRecord
 			if err := json.Unmarshal(rest[:i], &r); err != nil {
 				return document{}, fmt.Errorf("board journal record unreadable: %w", err)
+			}
+			if project != "" {
+				for _, op := range r.Ops {
+					if len(op.Path) != 1 || !strings.EqualFold(op.Path[0], "project_id") {
+						continue
+					}
+					var value string
+					if op.Delete || json.Unmarshal(op.Value, &value) != nil || value != project {
+						return document{}, fmt.Errorf("%w: journal generation %d changes the pinned project", ErrProjectChanged, r.Generation)
+					}
+				}
 			}
 			records = append(records, r)
 			lastGeneration = r.Generation
