@@ -165,6 +165,7 @@
     var button = event.target.closest("[data-undo-answer]");
     if (!button) { return; }
     var row = button.closest("[data-question]");
+    if (!row) { row = button.closest("[data-dialog-item]"); }
     var hold = row && holds.get(row);
     if (hold) { event.preventDefault(); hold.cancel(); }
   });

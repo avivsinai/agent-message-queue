@@ -1633,7 +1633,7 @@
       var button = event.target.closest("[data-dialog-option], [data-dialog-text], [data-dialog-deny]");
       if (!button) { return; }
       var row = button.closest("[data-dialog-item]");
-      if (!row || button.disabled || row.dataset.delivery === "sending") { return; }
+      if (!row || button.disabled || row.dataset.delivery === "sending" || row.dataset.delivery === "holding") { return; }
       var label = button.dataset.dialogLabel || button.textContent;
       button.dataset.dialogLabel = label;
       if (stale(row)) { delete row.dataset.dialogConfirm; button.textContent = label; return; }
@@ -1645,7 +1645,8 @@
         return;
       }
       var dialogID = row.dataset.dialogItem.slice("agent-dialog/".length);
-      var payload = {action: "dialog.answer", item: row.dataset.dialogItem, expect: row.dataset.dialogDigest};
+      var clickDigest = row.dataset.dialogDigest;
+      var payload = {action: "dialog.answer", item: row.dataset.dialogItem, expect: clickDigest};
       if (button.dataset.dialogOption !== undefined) { payload.option = button.dataset.dialogOption; }
       else if (denial) { payload.option = button.dataset.dialogDeny; }
       else {
@@ -1664,24 +1665,30 @@
         disable(row, false);
         result(row, "Answer unconfirmed. Update to inspect the dialog state.", "Do not repeat a choice without checking it.", true);
       }
-      if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); return; }
-      row.dataset.delivery = "sending";
-      disable(row, true);
-      button.textContent = "Sending…";
-      button.setAttribute("aria-busy", "true");
-      result(row, "Recording answer…", "The exact request digest is sent.", false);
-      try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
-        var reply = await response.json().catch(function () { return null; });
-        if (response.ok && reply && reply.ok && reply.id === dialogID) {
-          row.dataset.delivery = "sent";
-          row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
-          result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
-        } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
-          failed("Not recorded: " + reply.reason + ".");
-        } else { unconfirmed(); }
-      } catch (_) { unconfirmed(); }
-      finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+      async function sendAnswer(keepalive) {
+        if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); return; }
+        row.dataset.delivery = "sending";
+        disable(row, true);
+        button.textContent = "Sending…";
+        button.setAttribute("aria-busy", "true");
+        result(row, "Recording answer…", "The digest covers the request and binding.", false);
+        try {
+          var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload), keepalive: keepalive});
+          var reply = await response.json().catch(function () { return null; });
+          if (response.ok && reply && reply.ok && reply.id === dialogID) {
+            row.dataset.delivery = "sent";
+            row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
+            result(row, "Answer recorded: " + (payload.text || button.dataset.dialogChoice || payload.option) + ".", "Update shows the dialog outcome.", false);
+          } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
+            failed("Not recorded: " + reply.reason + ".");
+          } else { unconfirmed(); }
+        } catch (_) { unconfirmed(); }
+        finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+      }
+      var holdLabel = payload.text || button.dataset.dialogChoice || payload.option;
+      if (window.amqInboxKeys) {
+        window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, denial ? "deny" : "");
+      } else { return sendAnswer(false); }
     });
     content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-option], [data-answer], [data-audit-submit], [data-audit-decline]");

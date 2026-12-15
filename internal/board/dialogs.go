@@ -36,7 +36,8 @@ type DialogItem struct {
 }
 
 // InboxDialog is the private server-side route of one ordinary dialog card.
-// The browser receives only the card ID and request digest in its POST form.
+// The browser receives only the card ID and an action digest covering the
+// request and binding in its POST form.
 type InboxDialog struct {
 	ID            string
 	Binding       string

@@ -67,7 +67,7 @@ structured identity controls how source records are grouped.
   lead and standing-order agent decisions from the period until each paused
   overrule window closes. Phone mentions and the original phone deadline stay.
   Open agent questions accept ordinary choices and free text against the exact
-  request digest. Permission Deny takes two clicks; Allow and one-way answers
+  action digest covering the request and binding. Permission Deny takes two clicks; Allow and one-way answers
   need signed owner approval. Corrupt dialogs and "Answer in terminal" write
   nothing, and one corrupt dialog never hides the others.
 - Flow shows every current card in one lifecycle stage:

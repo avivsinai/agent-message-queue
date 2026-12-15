@@ -343,12 +343,13 @@ forms, multi-question forms, cancellation, persistent denial, Pi gate prompts,
 and every unknown shape stay terminal-only. Text cut by its producer, whether
 a question or a command, is terminal-only. A board answer uses the existing
 write-token, Host and Origin checks, then revalidates the open phase, exact
-request digest and exact option number before one exclusive answer create.
+action digest, which covers the request and binding, and exact option number
+before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
 are refused without a file until signed owner approval is available. "Answer
 in terminal" writes nothing. A corrupt request, answer or resolution is
 terminal-only and does not hide other dialogs. Board models omit tool input,
-private roots and request digests; permission cards show only fixed text and
+private roots and raw request digests; permission cards show only fixed text and
 Deny. Mirrored posts show a fixed Board outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
