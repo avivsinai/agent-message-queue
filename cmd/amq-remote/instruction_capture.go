@@ -16,12 +16,12 @@ import (
 // resolveCaptureSeats limits capture to seats selected when the endpoint starts.
 // The endpoint handle is the default, preserving the original single-seat behavior.
 func resolveCaptureSeats(raw []string, endpointSeat string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{endpointSeat}, nil
+	}
 	seats := expandCSV(raw)
 	if len(seats) == 0 {
-		if len(raw) != 0 {
-			return nil, fmt.Errorf("capture seat must not be empty")
-		}
-		seats = []string{endpointSeat}
+		return nil, fmt.Errorf("capture seat must not be empty")
 	}
 	for _, seat := range seats {
 		if err := fsq.ValidateHandle(seat); err != nil || seat == thread.HumanHandle {
