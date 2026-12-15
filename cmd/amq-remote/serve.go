@@ -607,8 +607,13 @@ func promptHandler(ep *core.Endpoint) ipc.PromptHandler {
 func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr io.Writer) ipc.PromptHandler {
 	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seat, stderr)
 	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, seat)
-	handler := withOwnerCapture(promptHandler(ep), capture)
+	handler := withOwnerCapture(promptHandler(ep), func(req ipc.PromptRequest) { capture(req) })
 	return func(req ipc.PromptRequest) ipc.PromptReply {
+		// Pi owns the consented channel and waits for its definite capture
+		// outcome. Claude retains asynchronous observation and its grant reply.
+		if req.Words != "" && req.StubID == "" && req.Harness == "pi" {
+			return capture(req)
+		}
 		reply := handler(req)
 		if req.CaptureProbe && bound(req) {
 			reply.Capture = true
