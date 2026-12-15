@@ -77,7 +77,7 @@ func TestTeamCloseUsesTheOwnerRouteAndKeepsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, want := range map[string]any{
-		"schema": "amq/team-lifecycle/v1", "action": "closed", "session": "alpha", "origin": team.OriginDeclared, "state": "closed", "created_utc": declaration.CreatedUTC,
+		"schema": "amq/team-record/v1", "action": "closed", "session": "alpha", "origin": team.OriginDeclared, "state": "closed", "created_utc": declaration.CreatedUTC,
 	} {
 		if result[field] != want {
 			t.Errorf("close result[%s] = %v, want %v", field, result[field], want)
@@ -113,13 +113,16 @@ func TestTeamCloseWithMissingSessionFolder(t *testing.T) {
 	}
 }
 
-func TestTeamCloseRefusesAgentShells(t *testing.T) {
-	base, _ := teamCLIFixture(t, "alpha", team.OriginDeclared)
+func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
+	base, _ := teamCLIFixture(t, "alpha", team.OriginLaunched)
 	t.Setenv(envRoot, base)
 	path := filepath.Join(base, "extensions", "amq-team", "teams", "alpha.json")
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}); err == nil || err.Error() != "this team was launched; use amq launch close --session alpha" {
+		t.Fatalf("launched close error = %v", err)
 	}
 	for _, test := range []struct {
 		name, me, marker string
@@ -183,7 +186,7 @@ func TestTeamOpenReopensDeclaredAndPreservesReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, want := range map[string]any{
-		"schema": "amq/team-lifecycle/v1", "action": "opened", "session": "alpha", "origin": team.OriginDeclared, "state": "open", "created_utc": declaration.CreatedUTC, "closed_utc": "",
+		"schema": "amq/team-record/v1", "action": "opened", "session": "alpha", "origin": team.OriginDeclared, "state": "open", "created_utc": declaration.CreatedUTC, "closed_utc": "",
 	} {
 		if result[field] != want {
 			t.Errorf("open result[%s] = %v, want %v", field, result[field], want)
@@ -204,34 +207,10 @@ func TestTeamOpenReopensDeclaredAndPreservesReservation(t *testing.T) {
 }
 
 func TestTeamSessionOwnerRouteSelection(t *testing.T) {
-	base, _ := teamCLIFixture(t, "alpha", team.OriginDeclared)
+	base, _ := teamCLIFixture(t, "alpha", team.OriginLaunched)
 	t.Setenv(envRoot, base)
 	if err := runTeamClose([]string{"--root", base, "alpha"}); GetExitCode(err) != ExitUsage {
-		t.Fatalf("--root with NAME should be a usage error: %v", err)
-	}
-	// Only --root selects the base: no AM_ROOT and no project in the
-	// working directory to fall back to.
-	t.Setenv(envRoot, "")
-	if err := os.Unsetenv(envRoot); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(t.TempDir())
-	other := filepath.Join(base, "beta")
-	if err := fsq.EnsureRootDirs(other); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.WriteConfig(filepath.Join(other, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"beta-lead"}}, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := runTeamClose([]string{"--root", other, "alpha"}); GetExitCode(err) != ExitUsage {
-		t.Fatalf("another session's explicit root was not refused: %v", err)
-	}
-	t.Setenv(envRoot, base)
-	if err := runTeamClose([]string{"alpha"}); err != nil {
-		t.Fatalf("close through the pinned base was refused: %v", err)
-	}
-	if stored, err := team.ReadRecord(base, "alpha"); err != nil || stored.State != "closed" {
-		t.Fatalf("closed record = %+v, %v", stored, err)
+		t.Fatalf("--root and session should conflict: %v", err)
 	}
 	if err := runTeam([]string{"unknown"}); err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("unknown team action = %v", err)

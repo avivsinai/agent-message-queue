@@ -1622,11 +1622,11 @@ Options:
 ```text
 $ amq team close --help
 Usage:
-  amq team close [options] NAME [--json]
+  amq team close [options] <session>
 
-Change one declared team record's lifecycle state.
-Only an unmarked owner terminal may write.
-Launched teams keep their launch-owned lifecycle; use amq launch close.
+Close a declared team record without touching harnesses or launch state.
+Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
+A launched record must use amq launch close --session <session>.
 
 Options:
   -json
@@ -1644,11 +1644,11 @@ Options:
 ```text
 $ amq team open --help
 Usage:
-  amq team open [options] NAME [--json]
+  amq team open [options] <session>
 
-Change one declared team record's lifecycle state.
-Only an unmarked owner terminal may write.
-Launched teams keep their launch-owned lifecycle; use amq launch close.
+Open a declared team record without touching harnesses or launch state.
+Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
+A launched record must use amq launch close --session <session>.
 
 Options:
   -json
