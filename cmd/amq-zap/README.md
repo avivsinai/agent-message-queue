@@ -125,6 +125,24 @@ tracker schema. Upgrade `bd` on the named source or destination host. A
 probe and a pull refusal name that host. Other tracker configuration,
 command and Git transport failures remain `TRACKER_UNAVAILABLE`.
 
+### Tracker through a host broker
+
+A sandbox without outbound network access cannot reach the tracker
+remote directly. Give the tracker a credential-free HTTPS URL that each
+host resolves to its own loopback smart-HTTP broker. The broker owns
+authentication upstream; the sandbox owns egress to the broker.
+
+Configure the same HTTPS tracker URL on both hosts. Each host runs a
+local broker that proxies to the real remote. The broker terminates TLS
+with a certificate the host's Git installation already trusts. No Git
+configuration changes, environment overrides, or protocol relaxation
+are needed.
+
+The zap tracker probe uses `git ls-remote` with the host's scrubbed
+environment (`GIT_ALLOW_PROTOCOL=ssh:https`). The broker must serve
+HTTPS; plain HTTP is not permitted. A broker refusal (403, timeout)
+stops the tracker check with `TRACKER_UNAVAILABLE`.
+
 ### Pin the hosts
 
 From the main checkout on **each** host, set the local paths and IDs.
@@ -299,6 +317,27 @@ amq-zap plan demo --to hostb
 exporting data or pausing the queue. For an explicit exception, repeat
 `--no-handoff SEAT` for base mailboxes or `--no-handoff session/NAME:SEAT`
 for child mailboxes on both plan and push. Pull accepts no waivers.
+
+To inspect the facts needed for one worker without selecting a family for
+transfer, use a seat preview:
+
+```sh
+amq-zap seat preview demo --seat child/builder --to hostb/builder \
+  --worktree trees/app --json
+```
+
+`--seat` selects a local mailbox. Qualify its session when necessary to
+resolve exactly one local root; `--to` is a separate remote host/agent alias.
+The worktree is its explicit, relative key in the committed `.amq/zap.json`.
+`--repo` is required when the scope has multiple repositories. A preview
+cannot widen to sibling worktrees.
+
+The report names the local seat and session, selected worktree and base
+commit, and the peer pinned in that local root. The pin proves the peer host
+only. It does not prove a remote workspace, remote mailbox or worker
+availability. This command does not probe the peer, create a transaction,
+export data, reserve a seat or close the queue. It has no retry, timeout or
+remote-dial options.
 
 On macOS and Linux, a current AMQ Remote login service can keep running
 on a separate queue. The [process scan](../../internal/zapprocess/writers.go)

@@ -116,6 +116,8 @@ func checkTrackerRemote(ctx context.Context, address string) error {
 	switch u.Scheme {
 	case "git+ssh":
 		u.Scheme = "ssh"
+	case "git+https":
+		u.Scheme = "https"
 	case "ssh", "https":
 	default:
 		return fmt.Errorf("TRACKER_UNAVAILABLE: expected a Git SSH or HTTPS tracker remote")
