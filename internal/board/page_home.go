@@ -56,15 +56,19 @@ func readHomePage(m Model) homePage {
 	if more := inbox.Count - len(page.Needs); more > 0 {
 		page.NeedsMore = strconv.Itoa(more) + " more in Inbox"
 	}
-	for i, item := range inbox.Decided {
-		if i == homeDecidedLimit {
-			break
+	addDecided := func(items []pageDecided, kind string) {
+		for _, item := range items {
+			if len(page.Decided) == homeDecidedLimit {
+				break
+			}
+			page.Decided = append(page.Decided, homeItem{
+				Target: item.ID, Title: item.Title, Summary: item.Chose,
+				Kind: kind, From: item.From, Age: item.Age,
+			})
 		}
-		page.Decided = append(page.Decided, homeItem{
-			Target: item.ID, Title: item.Title, Summary: item.Chose,
-			Kind: "Decided without you", From: item.From, Age: item.Age,
-		})
 	}
+	addDecided(inbox.DecidedAway, "Decided while you were away")
+	addDecided(inbox.Decided, "Decided without you")
 	if more := len(m.Inbox.Decided) - len(page.Decided); more > 0 {
 		page.DecidedMore = strconv.Itoa(more) + " more in Inbox"
 	}
