@@ -340,7 +340,8 @@ their ordinary options and free-text answer control. Claude and Codex
 permission requests offer Deny only when that option has one-shot scope. One
 shared producer-shape classifier controls both the card and the writer. MCP
 forms, multi-question forms, cancellation, persistent denial, Pi gate prompts,
-and every unknown shape stay terminal-only. A board answer uses the existing
+and every unknown shape stay terminal-only. Text cut by its producer, whether
+a question or a command, is terminal-only. A board answer uses the existing
 write-token, Host and Origin checks, then revalidates the open phase, exact
 request digest and exact option number before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
