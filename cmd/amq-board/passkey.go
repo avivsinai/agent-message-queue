@@ -276,11 +276,11 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 	}()
 	p := &passkeyPage{store: store, key: key, replaceKey: replaceKey, challenge: challenge, userID: userID, origin: origin,
 		token: token, nonce: nonce, deadline: time.Now().Add(2 * time.Minute), now: time.Now, done: make(chan error, 1)}
-	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
+	srv := newPasskeyHTTPServer(p)
 	for _, listener := range listeners {
 		go func() { _ = srv.Serve(listener) }()
 	}
-	defer func() { _ = srv.Shutdown(context.Background()) }()
+	defer func() { shutdownPasskeyHTTPServer(srv, 5*time.Second) }()
 	if _, err := fmt.Fprintf(stdout, "Open %s/%s/ to confirm with your authenticator.\n", p.origin, p.token); err != nil {
 		return err
 	}
@@ -301,6 +301,18 @@ func runPasskeyPageMode(ctx context.Context, store passkey.Store, key, replaceKe
 		return p.report(context.WithoutCancel(ctx), <-p.done, stdout)
 	}
 	return stopErr
+}
+
+func newPasskeyHTTPServer(p *passkeyPage) *http.Server {
+	return &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second}
+}
+
+func shutdownPasskeyHTTPServer(srv *http.Server, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+	}
 }
 
 // closePage ends the page under p.mu and reports whether a POST already
@@ -411,6 +423,13 @@ func (p *passkeyPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.completed || (p.used && !secondReplacementStep) {
 			p.mu.Unlock()
 			http.Error(w, "this challenge was already used", http.StatusConflict)
+			return
+		}
+		// The body read and the mutex wait can outlive the challenge. Recheck
+		// before marking it used or calling the store.
+		if len(p.challenge) != 32 || !p.now().Before(p.deadline) {
+			p.mu.Unlock()
+			http.Error(w, "no live CLI-issued challenge", http.StatusForbidden)
 			return
 		}
 		p.used = true

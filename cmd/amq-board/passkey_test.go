@@ -684,6 +684,117 @@ func (r *passkeyCloseOnRead) Read(b []byte) (int, error) {
 	return r.body.Read(b)
 }
 
+func passkeyStalledRequest(t *testing.T, readTimeout time.Duration) (*http.Server, net.Conn, *fakePasskeyStore) {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "http://" + listener.Addr().String()
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	p := &passkeyPage{store: store, token: "token", origin: origin, challenge: bytes.Repeat([]byte{1}, 32),
+		deadline: time.Now().Add(time.Minute), now: time.Now, done: make(chan error, 1)}
+	srv := newPasskeyHTTPServer(p)
+	if srv.ReadTimeout != 5*time.Second {
+		t.Fatalf("passkey page read timeout = %v", srv.ReadTimeout)
+	}
+	srv.ReadTimeout = readTimeout
+	active := make(chan struct{}, 1)
+	srv.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateActive {
+			select {
+			case active <- struct{}{}:
+			default:
+			}
+		}
+	}
+	go func() { _ = srv.Serve(listener) }()
+	conn, err := net.Dial("tcp4", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); _ = srv.Close(); _ = listener.Close() })
+	_, err = fmt.Fprintf(conn, "POST /token/done HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n{", listener.Addr().String(), origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-active:
+	case <-time.After(time.Second):
+		t.Fatal("stalled request did not become active")
+	}
+	return srv, conn, store
+}
+
+func TestPasskeyPageBodyReadTimesOut(t *testing.T) {
+	_, conn, store := passkeyStalledRequest(t, 50*time.Millisecond)
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("stalled body ended after %v", elapsed)
+	}
+	if store.loads != 0 || store.creates != 0 || store.saves != 0 || store.deletes != 0 {
+		t.Fatalf("stalled body reached the store: %+v", store)
+	}
+}
+
+func TestPasskeyPageShutdownForceClosesStalledRequest(t *testing.T) {
+	srv, conn, store := passkeyStalledRequest(t, time.Minute)
+	start := time.Now()
+	shutdownPasskeyHTTPServer(srv, 50*time.Millisecond)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("shutdown took %v", elapsed)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+	if store.loads != 0 || store.creates != 0 || store.saves != 0 || store.deletes != 0 {
+		t.Fatalf("shutdown reached the store: %+v", store)
+	}
+}
+
+type passkeyExpiringBody struct {
+	body    *strings.Reader
+	advance func()
+	done    bool
+}
+
+func (r *passkeyExpiringBody) Read(buffer []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		r.advance()
+	}
+	return r.body.Read(buffer)
+}
+
+func TestPasskeyPageRechecksExpiryAfterBodyRead(t *testing.T) {
+	const origin = "http://localhost:43777"
+	start := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	now := start.Add(119 * time.Second)
+	challenge := bytes.Repeat([]byte{1}, 32)
+	cd, att, _ := passkeyTestRegistration(t, challenge, origin)
+	store := &fakePasskeyStore{err: passkey.ErrNoKey}
+	p := &passkeyPage{store: store, token: "token", origin: origin, challenge: challenge,
+		deadline: start.Add(2 * time.Minute), now: func() time.Time { return now }, done: make(chan error, 1)}
+	body := `{"client_data_json":"` + base64.RawURLEncoding.EncodeToString(cd) + `","attestation_object":"` + base64.RawURLEncoding.EncodeToString(att) + `"}`
+	req := httptest.NewRequest(http.MethodPost, origin+"/token/done", &passkeyExpiringBody{body: strings.NewReader(body), advance: func() { now = start.Add(120 * time.Second) }})
+	req.Host = "localhost:43777"
+	req.Header.Set("Origin", origin)
+	response := httptest.NewRecorder()
+	p.ServeHTTP(response, req)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "no live CLI-issued challenge") || store.creates != 0 || store.saves != 0 {
+		t.Fatalf("expired body = HTTP %d body=%q creates=%d saves=%d", response.Code, response.Body.String(), store.creates, store.saves)
+	}
+}
+
 func TestPasskeyPageCloseInsideDeadlineWindowRefusesPOST(t *testing.T) {
 	const origin = "http://localhost:43777"
 	challenge := bytes.Repeat([]byte{1}, 32)
