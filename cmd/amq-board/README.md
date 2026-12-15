@@ -1935,8 +1935,9 @@ harness home for a harness that writes no record; for example
 ## The page
 
 The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
-`http://localhost:<port>`, and uses a random token on
-every route and Host checks against DNS rebinding. Existing
+`http://localhost:<port>`, and uses a random token on every route except the
+tokenless `/loopback-proof` nonce challenge. Host checks refuse DNS rebinding
+except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
 Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,

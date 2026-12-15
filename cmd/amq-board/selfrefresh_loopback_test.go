@@ -46,6 +46,7 @@ func TestServeStatusRefusesForeignIPv6Listener(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})}
 	defer func() { _ = board4.Close() }()
+	var challenges []string
 	for _, relay := range []bool{false, true} {
 		v4, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -86,7 +87,11 @@ func TestServeStatusRefusesForeignIPv6Listener(t *testing.T) {
 		if len(seen) == 0 || strings.Contains(strings.Join(seen, "\n"), token) {
 			t.Fatalf("relay=%v: foreign IPv6 listener saw %q; want a challenge without the token", relay, seen)
 		}
+		challenges = append(challenges, seen[0])
 		mu.Unlock()
+	}
+	if challenges[0] == challenges[1] {
+		t.Fatalf("status reused its loopback challenge: %q", challenges[0])
 	}
 }
 

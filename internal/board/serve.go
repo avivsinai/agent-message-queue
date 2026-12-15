@@ -459,16 +459,6 @@ func set(xs []string) map[string]bool {
 	return m
 }
 
-// Handler serves the live view. Every route lives under the token:
-// /<token>/ (the page), /<token>/model.json (the last built model, the same
-// JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
-// /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
-// retained source of a current owner-audit question), and POST /<token>/actions. A
-// path without the exact token is 404, a Host other than host (the address
-// the view listens on) is refused against DNS rebinding. An authenticated
-// action rechecks its published authority. Owner messages use literal stdin
-// to checked base or team handles. Model changes also require an exact declared
-// team and append their model history through the team package.
 func loopbackHostAlias(published, requested string) bool {
 	publishedHost, publishedPort, publishedErr := net.SplitHostPort(published)
 	requestedHost, requestedPort, requestedErr := net.SplitHostPort(requested)
@@ -477,6 +467,18 @@ func loopbackHostAlias(published, requested string) bool {
 }
 
 // With ReadRequests each of the three read routes rebuilds first.
+
+// Handler serves the live view. Except for the tokenless
+// /loopback-proof?<64 hex nonce> challenge, every route lives under the token:
+// /<token>/ (the page), /<token>/model.json (the last built model, the same
+// JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
+// /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
+// retained source of a current owner-audit question), and POST /<token>/actions. A
+// path without the exact token is 404. A Host other than host or the same-port
+// localhost/127.0.0.1 alias is refused against DNS rebinding. An authenticated
+// action rechecks its published authority. Owner messages use literal stdin
+// to checked base or team handles. Model changes also require an exact declared
+// team and append their model history through the team package.
 func (l *Live) Handler(token, host string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
