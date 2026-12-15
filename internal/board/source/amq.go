@@ -180,6 +180,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	// degrades the source.
 	var uncounted []string
 	var droppedSessionFiles []string
+	invalidMailboxes := 0
 	defer func() {
 		res.Detail = strings.Join(problems, "; ")
 		if n := len(uncounted); n > 0 {
@@ -194,6 +195,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			}
 			res.Coverage.Detail = note
 		}
+		recordInvalidMailboxGap(&res.Coverage, invalidMailboxes)
 		if n := len(droppedSessionFiles); n > 0 {
 			note := fmt.Sprintf("%d session_file dropped (exceeds %d bytes): %s", n, maxSessionFileBytes, strings.Join(droppedSessionFiles, ", "))
 			res.Coverage.Skipped += n
@@ -239,9 +241,14 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		res.ReadFailed = true
 		return res
 	}
-	for _, s := range sessions {
+	for i := range sessions {
+		s := &sessions[i]
+		var invalid int
+		s.agents, invalid = validMailboxNames(s.agents)
+		invalidMailboxes += invalid
 		info := s.SessionInfo
 		if s.Name != "" {
+			info.Agents = s.agents
 			state, stateErr := parseLaunchCloseState(s.Name, c.ClosePreview[s.Name])
 			if stateErr != nil || c.CloseErr[s.Name] != nil && state.Outcome != "action_required" || state.Outcome == "error" {
 				state.Outcome, state.Generation, state.Reason = "unknown", "", "close_preview_unavailable"
@@ -275,6 +282,9 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			}
 		} else {
 			for _, e := range entries {
+				if fsq.ValidateHandle(e.Handle) != nil {
+					continue
+				}
 				if e.CountError != "" {
 					uncounted = append(uncounted, display+"/"+e.Handle)
 				}
@@ -415,6 +425,23 @@ func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState,
 	result.Outcome, result.Generation, result.Reason, result.Binding = report.Outcome, report.Generation, report.Reason, report.Binding
 	result.ClosedAt = report.ClosedAt
 	return result, nil
+}
+
+// recordInvalidMailboxGap keeps malformed mailbox names out of public output.
+func recordInvalidMailboxGap(coverage *board.Coverage, count int) {
+	if count == 0 {
+		return
+	}
+	noun := "name"
+	if count != 1 {
+		noun = "names"
+	}
+	note := fmt.Sprintf("%d invalid mailbox %s", count, noun)
+	coverage.Skipped += count
+	if coverage.Detail != "" {
+		note = coverage.Detail + "; " + note
+	}
+	coverage.Detail = note
 }
 
 // maxSessionFileBytes bounds a recorded session_file path before it is stored

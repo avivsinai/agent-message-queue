@@ -60,6 +60,18 @@ func TestOwnerProofMailboxWrites(t *testing.T) {
 			})
 			return err
 		}},
+		{name: "team-close", run: func(t *testing.T, root string) error {
+			_, _, err := captureEnvOutput(t, func() error {
+				return runTeam([]string{"close", "--root", root, "--json", "alpha"})
+			})
+			return err
+		}},
+		{name: "team-open", run: func(t *testing.T, root string) error {
+			_, _, err := captureEnvOutput(t, func() error {
+				return runTeam([]string{"open", "--root", root, "--json", "alpha"})
+			})
+			return err
+		}},
 		{name: "dlq-read", run: func(t *testing.T, root string) error {
 			_, _, err := captureEnvOutput(t, func() error {
 				return runDLQ([]string{"read", "--root", root, "--me", reservedHumanHandle, "--id", "owner-proof"})

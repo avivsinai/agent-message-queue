@@ -1,12 +1,12 @@
 # Team records
 
-Board team views will use these records to project declared teams. There is no
-standalone team-listing binary and no board projection in this package.
+Board team views use these records to project declared teams. This package
+owns record persistence, not board projection.
 
 An orchestrator completes its staged launch, then calls
-`team.EnsureRecord(root, record)`. It never asks this package to create a
-worktree, launch a harness, or close a team. Worktrees use `internal/workspace`;
-execution uses the staged managed-launch flow.
+`team.EnsureRecord(root, record)`. The package never creates a worktree or
+launches a harness. Worktrees use `internal/workspace`; execution uses the
+staged managed-launch flow.
 
 The schema identifies the team and source repository, the child queue session,
 seat programs/models/worktree paths, and lifecycle timestamps. `Origin` is
@@ -83,6 +83,11 @@ session lease when the session folder exists. If that folder is absent, close
 writes the closed team record and keeps the base name reservation. Closing a
 launched record refers the owner
 to `amq launch close --session <session>`.
+`OpenDeclaredRecord` reopens a closed declaration through the same creation
+lock, child lease, binding and recovery checks, reservation, and declaration
+fact path as declaration. It changes only state and closure time under the
+records lock and preserves unknown schema-1 fields. Opening a launched record
+refers the owner to `amq session resume <session>`.
 Every declared write also stores a launch-owned name reservation in the base
 root under `WithSessionCreationLock`. The reservation survives child removal,
 keeps open and closed names unavailable for launch, and is written before the
