@@ -1,0 +1,68 @@
+#!/bin/sh
+# Host-owned example. Keep this file outside the AMQ project.
+# The external gateway owns authentication; the worker has no raw credential.
+set -eu
+
+profile=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --profile)
+            [ "$#" -ge 2 ] || {
+                printf '%s\n' 'provider-gateway: --profile requires a name' >&2
+                exit 2
+            }
+            profile=$2
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+case $profile in
+    team-gateway)
+        # Example-only values. Replace them on the host, not in the project.
+        endpoint=https://gateway.example.invalid
+        model=team-default
+        ;;
+    *)
+        printf '%s\n' 'provider-gateway: expected --profile team-gateway before provider argv' >&2
+        exit 2
+        ;;
+esac
+[ "$#" -gt 0 ] || {
+    printf '%s\n' 'provider-gateway: AMQ supplied no provider argv' >&2
+    exit 2
+}
+command -v curl >/dev/null 2>&1 || {
+    printf '%s\n' 'provider-gateway: missing dependency curl' >&2
+    exit 1
+}
+# No probe inherits a raw or cached-login credential from the worker.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS
+unset CLAUDE_CODE_OAUTH_TOKEN
+
+# AMQ validates executables and tickets, not this external service. Recheck
+# it beside provider exec. Do not follow redirects or echo response bodies.
+# An unlisted curl option cannot come from curlrc: -q is the first option.
+# Require the endpoint itself to return 200; a redirect is not healthy.
+health_status=$(curl -q --silent --fail --connect-timeout 5 --max-time 10 \
+    --output /dev/null --write-out '%{http_code}' "$endpoint/health") || {
+    printf 'provider-gateway: health check failed for %s\n' "$profile" >&2
+    exit 1
+}
+[ "$health_status" = 200 ] || {
+    printf 'provider-gateway: health check returned HTTP %s for %s\n' "$health_status" "$profile" >&2
+    exit 1
+}
+command -v "$1" >/dev/null 2>&1 || {
+    printf 'provider-gateway: missing provider dependency %s\n' "$1" >&2
+    exit 1
+}
+export ANTHROPIC_BASE_URL=$endpoint
+export ANTHROPIC_MODEL=$model
+exec "$@"

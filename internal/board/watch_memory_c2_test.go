@@ -1091,10 +1091,10 @@ func TestNotifyWatchRecoveryKeepsCompactStateAndLazyEvidence(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	makeEntry := func(id, threadID, kind, subject string) (Message, []byte) {
+	makeEntry := func(id, threadID, kind, subject string, refs ...string) (Message, []byte) {
 		e := thread.Entry{
 			ID: id, Thread: threadID, From: "lead", To: []string{"worker"},
-			Kind: kind, Subject: subject, Body: "details\n",
+			Kind: kind, Subject: subject, Refs: refs, Body: "details\n",
 			Created: now.Add(-time.Minute).Format(time.RFC3339Nano),
 		}
 		raw, err := json.Marshal(e)
@@ -1137,7 +1137,7 @@ func TestNotifyWatchRecoveryKeepsCompactStateAndLazyEvidence(t *testing.T) {
 	}
 
 	// 2. Concurrent publication change (Published holds stale gen 1): stays compact.
-	m2, raw2 := makeEntry("msg-2", "work/two", format.KindTodo, "Second task")
+	m2, raw2 := makeEntry("msg-2", "work/two", format.KindTodo, "Second task", m1.ID)
 	if err := store.Commit(ctx, Acquisition{
 		ProjectID: project,
 		Messages:  []Message{m2},
@@ -1157,6 +1157,11 @@ func TestNotifyWatchRecoveryKeepsCompactStateAndLazyEvidence(t *testing.T) {
 	if rep2.State.Generation <= heldGen1.Generation || rep2.State.watch == nil || len(rep2.State.Messages) != 0 || rep2.State.evidence == nil {
 		t.Fatalf("concurrent-change Notify did not reload compact watch state: gen=%d watch=%v msgs=%d evidence=%v",
 			rep2.State.Generation, rep2.State.watch != nil, len(rep2.State.Messages), rep2.State.evidence != nil)
+	}
+
+	// A replacement index used to retain the cold grouping links after a warm reduction.
+	if n := len(rep2.State.watch.cold.rows); n != 0 {
+		t.Fatalf("watch retained %d cold grouping links after publisher change", n)
 	}
 
 	// 3. Reused held watch state still surfaces lazy evidence corruption via EvidenceError.

@@ -111,7 +111,7 @@ newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
-const nextModel = {generation:2, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextModel = {generation:2, overlay_revision:"overlay-1", inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow"}}, documentElement:{},
@@ -179,7 +179,7 @@ const context = {
   DOMParser:function(){this.parseFromString = function(){return nextDocument;};},
   fetch(url){
     fetches.push(url);
-    if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
+    if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:nextModel.generation, overlay_revision:nextModel.overlay_revision, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:nextModel.sources || []});}});
     if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
     throw new Error("unexpected fetch " + url);
   }
@@ -230,6 +230,28 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(thirdView.send.text.value, "Third card default", "changed target inherited an old draft");
   assert.strictEqual(currentViews[0].dataset.writeToken, "new-token", "write token was not refreshed");
   assert.deepStrictEqual(fetches, ["pane.json", "", "pane.json", "", "pane.json", ""], "the updates did not fetch the rendered generations");
+  let before = fetches.length;
+  nextModel.overlay_revision = "overlay-2";
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "an overlay-only change did not refresh the open tab");
+  before = fetches.length;
+  nextModel.overlay_revision = "overlay-degraded";
+  nextModel.sources = [{name:"board-state", status:"degraded", detail:"owner state unavailable"}];
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "a degraded overlay did not replace the old rows");
+  assert.strictEqual(liveState.textContent, "owner state unavailable", "the degraded reason was not restored");
+  before = fetches.length;
+  nextModel.overlay_revision = "overlay-1";
+  nextModel.sources = [];
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "overlay recovery did not refresh the open tab");
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 1, "an identical overlay refetched the full page");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

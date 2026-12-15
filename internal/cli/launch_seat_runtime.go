@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"time"
@@ -15,6 +16,16 @@ import (
 // checkManagedSeatRuntime joins the wake and provider's independent reports
 // to the exact exec for managed launch resume and neighbor checks.
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+	// Only the exited target needs a prior report. The bridge creates its
+	// directory before writing the first heartbeat, so it can be empty.
+	if state == launch.SeatExited && ticket.Provider == launch.PiProvider &&
+		!pi.ReportedSession(ticket.SessionRoot, ticket.Handle, ticket.ConversationID) {
+		notice := launch.PiBridgeNotice(ticket.SessionRoot, ticket.Handle)
+		if notice == "" {
+			notice = "AMQ Pi bridge has no report for the saved conversation; "
+		}
+		return "", errors.New(notice + launch.PiBridgeRemedy(cliVersion))
+	}
 	return checkSeatRuntime(ticket, state, true)
 }
 

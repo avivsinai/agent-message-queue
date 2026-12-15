@@ -30,6 +30,24 @@ const (
 
 var ErrCaptureLimit = errors.New("owner evidence retention limit requires pruning")
 
+// supportedCaptureHarnesses is the single list of native harnesses that can
+// carry a verified owner-terminal binding. The validator and the CLI help
+// both draw from it so user-facing text cannot drift from accepted values.
+var supportedCaptureHarnesses = []string{"claude", "pi"}
+
+// SupportedCaptureHarnesses returns the harness identifiers accepted by
+// `amq instruction configure --harness`. Callers must treat the result as
+// read-only.
+func SupportedCaptureHarnesses() []string {
+	out := make([]string, len(supportedCaptureHarnesses))
+	copy(out, supportedCaptureHarnesses)
+	return out
+}
+
+func isSupportedCaptureHarness(name string) bool {
+	return slices.Contains(supportedCaptureHarnesses, name)
+}
+
 // CaptureConfig names exactly which native terminal the operator enabled.
 // This is settings metadata, never an instruction or instruction store.
 type CaptureConfig struct {
@@ -158,7 +176,7 @@ func (cfg CaptureConfig) validate(root *fsq.DeliveryRoot, seat string) error {
 	if cfg.MaxAgeSeconds < 1 || cfg.MaxAgeSeconds > int64(365*24*time.Hour/time.Second) {
 		return fmt.Errorf("max_age_seconds must be between 1 and one year")
 	}
-	if cfg.Harness != "" && cfg.Harness != "claude" && cfg.Harness != "pi" {
+	if cfg.Harness != "" && !isSupportedCaptureHarness(cfg.Harness) {
 		return fmt.Errorf("unsupported capture harness %q", cfg.Harness)
 	}
 	if cfg.Enabled && seat == thread.HumanHandle {

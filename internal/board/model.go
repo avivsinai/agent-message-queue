@@ -108,14 +108,17 @@ type Model struct {
 	BaseRoot string `json:"-"`
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
-	Known       map[string]string    `json:"-"`
-	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
-	Redirects   map[string]string    `json:"redirects"`
-	Historical  []Card               `json:"historical"`
-	Schema      string               `json:"schema"`
-	Generation  uint64               `json:"generation,omitempty"`
-	PublishedAt time.Time            `json:"published_at,omitempty"`
-	ConfirmedAt time.Time            `json:"confirmed_at,omitzero"`
+	Known      map[string]string    `json:"-"`
+	Catalogue  []TaskCatalogueEntry `json:"catalogue"`
+	Redirects  map[string]string    `json:"redirects"`
+	Historical []Card               `json:"historical"`
+	Schema     string               `json:"schema"`
+	Generation uint64               `json:"generation,omitempty"`
+	// OverlayRevision changes when owner-only overlay content or its degraded
+	// state changes. It is an opaque hash, never overlay words.
+	OverlayRevision string    `json:"overlay_revision,omitempty"`
+	PublishedAt     time.Time `json:"published_at,omitempty"`
+	ConfirmedAt     time.Time `json:"confirmed_at,omitzero"`
 	// Stale says the confirmed publication is older than Config.LivenessWindow.
 	// They remain a valid historical view, not facts about the floor now.
 	Stale               bool   `json:"stale"`

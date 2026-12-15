@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -257,5 +258,21 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	after, err := os.ReadFile(recordPath)
 	if err != nil || !bytes.Equal(changed, after) {
 		t.Fatalf("history cleanup changed invalid evidence: %v", err)
+	}
+}
+
+// Regression for bead agent-message-queue-9ze1: the configure --harness help
+// text named only claude even though the validator accepts pi. Assert the
+// exact help line so the test fails on pre-fix code without needing the new
+// SupportedCaptureHarnesses symbol (codex review: a bare strings.Contains for
+// "pi" also matches "unpinned" and "-ignore-session-pin" on main).
+func TestInstructionConfigureHelpListsEverySupportedHarness(t *testing.T) {
+	stdout, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"configure", "--help"})
+	})
+	combined := stdout + stderr
+	const want = "Native harness: claude, pi"
+	if !strings.Contains(combined, want) {
+		t.Fatalf("instruction configure --help does not contain %q\nstdout=%q\nstderr=%q", want, stdout, stderr)
 	}
 }

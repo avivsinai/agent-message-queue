@@ -1,6 +1,7 @@
 package zapwire
 
 import (
+	"context"
 	"errors"
 	"io"
 	"path/filepath"
@@ -59,6 +60,32 @@ func TestProbeExchange(t *testing.T) {
 		answer, err := peer.Probe(t.Context(), zaptx.Probe{Proto: Protocol, Env: "test", SrcSlot: "source"})
 		if err != nil || answer.Versions["zap_push"] != "1" {
 			t.Fatalf("probe %v: %v", answer, err)
+		}
+	})
+	t.Run("incompatible tracker", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("slots unavailable on Windows")
+		}
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		if err := zapgate.SlotAdd(root, filepath.Join(base, "control"), "test", "remote"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := ServerConfig{
+			Root: root, Versions: LocalVersions("test"), Slot: zaptx.Slot{Env: "test", Local: "remote"}, Incarnation: "remote", Peer: "client",
+			ProbeReservation: func(zaptx.Probe) (bool, error) { return true, nil },
+			TrackerReachable: func(context.Context, string) error {
+				return errors.New("TRACKER_SCHEMA_MISMATCH: tracker output and ssh://secret.invalid/repo must stay local")
+			},
+		}
+		peer, _, _ := pullPair(t, &cfg)
+		_, err = peer.Probe(t.Context(), zaptx.Probe{Proto: Protocol, Env: "test", SrcSlot: "source", TrackerRemote: "shared"})
+		const want = "TRACKER_SCHEMA_MISMATCH: upgrade bd on the destination host"
+		if err == nil || err.Error() != want {
+			t.Fatalf("probe refusal = %v, want %s", err, want)
 		}
 	})
 	t.Run("unbound destination gives the source a registration command", func(t *testing.T) {
