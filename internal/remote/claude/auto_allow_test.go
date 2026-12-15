@@ -21,6 +21,33 @@ func writeAutoAllowFixture(t *testing.T, path, text string) {
 	}
 }
 
+func ensureAutoAllowForTest(t *testing.T, path, rule string, before func(bool) error) (bool, error) {
+	t.Helper()
+	final, via, err := autoModeSettingsLocation(path)
+	if err != nil {
+		return false, err
+	}
+	return EnsureAutoAllowAt(final, via, rule, before)
+}
+
+func verifyAutoAllowForTest(t *testing.T, path, rule string) (AutoAllowStatus, error) {
+	t.Helper()
+	final, via, err := autoModeSettingsLocation(path)
+	if err != nil {
+		return AutoAllowStatus{}, err
+	}
+	return VerifyAutoAllowAt(final, via, rule)
+}
+
+func removeAutoAllowForTest(t *testing.T, path, rule string) (bool, error) {
+	t.Helper()
+	final, via, err := autoModeSettingsLocation(path)
+	if err != nil {
+		return false, err
+	}
+	return CommitAutoAllowForgetAt(final, via, rule, func() (bool, error) { return true, nil }, nil)
+}
+
 func TestAutoModeSettingsPathRefusesRelativeConfig(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join("repository", ".claude"))
 	if _, err := AutoModeSettingsPath(t.TempDir()); err == nil {
@@ -32,7 +59,7 @@ func TestEnsureAutoAllowPreservesOtherBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := "{\n  \"model\":  \"keep-me\",\n  \"autoMode\": {\n    \"allow\": [\"$defaults\"],\n    \"soft_deny\": [\"Never do that\"]\n  },\n  \"env\": {\"A\":\"B\"}\n}"
 	writeAutoAllowFixture(t, path, original)
-	added, err := EnsureAutoAllow(path, testAutoAllowRule, nil)
+	added, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil)
 	if err != nil || !added {
 		t.Fatalf("added=%v err=%v", added, err)
 	}
@@ -44,13 +71,13 @@ func TestEnsureAutoAllowPreservesOtherBytes(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("settings changed beyond insertion\nwant: %q\n got: %q", want, got)
 	}
-	status, err := VerifyAutoAllow(path, testAutoAllowRule)
+	status, err := verifyAutoAllowForTest(t, path, testAutoAllowRule)
 	if err != nil || !status.Present {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	// Existing lists keep their ownership and defaults unchanged on a retry.
 	before := append([]byte(nil), got...)
-	added, err = EnsureAutoAllow(path, testAutoAllowRule, nil)
+	added, err = ensureAutoAllowForTest(t, path, testAutoAllowRule, nil)
 	if err != nil || added {
 		t.Fatalf("retry added=%v err=%v", added, err)
 	}
@@ -63,7 +90,7 @@ func TestEnsureAutoAllowPreservesOtherBytes(t *testing.T) {
 func TestEnsureAutoAllowCreatesListWithDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"model":"keep","autoMode":{"environment":["$defaults"]}}`)
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err != nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -81,13 +108,13 @@ func TestAutoAllowSymlinkUsesSameTarget(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err != nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("settings link was replaced: %v %v", info, err)
 	}
-	status, err := VerifyAutoAllow(path, testAutoAllowRule)
+	status, err := verifyAutoAllowForTest(t, path, testAutoAllowRule)
 	if err != nil || !status.Present {
 		t.Fatalf("target rule = %+v, %v", status, err)
 	}
@@ -142,7 +169,7 @@ func TestEnsureAutoAllowRetriesExternalWrite(t *testing.T) {
 	if err := writeAutoModeSnapshot(snapshot, edited); !errors.Is(err, errAutoModeSettingsChanged) {
 		t.Fatalf("stale snapshot write = %v", err)
 	}
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err != nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -155,7 +182,7 @@ func TestAutoAllowInvalidSettingsRefusesWithoutWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := []byte(`{"model":"keep","autoMode":{"allow":[]},}`)
 	writeAutoAllowFixture(t, path, string(original))
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err == nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err == nil {
 		t.Fatal("invalid settings were accepted")
 	}
 	got, _ := os.ReadFile(path)
@@ -168,7 +195,7 @@ func TestRemoveAutoAllowRemovesOnlyExactOwnedRule(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	lookalike := testAutoAllowRule + " Later owner text."
 	writeAutoAllowFixture(t, path, `{"model":"keep","autoMode":{"allow":["$defaults",`+strconvQuote(lookalike)+`,`+strconvQuote(testAutoAllowRule)+`]},"env":{"A":"B"}}`)
-	removed, err := RemoveAutoAllow(path, testAutoAllowRule)
+	removed, err := removeAutoAllowForTest(t, path, testAutoAllowRule)
 	if err != nil || !removed {
 		t.Fatalf("removed=%v err=%v", removed, err)
 	}
@@ -176,7 +203,7 @@ func TestRemoveAutoAllowRemovesOnlyExactOwnedRule(t *testing.T) {
 	if !strings.Contains(string(data), lookalike) || strings.Contains(string(data), strconvQuote(testAutoAllowRule)+`]`) {
 		t.Fatalf("wrong rule removed: %s", data)
 	}
-	status, err := VerifyAutoAllow(path, testAutoAllowRule)
+	status, err := verifyAutoAllowForTest(t, path, testAutoAllowRule)
 	if err != nil || status.Present {
 		t.Fatalf("removed rule still present: %+v, %v", status, err)
 	}
@@ -185,7 +212,7 @@ func TestRemoveAutoAllowRemovesOnlyExactOwnedRule(t *testing.T) {
 func TestVerifyAutoAllowWithClassifyAllShell(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"autoMode":{"classifyAllShell":true,"allow":[`+strconvQuote(testAutoAllowRule)+`]}}`)
-	status, err := VerifyAutoAllow(path, testAutoAllowRule)
+	status, err := verifyAutoAllowForTest(t, path, testAutoAllowRule)
 	if err != nil || !status.Present {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
@@ -195,7 +222,7 @@ func TestEnsureAutoAllowRefusesWrongClassifyTypeBeforeWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := []byte(`{"autoMode":{"classifyAllShell":"yes","allow":[]}}`)
 	writeAutoAllowFixture(t, path, string(original))
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err == nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err == nil {
 		t.Fatal("string classifyAllShell was accepted")
 	}
 	got, _ := os.ReadFile(path)
@@ -208,7 +235,7 @@ func TestEnsureAutoAllowEnforcesSizeBeforeRename(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := `{"autoMode":{"allow":[]},"padding":"` + strings.Repeat("x", maxAutoModeSettingsBytes-100) + `"}`
 	writeAutoAllowFixture(t, path, original)
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err == nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err == nil {
 		t.Fatal("oversized edit was accepted")
 	}
 	got, err := os.ReadFile(path)
@@ -221,7 +248,7 @@ func TestAutoAllowJSONEscapesAndCRLF(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := "{\r\n  \"autoMode\": {\r\n    \"allow\": [\r\n      \"$defaults\",\r\n      \"https:\\/\\/example.com\\/\\uD83D\\uDE00\"\r\n    ]\r\n  }\r\n}"
 	writeAutoAllowFixture(t, path, original)
-	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err != nil {
+	if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -232,7 +259,7 @@ func TestAutoAllowJSONEscapesAndCRLF(t *testing.T) {
 
 func TestRemoveAutoAllowMissingParentIsNoOp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "settings.json")
-	removed, err := RemoveAutoAllow(path, testAutoAllowRule)
+	removed, err := removeAutoAllowForTest(t, path, testAutoAllowRule)
 	if err != nil || removed {
 		t.Fatalf("missing parent removal = %v, %v", removed, err)
 	}

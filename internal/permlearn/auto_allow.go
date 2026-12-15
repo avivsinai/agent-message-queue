@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 const (
@@ -30,7 +32,7 @@ func AutoAllowRule(event Event) (string, error) {
 	tool := autoAllowText(event.Tool)
 	projectRoot := event.ProjectRoot
 	if !autoAllowToolName.MatchString(tool) || !filepath.IsAbs(projectRoot) || filepath.Clean(projectRoot) != projectRoot ||
-		strings.IndexFunc(projectRoot, unicode.IsControl) >= 0 || !utf8.ValidString(shape+tool+projectRoot) {
+		strings.IndexFunc(projectRoot, unsafeAutoAllowRune) >= 0 || !utf8.ValidString(shape+tool+projectRoot) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	shape = strings.ReplaceAll(shape, "`", "\\`")
@@ -53,7 +55,7 @@ func ValidAutoAllowSettingsPath(path string) bool {
 // keeping the complete signed consent text below the phone's option-list cap.
 func ValidAutoAllowFinalSettingsPath(path string) bool {
 	return len(path) <= maxAutoAllowSettingsPathBytes && filepath.IsAbs(path) && filepath.Clean(path) == path &&
-		strings.IndexFunc(path, unicode.IsControl) < 0 && utf8.ValidString(path)
+		strings.IndexFunc(path, unsafeAutoAllowRune) < 0 && utf8.ValidString(path)
 }
 
 // ValidAutoAllowQuestionSettings binds an optional original settings.json link
@@ -76,7 +78,11 @@ func canonicalAutoAllowSettingsPath(path string) string {
 // ValidAutoAllowRule reports whether rule is bounded single-line prose.
 func ValidAutoAllowRule(rule string) bool {
 	return rule != "" && len(rule) <= maxAutoAllowRuleBytes && utf8.ValidString(rule) &&
-		strings.TrimSpace(rule) == rule && strings.IndexFunc(rule, unicode.IsControl) < 0
+		strings.TrimSpace(rule) == rule && strings.IndexFunc(rule, unsafeAutoAllowRune) < 0
+}
+
+func unsafeAutoAllowRune(r rune) bool {
+	return format.IsControl(r) || format.IsBidiControl(r)
 }
 
 func autoAllowText(text string) string {

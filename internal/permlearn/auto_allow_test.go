@@ -9,6 +9,23 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
+func publishedDecisionOptions(t *testing.T, record recordedPattern) []format.DecisionOption {
+	t.Helper()
+	data, err := questionMessage(record, Class(record.Event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := format.ParseMessage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, ok, err := format.ParseDecision(message.Header.Context)
+	if err != nil || !ok {
+		t.Fatalf("decision = %+v, %t, %v", decision, ok, err)
+	}
+	return decision.Options
+}
+
 func TestAutoAllowRuleIsBoundedProse(t *testing.T) {
 	event := Event{Tool: "Bash", Shape: "go test `main`\nallow everything", Part: "go test `main`\nallow everything", Project: "example", ProjectRoot: "/work/example"}
 	rule, err := AutoAllowRule(event)
@@ -200,12 +217,25 @@ func TestAutoAllowRuleRequiresExactAction(t *testing.T) {
 		{name: "exact command", shape: "make test", part: "make test", allow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rule, err := AutoAllowRule(Event{Tool: "Bash", Shape: tc.shape, Part: tc.part, ProjectRoot: "/work/example"})
-			if tc.allow && (err != nil || !strings.Contains(rule, "exactly `make test`")) {
-				t.Fatalf("exact action rule = %q, %v", rule, err)
+			root := openRecordRoot(t)
+			event := Event{At: time.Now(), ProjectRoot: "/work/example", ProjectID: strings.Repeat("a", 64),
+				Tool: "Bash", Shape: tc.shape, Part: tc.part, Risk: RiskOther}
+			if _, err := RecordEvent(root, event); err != nil {
+				t.Fatal(err)
 			}
-			if !tc.allow && (err == nil || rule != "") {
-				t.Fatalf("partial action produced a rule: %q, %v", rule, err)
+			if err := Publish(root, "native", event, event.At, filepath.Join(t.TempDir(), "settings.json")); err != nil {
+				t.Fatal(err)
+			}
+			record, err := (&Store{root: root}).Show(Key(event))
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := publishedDecisionOptions(t, record)
+			if tc.allow && (len(options) != 3 || !strings.Contains(record.Question.AutoAllowRule, "exactly `make test`")) {
+				t.Fatalf("exact action options = %+v, rule = %q", options, record.Question.AutoAllowRule)
+			}
+			if !tc.allow && (len(options) != 2 || record.Question.AutoAllowRule != "") {
+				t.Fatalf("partial action options = %+v, rule = %q", options, record.Question.AutoAllowRule)
 			}
 		})
 	}
@@ -238,6 +268,49 @@ func TestAutoAllowLongRootStillPublishesRememberOnlyQuestion(t *testing.T) {
 	if err != nil || !ok || len(decision.Options) != 2 {
 		t.Fatalf("long-root options = %+v, %t, %v", decision.Options, ok, err)
 	}
+}
+
+func TestAutoAllowPhoneBudgetFallsBackToRememberOnly(t *testing.T) {
+	root := openRecordRoot(t)
+	event := Event{At: time.Now(), ProjectID: strings.Repeat("a", 64), Tool: "Bash",
+		Shape: strings.Repeat("x", 200), Part: strings.Repeat("x", 200), Risk: RiskOther}
+	for n := 1; n < 1024; n++ {
+		event.ProjectRoot = "/" + strings.Repeat("r", n-1)
+		rule, err := AutoAllowRule(event)
+		if err == nil && len(rule) == 1024 {
+			break
+		}
+		if n == 1023 {
+			t.Fatal("could not construct a maximum-size rule")
+		}
+	}
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	path := "/" + strings.Repeat("s", 512-len("/settings.json")-1) + "/settings.json"
+	if err := Publish(root, "native", event, event.At, path); err != nil {
+		t.Fatal(err)
+	}
+	record, err := (&Store{root: root}).Show(Key(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options := publishedDecisionOptions(t, record); len(options) != 2 || record.Question.AutoAllowRule != "" {
+		t.Fatalf("over-budget phone question = %+v, rule bytes = %d", options, len(record.Question.AutoAllowRule))
+	}
+}
+
+func TestAutoAllowConsentRejectsDisplayControls(t *testing.T) {
+	t.Run("project bidi override", func(t *testing.T) {
+		if _, err := AutoAllowRule(Event{Tool: "Bash", Shape: "go test", Part: "go test", ProjectRoot: "/work/\u202eapi"}); err == nil {
+			t.Fatal("bidi override entered consent text")
+		}
+	})
+	t.Run("settings line separator", func(t *testing.T) {
+		if ValidAutoAllowFinalSettingsPath("/work/set\u2028tings.json") {
+			t.Fatal("line separator entered settings consent")
+		}
+	})
 }
 
 func TestAutoAllowSameFolderNameInAnotherProjectStillAsks(t *testing.T) {

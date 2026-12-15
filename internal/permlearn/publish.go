@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	ReaskDelay    = 7 * 24 * time.Hour
-	QuestionLease = thread.DefaultObligationMaxAge
+	ReaskDelay                  = 7 * 24 * time.Hour
+	QuestionLease               = thread.DefaultObligationMaxAge
+	maxLearningQuestionPhoneLen = 3000
 )
 
 // Publish commits one stable decision-question identity before delivering it.
@@ -120,6 +121,21 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			exists, known := questionFilePresence(root, record.Question.ID)
 			redigest = known && !exists
 		}
+		if redigest && record.Question.AutoAllowRule != "" {
+			phoneLen, sizeErr := learningQuestionPhoneLen(candidate)
+			if sizeErr != nil {
+				return false, sizeErr
+			}
+			if phoneLen > maxLearningQuestionPhoneLen {
+				record.Question.AutoAllowRule = ""
+				record.Question.SettingsPath = ""
+				record.Question.SettingsVia = ""
+				candidate, err = questionMessage(record, Class(event))
+				if err != nil {
+					return false, err
+				}
+			}
+		}
 		if redigest {
 			digest := sha256.Sum256(candidate)
 			record.Question.Digest = hex.EncodeToString(digest[:])
@@ -159,6 +175,33 @@ func markQuestionCloseDelivered(root *fsq.DeliveryRoot, questionID string) error
 		return false, nil
 	})
 	return err
+}
+
+func learningQuestionPhoneLen(data []byte) (int, error) {
+	message, err := format.ParseMessage(data)
+	if err != nil {
+		return 0, err
+	}
+	decision, ok, err := format.ParseDecision(message.Header.Context)
+	if err != nil || !ok {
+		return 0, fmt.Errorf("permission learning decision is missing")
+	}
+	// The phone also renders the actor, subject, recommended answer, rationale,
+	// and answer instructions. Reserve 256 bytes for those fixed and short fields.
+	size := len(strings.TrimSpace(message.Body)) + len(message.Header.Subject) + 256 + len("Options:\n")
+	for i, option := range decision.Options {
+		size += len(fmt.Sprintf("%d. %s", i+1, option.Label)) + 1
+		if option.Summary != "" {
+			size += 2 + len(option.Summary)
+		}
+	}
+	if decision.Recommended != "" {
+		size += len("Recommended: \n") + len(decision.Recommended)
+	}
+	if decision.Why != "" {
+		size += len("Why: \n") + len(decision.Why)
+	}
+	return size, nil
 }
 
 func settingsViaText(question *Question) string {

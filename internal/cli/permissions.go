@@ -229,7 +229,7 @@ func runPermissionsShow(args []string) error {
 			if record.Question == nil {
 				return fmt.Errorf("auto-mode decision has no question settings path")
 			}
-			status, err := claude.VerifyAutoAllow(record.Question.SettingsPath, record.Decision.AutoAllowRule)
+			status, err := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, record.Decision.AutoAllowRule)
 			if err != nil {
 				return fmt.Errorf("verify auto-mode rule: %w", err)
 			}
@@ -401,7 +401,7 @@ func runPermissionsReset(args []string) error {
 			if record.Decision == nil || !record.Decision.RuleAdded || record.Question == nil {
 				continue
 			}
-			status, verifyErr := claude.VerifyAutoAllow(record.Question.SettingsPath, record.Decision.AutoAllowRule)
+			status, verifyErr := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, record.Decision.AutoAllowRule)
 			if verifyErr != nil {
 				verifyErrors++
 				continue

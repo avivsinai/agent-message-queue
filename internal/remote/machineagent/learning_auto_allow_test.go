@@ -117,6 +117,54 @@ func TestLearningApplyRefusesMovedSettingsTarget(t *testing.T) {
 	}
 }
 
+func TestLearningApplyKeepsUnchangedSettingsLink(t *testing.T) {
+	t.Setenv("HOME", canonicalTempDir(t))
+	var finalPath, linkPath string
+	f, root, event, post, _ := learningQuestionInHome(t, func(home string) {
+		finalPath = filepath.Join(home, "dot", "claude.json")
+		if err := os.MkdirAll(filepath.Dir(finalPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(finalPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkPath = claude.SettingsPath(home)
+		if err := os.Symlink(finalPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+	})
+	record := learningRecord(t, root, event)
+	if record.Question.SettingsPath != finalPath || record.Question.SettingsVia != linkPath || !strings.Contains(post.Content, "via "+linkPath) {
+		t.Fatalf("unchanged-link consent = %+v", record.Question)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
+	record = learningRecord(t, root, event)
+	if record.Decision == nil || !record.Decision.Applied || !record.Decision.RuleAdded {
+		t.Fatalf("unchanged-link decision = %+v", record.Decision)
+	}
+	data, err := os.ReadFile(finalPath)
+	if err != nil || !strings.Contains(string(data), record.Question.AutoAllowRule) {
+		t.Fatalf("final target rule = %q, %v", data, err)
+	}
+	if info, err := os.Lstat(linkPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("settings link was replaced: %v, %v", info, err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = registry.Close() }()
+	remove, _, err := registry.SettingsRuleForgetAction(finalPath, record.Question.AutoAllowRule, permlearn.SettingsRuleReference(root, record.Key))
+	if err != nil || !remove {
+		t.Fatalf("final-target registry ownership = %t, %v", remove, err)
+	}
+}
+
 func TestLearningApplyRefusesForgedStoredPath(t *testing.T) {
 	for _, name := range []string{"package.json", ".claude.json", "settings.json"} {
 		t.Run(name, func(t *testing.T) {

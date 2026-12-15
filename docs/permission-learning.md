@@ -71,10 +71,12 @@ names produce a remembered-only question. The signed question digest binds
 the exact rule text. Approving in one full path does not approve another
 repository with the same folder name. The user settings file and the learning
 record therefore contain that local path. Settings paths are bounded to 512
-bytes, rules to 1024 bytes, and the signed consent summary to 2300 codepoints,
-keeping the phone option list below its transport cap. Symlink aliases of the
-same final settings target count as one shared destination; a link that moves
-after consent is not such an alias. One AMQ-home registry keyed by
+bytes, rules to 1024 bytes, and the signed consent summary to 2300 codepoints.
+Before delivery AMQ also measures the body and every option with space for the
+phone's fixed text. If the whole question exceeds 3000 bytes, it publishes
+only the two record-only choices. Symlink aliases of the same final settings
+target count as one shared destination; a link that moves after consent is not
+such an alias. One AMQ-home registry keyed by
 that canonical final settings identity tracks write intent and verified AMQ
 ownership across every queue root. A queue record alone is not proof that no
 other live queue uses the rule.
@@ -180,7 +182,8 @@ is not ownership. The removal decision re-reads the registry and current queue
 state under the settings lock. Removal, absence verification, reference
 cleanup, and the forgotten-state commit hold that same lock. A durable
 forgotten marker refuses a delayed answer retry or verification that would
-otherwise reapply the rule.
+otherwise reapply the rule. Forget refuses while the link points elsewhere
+and works again after the owner restores the consented target.
 Forget is permanent for that pattern while learning state is retained: no new
 question opens and apply refuses the tombstone. Reset drops this history and
 leaves settings unchanged. Before deleting state, reset prints every

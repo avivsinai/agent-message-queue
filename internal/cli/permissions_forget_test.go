@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -319,7 +320,7 @@ func TestPermissionsForgetSharedRuleRemovesOnlyLastReference(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Removed") {
 		t.Fatalf("last shared forget = %q, %v", out, err)
 	}
-	status, err := claude.VerifyAutoAllow(settings, rule)
+	status, err := claude.VerifyAutoAllowAt(settings, "", rule)
 	if err != nil || status.Present {
 		t.Fatalf("shared rule after last forget = %+v, %v", status, err)
 	}
@@ -369,7 +370,7 @@ func TestPermissionsConcurrentSharedForget(t *testing.T) {
 				defer wg.Done()
 				store := permissionOpenStore(t, home)
 				reference := store.SettingsRuleReferenceForStore(key)
-				removed[n], errs[n] = claude.CommitAutoAllowForget(path, rule, func() (bool, error) {
+				removed[n], errs[n] = claude.CommitAutoAllowForgetAt(path, "", rule, func() (bool, error) {
 					remove, _, err := registry.SettingsRuleForgetAction(path, rule, reference)
 					return remove, err
 				}, func() error {
@@ -381,7 +382,7 @@ func TestPermissionsConcurrentSharedForget(t *testing.T) {
 			}(n, key)
 		}
 		wg.Wait()
-		status, err := claude.VerifyAutoAllow(path, rule)
+		status, err := claude.VerifyAutoAllowAt(path, "", rule)
 		a, _ := permissionOpenStore(t, home).Show(first.Key)
 		b, _ := permissionOpenStore(t, home).Show(second.Key)
 		if errs[0] != nil || errs[1] != nil || err != nil || status.Present || removed[0] == removed[1] ||
@@ -427,7 +428,7 @@ func TestPermissionsSharedRuleAliasedPath(t *testing.T) {
 	if err != nil || !strings.Contains(out, "kept for another project") {
 		t.Fatalf("aliased shared forget = %q, %v", out, err)
 	}
-	if status, _ := claude.VerifyAutoAllow(filepath.Join(alias, "settings.json"), rule); !status.Present {
+	if status, _ := claude.VerifyAutoAllowAt(first.Question.SettingsPath, "", rule); !status.Present {
 		t.Fatal("rule used through an aliased settings path was removed")
 	}
 }
@@ -472,6 +473,59 @@ func TestPermissionsResetPrintsRemainingRules(t *testing.T) {
 	data, _ := os.ReadFile(settings)
 	if string(data) != string(original) {
 		t.Fatal("reset changed settings")
+	}
+}
+
+func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
+	home, record, rule := permissionAutoAllowFixture(t, true)
+	final := filepath.Join(home, "dot", "claude.json")
+	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"autoMode":{"allow":[` + strconvQuoteCLI(rule) + `]}}`)
+	if err := os.WriteFile(final, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := claude.SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(final, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := root.ReadFile("extensions/permlearn/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	question := state["records"].(map[string]any)[string(record.Key)].(map[string]any)["question"].(map[string]any)
+	question["settings_path"], question["settings_via"] = final, link
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	out, err := captureStdout(t, func() error { return runPermissions([]string{"show", string(record.Key)}) })
+	if err != nil || !strings.Contains(out, "exact rule verified") {
+		t.Fatalf("linked-target show = %q, %v", out, err)
+	}
+	out, err = captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
+	if err != nil || !strings.Contains(out, final) || !strings.Contains(out, rule) || strings.Contains(out, "Could not verify") {
+		t.Fatalf("linked-target reset = %q, %v", out, err)
+	}
+	data, err = os.ReadFile(final)
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatalf("reset changed linked target: %q, %v", data, err)
 	}
 }
 

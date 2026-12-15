@@ -116,18 +116,9 @@ type autoModeSnapshot struct {
 	perm     os.FileMode
 }
 
-// EnsureAutoAllow inserts rule once into the user autoMode.allow list. The
-// callback runs before the first write and records whether AMQ introduced the
-// rule. Existing lists keep their entries and their $defaults choice intact.
-func EnsureAutoAllow(path, rule string, beforeWrite func(added bool) error) (added bool, err error) {
-	final, via, err := autoModeSettingsLocation(path)
-	if err != nil {
-		return false, err
-	}
-	return EnsureAutoAllowAt(final, via, rule, beforeWrite)
-}
-
-// EnsureAutoAllowAt requires via to resolve to path throughout the locked write.
+// EnsureAutoAllowAt inserts rule once at the consented target. The callback
+// runs before the first write and records whether AMQ introduced the rule.
+// Existing lists keep their entries and their $defaults choice intact.
 func EnsureAutoAllowAt(path, via, rule string, beforeWrite func(added bool) error) (added bool, err error) {
 	return ensureAutoAllow(path, via, rule, beforeWrite)
 }
@@ -169,24 +160,9 @@ func ensureAutoAllow(path, via, rule string, beforeWrite func(added bool) error)
 	return added, err
 }
 
-// RemoveAutoAllow removes only the exact rule string. It leaves $defaults,
-// lookalike rules, the allow list and every unrelated byte in place.
-func RemoveAutoAllow(path, rule string) (removed bool, err error) {
-	return CommitAutoAllowForget(path, rule, func() (bool, error) { return true, nil }, nil)
-}
-
-// CommitAutoAllowForget holds the settings lock through removal, verification,
-// and the caller's state commit. That ordering prevents a waiting apply from
-// writing after removal but before the durable forgotten marker.
-func CommitAutoAllowForget(path, rule string, shouldRemove func() (bool, error), commit func() error) (removed bool, err error) {
-	final, via, err := autoModeSettingsLocation(path)
-	if err != nil {
-		return false, err
-	}
-	return CommitAutoAllowForgetAt(final, via, rule, shouldRemove, commit)
-}
-
-// CommitAutoAllowForgetAt revalidates the consented target before registry or file changes.
+// CommitAutoAllowForgetAt holds the final target's lock through removal,
+// verification, and the caller's state commit. It revalidates the consented
+// target before registry or file changes.
 func CommitAutoAllowForgetAt(path, via, rule string, shouldRemove func() (bool, error), commit func() error) (removed bool, err error) {
 	if !permlearn.ValidAutoAllowRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
@@ -245,17 +221,8 @@ func CommitAutoAllowForgetAt(path, via, rule string, shouldRemove func() (bool, 
 	return removed, err
 }
 
-// VerifyAutoAllow rereads the user settings file. It verifies exact rule
-// presence; it never invokes the classifier.
-func VerifyAutoAllow(path, rule string) (AutoAllowStatus, error) {
-	final, via, err := autoModeSettingsLocation(path)
-	if err != nil {
-		return AutoAllowStatus{}, err
-	}
-	return VerifyAutoAllowAt(final, via, rule)
-}
-
 // VerifyAutoAllowAt verifies exact rule presence at the consented target.
+// It never invokes the classifier.
 func VerifyAutoAllowAt(path, via, rule string) (AutoAllowStatus, error) {
 	if !permlearn.ValidAutoAllowRule(rule) {
 		return AutoAllowStatus{}, fmt.Errorf("invalid auto-mode allow rule")
