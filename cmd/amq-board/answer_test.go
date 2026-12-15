@@ -1127,15 +1127,27 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if result := submit(t.Context(), q); !strings.Contains(result.Reason, "passkey was revoked") || len(f.answers(t)) != 0 {
 		t.Fatalf("revocation inside owner lock: %+v", result)
 	}
-	// Maintainer #2549 12:07 UTC: the final key and deadline checks run after
-	// the state check. The fake clock counts reads; the freshness check is the
-	// first read, so a final check moved earlier sees the old key and time.
+	// Maintainer #2549 12:07 UTC: the fake AMQ question-open call marks the
+	// end of route and question validation. Earlier checks see the old key/time.
 	initial := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	deadline := initial.Add(time.Minute)
-	var reads atomic.Int32
+	var validated atomic.Int32
+	validation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		validated.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer validation.Close()
 	clockEnv := f.env
+	runner := clockEnv.Run.(execRunner)
+	forward := runner.amqExe
+	runner.amqExe, err = os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.amqEnv = append(runner.amqEnv, "AMQ_BOARD_TEST_FORWARD_TO="+forward, "AMQ_BOARD_TEST_QUESTION_OPEN="+validation.URL)
+	clockEnv.Run = runner
 	clockEnv.Now = func() time.Time {
-		if reads.Add(1) == 1 {
+		if validated.Load() == 0 {
 			return initial
 		}
 		return deadline
@@ -1145,17 +1157,17 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 		if err := checkLocked(); err != nil {
 			return err
 		}
-		if reads.Load() == 0 {
+		if validated.Load() == 0 {
 			return nil
 		}
 		return fmt.Errorf("the registered passkey changed during preflight")
 	})
 	if result := clockSubmit(t.Context(), q); !strings.Contains(result.Reason, "changed during preflight") || len(f.answers(t)) != 0 {
-		t.Fatalf("replacement during preflight: %+v", result)
+		t.Fatalf("replacement during preflight: validated=%d result=%+v", validated.Load(), result)
 	}
 	q.SetSignoffGuard(nil)
 	q.SetSignoffDeadline(deadline)
-	reads.Store(0)
+	validated.Store(0)
 	if result := clockSubmit(t.Context(), q); !strings.Contains(result.Reason, "passkey challenge expired") || len(f.answers(t)) != 0 {
 		t.Fatalf("expiry after the lock wait: %+v", result)
 	}
