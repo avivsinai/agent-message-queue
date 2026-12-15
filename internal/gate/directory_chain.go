@@ -33,6 +33,9 @@ func resolvedCandidates(directories map[string]ResolvedDirectory, key string) ([
 // target. Only a top-level && chain of simple commands qualifies, and cd must
 // run directly in that shell. Every other form keeps original-cwd evidence too.
 func DirectoryChainTrusted(facts Facts) bool {
+	if facts.directoryChain != 0 {
+		return facts.directoryChain > 0
+	}
 	command, ok, err := bashCommand(facts)
 	if err != nil || !ok {
 		return false

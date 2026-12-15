@@ -101,6 +101,9 @@ type Facts struct {
 	PullRequestHead             string
 	ResolvedDirectories         map[string]ResolvedDirectory
 	DirectoryResolutionComplete bool
+
+	// directoryChain caches DirectoryChainTrusted for one Decide call.
+	directoryChain int8
 }
 
 // PullRequestMerge identifies the owner-visible target and head enforced by
@@ -168,6 +171,11 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 	if !policy.Enabled {
 		return Result{Decision: Allow}, nil
+	}
+	if DirectoryChainTrusted(facts) {
+		facts.directoryChain = 1
+	} else {
+		facts.directoryChain = -1
 	}
 	match, err := classify(policy, facts)
 	if err != nil {

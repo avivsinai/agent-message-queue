@@ -116,6 +116,8 @@ func TestDirectoryEvidenceControlsApprovalReuse(t *testing.T) {
 		name          string
 		complete      bool
 		finish        bool
+		terminal      bool
+		legacy        bool
 		sameToolCall  bool
 		before        Status
 		after         Status
@@ -124,6 +126,8 @@ func TestDirectoryEvidenceControlsApprovalReuse(t *testing.T) {
 	}{
 		{name: "incomplete after failure is one time", finish: true, before: Expired, after: Expired, decision: gate.Ask},
 		{name: "incomplete without finish is one time", sameToolCall: true, before: Approved, after: Expired, decision: gate.Ask},
+		{name: "incomplete after terminal failure is one time", terminal: true, before: Expired, after: Expired, decision: gate.Ask},
+		{name: "legacy incomplete record is one time", legacy: true, finish: true, before: Approved, after: Expired, decision: gate.Ask},
 		{name: "complete reuses after failure", complete: true, finish: true, before: Approved, after: Approved, decision: gate.Allow, sameRequestID: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -149,14 +153,30 @@ func TestDirectoryEvidenceControlsApprovalReuse(t *testing.T) {
 			if err != nil || first.Decision != gate.Ask {
 				t.Fatalf("first request = %+v, %v", first, err)
 			}
-			approve(t, s, call, first.RequestID, dialog.ByBuzz)
+			if test.terminal {
+				if found, err := s.FailStartedNativeTool(call.toolIdentity(), testTime.Add(4*time.Second)); err != nil || !found {
+					t.Fatalf("terminal failure = %t, %v", found, err)
+				}
+			} else {
+				approve(t, s, call, first.RequestID, dialog.ByBuzz)
+			}
+			if test.legacy {
+				if err := s.transaction(testTime.Add(3*time.Second), func(state *State) error {
+					r := state.Requests[first.RequestID]
+					r.DirectoryEvidenceIncomplete = false
+					state.Requests[first.RequestID] = r
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if test.finish {
 				if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			original, err := s.View(first.RequestID, testTime.Add(5*time.Second))
-			if err != nil || original.Status != test.before || original.DirectoryEvidenceIncomplete == test.complete {
+			if err != nil || original.Status != test.before || !test.legacy && original.DirectoryEvidenceIncomplete == test.complete {
 				t.Fatalf("original approval = %+v, %v; want %s", original, err, test.before)
 			}
 			retry := call

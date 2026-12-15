@@ -246,7 +246,8 @@ deadline. Discovery drops resolved directory evidence that arrives after that
 deadline, leaving an incomplete observation and an ordinary owner prompt. Pure
 command parsing and classification are bounded by `maxGateInput` and
 `maxGateHookInput` (1 MiB), `maxInlineNesting` (4), `maxOpaqueCommands` (64),
-and `maxResolvedDirectories` (64), not by that wall-clock deadline. A crash,
+and `maxResolvedDirectories` (64), not by that wall-clock deadline. The
+`amq gate check` CLI uses a separate five-second discovery context. A crash,
 timeout, or nonzero exit cannot silently permit the call. If the installed
 executable is missing, a selected queue root or a present native policy file
 produces an `ask` through the normal terminal flow; otherwise the guard stays quiet. This
@@ -271,8 +272,9 @@ once state. The policy revision is part of the fingerprint; restoring the exact
 policy within the TTL can reuse its failed approval only with complete,
 verified directory evidence. An incomplete observation grants one execution;
 a failed result expires it, and the next identical call asks even when no
-completion arrives. A verified late owner denial closes an idle approved
-request instead of leaving retries open.
+completion arrives. Terminal native failure also expires it. Current call
+evidence protects records saved before the one-time marker existed. A verified
+late owner denial closes an idle approved request instead of leaving retries open.
 Every non-external initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
 ID, session, harness, tool, and a SHA-256 digest of the complete published

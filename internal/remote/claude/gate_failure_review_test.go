@@ -46,29 +46,39 @@ func TestGateHookDiscoveryDeadlineLeavesTimeForHarness(t *testing.T) {
 	// This is an execution-boundary regression: the old five-second receiver
 	// deadline raced the five-second configured hook timeout. Late directory
 	// evidence must not create a reusable approval identity.
-	home, cwd := t.TempDir(), t.TempDir()
-	enableGateForTest(t, home)
-	bin := t.TempDir()
-	git := filepath.Join(bin, "git")
-	if err := os.WriteFile(git, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	started := time.Now()
-	var output bytes.Buffer
-	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "cd sub && rm -f ../x")), &output); code != 0 {
-		t.Fatalf("exit = %d", code)
-	}
-	if elapsed := time.Since(started); elapsed > 4*time.Second {
-		t.Fatalf("discovery consumed the harness deadline: %v", elapsed)
-	}
-	_, decision, _ := gateResponse(t, output.String())
-	if decision != "ask" {
-		t.Fatalf("late discovery response = %q", output.String())
-	}
-	requests := pendingGateRequests(t, home)
-	if len(requests) != 1 || requests[0].Status != actiongate.Pending || !requests[0].DirectoryEvidenceIncomplete {
-		t.Fatalf("late discovery stored requests = %+v", requests)
+	for _, test := range []struct {
+		name, command string
+		incomplete    bool
+	}{
+		{name: "pull request", command: "gh pr merge 42"},
+		{name: "directory evidence", command: "cd ./sub && rm -f ../x", incomplete: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			enableGateForTest(t, home)
+			bin := t.TempDir()
+			git := filepath.Join(bin, "git")
+			if err := os.WriteFile(git, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			started := time.Now()
+			var output bytes.Buffer
+			if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, test.command)), &output); code != 0 {
+				t.Fatalf("exit = %d", code)
+			}
+			if elapsed := time.Since(started); elapsed > 4*time.Second {
+				t.Fatalf("discovery consumed the harness deadline: %v", elapsed)
+			}
+			_, decision, _ := gateResponse(t, output.String())
+			if decision != "ask" {
+				t.Fatalf("late discovery response = %q", output.String())
+			}
+			requests := pendingGateRequests(t, home)
+			if len(requests) != 1 || requests[0].Status != actiongate.Pending || requests[0].DirectoryEvidenceIncomplete != test.incomplete {
+				t.Fatalf("late discovery stored requests = %+v", requests)
+			}
+		})
 	}
 }
 

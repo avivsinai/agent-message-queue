@@ -50,6 +50,22 @@ func TestDotDotUsesDeepestExistingAncestor(t *testing.T) {
 			t.Fatalf("dot-dot escape = %+v", result)
 		}
 	})
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "a", "b"), filepath.Join(root, "logical-link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("logical dot-dot climbs out", func(t *testing.T) {
+		if result := decide("cd ./logical-link/../.. && rm -f x"); result.Decision != gate.Ask {
+			t.Fatalf("logical symlink dot-dot = %+v", result)
+		}
+	})
+	t.Run("logical dot-dot stays inside", func(t *testing.T) {
+		if result := decide("cd ./logical-link/.. && rm -f x"); result.Decision != gate.Allow {
+			t.Fatalf("logical symlink parent = %+v", result)
+		}
+	})
 	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}

@@ -189,13 +189,14 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 				return err
 			}
 		}
-		// This lookup is the only stored-grant reuse path: failed-run retry,
-		// identical-call reservation replay, and signed external retry all pass
-		// through it. ResolveOwner replay can return only the already-reserved
-		// attempt, never a new execution. Incomplete evidence is one-time even
-		// when no Finish arrived, so expire it before any Approved selection.
+		// This lookup is the only stored-grant reuse path: failed-run retry
+		// (including terminal native failure), identical-call reservation replay,
+		// and signed external retry all pass through it. ResolveOwner replay can
+		// return only the already-reserved attempt, never a new execution. The
+		// current call also detects incomplete legacy records without the marker.
+		// Expire incomplete evidence before any Approved selection, even without Finish.
 		for _, r := range state.Requests {
-			if r.Fingerprint == fp && r.Status == Approved && r.DirectoryEvidenceIncomplete {
+			if r.Fingerprint == fp && r.Status == Approved && (r.DirectoryEvidenceIncomplete || incompleteDirectorySnapshot(call.Facts)) {
 				if err := expireAtDeadline(state, r, now); err != nil {
 					return err
 				}

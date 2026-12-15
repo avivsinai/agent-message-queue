@@ -79,27 +79,52 @@ func TestDiscoverForCallResolvesDirectoryFacts(t *testing.T) {
 
 type directoryDeadlineContext struct {
 	context.Context
-	done chan struct{}
-	once sync.Once
+	done     chan struct{}
+	once     sync.Once
+	calls    int
+	expireAt int
 }
 
 func (c *directoryDeadlineContext) Done() <-chan struct{} { return c.done }
 
 func (c *directoryDeadlineContext) Err() error {
-	c.once.Do(func() { close(c.done) })
-	return context.DeadlineExceeded
+	c.calls++
+	if c.expireAt > 0 && c.calls >= c.expireAt {
+		c.once.Do(func() { close(c.done) })
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func TestDiscoverForCallDropsLateDirectoryEvidence(t *testing.T) {
-	input, _ := json.Marshal(map[string]string{"command": "cd missing && git status"})
-	ctx := &directoryDeadlineContext{Context: context.Background(), done: make(chan struct{})}
-	facts, err := DiscoverForCall(ctx, gate.Policy{Enabled: true}, gate.Facts{
-		Cwd: t.TempDir(), OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input,
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]string{"command": "cd sub && git status"})
+	newContext := func(expireAt int) *directoryDeadlineContext {
+		return &directoryDeadlineContext{Context: context.Background(), done: make(chan struct{}), expireAt: expireAt}
+	}
+	control := newContext(0)
+	facts, err := DiscoverForCall(control, gate.Policy{Enabled: true}, gate.Facts{
+		Cwd: root, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input,
 	}, QueueScope{})
-	if err != nil || facts.DirectoryResolutionComplete || len(facts.ResolvedDirectories) != 0 {
-		t.Fatalf("late directory discovery = %+v, %v", facts, err)
+	if err != nil || !facts.DirectoryResolutionComplete {
+		t.Fatalf("control directory discovery = %+v, %v", facts, err)
 	}
 	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Allow {
+		t.Fatalf("control directory decision = %+v, %v", result, err)
+	}
+	t.Logf("control context calls=%d", control.calls)
+	late := newContext(control.calls)
+	facts, err = DiscoverForCall(late, gate.Policy{Enabled: true}, gate.Facts{
+		Cwd: root, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input,
+	}, QueueScope{})
+	if err != nil || facts.DirectoryResolutionComplete || len(facts.ResolvedDirectories) != 0 {
+		t.Fatalf("late directory discovery = %+v, %v; control calls=%d", facts, err, control.calls)
+	}
+	result, err = gate.Decide(gate.Policy{Enabled: true}, facts)
 	if err != nil || result.Decision != gate.Ask {
 		t.Fatalf("late directory decision = %+v, %v", result, err)
 	}
