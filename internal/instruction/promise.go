@@ -23,8 +23,8 @@ const (
 
 var ErrPromiseWritesUnavailable = errors.New("promise writes are not available in this release")
 
-// PromiseRedate records why one due time moved. EscalationID is required from
-// the third re-date onward and names the doer's open question to the owner.
+// PromiseRedate records why one due time moved. The reader retains EscalationID
+// as stored; the writer validates the owner question from the third re-date onward.
 type PromiseRedate struct {
 	PreviousDue  string `json:"previous_due"`
 	Reason       string `json:"reason"`
@@ -121,6 +121,7 @@ func applyPromiseAction(lifecycle *Lifecycle, action Action) error {
 		}
 		promise := &lifecycle.Promises[index]
 		if action.Operation == ActionPromiseRedate {
+			// The reader requires a stored ID; the writer validates that question before writing.
 			if len(promise.History) >= 2 && action.EscalationID == "" {
 				return fmt.Errorf("%w: third and later promise re-dates require escalation", ErrConflict)
 			}

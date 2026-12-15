@@ -577,7 +577,7 @@ func problemSeverity(k ProblemKind) int {
 		return 13
 	case ProblemPRCIFailed:
 		return 14
-	case ProblemReplyOverdue, ProblemInstructionOverdue:
+	case ProblemReplyOverdue, ProblemInstructionOverdue, ProblemPromiseOverdue:
 		return 15
 	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead, ProblemMergedPRReviewOpen:
 		return 16

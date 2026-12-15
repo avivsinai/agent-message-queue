@@ -222,15 +222,20 @@ and writes nothing. Closing a promise does not resolve the instruction.
 
 Use `amq instruction promise list --json` at the owner terminal to inspect open
 promises; `--all` includes closed promises and `--instruction` selects one
-instruction. The reader release refuses add, re-date, and close with exit 6 and
-zero new lifecycle entries. This keeps the writer closed until a later release
-carries the reader support.
+instruction. This reader release refuses add, re-date, and close with exit 6
+and zero new lifecycle entries. The writer remains closed until a later
+release; the reader learns the record shape first.
 
 Each re-date requires a reason and appends the previous due time to history.
-The third and every later re-date also requires an escalation question. That
-question must be from the same doer to `user`, remain unanswered and unsettled,
-and carry `context.task_ref` exactly equal to the instruction message ID.
-Missing, answered, settled, unrelated, or wrong-sender questions are refused.
+From the third re-date onward, the reader requires a non-empty escalation ID
+and stores it as given. A missing ID makes only that instruction a history
+error; other instructions still project. The reader does not look up the
+question because its state can change after the re-date.
+
+Before writing a third or later re-date, the writer release must check that the
+question is from the same doer to `user`, is unanswered and unsettled, and
+carries `context.task_ref` exactly equal to the instruction message ID. Missing,
+answered, settled, unrelated, or wrong-sender questions refuse that write.
 
 An open promise is overdue when the current time reaches its due time. The
 `promise_overdue` floor problem starts with `PROMISE OVERDUE` and shows only the

@@ -231,9 +231,9 @@ func writeInstructions(b *strings.Builder, m Model) {
 			if promise.Overdue {
 				label = "PROMISE OVERDUE"
 			}
-			fmt.Fprintf(b, "  %s #%d due %s state=%s: %s\n", label, promise.Number, promise.Due, promise.State, promise.Text)
+			fmt.Fprintf(b, "  %s #%d due %s state=%s: %s\n", label, promise.Number, promise.Due, promise.State, firstLine(promise.Text))
 			for _, redate := range promise.History {
-				fmt.Fprintf(b, "    re-dated from %s at %s: %s\n", redate.PreviousDue, redate.RedatedAt, redate.Reason)
+				fmt.Fprintf(b, "    re-dated from %s at %s: %s\n", redate.PreviousDue, redate.RedatedAt, firstLine(redate.Reason))
 			}
 		}
 	}

@@ -75,10 +75,9 @@ func runInstruction(args []string) error {
 	}
 }
 
-func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFlag *string) (string, bool, error) {
-	// Go's flag parser stops at the first positional. Collect the single ID
+func splitInstructionArgs(fs *flag.FlagSet, args []string) (flagArgs, positionals []string) {
+	// Go's flag parser stops at the first positional. Collect positionals
 	// while retaining every registered flag and its value for the shared parser.
-	var flagArgs, positionals []string
 	literal := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -106,6 +105,11 @@ func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFla
 			flagArgs = append(flagArgs, args[i])
 		}
 	}
+	return flagArgs, positionals
+}
+
+func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFlag *string) (string, bool, error) {
+	flagArgs, positionals := splitInstructionArgs(fs, args)
 	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); err != nil {
 		return "", false, err
 	} else if handled {

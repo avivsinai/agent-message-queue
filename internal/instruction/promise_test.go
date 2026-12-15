@@ -26,6 +26,7 @@ func TestPromiseLifecycleProjection(t *testing.T) {
 	add.Reason = "deliver the exact result"
 	writeActionHistory(t, root, add)
 	current := add.MessageID
+	// The reader stores the third escalation ID without requiring a question record.
 	for number, escalation := range []string{"", "", "owner-question"} {
 		redate := promiseTestAction(ActionPromiseRedate, "lead", input.EventID, current, 1)
 		redate.MessageID = "zz-promise-redate-" + string(rune('1'+number))
@@ -88,7 +89,8 @@ func TestPromiseActionConflictsWriteNothing(t *testing.T) {
 		"duplicate number": func(action *Action, _ *Lifecycle) {
 			action.Operation = ActionPromiseAdd
 		},
-		"closed promise": func(_ *Action, lifecycle *Lifecycle) { lifecycle.Promises[0].State = PromiseStateDone },
+		"closed promise":       func(_ *Action, lifecycle *Lifecycle) { lifecycle.Promises[0].State = PromiseStateDone },
+		"terminal instruction": func(_ *Action, lifecycle *Lifecycle) { lifecycle.State = StateDone },
 	} {
 		t.Run(name, func(t *testing.T) {
 			lifecycle := base

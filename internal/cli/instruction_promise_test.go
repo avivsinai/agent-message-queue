@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,25 +33,9 @@ func seedInstructionPromiseCLI(t *testing.T) (string, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: actionID, From: "lead", To: []string{thread.HumanHandle},
-		Thread: instruction.CaptureThread, Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
-		Created: created.Add(time.Minute).Format(time.RFC3339Nano), Refs: []string{input.EventID, promoted.ActionID},
-		Context: map[string]any{instruction.LifecycleContext: map[string]any{
-			"schema": instruction.LifecycleSchema, "operation": instruction.ActionPromiseAdd, "actor": "lead", "channel": instruction.ChannelAgentSession,
-			"instruction_id": input.EventID, "expected_id": promoted.ActionID, "promise": 1, "due": "2026-12-16T18:00:00Z", "trigger": "after review"}}},
-		Body: "deliver the exact result"}
-	data, err := message.MarshalPreserveBody()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{filepath.Join("agents", "lead", "outbox", "sent"), filepath.Join("agents", "user", "inbox", "new")} {
-		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, name, actionID+".md"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeInstructionPromiseRecord(t, root, actionID, created.Add(time.Minute), []string{input.EventID, promoted.ActionID},
+		map[string]any{"schema": instruction.LifecycleSchema, "operation": instruction.ActionPromiseAdd, "actor": "lead", "channel": instruction.ChannelAgentSession,
+			"instruction_id": input.EventID, "expected_id": promoted.ActionID, "promise": 1, "due": "2026-12-16T18:00:00Z", "trigger": "after review"}, "deliver the exact result")
 	return root, input.EventID, actionID
 }
 
@@ -67,8 +52,54 @@ func TestInstructionPromiseList(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &entries); err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].InstructionID != id || entries[0].Promise.Text != "deliver the exact result" || entries[0].Promise.Due != "2026-12-16T18:00:00Z" {
+	if len(entries) != 1 || entries[0].InstructionID != id || entries[0].Promise == nil || entries[0].Promise.Text != "deliver the exact result" || entries[0].Promise.Due != "2026-12-16T18:00:00Z" {
 		t.Fatalf("promise list = %#v", entries)
+	}
+}
+
+func TestInstructionPromiseListErrorsAndTerminal(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, id, current := seedInstructionPromiseCLI(t)
+	list := func(extra ...string) ([]map[string]any, error) {
+		var out []map[string]any
+		stdout, _, err := captureEnvOutput(t, func() error {
+			return runInstruction(append([]string{"promise", "list", "--root", root, "--me", "user", "--json"}, extra...))
+		})
+		if err == nil {
+			err = json.Unmarshal([]byte(stdout), &out)
+		}
+		return out, err
+	}
+	other := writeInstructionCLICapture(t, root, "captured-other", "other instruction\n", time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC))
+	writeInstructionPromiseRecord(t, root, "zz-stale-resolve", time.Date(2026, 12, 15, 13, 1, 0, 0, time.UTC), []string{other.EventID, "stale-id"},
+		map[string]any{"schema": instruction.LifecycleSchema, "operation": instruction.ActionResolve, "actor": "lead",
+			"channel": instruction.ChannelAgentSession, "instruction_id": other.EventID, "expected_id": "stale-id", "state": "done"}, "")
+	// An unrelated broken record must not hide a healthy promise or its filtered read.
+	if entries, err := list(); err != nil || len(entries) != 2 || entries[0]["instruction_id"] != other.EventID || entries[0]["error_code"] == "" || entries[1]["promise"] == nil {
+		t.Fatalf("list with broken record = %#v, %v", entries, err)
+	}
+	if entries, err := list("--instruction", id); err != nil || len(entries) != 1 || entries[0]["promise"] == nil {
+		t.Fatalf("filtered list = %#v, %v", entries, err)
+	}
+	writeInstructionPromiseRecord(t, root, "zz-resolve-done", time.Now().Add(time.Hour), []string{id, current},
+		map[string]any{"schema": instruction.LifecycleSchema, "operation": instruction.ActionResolve, "actor": "lead",
+			"channel": instruction.ChannelAgentSession, "instruction_id": id, "expected_id": current, "state": "done"}, "")
+	// Default list follows the floor and excludes promises on a terminal instruction.
+	if entries, err := list("--instruction", id); err != nil || len(entries) != 0 {
+		t.Fatalf("open list after done = %#v, %v", entries, err)
+	}
+	if entries, err := list("--instruction", id, "--all"); err != nil || len(entries) != 1 {
+		t.Fatalf("all list after done = %#v, %v", entries, err)
+	}
+}
+
+func TestInstructionPromiseOwnerCannotWrite(t *testing.T) {
+	t.Setenv("AM_ME", "user")
+	root, id, current := seedInstructionPromiseCLI(t)
+	err := runInstruction([]string{"promise", "add", "--root", root, "--me", "user", "--expected", current, "--json", id,
+		"--text", "owner promise", "--due", "2026-12-17T18:00:00Z"})
+	if err == nil || !strings.Contains(err.Error(), "promises are recorded by the instruction assignee") {
+		t.Fatalf("owner promise write = %v", err)
 	}
 }
 
@@ -95,6 +126,25 @@ func TestInstructionPromiseWritesClosed(t *testing.T) {
 				t.Fatalf("project after refused write = %#v, %v", lifecycle, projectErr)
 			}
 		})
+	}
+}
+
+func writeInstructionPromiseRecord(t *testing.T, root, id string, created time.Time, refs []string, context map[string]any, body string) {
+	t.Helper()
+	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: "lead", To: []string{thread.HumanHandle},
+		Thread: instruction.CaptureThread, Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
+		Created: created.UTC().Format(time.RFC3339Nano), Refs: refs, Context: map[string]any{instruction.LifecycleContext: context}}, Body: body}
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Join("agents", "lead", "outbox", "sent"), filepath.Join("agents", "user", "inbox", "new")} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -1913,7 +1913,7 @@ Usage:
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
 The reader release returns action required for add, re-date and close without writing.
-From the third re-date, --escalation names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
+From the third re-date, the reader stores --escalation as given. A writer release validates that it names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
 ```
 
 ## amq thread open

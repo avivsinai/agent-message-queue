@@ -25,7 +25,7 @@ func runInstructionPromise(args []string) error {
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
 The reader release returns action required for add, re-date and close without writing.
-From the third re-date, --escalation names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
+From the third re-date, the reader stores --escalation as given. A writer release validates that it names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
 `)
 		return err
 	}
@@ -40,8 +40,9 @@ From the third re-date, --escalation names the doer's unanswered, unsettled owne
 }
 
 type instructionPromiseListEntry struct {
-	InstructionID string              `json:"instruction_id"`
-	Promise       instruction.Promise `json:"promise"`
+	InstructionID string               `json:"instruction_id"`
+	Promise       *instruction.Promise `json:"promise,omitempty"`
+	ErrorCode     string               `json:"error_code,omitempty"`
 }
 
 func runInstructionPromiseList(args []string) error {
@@ -92,51 +93,32 @@ func runInstructionPromiseList(args []string) error {
 	}
 	entries := []instructionPromiseListEntry{}
 	for _, projection := range projections {
-		if projection.Err != nil {
-			return projection.Err
-		}
 		if filter != "" && projection.Record.MessageID != filter {
 			continue
 		}
-		for _, promise := range projection.Lifecycle.Promises {
-			if !*all && promise.State != instruction.PromiseStateOpen {
+		if projection.Err != nil {
+			if filter != "" {
+				return projection.Err
+			}
+			// One unreadable instruction must not hide every other promise.
+			entries = append(entries, instructionPromiseListEntry{InstructionID: projection.Record.MessageID, ErrorCode: projection.ErrorCode})
+			continue
+		}
+		// The default list uses the same open-promoted rule as the floor.
+		open := projection.Lifecycle.State == instruction.StateOpen && projection.Lifecycle.PromotionID != ""
+		for i := range projection.Lifecycle.Promises {
+			promise := projection.Lifecycle.Promises[i]
+			if !*all && (!open || promise.State != instruction.PromiseStateOpen) {
 				continue
 			}
-			entries = append(entries, instructionPromiseListEntry{InstructionID: projection.Record.MessageID, Promise: promise})
+			entries = append(entries, instructionPromiseListEntry{InstructionID: projection.Record.MessageID, Promise: &promise})
 		}
 	}
 	return writeJSON(os.Stdout, entries)
 }
 
 func parseInstructionPromiseArgs(fs *flag.FlagSet, args []string, usage func()) ([]string, bool, error) {
-	var flagArgs, positionals []string
-	literal := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" && !literal {
-			literal = true
-			continue
-		}
-		if literal || arg == "-" || !strings.HasPrefix(arg, "-") {
-			positionals = append(positionals, arg)
-			continue
-		}
-		flagArgs = append(flagArgs, arg)
-		if strings.Contains(arg, "=") {
-			continue
-		}
-		fl := fs.Lookup(strings.TrimLeft(arg, "-"))
-		if fl == nil {
-			continue
-		}
-		if value, ok := fl.Value.(interface{ IsBoolFlag() bool }); ok && value.IsBoolFlag() {
-			continue
-		}
-		if i+1 < len(args) {
-			i++
-			flagArgs = append(flagArgs, args[i])
-		}
-	}
+	flagArgs, positionals := splitInstructionArgs(fs, args)
 	handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage)
 	return positionals, handled, err
 }
@@ -196,20 +178,15 @@ func runInstructionPromiseAction(common *commonFlags, session string, ignorePin 
 	if err := actorInstructionFlags(common); err != nil {
 		return err
 	}
-	channel := instruction.ChannelAgentSession
 	if common.Me == thread.HumanHandle {
-		channel = instruction.ChannelOwnerTerminal
+		return UsageError("promises are recorded by the instruction assignee")
 	}
-	rootPath, root, err := openInstructionRoot(common, "instruction promise "+operation, session, ignorePin)
+	channel := instruction.ChannelAgentSession
+	_, root, err := openInstructionRoot(common, "instruction promise "+operation, session, ignorePin)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	if common.Me == thread.HumanHandle {
-		if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
-			return err
-		}
-	}
 	admission, err := admitZapGate(root.Base())
 	if err != nil {
 		return err

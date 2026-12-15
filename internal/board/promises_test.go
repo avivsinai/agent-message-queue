@@ -18,7 +18,8 @@ func promiseInstructionForTest(due string) OwnerInstruction {
 }
 
 func TestPromiseFloorRedactsTextAndCloseClears(t *testing.T) {
-	now := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
+	// The due time itself is overdue.
+	now := time.Date(2026, 12, 16, 18, 0, 0, 0, time.UTC)
 	row := promiseInstructionForTest("2026-12-16T18:00:00Z")
 	model := Model{Schema: Schema, Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true, Instructions: []OwnerInstruction{row}}
 	problems, err := Check(model, DefaultConfig(), now)
@@ -96,8 +97,13 @@ func TestPromiseNoticeOncePerDueRevision(t *testing.T) {
 	if report := notify(); report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
 		t.Fatalf("new due did not produce exactly one notice = %+v, calls=%d", report, len(runner.calls))
 	}
+	// A re-date from one past due to another past due is a new incident.
+	due = now.Add(-10 * time.Minute)
+	if report := notify(); report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 3 {
+		t.Fatalf("direct overdue re-date did not produce one notice = %+v, calls=%d", report, len(runner.calls))
+	}
 	row.Promises[0].State = instruction.PromiseStateDone
-	if report := notify(); report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 || len(report.Problems) != 0 {
+	if report := notify(); report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 3 || len(report.Problems) != 0 {
 		t.Fatalf("close did not clear promise = %+v, calls=%d", report, len(runner.calls))
 	}
 }
