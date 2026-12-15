@@ -1,13 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	remotepi "github.com/avivsinai/agent-message-queue/internal/remote/pi"
 )
 
 // promptHookBudget bounds the prompt hook's whole run: the read of its input
@@ -56,6 +60,44 @@ func promptHook(home string, stdin io.Reader, stdout io.Writer, newMessageID fun
 	return 0
 }
 
+// OpenPiPromptCapture consents and opens the exact capture connection before
+// the helper reads any owner words from stdin.
+func OpenPiPromptCapture(root, sessionID, target, generation string, deadline time.Time) (promptCaptureChannel, error) {
+	endpoints := remotepi.PromptEndpoints(root, sessionID, target, generation)
+	if len(endpoints) == 0 {
+		return nil, errors.New("capture endpoint refused")
+	}
+	left := time.Until(deadline)
+	if left <= 0 {
+		return nil, errors.New("capture deadline expired")
+	}
+	ep := endpoints[0]
+	probe := ipc.PromptRequest{TargetID: ep.Target, Instance: ep.Instance,
+		NativeSession: sessionID, Harness: "pi", Mode: "interactive", CaptureProbe: true,
+		WaitMS: int(left / time.Millisecond)}
+	capture, reply, err := openPromptCapture(ep.StateDir, probe, left)
+	if err != nil {
+		return nil, err
+	}
+	if capture == nil || !reply.Capture {
+		return nil, errors.New("capture consent refused")
+	}
+	return capture, nil
+}
+
+// SendPiPrompt sends words only on an already-consented connection.
+func SendPiPrompt(root, sessionID, target, generation, words string, capture promptCaptureChannel, deadline time.Time) string {
+	at := time.Now().UTC()
+	eventID, err := format.NewMessageID(at)
+	if err != nil {
+		_ = capture.Close()
+		return "refused"
+	}
+	in := claude.PromptHookInput{SessionID: sessionID, Harness: "pi", Mode: "interactive", Words: words,
+		EventID: eventID, ObservedAt: at.Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
+	return reportPromptCapture(capture, target, generation, in, io.Discard, deadline).captureStatus
+}
+
 // reportPrompt reports the prompt in to every endpoint that serves its
 // session and prints the text the first one gives, all within deadline, the
 // one deadline of the hook's run: the discovery of the endpoints spends it
@@ -64,54 +106,99 @@ func promptHook(home string, stdin io.Reader, stdout io.Writer, newMessageID fun
 func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writer, deadline time.Time) {
 	stub := in.StubID
 	for _, ep := range claude.PromptEndpoints(home, in.SessionID) {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return
-		}
-		captureRequest := ipc.PromptRequest{
-			TargetID: ep.Target, Instance: ep.Instance, NativeSession: in.SessionID,
-			Mode: in.Mode, WaitMS: int(left / time.Millisecond),
-			Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
-		}
-		if in.Words != "" {
-			if err := ipc.ValidatePromptRequest(captureRequest); err != nil {
-				_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", ep.Target, err)
-				continue
-			}
-		}
-		probe := ipc.PromptRequest{
-			TargetID: ep.Target, Instance: ep.Instance, NativeSession: in.SessionID,
-			Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond), CaptureProbe: true,
-		}
-		var reply ipc.PromptReply
-		var err error
-		var capture *ipc.PromptCaptureSession
-		if in.Words != "" && in.EventID != "" && in.SourceBodySHA256 != "" {
-			capture, reply, err = ipc.OpenPromptCapture(ep.StateDir, probe, left)
-		} else {
-			reply, err = ipc.Prompt(ep.StateDir, probe, left)
-		}
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", ep.Target, err)
-			continue
-		}
-		if reply.Text != "" && stub != "" {
-			_, _ = stdout.Write(claude.PromptHookOutput(stub, reply.Text))
-			// The other endpoints still get the report, with no stub.
-			stub = ""
-		}
-		if capture == nil {
-			continue
-		}
-		left = time.Until(deadline)
-		if left <= 0 {
-			_ = capture.Close()
-			return
-		}
-		captureRequest.WaitMS = int(left / time.Millisecond)
-		_, err = capture.Send(captureRequest, left)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "amq-remote: capture report to %s failed: %v\n", ep.Target, err)
+		stub = reportPromptEndpoint(ep.StateDir, ep.Target, ep.Instance, in, stub, stdout, stderr, deadline)
+	}
+}
+
+func reportPromptEndpoint(stateDir, target, instance string, in claude.PromptHookInput, stub string, stdout, stderr io.Writer, deadline time.Time) string {
+	reply := reportPromptEndpointStatus(stateDir, target, instance, in, stub, stdout, stderr, deadline)
+	return reply.stub
+}
+
+type promptEndpointResult struct{ stub, captureStatus string }
+
+type promptCaptureChannel interface {
+	Send(ipc.PromptRequest, time.Duration) (ipc.PromptReply, error)
+	Close() error
+}
+
+var openPromptCapture = func(stateDir string, req ipc.PromptRequest, within time.Duration) (promptCaptureChannel, ipc.PromptReply, error) {
+	capture, reply, err := ipc.OpenPromptCapture(stateDir, req, within)
+	if capture == nil {
+		return nil, reply, err
+	}
+	return capture, reply, err
+}
+
+func reportPromptEndpointStatus(stateDir, target, instance string, in claude.PromptHookInput, stub string, stdout, stderr io.Writer, deadline time.Time) promptEndpointResult {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return promptEndpointResult{stub: stub}
+	}
+	captureRequest := ipc.PromptRequest{
+		TargetID: target, Instance: instance, NativeSession: in.SessionID,
+		Harness: in.Harness, Mode: in.Mode, WaitMS: int(left / time.Millisecond),
+		Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
+	}
+	if in.Words != "" {
+		if err := ipc.ValidatePromptRequest(captureRequest); err != nil {
+			_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", target, err)
+			return promptEndpointResult{stub: stub}
 		}
 	}
+	probe := ipc.PromptRequest{
+		TargetID: target, Instance: instance, NativeSession: in.SessionID,
+		Harness: in.Harness, Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond), CaptureProbe: true,
+	}
+	var reply ipc.PromptReply
+	var err error
+	var capture promptCaptureChannel
+	if in.Words != "" && in.EventID != "" && in.SourceBodySHA256 != "" {
+		capture, reply, err = openPromptCapture(stateDir, probe, left)
+	} else {
+		reply, err = ipc.Prompt(stateDir, probe, left)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", target, err)
+		return promptEndpointResult{stub: stub, captureStatus: "refused"}
+	}
+	if reply.Text != "" && stub != "" {
+		_, _ = stdout.Write(claude.PromptHookOutput(stub, reply.Text))
+		stub = ""
+	}
+	if capture == nil {
+		status := "refused"
+		if err != nil {
+			status = "unknown"
+		}
+		return promptEndpointResult{stub: stub, captureStatus: status}
+	}
+	return reportPromptCapture(capture, target, instance, in, stderr, deadline, stub)
+}
+
+func reportPromptCapture(capture promptCaptureChannel, target, instance string, in claude.PromptHookInput, stderr io.Writer, deadline time.Time, stub ...string) promptEndpointResult {
+	remainingStub := ""
+	if len(stub) > 0 {
+		remainingStub = stub[0]
+	}
+	left := time.Until(deadline)
+	if left <= 0 {
+		_ = capture.Close()
+		return promptEndpointResult{stub: remainingStub, captureStatus: "unknown"}
+	}
+	captureRequest := ipc.PromptRequest{
+		TargetID: target, Instance: instance, NativeSession: in.SessionID,
+		Harness: in.Harness, Mode: in.Mode, WaitMS: int(left / time.Millisecond),
+		Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
+	}
+	contentReply, err := capture.Send(captureRequest, left)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "amq-remote: capture report to %s outcome unknown: %v\n", target, err)
+		return promptEndpointResult{stub: remainingStub, captureStatus: "unknown"}
+	}
+	status := contentReply.CaptureStatus
+	if status == "" {
+		status = "unknown"
+	}
+	return promptEndpointResult{stub: remainingStub, captureStatus: status}
 }

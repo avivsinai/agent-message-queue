@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,20 +48,27 @@ func TestInstructionRetentionFlagsRejectInvalidValues(t *testing.T) {
 	}
 }
 
-func TestInstructionConfigureRejectsPiCapture(t *testing.T) {
+func TestInstructionConfigureAcceptsExactPiCapture(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	err := runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--harness", "pi",
-		"--native-session", "sess-abc", "--target-id", "pi:lead", "--instance", "inst-abc", "--enable", "--json"})
-	if err == nil || !strings.Contains(err.Error(), "pi capture is not supported yet") {
-		t.Fatalf("Pi configuration error = %v", err)
+	if err := runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--harness", "pi",
+		"--native-session", "2026-12-15T00-00-00-000Z_01234567-0123-0123-0123-0123456789ab", "--target-id", "pi:lead", "--instance", "inst-abc", "--enable", "--json"}); err != nil {
+		t.Fatalf("configure exact Pi capture: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "agents", "lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(err) {
-		t.Fatalf("Pi configuration wrote capture settings: %v", err)
+	data, err := os.ReadFile(filepath.Join(root, "agents", "lead", "extensions", "instructions", "capture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg instruction.CaptureConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Enabled || cfg.Harness != "pi" || cfg.TargetID != "pi:lead" || cfg.Instance != "inst-abc" {
+		t.Fatalf("Pi capture configuration = %#v", cfg)
 	}
 }
 
