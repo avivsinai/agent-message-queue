@@ -60,6 +60,30 @@ func TestBuildAMQSeatsOfABaseQueueAppear(t *testing.T) {
 	}
 }
 
+func TestInvalidBaseMailboxKeepsSessionShape(t *testing.T) {
+	res := BuildAMQ(AMQCapture{
+		Env:         []byte(`{"base_root":"/q","project":"p","peers":{}}`),
+		SessionList: []byte(`{"sessions":[],"base":{"path":"/q","agents":["alice","--session"]}}`),
+		Who:         []byte(`[{"name":"","agents":[{"handle":"alice"},{"handle":"--session"}]}]`),
+		Doctor: map[string][]byte{"": []byte(`{"ops":{"agents":[
+			{"handle":"alice","unread_count":0},
+			{"handle":"--session","unread_count_error":"invalid mailbox"}
+		]}}`)},
+		DoctorErr:  map[string]error{},
+		ThreadOpen: []byte(`{"schema":"amq/thread-open/v1","items":[]}`),
+		ObservedAt: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC),
+	})
+	if res.ReadFailed || res.Coverage.Skipped != 1 || res.Coverage.Detail != "1 invalid mailbox name" {
+		t.Fatalf("base read = %+v", res)
+	}
+	if len(res.Roster) != 1 || res.Roster[0].Handle != "alice" || res.Roster[0].Session != "" {
+		t.Fatalf("base roster = %+v", res.Roster)
+	}
+	if len(res.AMQ.Sessions) != 1 || len(res.AMQ.Sessions[0].Agents) != 0 {
+		t.Fatalf("base session shape changed: %+v", res.AMQ.Sessions)
+	}
+}
+
 // Codex review, lqdo round 1: an amq that already emits eligible_count
 // and passive_count but not yet the new eligible age field (a mixed
 // upgrade) must not zero out the age and silently disable the stall
