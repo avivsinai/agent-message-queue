@@ -332,6 +332,16 @@ Correcting the trailer restores the normal joined card.
 
 ## Inbox
 
+Open agent question dialogs show their ordinary options and free-text answer
+control. A board answer uses the existing write-token, Host and Origin checks,
+then revalidates the open phase, exact request digest and selected choice
+before one exclusive answer create. Permission Deny takes two clicks. Permission
+Allow and every one-way answer are refused without a file until signed owner
+approval is available. "Answer in terminal" writes nothing. A corrupt request,
+answer or resolution is terminal-only and does not hide other dialogs. Board
+models omit tool input, private roots and request digests; permission cards
+show only fixed text and Deny.
+
 Pending one-way tool approvals use the same owner-action controls as other
 Inbox items, but never turn agent text into authority. The board derives
 queue roster or exact native-binding membership, the tool-call ID and
@@ -357,7 +367,8 @@ The Inbox is what waits on the owner, by one rule:
    that no closer closed, opened within `obligation_max_age`, default 14 d);
 2. a card under Needs you: an open bead of type `decision`, an in-progress
    bead with a human assignee, or work whose blocker needs a human;
-3. a seat whose terminal holds a prompt marker past `dialog_wait`.
+3. a verified open agent dialog, or a seat whose terminal holds a prompt
+   marker past `dialog_wait`.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,

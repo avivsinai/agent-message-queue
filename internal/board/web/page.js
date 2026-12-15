@@ -1491,7 +1491,7 @@
     var auditChoices = new WeakMap();
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
-    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval]"); }
+    function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
       var findings = [];
@@ -1505,7 +1505,7 @@
       if (!complete || !findings.length) { return null; }
       return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
     }
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], .own-words textarea"); }
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
@@ -1585,6 +1585,59 @@
         } else { unconfirmed(); }
       } catch (_) { unconfirmed(); }
       finally { button.removeAttribute("aria-busy"); }
+    });
+    content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-dialog-option], [data-dialog-text], [data-dialog-deny]");
+      if (!button) { return; }
+      var row = button.closest("[data-dialog-item]");
+      if (!row || button.disabled || row.dataset.delivery === "sending") { return; }
+      if (stale(row)) { delete row.dataset.dialogConfirm; button.textContent = "Deny"; return; }
+      var denial = button.dataset.dialogDeny !== undefined;
+      if (denial && row.dataset.dialogConfirm !== button.dataset.dialogDeny) {
+        row.dataset.dialogConfirm = button.dataset.dialogDeny;
+        button.textContent = "Confirm denial";
+        result(row, "Confirm denial of this permission request.", "No request has been sent.", false);
+        return;
+      }
+      var dialogID = row.dataset.dialogItem.slice("agent-dialog/".length);
+      var payload = {action: "dialog.answer", item: row.dataset.dialogItem, expect: row.dataset.dialogDigest};
+      if (button.dataset.dialogOption !== undefined) { payload.option = button.dataset.dialogOption; }
+      else if (denial) { payload.option = button.dataset.dialogDeny; }
+      else {
+        payload.text = row.querySelector(".own-words textarea").value;
+        if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
+      }
+      var label = button.textContent;
+      function failed(message) {
+        delete row.dataset.delivery; delete row.dataset.dialogConfirm;
+        button.textContent = label;
+        disable(row, false);
+        result(row, message, "The dialog remains authoritative. Update before retrying.", true);
+      }
+      function unconfirmed() {
+        row.dataset.delivery = "unconfirmed"; delete row.dataset.dialogConfirm;
+        button.textContent = label;
+        disable(row, false);
+        result(row, "Answer unconfirmed. Update to inspect the dialog state.", "Do not repeat a choice without checking it.", true);
+      }
+      if (!navigator.onLine) { failed("Not recorded: the board server did not answer."); return; }
+      row.dataset.delivery = "sending";
+      disable(row, true);
+      button.textContent = "Sending…";
+      button.setAttribute("aria-busy", "true");
+      result(row, "Recording answer…", "The exact request digest is sent.", false);
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.ok && reply.id === dialogID) {
+          row.dataset.delivery = "sent";
+          row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
+          result(row, "Answer recorded: " + (payload.option || payload.text) + ".", "Update shows the dialog outcome.", false);
+        } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
+          failed("Not recorded: " + reply.reason + ".");
+        } else { unconfirmed(); }
+      } catch (_) { unconfirmed(); }
+      finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
     content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-option], [data-answer], [data-audit-submit], [data-audit-decline]");
@@ -1686,7 +1739,7 @@
           row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
         }
         row.querySelector(".answer-controls").hidden = false;
-        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action]").forEach(function (node) { node.hidden = false; });
+        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], [data-dialog-option], [data-dialog-text], [data-dialog-deny]").forEach(function (node) { node.hidden = false; });
         stale(row);
       });
     };

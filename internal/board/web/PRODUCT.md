@@ -66,6 +66,10 @@ structured identity controls how source records are grouped.
   says **Away until**; after return, **Decided while you were away** groups
   lead and standing-order agent decisions from the period until each paused
   overrule window closes. Phone mentions and the original phone deadline stay.
+  Open agent questions accept ordinary choices and free text against the exact
+  request digest. Permission Deny takes two clicks; Allow and one-way answers
+  need signed owner approval. Corrupt dialogs and "Answer in terminal" write
+  nothing, and one corrupt dialog never hides the others.
 - Flow shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
