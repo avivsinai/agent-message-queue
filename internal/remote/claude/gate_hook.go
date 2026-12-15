@@ -129,6 +129,11 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if selfTest {
 		return writeGateDecision(stdout, result)
 	}
+	if result.NoOwnerApproval {
+		// A local policy refusal: no approval state, learning question or external notice.
+		gatelog.Log(home, in.ToolName, result)
+		return writeGateDecision(stdout, result)
+	}
 	now := time.Now()
 	call := actiongate.Call{
 		Actor: scope.actor, Policy: scope.policy, Facts: facts, Match: result, ToolCallID: in.ToolUseID,
