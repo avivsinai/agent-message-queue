@@ -30,8 +30,6 @@ func (File) Inject(ctx context.Context, target string, payload string) error {
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	if _, err := file.WriteString(payload + "\n"); err != nil {
-		return err
-	}
-	return file.Chmod(0o600)
+	_, err = file.WriteString(payload + "\n")
+	return err
 }

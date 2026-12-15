@@ -36,7 +36,8 @@ func (File) Capability() Capability {
 // Registration persists this value, so a later launchd invocation cannot
 // reinterpret a relative target from a different working directory. Resolving
 // existing symlinks also keeps lexical and symlink aliases from claiming the
-// same destination independently.
+// same destination independently. Executable targets are refused where Go
+// exposes execute permission bits; existing sinks are never chmodded.
 func (File) NormalizeTarget(target string) (string, error) {
 	if target == "" {
 		return "", errors.New("file adapter target is required")
@@ -57,8 +58,11 @@ func (File) NormalizeTarget(target string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("inspect resolved file adapter target: %w", err)
 		}
-		if info.IsDir() {
-			return "", fmt.Errorf("file adapter target %q is a directory", resolved)
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("file adapter target %q must be a regular file: %w", resolved, ErrTargetNotRegular)
+		}
+		if info.Mode().Perm()&0o111 != 0 {
+			return "", fmt.Errorf("file adapter target %q must not be an executable", resolved)
 		}
 		return filepath.Clean(resolved), nil
 	}
