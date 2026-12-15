@@ -236,6 +236,39 @@ func TestFailedCompletionReplayAfterOneTimeExpiry(t *testing.T) {
 	}
 }
 
+func TestChangedFactsCannotReallocateActiveOneTimeIdentity(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+	facts.ToolInput = json.RawMessage(`{"command":"cd missing && rm -f ../x"}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	facts = gatefacts.ResolveDirectories(ctx, facts)
+	call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-active-one-time", PermissionMode: "default"}
+	call.Match, _ = gate.Decide(policy, facts)
+	s := newTestStore(t)
+	first, err := s.Prepare(call, testTime)
+	if err != nil || first.Decision != gate.Ask {
+		t.Fatalf("first request = %+v, %v", first, err)
+	}
+	approve(t, s, call, first.RequestID, dialog.ByBuzz)
+	changed := call
+	changed.Facts.Repository.CurrentBranch = "different-branch"
+	changed.Match, _ = gate.Decide(policy, changed.Facts)
+	got, err := s.Prepare(changed, testTime.Add(4*time.Second))
+	if err != nil || got.Decision != gate.Deny || got.RequestID != first.RequestID || requestCountAt(t, s, testTime.Add(4*time.Second)) != 1 {
+		t.Fatalf("changed active replay = %+v, %v; want denial on original", got, err)
+	}
+	original, err := s.View(first.RequestID, testTime.Add(4*time.Second))
+	if err != nil || original.Status != Approved || original.ActiveAttempt != original.Attempt {
+		t.Fatalf("original active approval = %+v, %v", original, err)
+	}
+	fresh := changed
+	fresh.ToolCallID = "tool-active-one-time-fresh"
+	if got, err := s.Prepare(fresh, testTime.Add(5*time.Second)); err != nil || got.Decision != gate.Ask || got.RequestID == first.RequestID {
+		t.Fatalf("fresh call with changed facts = %+v, %v", got, err)
+	}
+}
+
 func TestOneTimeReplayAfterSuccessStaysBound(t *testing.T) {
 	for _, test := range []struct {
 		name          string

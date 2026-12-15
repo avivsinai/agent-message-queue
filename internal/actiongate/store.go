@@ -202,37 +202,39 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 				}
 			}
 		}
-		var closedReplay *Request
+		var identityReplay *Request
 		for _, r := range state.Requests {
-			if r.Status != Expired && r.Status != Spent || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
+			activeChanged := r.Status == Approved && r.Fingerprint != fp
+			closed := r.Status == Expired || r.Status == Spent
+			if !activeChanged && !closed || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
 				r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness ||
 				!r.DirectoryEvidenceIncomplete && !incompleteDirectorySnapshot(call.Facts) {
 				continue
 			}
 			attempt := state.attempt(r.Attempt)
 			if attempt == nil {
-				return fmt.Errorf("closed one-time approval has no current audit attempt")
+				return fmt.Errorf("one-time approval has no current audit attempt")
 			}
 			if attempt.ToolCall != call.ToolCallID {
 				continue
 			}
-			if closedReplay != nil {
+			if identityReplay != nil {
 				return fmt.Errorf("two one-time approvals match one completion identity")
 			}
 			copy := r
-			closedReplay = &copy
+			identityReplay = &copy
 		}
-		if closedReplay != nil {
-			// A completion identity stays bound to its original one-time record.
+		if identityReplay != nil {
+			// Stable completion identity precedes mutable fingerprint selection.
 			// Only a fresh tool call may create another request.
 			id, err := newAttemptID()
 			if err != nil {
 				return err
 			}
 			reason := "one-time approval replay requires a fresh tool call"
-			a := appendAttempt(state, *closedReplay, call.ToolCallID, now, gate.Deny, reason, "", id)
-			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: closedReplay.Action, Target: closedReplay.Target,
-				RequestID: closedReplay.ID, AttemptID: a.ID, Fingerprint: closedReplay.Fingerprint, ExpiresAt: closedReplay.ExpiresAt}
+			a := appendAttempt(state, *identityReplay, call.ToolCallID, now, gate.Deny, reason, "", id)
+			auth = Authorization{Decision: gate.Deny, Reason: reason, Action: identityReplay.Action, Target: identityReplay.Target,
+				RequestID: identityReplay.ID, AttemptID: a.ID, Fingerprint: identityReplay.Fingerprint, ExpiresAt: identityReplay.ExpiresAt}
 			return nil
 		}
 		if external != nil {
