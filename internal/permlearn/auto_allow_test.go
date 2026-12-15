@@ -280,6 +280,7 @@ func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
 		allow   bool
 	}{
 		{name: "plain fetch", command: "git fetch", allow: true},
+		{name: "quoted fetch", command: "git \"fetch\""},
 		{name: "plain make", command: "make test", allow: true},
 		{name: "package arguments", command: "go test ./..."},
 		{name: "process arguments", command: "kill 1234"},
