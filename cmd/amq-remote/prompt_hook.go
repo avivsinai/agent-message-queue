@@ -173,14 +173,18 @@ func reportPromptEndpointStatus(stateDir, target, instance string, in claude.Pro
 		}
 		return promptEndpointResult{stub: stub, captureStatus: status}
 	}
-	return reportPromptCapture(capture, target, instance, in, stderr, deadline)
+	return reportPromptCapture(capture, target, instance, in, stderr, deadline, stub)
 }
 
-func reportPromptCapture(capture promptCaptureChannel, target, instance string, in claude.PromptHookInput, stderr io.Writer, deadline time.Time) promptEndpointResult {
+func reportPromptCapture(capture promptCaptureChannel, target, instance string, in claude.PromptHookInput, stderr io.Writer, deadline time.Time, stub ...string) promptEndpointResult {
+	remainingStub := ""
+	if len(stub) > 0 {
+		remainingStub = stub[0]
+	}
 	left := time.Until(deadline)
 	if left <= 0 {
 		_ = capture.Close()
-		return promptEndpointResult{captureStatus: "unknown"}
+		return promptEndpointResult{stub: remainingStub, captureStatus: "unknown"}
 	}
 	captureRequest := ipc.PromptRequest{
 		TargetID: target, Instance: instance, NativeSession: in.SessionID,
@@ -190,11 +194,11 @@ func reportPromptCapture(capture promptCaptureChannel, target, instance string, 
 	contentReply, err := capture.Send(captureRequest, left)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "amq-remote: capture report to %s outcome unknown: %v\n", target, err)
-		return promptEndpointResult{captureStatus: "unknown"}
+		return promptEndpointResult{stub: remainingStub, captureStatus: "unknown"}
 	}
 	status := contentReply.CaptureStatus
 	if status == "" {
 		status = "unknown"
 	}
-	return promptEndpointResult{captureStatus: status}
+	return promptEndpointResult{stub: remainingStub, captureStatus: status}
 }
