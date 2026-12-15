@@ -207,6 +207,12 @@ key("1"); key("Enter"); pagehide();
 assert.deepStrictEqual(sends[3], {label:"Allow deploy", keepalive:true}, "pagehide did not flush with keepalive");
 tick(15000);
 assert.strictEqual(sends.length, 4, "pagehide and the timer both sent");
+newRow("one-way");
+key("1"); key("Enter"); pagehide(); tick(15000);
+assert.strictEqual(sends.length, 4, "pagehide sent a one-way answer early");
+newRow("");
+key("2"); key("Enter"); pagehide(); tick(15000);
+assert.strictEqual(sends.length, 4, "pagehide sent a denial early");
 
 // Replacing the view keeps the persistent content listener alive.
 inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return this.rows;},
@@ -270,6 +276,21 @@ assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener
   click(undo); tick(15000);
   assert.ok(result.textContent.includes("cancelled"), "Undo button did not cancel");
 }
+
+newRow("");
+window.amqInboxKeys.restoreOption(row, "Deny deploy");
+assert.strictEqual(row.dataset.armedOption, "2", "the unchanged option was not restored");
+const beforeRestore = sends.length;
+key("Enter"); tick(15000);
+assert.strictEqual(sends.length, beforeRestore + 1, "the restored answer did not send");
+assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "restoration changed the armed answer");
+
+newRow("");
+window.amqInboxKeys.restoreOption(row, "No longer offered");
+const beforeReselect = sends.length;
+key("Enter"); tick(15000);
+assert.strictEqual(sends.length, beforeReselect, "a replaced option fell back to the recommendation");
+assert.strictEqual(row.dataset.reselectRequired, "true", "a missing option did not require reselection");
 
 newRow("");
 key("Enter");

@@ -1645,7 +1645,7 @@
       }
       var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
       if (window.amqInboxKeys) {
-        window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel);
+        window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, button.hasAttribute("data-deny"));
       } else { sendAnswer(false); }
     });
     content.addEventListener("click", async function (event) {
@@ -1685,14 +1685,20 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    restoreReplacedInbox = function (focusIndex) {
+    restoreReplacedInbox = function (focusIndex, armedAnswers) {
       var currentRows = rows();
+      var currentInbox = document.getElementById("view-inbox");
+      var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
       // A settled card can disappear. Keep keyboard focus at the same position.
-      if (focusIndex >= 0 && !document.getElementById(saved.focus) && currentRows.length) {
-        currentRows[Math.min(focusIndex, currentRows.length - 1)].focus();
+      if (focusIndex >= 0 && !document.getElementById(saved.focus) && currentQuestions.length) {
+        currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)].focus();
       }
       restoreAwayControls();
       currentRows.forEach(function (row) {
+        if (armedAnswers && armedAnswers.has(row.dataset.question)) {
+          var restored = window.amqInboxKeys && window.amqInboxKeys.restoreOption(row, armedAnswers.get(row.dataset.question));
+          if (!restored) { row.dataset.reselectRequired = "true"; }
+        }
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
         if (copies) {
@@ -1750,8 +1756,13 @@
   }
   function applyFreshPage(page) {
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
-    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]"));
+    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
     var focusIndex = cards.indexOf(document.activeElement);
+    var armedAnswers = new Map();
+    cards.forEach(function (row) {
+      var selected = row.querySelectorAll("[data-option]")[Number(row.dataset.armedOption) - 1];
+      if (selected) { armedAnswers.set(row.dataset.question, selected.dataset.option); }
+    });
     save();
     var dispatchForms = new Map();
     sendForms = new Map();
@@ -1799,6 +1810,7 @@
       if (before && after) { before.replaceWith(after); }
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
+    document.body.dataset.answerHoldMs = page.document.body.dataset.answerHoldMs;
     snapshot = page.model;
     document.title = page.document.title;
     secondary = document.querySelector(".secondary-nav");
@@ -1816,7 +1828,7 @@
     });
     restoreOrderControls();
     restoreReplacedControls();
-    restoreReplacedInbox(focusIndex);
+    restoreReplacedInbox(focusIndex, armedAnswers);
     restoreContentState(true);
     syncOwnerNoticeButton();
     notifyOwnerItems();

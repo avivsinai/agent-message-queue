@@ -26,9 +26,19 @@
       button.classList.toggle("is-armed", armed);
       button.setAttribute("aria-pressed", String(armed));
     });
+    delete row.dataset.reselectRequired;
     row.dataset.armedOption = String(n);
     status(row, "Option " + n + " armed: " + buttons[n - 1].dataset.option + ". Enter sends.");
     return true;
+  }
+  function restoreOption(row, label) {
+    var buttons = options(row);
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].dataset.option === label) { armOption(row, i + 1); return true; }
+    }
+    row.dataset.reselectRequired = "true";
+    status(row, "Options changed. Pick 1-9 first.");
+    return false;
   }
   function armedOption(row) {
     var n = Number(row.dataset.armedOption);
@@ -45,7 +55,7 @@
 
   // holdThenSend keeps the answer local until the hold ends. The caller owns
   // the existing POST; keepalive is true only when pagehide flushes it.
-  function holdThenSend(row, ms, send, label) {
+  function holdThenSend(row, ms, send, label, deny) {
     if (holds.has(row)) { return holds.get(row); }
     if (!(ms > 0)) {
       send(false);
@@ -85,13 +95,13 @@
       cleanup();
       send(keepalive === true);
     }
-    var controller = {cancel: cancel, flush: flush};
+    var controller = {cancel: cancel, flush: flush, deny: deny === true};
     holds.set(row, controller);
     timer = window.setTimeout(function () { flush(false); }, ms);
     return controller;
   }
 
-  window.amqInboxKeys = {holdThenSend: holdThenSend, pending: function () { return holds.size > 0; }};
+  window.amqInboxKeys = {holdThenSend: holdThenSend, restoreOption: restoreOption, pending: function () { return holds.size > 0; }};
   var inbox = document.getElementById("view-inbox");
   var content = document.getElementById("content");
   if (!inbox || !inbox.dataset.writeToken || !content) { return; }
@@ -118,7 +128,7 @@
       if (armOption(row, Number(key))) { event.preventDefault(); }
     } else if (key === "Enter" && event.target === row) {
       var button = armedOption(row);
-      if (!button && row.dataset.door !== "one-way") {
+      if (!button && !row.dataset.reselectRequired && row.dataset.door !== "one-way") {
         button = row.querySelector(".recommended-choice[data-option]");
         if (button && button.hasAttribute("data-deny")) { button = null; }
       }
@@ -149,6 +159,9 @@
     if (hold) { event.preventDefault(); hold.cancel(); }
   });
   window.addEventListener("pagehide", function () {
-    holds.forEach(function (hold) { hold.flush(true); });
+    holds.forEach(function (hold, row) {
+      if (row.dataset.door === "one-way" || hold.deny) { hold.cancel(); }
+      else { hold.flush(true); }
+    });
   });
 }());

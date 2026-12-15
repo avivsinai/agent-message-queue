@@ -47,13 +47,20 @@ function sendForm(view, handle) {
   return element({view, dataset:{ownerSend:"", session:"", handle}, text, kind,
     querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
 }
-function inboxRow(id) {
+function inboxRow(id, labels) {
   const controls = element();
   const result = element(), note = element();
+  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}}));
   return element({id:id || "question-1", dataset:{question:"question-1"}, staleCalls:0,
     closest(s){return s === ".view" ? this.view : null;},
     querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; return null;},
-    querySelectorAll(){return [];}});
+    querySelectorAll(s){return s === "[data-option]" ? buttons : [];}});
+}
+function toolRow(id) {
+  const row = inboxRow(id);
+  delete row.dataset.question;
+  row.dataset.toolApproval = "tool-1";
+  return row;
 }
 function launchRow(view) {
   const result = element();
@@ -102,13 +109,14 @@ function inboxView(rows) {
   let node;
   node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
-    querySelectorAll(s){return s.includes("[data-question]") ? rows : [];},
+    querySelectorAll(s){if (s === "[data-question]") return rows.filter(row => row.dataset.question); return s.includes("[data-question]") ? rows : [];},
     replaceWith(next){if (activeElement && activeElement.closest && activeElement.closest(".view") === node) activeElement = document.body; currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   rows.forEach(function(row){row.view = node;});
   return node;
 }
 const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]);
-const thirdInbox = inboxView([inboxRow("question-old")]), fourthInbox = inboxView([inboxRow("question-next")]);
+const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-old", ["Different"])]);
+const fourthInbox = inboxView([inboxRow("question-next"), toolRow("tool-new")]);
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
@@ -117,14 +125,14 @@ const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2
 const nextModel = {generation:2, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
-  body:{dataset:{defaultView:"flow"}}, documentElement:{},
+  body:{dataset:{defaultView:"flow", answerHoldMs:"20000"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
   title:"demo · AMQ",
-  body:{dataset:{defaultView:"flow"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
+  body:{dataset:{defaultView:"flow", answerHoldMs:"15000"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
   get activeElement(){return activeElement;}, set activeElement(node){activeElement = node;},
   querySelector(s){
     if (s === ".view:not([hidden]) .view-search") return currentViews[0].search;
@@ -137,6 +145,7 @@ const document = {
   },
   querySelectorAll(s){
     if (s === ".view" || s === "main#content > section.view") return currentViews;
+    if (s === "#view-inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
     if (s === "#view-inbox [data-question], #view-inbox [data-overrule]" || s === "#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval]") return currentViews[1].rows;
     if (s === ".view-search") return [currentViews[0].search];
     if (s === "#refresh, #sidebar-refresh") return [refresh];
@@ -175,7 +184,11 @@ const window = {
   setTimeout(){return 0;}, setInterval(fn, ms){if (ms === 15000) poll = fn; return 0;},
   addEventListener(name, fn){if (name === "amq-hold-end") holdEnd = fn;},
   matchMedia(){return {matches:false, addEventListener(){}};},
-  amqInboxKeys:{pending(){return holdPending;}}
+  amqInboxKeys:{pending(){return holdPending;}, restoreOption(row, label){
+    const buttons = row.querySelectorAll("[data-option]"), index = buttons.findIndex(button => button.dataset.option === label);
+    if (index < 0) { row.dataset.reselectRequired = "true"; return false; }
+    delete row.dataset.reselectRequired; row.dataset.armedOption = String(index + 1); return true;
+  }}
 };
 const context = {
   document, window, console, Map, WeakMap, JSON, Date, Promise, Error, history:{},
@@ -196,6 +209,7 @@ vm.createContext(context);
 vm.runInContext(SOURCE, context);
 (async function(){
   oldView.search.value = "needle";
+  row.dataset.armedOption = "2";
   activeElement = oldView.button;
   assert.strictEqual(typeof poll, "function", "live poll was not registered");
   await poll();
@@ -205,6 +219,8 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(newView.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
+  assert.strictEqual(nextInbox.rows[0].dataset.armedOption, "2", "the armed option was lost on replacement");
+  assert.strictEqual(document.body.dataset.answerHoldMs, "20000", "the open page kept the old answer hold");
   newView.details.open = true;
   activeElement = newView.details.summary;
   nextModel.generation = 3;
@@ -215,6 +231,7 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(document.title, "demo · AMQ", "live title retained a zero Inbox count");
   assert.strictEqual(currentViews[0].details.open, true, "open dispatch disclosure was not restored");
   assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
+  assert.strictEqual(thirdInbox.rows[1].dataset.reselectRequired, "true", "a changed option did not require reselection");
   newView.details.dispatch.dataset.item = "different-item";
   activeElement = newView.details.summary;
   newView.openDetails.open = false;
@@ -257,7 +274,7 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(currentViews[1], thirdInbox, "a poll that started before the hold replaced its card");
   assert.strictEqual(fetches.length, 9, "the pending hold did not stop the fetched page");
   holdPending = false;
-  activeElement = thirdInbox.rows[0];
+  activeElement = thirdInbox.rows[1];
   nextModel.generation = 6;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});

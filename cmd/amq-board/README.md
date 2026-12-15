@@ -411,7 +411,11 @@ With live answer controls, the focused Inbox card supports these keys:
 Answers wait for `answer_hold` (default 15 s) before the page posts them.
 The hold names the answer, including a denial. Until it expires, nothing is
 sent, Undo needs no retract message, and snapshot polling waits so the hold
-stays visible. Hiding the page flushes a held answer once with `keepalive`.
+stays visible. Live updates preserve an unchanged armed option; a changed
+option requires reselection and never falls back to the recommendation.
+Hiding the page flushes an ordinary non-denial hold once with `keepalive`;
+one-way-door and denial holds cancel instead. New holds use the latest
+`answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
 `Answered (last 12h)` follows the work list: each row repeats the
