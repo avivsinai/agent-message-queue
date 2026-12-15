@@ -316,6 +316,85 @@ func TestLearningWriteChoiceSurvivesStateLockRetries(t *testing.T) {
 	}
 }
 
+func TestLearningApplyReplaysAfterWriteDuringStateLock(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	held, err := root.OpenLockFile("extensions/permlearn", "state.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	locked, err := amqlock.TryLock(held)
+	if err != nil || !locked {
+		t.Fatalf("learning lock = %t, %v", locked, err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
+	first := learningClaimState(t, f, claim.TaskRef)
+	if first.Answer == nil {
+		t.Fatal("answer claim is missing")
+	}
+	if err := amqlock.Unlock(held); err != nil {
+		t.Fatal(err)
+	}
+	questionID := learningRecord(t, root, event).Question.ID
+	if err := permlearn.RecordPhoneDecision(root, questionID, first.Answer.MessageID, first.Answer.Event, first.Answer.Label, first.QuestionDigest, first.Answer.At); err != nil {
+		t.Fatal(err)
+	}
+	application, err := permlearn.AutoAllowForQuestion(root, questionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(application.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference := permlearn.SettingsRuleReference(root, application.Key)
+	if _, err := claude.EnsureAutoAllowAt(application.SettingsPath, application.SettingsVia, application.SettingsIdentity, application.Rule, func(added bool) error {
+		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference); err != nil {
+			return err
+		}
+		return permlearn.BeginAutoAllow(root, application.Key, application.Rule)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = registry.Close()
+	before, err := os.ReadFile(application.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err = amqlock.TryLock(held)
+	if err != nil || !locked {
+		t.Fatalf("post-write learning lock = %t, %v", locked, err)
+	}
+	route, _ := f.s.channelRoute(machineChanA)
+	dir := f.s.askDir(route.Name)
+	state := learningClaimState(t, f, claim.TaskRef)
+	state.LearningAfter = time.Time{}
+	if err := f.s.writeAskPostState(dir, questionID, state); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(time.Now().Add(time.Minute))
+	if state := learningClaimState(t, f, claim.TaskRef); state.LearningRecorded {
+		t.Fatalf("claim completed while the state lock was held: %+v", state)
+	}
+	if err := amqlock.Unlock(held); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(time.Now().Add(2 * time.Minute))
+	record := learningRecord(t, root, event)
+	if record.Decision == nil || !record.Decision.Applied || record.Decision.RuleWritePending {
+		t.Fatalf("post-write replay decision = %+v", record.Decision)
+	}
+	after, err := os.ReadFile(application.SettingsPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("replay rewrote settings: %v", err)
+	}
+	registryData, err := os.ReadFile(permlearn.SettingsRuleRegistryPath(application.SettingsPath))
+	if err != nil || strings.Contains(string(registryData), "pending") {
+		t.Fatalf("replay left pending registry ownership: %s, %v", registryData, err)
+	}
+}
+
 func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
 	held, err := root.OpenLockFile("extensions/permlearn", "state.lock", 0o600)

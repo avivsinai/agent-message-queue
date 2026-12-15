@@ -885,6 +885,11 @@ func analyzeNested(command string, depth int) analysis {
 
 // exactActionEligibility uses the original parsed shell words. Any compound,
 // directory change, or repository-location override makes the action record-only.
+func exactAnalysisPrefix(command string, analysis analysis) bool {
+	segments, err := shellSegments(command)
+	return err == nil && len(segments) == 1 && analysis.prefix != "" && analysis.prefix == strings.Join(segments[0], " ")
+}
+
 func exactActionEligibility(command string) bool {
 	segments, err := shellSegments(command)
 	if err != nil || len(segments) != 1 || unsafeSyntax(segments[0]) {

@@ -39,9 +39,15 @@ type settingsRuleEntry struct {
 	Pending      map[string]bool `json:"pending,omitempty"`
 }
 
+type settingsIdentityReplacement struct {
+	From AutoAllowFileIdentity `json:"from"`
+	To   AutoAllowFileIdentity `json:"to"`
+}
+
 type settingsRuleState struct {
-	Version int                           `json:"version"`
-	Rules   map[string]*settingsRuleEntry `json:"rules"`
+	Version      int                           `json:"version"`
+	Rules        map[string]*settingsRuleEntry `json:"rules"`
+	Replacements []settingsIdentityReplacement `json:"replacements,omitempty"`
 }
 
 // SettingsRuleRegistryPath is the sidecar shared by every HOME and queue that
@@ -128,6 +134,11 @@ func (r *SettingsRuleRegistry) read() (settingsRuleState, error) {
 			return settingsRuleState{}, fmt.Errorf("invalid settings rule registry entry")
 		}
 	}
+	for _, replacement := range state.Replacements {
+		if replacement.From == replacement.To {
+			return settingsRuleState{}, fmt.Errorf("invalid settings identity replacement")
+		}
+	}
 	return state, nil
 }
 
@@ -197,6 +208,60 @@ func (r *SettingsRuleRegistry) update(apply func(*settingsRuleState) error, writ
 
 func emptySettingsRuleEntry(settingsPath, rule string) *settingsRuleEntry {
 	return &settingsRuleEntry{SettingsPath: settingsPath, Rule: rule, References: map[string]bool{}, Pending: map[string]bool{}}
+}
+
+// RecordSettingsIdentityReplacement records one AMQ atomic replacement while
+// the caller holds the final settings lock. It does not establish rule ownership.
+func RecordSettingsIdentityReplacement(settingsPath string, from, to AutoAllowFileIdentity) error {
+	if from == to {
+		return nil
+	}
+	registry, err := OpenSettingsRuleRegistry(settingsPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+	return registry.update(func(state *settingsRuleState) error {
+		for _, replacement := range state.Replacements {
+			if replacement.From == from && replacement.To == to {
+				return nil
+			}
+		}
+		state.Replacements = append(state.Replacements, settingsIdentityReplacement{From: from, To: to})
+		return nil
+	}, true)
+}
+
+// SettingsIdentityReplacementAccepted reports whether AMQ recorded a chain
+// from the consented identity to the current identity in this settings lock domain.
+func SettingsIdentityReplacementAccepted(settingsPath string, pinned, current AutoAllowFileIdentity) (bool, error) {
+	registry, err := OpenSettingsRuleRegistry(settingsPath)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = registry.Close() }()
+	accepted := false
+	err = registry.update(func(state *settingsRuleState) error {
+		frontier := []AutoAllowFileIdentity{pinned}
+		seen := map[AutoAllowFileIdentity]bool{pinned: true}
+		for len(frontier) > 0 && !accepted {
+			next := frontier[0]
+			frontier = frontier[1:]
+			for _, replacement := range state.Replacements {
+				if replacement.From != next || seen[replacement.To] {
+					continue
+				}
+				if replacement.To == current {
+					accepted = true
+					break
+				}
+				seen[replacement.To] = true
+				frontier = append(frontier, replacement.To)
+			}
+		}
+		return nil
+	}, false)
+	return accepted, err
 }
 
 // BeginSettingsRuleWrite records intent only. Added remains false until the

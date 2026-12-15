@@ -2,12 +2,14 @@ package machineagent
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -154,6 +156,79 @@ func TestLearningApplyKeepsUnchangedSettingsLink(t *testing.T) {
 	remove, _, err := registry.SettingsRuleForgetAction(finalPath, record.Question.AutoAllowRule, permlearn.SettingsRuleReference(root, record.Key))
 	if err != nil || !remove {
 		t.Fatalf("final-target registry ownership = %t, %v", remove, err)
+	}
+}
+
+func TestLearningTwoOpenQuestionsBothApply(t *testing.T) {
+	t.Setenv("HOME", canonicalTempDir(t))
+	f := standalone(t)
+	binding := liveSession(t, "alpha")
+	activeChannel(t, f.s, binding, machineChanA)
+	f.groupState(t, machineChanA)
+	if err := fsq.EnsureAgentDirs(binding.Root, binding.Handle); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openLearningRoot(binding.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(amqhome.Under(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(claude.SettingsPath(home)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claude.SettingsPath(home), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath, settingsVia, err := claude.AutoModeSettingsLocation(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mention := &learningMentionPosts{posts: f.s.posts}
+	f.s.posts = mention
+	now := time.Now().UTC()
+	events := make([]permlearn.Event, 0, 2)
+	for i, part := range []string{"rg --count", "rg --files"} {
+		event := permlearn.Event{Project: "project", ProjectRoot: "/work/project", ProjectID: strings.Repeat(fmt.Sprint(i+1), 64), Tool: "rg", Part: part, Shape: part,
+			Denied: true, Risk: permlearn.RiskOther, Reason: "other:rg", At: now}
+		if _, err := permlearn.RecordEvent(root, event); err != nil {
+			t.Fatal(err)
+		}
+		if err := permlearn.PublishWithSettings(root, binding.Handle, event, now, settingsPath, settingsVia); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event)
+	}
+	f.s.askTick(now)
+	messages := f.agentMessages(machineChanA)
+	if len(messages) != 2 {
+		t.Fatalf("published questions = %d", len(messages))
+	}
+	startAskOwner(t, f)
+	for _, message := range messages {
+		replyToDecisionPost(t, f, message, "2", time.Now())
+	}
+	for i := 0; i < 4; i++ {
+		f.s.askTick(time.Now().Add(time.Duration(i+1) * time.Minute))
+	}
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		record := learningRecord(t, root, event)
+		if record.Decision == nil || !record.Decision.Applied || record.Decision.RuleWritePending {
+			t.Fatalf("second consent was canceled by AMQ's first write: %+v", record.Decision)
+		}
+		if !strings.Contains(string(data), "exactly `"+event.Part+"`") {
+			t.Fatalf("rule %q is absent from settings", event.Part)
+		}
 	}
 }
 

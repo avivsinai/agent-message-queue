@@ -71,9 +71,10 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		if event.Reason != "" {
 			event.Reason = bashCommandShape(payload.Reason)
 		}
-		exact := exactActionEligibility(command)
-		event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, command))
-		event.ActionExact = event.Risk != RiskUnknown && exact
+		analysis := analyzeCommand(event.Tool, event.Shape, event.Reason, command)
+		exact := exactActionEligibility(command) && exactAnalysisPrefix(command, analysis)
+		event.setAnalysis(analysis)
+		event.ActionExact = event.Risk != RiskUnknown && exact && autoAllowText(event.Shape) == autoAllowText(event.Part)
 		event.exactnessSet = true
 		return event, nil
 	}

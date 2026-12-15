@@ -34,30 +34,29 @@ import (
 type askPost struct {
 	Channel string `json:"channel"`
 	// Event is empty while publication is in flight or its outcome is unknown.
-	Event                    string           `json:"event,omitempty"`
-	Text                     string           `json:"text"`
-	Decision                 *format.Decision `json:"decision,omitempty"`
-	QuestionDigest           string           `json:"question_digest,omitempty"`
-	Answer                   *askAnswer       `json:"answer,omitempty"`
-	Closing                  bool             `json:"closing,omitempty"`
-	TaskRef                  string           `json:"task_ref,omitempty"`
-	LearningAttempts         int              `json:"learning_attempts,omitempty"`
-	LearningAfter            time.Time        `json:"learning_after,omitempty"`
-	LearningRecorded         bool             `json:"learning_recorded,omitempty"`
-	LearningDecisionRecorded bool             `json:"learning_decision_recorded,omitempty"`
-	LearningFailed           bool             `json:"learning_failed,omitempty"`
-	LearningApplyFailed      bool             `json:"learning_apply_failed,omitempty"`
-	LearningConflict         bool             `json:"learning_conflict,omitempty"`
-	LearningNotice           bool             `json:"learning_notice,omitempty"`
-	LearningNoticeWarned     bool             `json:"learning_notice_warned,omitempty"`
-	LearningCloseWarned      bool             `json:"learning_close_warned,omitempty"`
-	LearningClosed           bool             `json:"learning_closed,omitempty"`
-	Root                     string           `json:"root"`
-	From                     string           `json:"from"`
-	Thread                   string           `json:"thread"`
-	Kind                     string           `json:"kind"`
-	Subject                  string           `json:"subject"`
-	Created                  string           `json:"created"`
+	Event                string           `json:"event,omitempty"`
+	Text                 string           `json:"text"`
+	Decision             *format.Decision `json:"decision,omitempty"`
+	QuestionDigest       string           `json:"question_digest,omitempty"`
+	Answer               *askAnswer       `json:"answer,omitempty"`
+	Closing              bool             `json:"closing,omitempty"`
+	TaskRef              string           `json:"task_ref,omitempty"`
+	LearningAttempts     int              `json:"learning_attempts,omitempty"`
+	LearningAfter        time.Time        `json:"learning_after,omitempty"`
+	LearningRecorded     bool             `json:"learning_recorded,omitempty"`
+	LearningFailed       bool             `json:"learning_failed,omitempty"`
+	LearningApplyFailed  bool             `json:"learning_apply_failed,omitempty"`
+	LearningConflict     bool             `json:"learning_conflict,omitempty"`
+	LearningNotice       bool             `json:"learning_notice,omitempty"`
+	LearningNoticeWarned bool             `json:"learning_notice_warned,omitempty"`
+	LearningCloseWarned  bool             `json:"learning_close_warned,omitempty"`
+	LearningClosed       bool             `json:"learning_closed,omitempty"`
+	Root                 string           `json:"root"`
+	From                 string           `json:"from"`
+	Thread               string           `json:"thread"`
+	Kind                 string           `json:"kind"`
+	Subject              string           `json:"subject"`
+	Created              string           `json:"created"`
 }
 
 // A record can repeat the entire subject in its post text. Each input byte

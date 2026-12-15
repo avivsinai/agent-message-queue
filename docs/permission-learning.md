@@ -49,10 +49,14 @@ Claude hook resolves the full final settings target and records it in the
 visible question. When the original `settings.json` is a link, the question
 also shows `via <link>`. The question binds a digest of an existing file's
 device/inode identity. Apply and forget resolve the whole link route again
-under the final target's lock and refuse a moved link or replaced file
-without changing settings or the registry. AMQ's own atomic write records
-the new applied identity for later forget. An absent file at consent permits
-AMQ to create that exact path. Apply, show, forget, and reset use only the
+under the final target's lock and refuse a moved link. Each AMQ atomic write
+records its old-to-new identity transition in the shared sidecar before the
+settings lock is released, so other consents and a post-write replay can
+continue. Any other replacement is refused while the exact rule is present.
+If that rule is already absent, forget retires only this queue's reference
+and records the tombstone without changing settings. An absent file at
+consent permits AMQ to create that exact path. Platforms without file
+identity support produce a record-only question. Apply, show, forget, and reset use only the
 stored identity, not the login service or terminal environment. Apply
 re-verifies the delivered question bytes, committed digest, and visible
 identity before writing. A relative
@@ -184,8 +188,10 @@ added and whose text is unchanged. It leaves `$defaults`, lookalike rules, and
 every other setting in place. If the same rule existed before AMQ's answer or
 an unforgotten decision in any queue uses it, forget leaves it and says why.
 The last verified shared reference can remove an AMQ-added rule. A missing or
-owner-edited exact rule produces no removal claim. After successful removal or
-retention, the stored decision has `applied=false`.
+owner-edited exact rule produces no removal claim. After an external file
+replacement, forget refuses while the exact rule remains but reconciles this
+queue's reference once the owner has removed that rule. After successful
+removal or retention, the stored decision has `applied=false`.
 
 The shared registry takes its own lock and fails closed when unreadable.
 Pre-existing, pending, and crash-uncertain entries are never deleted. AMQ
@@ -242,7 +248,9 @@ after a successful write. Corrupt or unavailable state suppresses publication.
 
 `amq permissions reset` preserves the current file as
 `state.json.bad-<time>` before reconciling rules and starting fresh; reset is
-never automatic. A crash or manual deletion can still orphan a sidecar
-reference after these safeguards. In that case AMQ reports manual cleanup;
+never automatic. Reset of an unreadable state cannot run forget and drops
+every record after preserving that file. A crash, manual deletion, or such an
+unreadable reset can therefore orphan a sidecar reference after these
+safeguards. In that case AMQ reports manual cleanup;
 the owner inspects `.amq-permission-rules.json` beside the final settings file
 and removes only a rule whose ownership is known.

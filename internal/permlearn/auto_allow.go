@@ -85,7 +85,7 @@ type AutoAllowFileIdentity struct {
 
 // AutoAllowSettingsIdentity reads the final target's physical identity.
 func AutoAllowSettingsIdentity(path string) (AutoAllowFileIdentity, error) {
-	version, _, err := fsq.StatVersion(path, time.Now())
+	version, stable, err := fsq.StatVersion(path, time.Now())
 	if err != nil {
 		return AutoAllowFileIdentity{}, err
 	}
@@ -95,7 +95,7 @@ func AutoAllowSettingsIdentity(path string) (AutoAllowFileIdentity, error) {
 		return AutoAllowFileIdentity{}, statErr
 	}
 	fields := version.Fields()
-	if fields.Exists != exists {
+	if fields.Exists != exists || !stable && !exists {
 		return AutoAllowFileIdentity{}, fmt.Errorf("settings file identity is unavailable on this platform")
 	}
 	identity := AutoAllowFileIdentity{Exists: exists}

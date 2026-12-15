@@ -248,19 +248,54 @@ func TestPermissionsForgetAfterOwnerEditDoesNotClaimRemoval(t *testing.T) {
 	}
 }
 
-func TestPermissionsForgetMissingConfigDirectoryFailsClosed(t *testing.T) {
+func TestPermissionsForgetMissingConfigDirectory(t *testing.T) {
 	home, record, _ := permissionAutoAllowFixture(t, true)
 	if err := os.RemoveAll(filepath.Dir(claude.SettingsPath(home))); err != nil {
 		t.Fatal(err)
 	}
 	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
-	if err == nil || out != "" {
+	if err != nil || strings.Contains(out, "Removed") || !strings.Contains(out, "not present") {
 		t.Fatalf("missing-directory forget = %q, %v", out, err)
 	}
 	store := permissionOpenStore(t, home)
 	after, err := store.Show(record.Key)
-	if err != nil || after.Decision.AutoAllowForgotten {
-		t.Fatalf("uncertain missing-directory state = %+v, %v", after.Decision, err)
+	if err != nil || !after.Decision.AutoAllowForgotten {
+		t.Fatalf("missing-directory tombstone = %+v, %v", after.Decision, err)
+	}
+}
+
+func TestPermissionsForgetAfterExternalReplacementRetiresAbsentRule(t *testing.T) {
+	home, record, _ := permissionAutoAllowFixture(t, true)
+	path := record.Question.SettingsPath
+	save := func(data []byte) {
+		temporary := filepath.Join(filepath.Dir(path), "settings.json.tmp")
+		if err := os.WriteFile(temporary, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(temporary, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(data)
+	if _, err := permissionsForget(permissionOpenStore(t, home), record.Key); err == nil {
+		t.Fatal("a replacement file with the rule still present inherited ownership")
+	}
+	save([]byte(`{"autoMode":{"allow":[]}}`))
+	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	if err != nil || !strings.Contains(out, "not present") {
+		t.Fatalf("absent-rule reconciliation = %q, %v", out, err)
+	}
+	store := permissionOpenStore(t, home)
+	after, err := store.Show(record.Key)
+	if err != nil || !after.Decision.AutoAllowForgotten {
+		t.Fatalf("absent-rule forget was not recorded: %+v, %v", after.Decision, err)
+	}
+	if _, err := os.Stat(permlearn.SettingsRuleRegistryPath(path)); !os.IsNotExist(err) {
+		t.Fatalf("retired absent rule kept its sidecar: %v", err)
 	}
 }
 
@@ -557,6 +592,17 @@ func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
 	data, err = os.ReadFile(final)
 	if err != nil || !bytes.Equal(data, original) {
 		t.Fatalf("reset changed linked target: %q, %v", data, err)
+	}
+}
+
+func TestResetKeepingPreservesLateRuleOwner(t *testing.T) {
+	home, record, _ := permissionAutoAllowFixture(t, true)
+	store := permissionOpenStore(t, home)
+	if _, err := store.ResetKeeping(map[permlearn.PatternKey]bool{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Show(record.Key); err != nil {
+		t.Fatalf("late rule owner was dropped while its sidecar reference survived: %v", err)
 	}
 }
 

@@ -71,6 +71,8 @@ func resolveAutoModeSettingsFinal(path string) (string, error) {
 	return filepath.Join(dir, filepath.Base(absolute)), nil
 }
 
+var errAutoModeSettingsIdentityChanged = errors.New("auto-mode settings file identity changed after consent")
+
 func verifyAutoModeSettingsIdentity(path, via string, identity *permlearn.AutoAllowFileIdentity, allowCreated bool) error {
 	if !permlearn.ValidAutoAllowQuestionSettings(path, via) {
 		return fmt.Errorf("invalid auto-mode settings identity")
@@ -92,7 +94,13 @@ func verifyAutoModeSettingsIdentity(path, via string, identity *permlearn.AutoAl
 			return nil
 		}
 		if current != *identity {
-			return fmt.Errorf("auto-mode settings file identity changed after consent")
+			accepted, acceptedErr := permlearn.SettingsIdentityReplacementAccepted(path, *identity, current)
+			if acceptedErr != nil {
+				return acceptedErr
+			}
+			if !accepted {
+				return errAutoModeSettingsIdentityChanged
+			}
 		}
 	}
 	return nil
@@ -190,7 +198,24 @@ func CommitAutoAllowForgetAt(path, via string, identity *permlearn.AutoAllowFile
 	}
 	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
 		if _, err := readConsentedAutoModeSnapshot(path, via, identity, false); err != nil {
-			return err
+			if !errors.Is(err, errAutoModeSettingsIdentityChanged) {
+				return err
+			}
+			snapshot, readErr := readAutoModeSnapshot(path)
+			if readErr != nil {
+				return err
+			}
+			status, statusErr := autoAllowStatus(snapshot.data, rule)
+			if statusErr != nil {
+				return statusErr
+			}
+			if status.Present {
+				return err
+			}
+			if commit != nil {
+				return commit()
+			}
+			return nil
 		}
 		remove, err := shouldRemove()
 		if err != nil {
@@ -259,7 +284,11 @@ func VerifyAutoAllowAt(path, via string, identity *permlearn.AutoAllowFileIdenti
 	if err != nil {
 		return AutoAllowStatus{}, err
 	}
-	_, autoMode, err := parseAutoMode(snapshot.data)
+	return autoAllowStatus(snapshot.data, rule)
+}
+
+func autoAllowStatus(data []byte, rule string) (AutoAllowStatus, error) {
+	_, autoMode, err := parseAutoMode(data)
 	if err != nil {
 		return AutoAllowStatus{}, err
 	}
@@ -342,7 +371,11 @@ func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) error {
 	if !json.Valid(data) {
 		return fmt.Errorf("internal error: invalid auto-mode settings edit")
 	}
-	_, err := fsq.WriteFileAtomicFollowLinksChecked(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), data, snapshot.perm, func() error {
+	before, err := permlearn.AutoAllowSettingsIdentity(snapshot.resolved)
+	if err != nil {
+		return err
+	}
+	_, err = fsq.WriteFileAtomicFollowLinksChecked(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), data, snapshot.perm, func() error {
 		current, err := readConsentedAutoModeSnapshot(snapshot.path, snapshot.via, snapshot.identity, false)
 		if err != nil {
 			return err
@@ -352,7 +385,14 @@ func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) error {
 		}
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	after, err := permlearn.AutoAllowSettingsIdentity(snapshot.resolved)
+	if err != nil {
+		return err
+	}
+	return permlearn.RecordSettingsIdentityReplacement(snapshot.resolved, before, after)
 }
 
 func sameAutoModeSnapshot(before, after autoModeSnapshot) bool {

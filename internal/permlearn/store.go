@@ -229,20 +229,27 @@ func (s *Store) ResetKeeping(keep map[PatternKey]bool, now time.Time) (bool, err
 		if _, err := s.root.WriteFileExclusive(recordStateDir, name, raw, 0o600); err != nil {
 			return err
 		}
-		if len(keep) == 0 {
-			return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
-		}
 		var state recordedState
 		if err := json.Unmarshal(raw, &state); err != nil {
+			if len(keep) == 0 {
+				return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+			}
 			return err
 		}
 		if err := validateRecordedState(state); err != nil {
+			if len(keep) == 0 {
+				return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+			}
 			return err
 		}
 		for key, record := range state.Records {
-			if !keep[record.Key] {
+			liveRule := record.Decision != nil && record.Decision.AutoAllowRule != "" && !record.Decision.AutoAllowForgotten
+			if !keep[record.Key] && !liveRule {
 				delete(state.Records, key)
 			}
+		}
+		if len(state.Records) == 0 {
+			return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
 		}
 		data, err := json.Marshal(state)
 		if err != nil {
