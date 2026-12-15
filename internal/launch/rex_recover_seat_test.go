@@ -41,8 +41,14 @@ func newRexRecoveryFixture(t *testing.T, optIn bool, handles ...string) *rexReco
 	r.Config.Agents = nil
 	for _, h := range handles {
 		adapter := ClaudeProvider
-		if h == "grok" {
+		switch h {
+		case "grok":
 			adapter = "grok"
+		case "codex-worker":
+			adapter = CodexProvider
+			_, executable := testExecutable(t, CodexProvider)
+			native := true
+			r.Adapters[adapter] = changingCodexPlanAdapter{CodexAdapter: NewCodexAdapter(executable), native: &native}
 		}
 		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: adapter, Command: []string{adapter}, ResumePolicy: ResumeEnabled})
 	}
@@ -108,8 +114,14 @@ func (f *rexRecoveryFixture) acknowledge(t *testing.T, handle, block string) {
 	for k, v := range ticket.TargetEnv {
 		env = append(env, k+"="+v)
 	}
-	if _, err := PrepareExecution(f.request.Root, handle, ticket.LaunchNonce, ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution}); err != nil {
+	envelope := ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
+		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution}
+	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
+		acquirer := countingProviderAcquirer{id: testConversationID}
+		envelope.AcquireIdentity = func(ticket ExecutionTicket) (CaptureEvidence, error) { return acquirer.Acquire(ticket, nil) }
+		envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
+	}
+	if _, err := PrepareExecution(f.request.Root, handle, ticket.LaunchNonce, envelope); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -174,14 +186,15 @@ func (f *rexRecoveryFixture) editTicket(t *testing.T, handle string, edit func(*
 // reads the wrapper's pane from the process-wide REX_BLOCK environment.
 func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		exited   []string
-		optOut   bool
-		handles  []string
-		arm      func(*testing.T, *rexRecoveryFixture)
-		replaced []string
-		reason   string
-		evidence string
+		name        string
+		exited      []string
+		optOut      bool
+		handles     []string
+		arm         func(*testing.T, *rexRecoveryFixture)
+		replaced    []string
+		reason      string
+		replaceHint bool
+		evidence    string
 	}{
 		{name: "healthy layout is focused"},
 		{name: "exited seat is replaced in its place", exited: []string{"first"}, replaced: []string{"first"}},
@@ -220,6 +233,9 @@ func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 		}, reason: "seat first: missing bound pane or saved conversation"},
 		{name: "provider without runtime evidence", handles: []string{"first", "grok"}, exited: []string{"grok"},
 			reason: "seat grok: runtime conversation evidence unavailable for grok"},
+		// agent-message-queue-k3sc: name the real exited Codex seat in its replacement command.
+		{name: "Codex refusal names seat replace", handles: []string{"first", "codex-worker"}, exited: []string{"codex-worker"},
+			reason: "seat codex-worker: runtime conversation evidence unavailable for codex", replaceHint: true},
 		// PR #1864 review: one opted-in seat whose ticket does not read, and a
 		// pane read that fails, read as nothing to recover.
 		{name: "ticket does not read", handles: []string{"first"}, exited: []string{"first"}, arm: func(t *testing.T, f *rexRecoveryFixture) {
@@ -271,6 +287,12 @@ func TestRexLaunchRecoversExitedSeats(t *testing.T) {
 				t.Fatalf("replaced %v, want %v; result %+v", f.replaced, tc.replaced, got)
 			}
 			if tc.reason != "" {
+				if tc.replaceHint {
+					want := "amq launch seat replace --root " + shellQuote(f.request.Root.Base()) + " --handle " + tc.exited[0]
+					if got.Remedy != want {
+						t.Fatalf("remedy = %q, want %q (reason %q)", got.Remedy, want, got.Reason)
+					}
+				}
 				_, intent, err := loadOptionalJournal(f.request.Root)
 				if got.Outcome != OutcomeActionRequired || got.AggregateCode != 6 || !strings.Contains(got.Reason, tc.reason) || !strings.Contains(got.Evidence, tc.evidence) ||
 					!reflect.DeepEqual(before, f.binding(t)) || !reflect.DeepEqual(tab.Panes[:len(panes)], panes) || intent || err != nil {
