@@ -393,7 +393,8 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 				return err
 			}
 		}
-		if agent.Reason != "" && agent.Reason != result.Reason {
+		// The command also prints the aggregate refusal with its seat prefix.
+		if agent.Reason != "" && agent.Reason != result.Reason && result.Reason != "seat "+agent.Handle+": "+agent.Reason {
 			if err := writeStdout(" (%s)", agent.Reason); err != nil {
 				return err
 			}
@@ -408,7 +409,7 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 				return err
 			}
 		}
-		if agent.PiBridgeNotice != "" {
+		if agent.PiBridgeNotice != "" && agent.PiBridgeNotice != agent.Reason {
 			if err := writeStdout("  %s: %s\n", agent.Handle, agent.PiBridgeNotice); err != nil {
 				return err
 			}

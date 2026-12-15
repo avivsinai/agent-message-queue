@@ -248,7 +248,23 @@ wrapper executable + wrapper args + resolved provider executable + provider args
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final
-inner-provider argument.
+inner-provider argument. A wrapper can select a non-secret host-owned
+profile, but AMQ does not resolve or validate that profile. It passes the
+configured static arguments unchanged. An adapter capability probe can run
+before the wrapper; an operator must check the external gateway before
+requesting the launch when that earlier access matters.
+
+A wrapper is responsible for rechecking its external dependencies beside
+its provider execution. AMQ's executable and ticket checks do not establish
+that a gateway is reachable or authenticated. For example, a wrapper can
+bind a non-secret profile name to a host-owned endpoint and model, require
+an HTTP 200 response from the gateway's health endpoint without following
+redirects or printing response bodies, clear inherited raw provider
+credentials, and only then `exec` the exact
+remaining provider argv. A missing dependency or failed check must exit
+nonzero rather than fall back to direct provider access. This profile
+convention belongs to the wrapper, not to AMQ's role schema. See the
+explicit post-Zap launch recipe in [the zap guide](../cmd/amq-zap/README.md#launch-through-a-host-owned-gateway-profile).
 
 ### Executable containment
 
@@ -614,9 +630,17 @@ reusable part of a seat, kept in one JSON file:
   with no target is refused, not skipped for the next scope.
 - The plan printed at the trust question gives `role` and `role_file` beside
   each seat that names a role, and `role_file_resolved`, the file AMQ read,
-  when a symbolic link in `role_file` leads elsewhere.
+  when a symbolic link in `role_file` leads elsewhere. Its `wrapper` object
+  shows the wrapper executable and static arguments from the resolved role or
+  seat. Inspect these values before confirming the launch.
 - `amq setup` lists the roles a seat can name, each with its scope (`project`
   or `user`) and file, and writes a role seat back with its seat fields only.
+  The list omits a user role when a valid project role has the same name.
+  `amq setup --preview --json` exposes the winning `scope` and `path`; it
+  does not replace inspection of the trust plan. A launch that must use a
+  user role therefore has two checks: the setup scope must be `user`, and
+  the trust plan's `role_file` and `wrapper` must be the expected values.
+  A project shadow requires an operator decision, not an automatic fallback.
 
 A role can point its seat at a skill with one fixed sentence as initial
 input. This reviewer role starts a new seat with the `amq-reviewer` skill:
