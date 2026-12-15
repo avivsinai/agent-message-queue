@@ -138,6 +138,7 @@ type pageData struct {
 	CSP                      string
 	Project                  string
 	Health                   string
+	PasskeyText              string
 	Generated                string
 	Confirmed                string
 	Clock                    string
@@ -211,6 +212,21 @@ type pageTask struct {
 	State      State  `json:"recorded_state,omitempty"`
 	Cancelled  bool   `json:"cancelled"`
 	Historical bool   `json:"historical"`
+}
+
+func passkeyText(m Model) string {
+	if m.Passkey == nil || m.Passkey.State != "ready" {
+		return ""
+	}
+	status := *m.Passkey
+	if status.State == "ready" {
+		fingerprint := status.Fingerprint
+		if len(fingerprint) > 16 {
+			fingerprint = fingerprint[:16]
+		}
+		return "Passkey ready · " + fingerprint + " · registered " + status.RegisteredAt
+	}
+	return "Passkey " + status.State + " · " + status.Detail
 }
 
 func staleText(m Model) string {
@@ -450,6 +466,7 @@ func buildPage(m Model, regenerate string) pageData {
 		CSP:             pageCSP,
 		Project:         clean(project),
 		Health:          HealthLine(m, now),
+		PasskeyText:     passkeyText(m),
 		Generated:       generated,
 		Confirmed:       confirmed,
 		Clock:           clock,
