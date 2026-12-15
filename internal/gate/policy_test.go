@@ -55,6 +55,8 @@ func TestDecisionDefaults(t *testing.T) {
 		{"Git metadata", "rm .git/config", "file_delete_outside_worktree"},
 		{"outside directory", "cd /workspace/other && rm file", "unverified_shell"},
 		{"other branch", "git branch -D another", "branch_delete_outside_worktree"},
+		{"passkey register", "amq-board passkey register", "agent_config_change"},
+		{"passkey remove", "amq-board passkey remove --session main --lost", "agent_config_change"},
 		{"inline forge script", "bash -c 'gh pr merge 42 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "'", "pr_merge"},
 		{"inline flags", "python3 -O -c 'gh pr merge 42 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "'", "pr_merge"},
 		{"quoted substitution", `echo "$(gh pr merge 42)"`, "unverified_shell"},

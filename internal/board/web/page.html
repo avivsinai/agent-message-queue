@@ -21,6 +21,7 @@
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
   </div>
   {{if .Health}}<p class="fleet-health{{if not (eq .Health "Fleet: no problems")}} has-problems{{end}}">{{if .HasView "floor"}}<a href="#view-floor">{{.Health}}</a>{{else}}{{.Health}}{{end}}</p>{{end}}
+  {{if .PasskeyText}}<p class="answer-note" data-passkey-status>{{.PasskeyText}}</p>{{end}}
 </div></header>
 <div class="shell">
 <div class="sidebar">

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -169,8 +170,11 @@ type Model struct {
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
-	GeneratedAt   time.Time      `json:"generated_at"`
-	Version       string         `json:"version"`
+	// Passkey is the sanitized macOS Keychain credential state. Fingerprints
+	// and registration times are public, non-secret identifiers.
+	Passkey     *passkey.Status `json:"passkey,omitempty"`
+	GeneratedAt time.Time       `json:"generated_at"`
+	Version     string          `json:"version"`
 	// Dir is private routing evidence. Public faces use projectLabel instead.
 	Dir      string   `json:"-"`
 	Project  string   `json:"project,omitempty"`
