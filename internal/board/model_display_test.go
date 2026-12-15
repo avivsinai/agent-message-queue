@@ -1,0 +1,122 @@
+package board
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDeclaredModelLabelRules(t *testing.T) {
+	const q80 = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+	const q79 = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+	observed := func(model string) *ObservedModel { return &ObservedModel{Model: model} }
+	for _, test := range []struct {
+		name       string
+		declared   string
+		observed   *ObservedModel
+		unreadable bool
+		usageState string
+		want       string
+	}{
+		{name: "declared only", declared: "opus", want: "opus requested · not yet reported"},
+		{name: "declared and observed equal", declared: " opus ", observed: observed("claude-opus-4-6"), want: "opus"},
+		{name: "declared and observed differ", declared: "opus", observed: observed("sonnet"), want: "opus requested · running sonnet"},
+		{name: "compare before cap", declared: q80 + "-alpha", observed: observed(q80 + "-bravo"), want: q79 + "… requested · running " + q79 + "…"},
+		{name: "record unreadable", declared: "opus", observed: observed("sonnet"), unreadable: true, want: "opus"},
+		{name: "observation without declaration", observed: observed("sonnet"), want: "sonnet"},
+		{name: "neither declaration nor observation", want: ""},
+		{name: "usage off", declared: "opus", usageState: UsageOff, want: "opus"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			page := TeamSessionPage{RecordReadError: test.unreadable, Agents: []teamAgentFace{{Model: test.declared, ObservedModel: test.observed}}}
+			updateSeatModelLabels(&page, test.usageState)
+			if got := page.Agents[0].modelDisplay; got != test.want {
+				t.Fatalf("model label = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestTeamModelLabelsShareTextAndHTML(t *testing.T) {
+	model := Model{Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", Model: "opus"}},
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder", Model: "sonnet"}},
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-review", Role: "consultant", Model: "gpt-5.2\u202e"}},
+	}}}}
+	snapshot := Snapshot{BaseRoot: t.TempDir()}
+	snapshot.fillTeam(&model)
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	for _, want := range []string{
+		"alpha-lead · Team lead · opus requested · not yet reported · off",
+		"alpha-1 · Coder · sonnet requested · not yet reported · off",
+		"alpha-review · Consultant · gpt-5.2? requested · not yet reported · off",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("Team text lacks %q:\n%s", want, text.String())
+		}
+	}
+	var html bytes.Buffer
+	if err := WriteHTML(&html, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`<span class="team-agent-name">alpha-lead</span><span class="team-model">Team lead · opus requested · not yet reported</span>`,
+		`<span class="team-agent-name">alpha-1</span><span class="team-model">Coder · sonnet requested · not yet reported</span>`,
+		`<span class="team-agent-name">alpha-review</span><span class="team-model">Consultant · gpt-5.2? requested · not yet reported</span>`,
+	} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("Team HTML lacks %q", want)
+		}
+	}
+	model.UsageState = UsageOff
+	snapshot.prepareCoders(&model)
+	if got := model.Coders.Rows[0].modelDisplay; got != "sonnet" {
+		t.Fatalf("usage-off Coders label = %q", got)
+	}
+}
+
+func TestUnreadableRecordUsesLiteralRosterFallback(t *testing.T) {
+	root := t.TempDir()
+	initTeamRecordRoot(t, root)
+	teams := filepath.Join(root, "extensions", "amq-team", "teams")
+	if err := os.MkdirAll(teams, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(teams, "alpha.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry := RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder", Model: "roster-old\x1b[2J\x07"}
+	model := Model{Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: entry}}}}}
+	snapshot := Snapshot{BaseRoot: root}
+	snapshot.prepareCoders(&model)
+	snapshot.fillTeam(&model)
+	agent := model.TeamPage.Sessions[0].Agents[0]
+	if agent.modelDisplay != "roster-old?[2J?" || agent.Model != entry.Model {
+		t.Fatalf("Team fallback = %+v", agent)
+	}
+	if len(model.Coders.Rows) != 1 || model.Coders.Rows[0].modelDisplay != "roster-old?[2J?" {
+		t.Fatalf("Coders fallback = %+v", model.Coders.Rows)
+	}
+	if len(model.Coders.ReadNotes) != 1 || model.Coders.ReadNotes[0] != teamRecordFallbackNote {
+		t.Fatalf("Coders notes = %v", model.Coders.ReadNotes)
+	}
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	writeCoders(&text, *model.Coders)
+	var html bytes.Buffer
+	if err := writeLiveHTML(&html, model, "fixture-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	teamHTML := html.String()
+	if start := strings.Index(teamHTML, `id="team/alpha"`); start >= 0 {
+		teamHTML = teamHTML[start:]
+	}
+	for face, output := range map[string]string{"text": text.String(), "html": teamHTML} {
+		if !strings.Contains(output, teamRecordFallbackNote) || strings.ContainsAny(output, "\x1b\x07") {
+			t.Errorf("%s fallback is not clean and explicit", face)
+		}
+	}
+}
