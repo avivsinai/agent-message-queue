@@ -267,7 +267,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	if in.ToolName == toolAskUserQuestion || in.ToolName == toolExitPlanMode {
 		tool = ""
 	}
-	text, complete := dialogText(in.ToolName, in.Cwd, in.ToolInput)
+	text, complete, truncated := dialogTextCut(in.ToolName, in.Cwd, in.ToolInput)
 	if in.ToolName != "Bash" {
 		// R6 starts narrow: only a Bash command's text is proven whole.
 		complete = false
@@ -277,6 +277,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: tool,
 		FreeText:      isQuestion,
 		QuestionCount: questionCount,
+		Truncated:     truncated,
 		Kind:          kind,
 		Text:          text, Complete: complete, Options: options,
 		OpenedAt: opened.UTC(), PID: os.Getpid(),
@@ -874,6 +875,11 @@ func chosen(options []dialog.Option, n int) (dialog.Option, bool) {
 // shows the harness's working directory when the hook gives one; only the
 // complete mark stays strict.
 func dialogText(tool string, cwd string, input json.RawMessage) (text string, complete bool) {
+	text, complete, _ = dialogTextCut(tool, cwd, input)
+	return text, complete
+}
+
+func dialogTextCut(tool string, cwd string, input json.RawMessage) (text string, complete bool, truncated bool) {
 	var in struct {
 		Command      string `json:"command"`
 		Description  string `json:"description"`
@@ -983,7 +989,7 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 	text = strings.TrimRight(raw, "\n")
 	if t, cut := protocol.TruncateText(text, maxDialogText); cut {
 		text = t + "\n… full text in the terminal"
-		complete = false
+		complete, truncated = false, true
 	}
 	// A qualifying shape keeps the exact rendered text: trimming a trailing
 	// newline changes the command (or a cwd that ends in one), and a text
@@ -991,7 +997,7 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 	if complete && text != raw {
 		complete = false
 	}
-	return text, complete
+	return text, complete, truncated
 }
 
 // strictBashKeys reports whether input is one JSON object whose keys are

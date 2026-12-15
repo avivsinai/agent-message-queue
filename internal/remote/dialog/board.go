@@ -50,7 +50,7 @@ const (
 // known. Drawing and writing both call this function so an unseen or ambiguous
 // request stays terminal-only at both boundaries.
 func ClassifyBoardRequest(req Request) BoardAnswerClass {
-	if External(req) || req.ToolCallID != "" || req.ApprovalRequest != "" || req.Text == "" {
+	if External(req) || req.ToolCallID != "" || req.ApprovalRequest != "" || req.Text == "" || req.Truncated {
 		return BoardAnswerTerminal
 	}
 	class := BoardAnswerTerminal

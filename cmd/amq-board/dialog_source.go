@@ -72,17 +72,27 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 }
 
 func dialogSeatHandle(m *board.Model, bound nativeGateBinding) string {
-	for _, group := range m.Roster {
-		if group.Session != bound.queueSession {
+	handle := ""
+	for _, conversation := range m.Conversations {
+		if conversation.State != "ready" || conversation.Session != bound.queueSession || conversation.Provider != bound.harness || conversation.ID != bound.session {
 			continue
 		}
-		for _, agents := range [][]board.RosterAgent{group.Agents, group.Quiet} {
-			for _, agent := range agents {
-				if agent.ValidHandle && agent.HasReadyRecord && agent.ReadyProvider == bound.harness && agent.ReadySessionID == bound.session {
-					return agent.Handle
+		for _, group := range m.Roster {
+			if group.Session != conversation.Session {
+				continue
+			}
+			for _, agents := range [][]board.RosterAgent{group.Agents, group.Quiet} {
+				for _, agent := range agents {
+					if agent.Handle != conversation.Handle || !agent.ValidHandle || !agent.HasReadyRecord || agent.ReadyProvider != conversation.Provider || agent.ReadySessionID != conversation.ID {
+						continue
+					}
+					if handle != "" && handle != agent.Handle {
+						return ""
+					}
+					handle = agent.Handle
 				}
 			}
 		}
 	}
-	return ""
+	return handle
 }

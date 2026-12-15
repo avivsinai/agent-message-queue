@@ -107,7 +107,8 @@ type Request struct {
 	Options       []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText      bool      `json:"free_text,omitempty"` // any reply text is the answer
 	QuestionCount int       `json:"question_count,omitempty"`
-	Kind          string    `json:"kind,omitempty"` // question or permission; empty in older requests
+	Truncated     bool      `json:"truncated,omitempty"` // producer cut the displayed text; full decision is terminal-only
+	Kind          string    `json:"kind,omitempty"`      // question or permission; empty in older requests
 	OpenedAt      time.Time `json:"opened_at"`
 	// ExpiresAt bounds external dialogs whose opening hook has already exited.
 	// Zero retains the receiver's existing seam-liveness behavior.

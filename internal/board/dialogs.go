@@ -140,7 +140,7 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		}
 		seat := "dialog/" + item.SeatSession + "/" + item.SeatHandle
 		seatPrompt, hasSeat := seatPrompts[seat]
-		exactSeat := item.SeatHandle != "" && hasSeat && seatPrompt == item.Request.PromptID
+		exactSeat := item.SeatHandle != "" && hasSeat && seatPrompt != "" && item.Request.PromptID != "" && seatPrompt == item.Request.PromptID
 		card := dialogOwnerItemFromRequest(item)
 		if card.dialog == nil {
 			// A terminal-only dialog keeps every unmatched prompt card.

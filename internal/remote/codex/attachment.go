@@ -1856,6 +1856,7 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 	text := b.String()
 	if t, cut := protocol.TruncateText(text, maxDialogText); cut {
 		text = t + "\n… full text in the terminal"
+		d.req.Truncated = true
 	} else {
 		d.req.Complete = completeText != "" && text == completeText
 	}

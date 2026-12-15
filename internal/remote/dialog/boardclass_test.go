@@ -31,7 +31,11 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 			Options: []dialog.Option{{N: 1, Label: "Accept", Scope: dialog.ScopeOnce}, {N: 2, Label: "Decline", Deny: true, Scope: dialog.ScopeOnce}, {N: 3, Label: "Cancel"}}}},
 		{name: "codex multi question", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: "First question\nSecond question\nReply with one line per question, in order.", FreeText: true, QuestionCount: 2}},
 		{name: "codex long multi question", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: strings.Repeat("q", 65<<10), FreeText: true, QuestionCount: 2}},
-		{name: "claude multi question", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "First?\nSecond?", FreeText: true, QuestionCount: 2}},
+		{name: "claude multi question", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "First?\nSecond?", FreeText: false, QuestionCount: 2}},
+		{name: "claude multiselect", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Many?\n(more than one choice)", FreeText: false, QuestionCount: 1}},
+		{name: "claude cut question", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: strings.Repeat("q", 4000) + "drop the users table?", FreeText: true, QuestionCount: 1, Truncated: true}},
+		{name: "codex cut question", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: strings.Repeat("q", 65<<10), FreeText: true, QuestionCount: 1, Truncated: true}},
+		{name: "missing question count", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Single?", FreeText: true}},
 		{name: "codex cancel without decline", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindPermission, Tool: "exec", Text: "$ ls", Options: []dialog.Option{allow, {N: 2, Label: "Cancel turn", Value: "cancel", Deny: true}}}},
 		{name: "acp reject once", class: "deny", req: dialog.Request{Harness: "acp", Kind: dialog.HistoryKindPermission, Text: "private tool body", Tool: "private call title", Options: []dialog.Option{allow, {N: 2, Label: "private reject label", Deny: true, Scope: dialog.ScopeOnce}}}},
 		{name: "acp reject always", class: "terminal", req: dialog.Request{Harness: "acp", Kind: dialog.HistoryKindPermission, Text: "build", Tool: "build", Options: []dialog.Option{allow, {N: 2, Label: "Reject always", Deny: true, Scope: dialog.ScopeAlways}}}},
@@ -44,6 +48,10 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			req := row.req
+			wantClass := map[string]dialog.BoardAnswerClass{"terminal": dialog.BoardAnswerTerminal, "question": dialog.BoardAnswerQuestion, "deny": dialog.BoardAnswerDeny}[row.class]
+			if got := dialog.ClassifyBoardRequest(req); got != wantClass {
+				t.Fatalf("ClassifyBoardRequest = %v, want %v", got, wantClass)
+			}
 			req.ID, req.OpenedAt, req.PID = dialog.NewID(), time.Now().UTC().Add(-time.Hour), os.Getpid()
 			dir := t.TempDir()
 			openBoardAnswerDialog(t, dir, req)
@@ -100,7 +108,7 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 }
 
 func TestBoardAnswerEnforcesEncodedFileLimit(t *testing.T) {
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Why?", FreeText: true, OpenedAt: time.Now().UTC(), PID: os.Getpid()}
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Why?", FreeText: true, QuestionCount: 1, OpenedAt: time.Now().UTC(), PID: os.Getpid()}
 	dir := t.TempDir()
 	openBoardAnswerDialog(t, dir, req)
 	raw, err := os.ReadFile(filepath.Join(dir, "requests", req.ID+".json"))

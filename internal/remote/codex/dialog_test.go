@@ -215,4 +215,9 @@ func TestBoardClassificationRejectsNativeMultiQuestionAndCancel(t *testing.T) {
 	if dialog.ClassifyBoardRequest(cancel) != dialog.BoardAnswerTerminal {
 		t.Fatalf("cancel-without-decline is board-answerable: %+v", cancel)
 	}
+	h.srv.sendServerRequest(t, "22", methodToolUserInput, `{"threadId":"t1","turnId":"tui-1","itemId":"u3","questions":[{"id":"only","question":"`+strings.Repeat("q", 65<<10)+`"}]}`)
+	single := h.opened(cancel.ID)
+	if !single.Truncated || dialog.ClassifyBoardRequest(single) != dialog.BoardAnswerTerminal {
+		t.Fatalf("cut single question is board-answerable: truncated=%t class=%v", single.Truncated, dialog.ClassifyBoardRequest(single))
+	}
 }

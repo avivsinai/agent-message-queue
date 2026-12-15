@@ -40,12 +40,6 @@ func openBoardAnswerDialog(t *testing.T, dir string, req dialog.Request) string 
 	if req.Text == "" {
 		req.Text = "Choose"
 	}
-	if req.Kind == dialog.HistoryKindQuestion {
-		req.FreeText = true
-		if req.QuestionCount == 0 {
-			req.QuestionCount = 1
-		}
-	}
 	if req.Kind == dialog.HistoryKindPermission && req.Tool == "" {
 		req.Tool = "Bash"
 	}
@@ -91,7 +85,7 @@ func TestWriteBoardAnswerRecordsOrdinaryChoices(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: tc.kind, FreeText: tc.freeText})
+			id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: tc.kind, FreeText: tc.freeText || tc.kind == dialog.HistoryKindQuestion, QuestionCount: 1})
 			now := time.Now().UTC()
 			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick, Text: tc.text}, now)
 			if err != nil {
@@ -171,7 +165,7 @@ func TestWriteBoardAnswerRefusesApprovalAndOneWayByType(t *testing.T) {
 func TestWriteBoardAnswerRechecksRequestAndPhase(t *testing.T) {
 	t.Run("stale digest", func(t *testing.T) {
 		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion})
+		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1})
 		err := dialog.WriteBoardAnswer(dir, dialog.RequestDigest([]byte("stale")), dialog.Answer{ID: id, Option: 1}, time.Now().UTC())
 		if !errors.Is(err, dialog.ErrBoardDialogChanged) {
 			t.Fatalf("stale digest = %v; want changed", err)
@@ -180,7 +174,7 @@ func TestWriteBoardAnswerRechecksRequestAndPhase(t *testing.T) {
 	})
 	t.Run("existing resolution", func(t *testing.T) {
 		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion})
+		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1})
 		digest := boardRequestDigest(t, dir, id)
 		if _, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeTerminal, By: dialog.ByTerminal}); err != nil {
 			t.Fatal(err)
@@ -201,9 +195,9 @@ func TestWriteBoardAnswerRefusesInvalidOrClosedAnswers(t *testing.T) {
 		want    error
 		prepare func(*testing.T, string, string)
 	}{
-		{name: "unknown option", req: dialog.Request{Kind: dialog.HistoryKindQuestion}, pick: 99, want: dialog.ErrBoardNoSuchChoice},
-		{name: "dead waiting pid", req: dialog.Request{Kind: dialog.HistoryKindQuestion, PID: 1 << 30}, pick: 1, want: dialog.ErrBoardDialogGone},
-		{name: "existing answer", req: dialog.Request{Kind: dialog.HistoryKindQuestion}, pick: 2, want: dialog.ErrBoardAnswered,
+		{name: "unknown option", req: dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1}, pick: 99, want: dialog.ErrBoardNoSuchChoice},
+		{name: "dead waiting pid", req: dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1, PID: 1 << 30}, pick: 1, want: dialog.ErrBoardDialogGone},
+		{name: "existing answer", req: dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1}, pick: 2, want: dialog.ErrBoardAnswered,
 			prepare: func(t *testing.T, dir, id string) {
 				if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: id, Option: 1, By: dialog.ByBuzz}); err != nil {
 					t.Fatal(err)

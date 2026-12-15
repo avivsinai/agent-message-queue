@@ -169,7 +169,14 @@ func TestAttachDialogsTerminalOnlyRequestKeepsBlockingSeatCard(t *testing.T) {
 	item := DialogItem{ID: dialog.NewID(), SeatSession: "session", SeatHandle: "agent", Digest: "sha256:private-request-digest",
 		Request: dialog.Request{Kind: "", OpenedAt: now.Add(-10 * time.Minute), Options: []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No", Deny: true}}}}
 	AttachDialogs(&model, []DialogItem{item})
-	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "agent waits on a prompt" || !model.Inbox.Items[0].Blocking {
+	if len(model.Inbox.Items) != 2 {
+		t.Fatalf("empty prompt IDs were deduped: %+v", model.Inbox.Items)
+	}
+	var blockingSeat bool
+	for _, card := range model.Inbox.Items {
+		blockingSeat = blockingSeat || card.ID == "dialog/session/agent" && card.Blocking
+	}
+	if !blockingSeat {
 		t.Fatalf("terminal-only dialog replaced the blocking seat card: %+v", model.Inbox.Items)
 	}
 }
@@ -333,10 +340,11 @@ func TestAttachDialogsShowsSessionForRepeatedHandles(t *testing.T) {
 
 func TestAttachDialogsHonorsDialogWait(t *testing.T) {
 	now := time.Now().UTC()
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose", OpenedAt: now.Add(-time.Minute), FreeText: true, QuestionCount: 1,
+	promptID := "11111111-1111-4111-8111-111111111111"
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose", OpenedAt: now.Add(-time.Minute), FreeText: true, QuestionCount: 1, PromptID: promptID,
 		Options: []dialog.Option{{N: 1, Label: "One"}}}
 	item := DialogItem{ID: req.ID, SeatHandle: "agent", Request: req, Digest: "sha256:private-request-digest"}
-	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{ID: "dialog//agent", Kind: "prompt", Title: "existing prompt"}}}}
+	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{ID: "dialog//agent", Kind: "prompt", Title: "existing prompt", dialogPromptID: promptID}}}}
 	AttachDialogs(&model, []DialogItem{item})
 	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "existing prompt" || model.Inbox.Items[0].dialog != nil {
 		t.Fatalf("young dialog replaced the delayed prompt: %+v", model.Inbox.Items)
