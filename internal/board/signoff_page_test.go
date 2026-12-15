@@ -7,6 +7,57 @@ import (
 	"testing"
 )
 
+func TestOneWayAnswerClickUsesSignoffWithoutClientHold(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	page, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	start := strings.Index(source, `content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-option],`)
+	end := strings.Index(source[start:], "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-overrule-option]\")")
+	if start < 0 || end < 0 {
+		t.Fatal("answer click block not found")
+	}
+	harness := `const assert = require("assert");
+var click, signoffCalls = 0, holds = 0, fetches = 0;
+var row = {dataset:{question:"q-1", oneWay:"true"}};
+var button = {dataset:{option:"Go"}, disabled:false, textContent:"Choose Go",
+  hasAttribute(name){return name === "data-option";},
+  closest(selector){if (selector === "[data-question]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
+var content = {addEventListener(name, fn){if (name === "click") click = fn;}};
+var answerRows = new Map(), answerDeliveries = new Map();
+var confirmedAt = Date.now(), freshnessWindow = 60, writeToken = "token";
+Object.defineProperty(globalThis, "navigator", {value:{onLine:true}, configurable:true});
+var window = {amqInboxKeys:{holdThenSend(){holds++;}}};
+var document = {body:{dataset:{answerHoldMs:"15000"}}};
+function disable() {}
+function stale() { return false; }
+function result() {}
+function rememberDelivery() {}
+function fetch() { fetches++; throw new Error("ordinary answer POST reached"); }
+async function signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "Go"); return null; }
+` + source[start:start+end] + `
+(async function () {
+  await click({target:button});
+  assert.strictEqual(signoffCalls, 1);
+  assert.strictEqual(holds, 0);
+  assert.strictEqual(fetches, 0);
+  console.log("one-way click uses signoff without a client hold");
+})().catch(function (err) { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("one-way click: %v\n%s", err, output)
+	}
+}
+
 // Maintainer #2549 11:26 UTC: live replacement must not strand an active Undo flow.
 func TestSignoffPageHoldAndUndo(t *testing.T) {
 	node, err := exec.LookPath("node")

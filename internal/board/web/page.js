@@ -807,6 +807,7 @@
   if (!live) { return; }
   var restoreReplacedControls = function () {};
   var restoreReplacedInbox = function () {};
+  var captureAnswerDeliveries = function () { return new Map(); };
   var sendForms = new Map();
   var writeAuthority = document.querySelector("[data-write-token]");
   var writeToken = writeAuthority && writeAuthority.dataset ? writeAuthority.dataset.writeToken : "";
@@ -1509,6 +1510,48 @@
     }
     function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
+    var answerRows = new Map();
+    var answerDeliveries = new Map();
+    function deliveryState(row) {
+      var state = row.dataset.delivery;
+      if (["sending", "sent", "unconfirmed"].indexOf(state) < 0) { return null; }
+      var line = row.querySelector(".answer-result"), note = row.querySelector(".answer-note"), check = row.querySelector(".check-thread");
+      return {state:state, message:line ? line.textContent : "", note:note ? note.textContent : "", check:check ? {
+        command:check.querySelector("input").value,
+        buttonCommand:check.querySelector("button").dataset.command,
+        buttonText:check.querySelector("button").textContent
+      } : null};
+    }
+    function restoreDelivery(row, saved) {
+      row.dataset.delivery = saved.state;
+      disable(row, true);
+      var line = row.querySelector(".answer-result");
+      line.textContent = saved.message;
+      line.classList.toggle("answer-error", saved.state === "unconfirmed");
+      row.querySelector(".answer-note").textContent = saved.note;
+      if (saved.state === "sent") {
+        row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
+      }
+      if (saved.state === "unconfirmed" && saved.check) {
+        var check = row.querySelector(".check-thread");
+        check.querySelector("input").value = saved.check.command;
+        check.querySelector("button").dataset.command = saved.check.buttonCommand;
+        check.querySelector("button").textContent = saved.check.buttonText;
+        check.hidden = false;
+      }
+    }
+    function rememberDelivery(row) {
+      var delivery = deliveryState(row);
+      if (delivery) { answerDeliveries.set(row.dataset.question, delivery); }
+      else { answerDeliveries.delete(row.dataset.question); }
+    }
+    captureAnswerDeliveries = function (cards) {
+      cards.forEach(function (row) {
+        var delivery = deliveryState(row);
+        if (delivery) { answerDeliveries.set(row.dataset.question, delivery); }
+      });
+      return answerDeliveries;
+    };
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
       line.classList.toggle("answer-error", error);
@@ -1603,50 +1646,85 @@
         payload.text = row.querySelector(".own-words textarea").value;
         if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
       }
-      if (!navigator.onLine) {
-        result(row, "Not sent: the board server did not answer. Nothing was sent.", "Try again, or copy the command from Details.", true);
-        return;
-      }
-      row.dataset.delivery = "sending";
-      disable(row, true);
-      var label = button.textContent;
-      button.textContent = "Sending…";
-      button.setAttribute("aria-busy", "true");
-      result(row, "Sending…", "", false);
-      function uncertain(command) {
-        row.dataset.delivery = "unconfirmed";
-        var check = row.querySelector(".check-thread");
-        if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; }
-        check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
-        check.hidden = false;
-        result(row, "Delivery unconfirmed. Check the thread:", "", true);
-      }
-      try {
-        var response, reply;
-        if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
-          if (!signoff) { delete row.dataset.delivery; disable(row, false); result(row, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "", true); return; }
-          var signed = await signoff(row, payload, function (message, error) { result(row, message, "", error); });
-          if (!signed) { delete row.dataset.delivery; disable(row, false); return; }
-          if (!signed.response) { uncertain(); return; }
-          response = signed.response;
-          reply = signed.reply;
-        } else {
-          response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
-          reply = await response.json();
+      async function sendAnswer(keepalive) {
+        if (stale(row)) {
+          result(row, "Not sent: the board snapshot is too old.", "Update, then choose again.", true);
+          return;
         }
-        if (response.ok && reply && reply.id) {
-          row.dataset.delivery = "sent";
-          row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
-          var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
-          var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-          result(row, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
-        } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
-          delete row.dataset.delivery;
-          disable(row, false);
-          result(row, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
-        } else { uncertain(reply && reply.check_thread); }
-      } catch (_) { uncertain(); }
-      finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+        if (!navigator.onLine) {
+          result(row, "Not sent: the board server did not answer. Nothing was sent.", "Try again, or copy the command from Details.", true);
+          return;
+        }
+        var questionID = row.dataset.question;
+        answerRows.set(questionID, row);
+        function currentRow() { return answerRows.get(questionID) || row; }
+        var target = currentRow();
+        target.dataset.delivery = "sending";
+        disable(target, true);
+        var label = button.textContent;
+        button.textContent = "Sending…";
+        button.setAttribute("aria-busy", "true");
+        result(target, "Sending…", "", false);
+        rememberDelivery(target);
+        function uncertain(command) {
+          target = currentRow();
+          target.dataset.delivery = "unconfirmed";
+          var check = target.querySelector(".check-thread");
+          if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; }
+          check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
+          check.hidden = false;
+          result(target, "Delivery unconfirmed. Check the thread:", "", true);
+          rememberDelivery(target);
+        }
+        try {
+          var response, reply;
+          if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+            if (!signoff) {
+              delete target.dataset.delivery;
+              disable(target, false);
+              result(target, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "", true);
+              answerDeliveries.delete(questionID);
+              return;
+            }
+            var signed = await signoff(target, payload, function (message, error) { result(target, message, "", error); });
+            if (!signed) {
+              delete target.dataset.delivery;
+              disable(target, false);
+              answerDeliveries.delete(questionID);
+              return;
+            }
+            if (!signed.response) { uncertain(); return; }
+            response = signed.response;
+            reply = signed.reply;
+          } else {
+            var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
+            if (keepalive) { request.keepalive = true; }
+            response = await fetch("actions", request);
+            reply = await response.json();
+          }
+          target = currentRow();
+          if (response.ok && reply.id) {
+            target.dataset.delivery = "sent";
+            target.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
+            var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+            var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
+            result(target, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
+            rememberDelivery(target);
+          } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+            delete target.dataset.delivery;
+            disable(target, false);
+            result(target, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
+            answerDeliveries.delete(questionID);
+          } else { uncertain(reply.check_thread); }
+        } catch (_) { uncertain(); }
+        finally { button.textContent = label; button.removeAttribute("aria-busy"); }
+      }
+      var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
+      if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
+        sendAnswer(false);
+      } else if (window.amqInboxKeys) {
+        window.amqInboxKeys.holdThenSend(row, Number(document.body.dataset.answerHoldMs), sendAnswer, holdLabel, button.dataset.effect);
+      } else { sendAnswer(false); }
     });
     content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-overrule-option]");
@@ -1685,9 +1763,27 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    restoreReplacedInbox = function () {
+    restoreReplacedInbox = function (focusIndex, armedAnswers, deliveryStates) {
+      var currentRows = rows();
+      var currentAnswerRows = new Map();
+      var currentInbox = document.getElementById("view-inbox");
+      var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
+      // A settled card can disappear. Keep keyboard focus at the same position.
+      var nextFocus = null;
+      if (focusIndex >= 0 && !document.getElementById(saved.focus) && currentQuestions.length) {
+        nextFocus = currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)];
+      }
       restoreAwayControls();
-      rows().forEach(function (row) {
+      currentRows.forEach(function (row) {
+        if (row.dataset.question) { currentAnswerRows.set(row.dataset.question, row); }
+        if (armedAnswers && armedAnswers.has(row.dataset.question)) {
+          var label = armedAnswers.get(row.dataset.question);
+          if (label === null) { row.dataset.reselectRequired = "true"; }
+          else {
+            var restored = window.amqInboxKeys && window.amqInboxKeys.restoreOption(row, label);
+            if (!restored) { row.dataset.reselectRequired = "true"; }
+          }
+        }
         if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
         var copies = row.querySelector(".owner-actions");
         if (copies) {
@@ -1699,8 +1795,14 @@
         }
         row.querySelector(".answer-controls").hidden = false;
         row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action]").forEach(function (node) { node.hidden = false; });
-        stale(row);
+        if (deliveryStates && deliveryStates.has(row.dataset.question)) { restoreDelivery(row, deliveryStates.get(row.dataset.question)); }
+        if (!row.dataset.delivery) { stale(row); }
       });
+      answerRows = currentAnswerRows;
+      if (nextFocus) {
+        nextFocus.focus();
+        window.amqInboxKeys.requireReselect(nextFocus, "Focus moved. Pick 1-9 first.");
+      }
     };
     restoreReplacedInbox();
     window.setInterval(function () { rows().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
@@ -1746,6 +1848,15 @@
   }
   function applyFreshPage(page) {
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
+    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
+    var focusIndex = cards.indexOf(document.activeElement);
+    var armedAnswers = new Map();
+    var deliveryStates = captureAnswerDeliveries(cards);
+    cards.forEach(function (row) {
+      var selected = row.querySelectorAll("[data-option]")[Number(row.dataset.armedOption) - 1];
+      if (selected) { armedAnswers.set(row.dataset.question, selected.dataset.option); }
+      else if (row.dataset.reselectRequired) { armedAnswers.set(row.dataset.question, null); }
+    });
     save();
     var dispatchForms = new Map();
     sendForms = new Map();
@@ -1794,6 +1905,7 @@
       if (before && after) { before.replaceWith(after); }
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
+    document.body.dataset.answerHoldMs = page.document.body.dataset.answerHoldMs;
     snapshot = page.model;
     ownerOverlayCleared = false;
     document.title = page.document.title;
@@ -1812,7 +1924,7 @@
     });
     restoreOrderControls();
     restoreReplacedControls();
-    restoreReplacedInbox();
+    restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
     syncOwnerNoticeButton();
     notifyOwnerItems();
@@ -1828,7 +1940,10 @@
   }
   function updateSnapshot(model) {
     stateError(false); stateText("Updating snapshot…");
-    return freshPage(model).then(function (page) { applyFreshPage(page, model); });
+    return freshPage(model).then(function (page) {
+      if (window.amqInboxKeys && window.amqInboxKeys.pending()) { stateText(""); return; }
+      applyFreshPage(page, model);
+    });
   }
   var checking = false;
   function check() {
@@ -1842,6 +1957,8 @@
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
+      // A pending answer keeps its card; the overlay still hides at once.
+      if (window.amqInboxKeys && window.amqInboxKeys.pending()) { stateText(""); return; }
       if (publicationError) {
         if (overlayChanged) {
           return updateSnapshot(model).then(function () { stateError(true); stateText(publicationError.detail); });
@@ -1850,7 +1967,8 @@
       }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
-      var newer = overlayChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
+      var holdChanged = typeof model.answer_hold_ms === "number" && model.answer_hold_ms !== Number(document.body.dataset.answerHoldMs);
+      var newer = overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer) { return updateSnapshot(model); }
       stateError(false); stateText("");
     }).catch(function () {
@@ -1858,6 +1976,9 @@
     }).finally(function () { checking = false; });
   }
   refreshButtons.forEach(function (button) { button.addEventListener("click", function () {
+    if (window.amqInboxKeys && window.amqInboxKeys.pending()) {
+      stateError(false); stateText("Refresh waits for the pending answer"); return;
+    }
     refreshBusy(true); stateError(false); stateText("Checking for updates…");
     fetch("refresh", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("refresh failed"); }
@@ -1873,4 +1994,5 @@
     if (typeof amqSignoffCancelAll === "function") { amqSignoffCancelAll(); }
   });
   window.setInterval(check, 15000);
+  window.addEventListener("amq-hold-end", check);
 })();
