@@ -210,6 +210,12 @@ func TestGreenWithoutGitHubApprovalNeedsLeadDecision(t *testing.T) {
 	}
 }
 
+func TestInstructionOverdueLabel(t *testing.T) {
+	if got := problemLabel(ProblemInstructionOverdue); got != "Instruction overdue" {
+		t.Fatalf("instruction overdue label = %q", got)
+	}
+}
+
 func TestRedHasHeadFailureAndBeadBuilder(t *testing.T) {
 	c := radarCard("1234567890123456789012345678901234567890", "", "FAILURE")
 	c.Items[0].Owner = Owner{Kind: OwnerHuman, Handle: "repo-owner"}

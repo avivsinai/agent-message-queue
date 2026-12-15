@@ -368,6 +368,12 @@ func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
 	snapshot.Input.Results[0].Result.Roster[0].Handle = "fixture-coop-lead"
 	snapshot.Input.Results[0].Result.AMQ.Conversations[0].Handle = "fixture-coop-lead"
 	at := snapshot.PublishedAt
+	snapshot.Input.Results[0].Result.InstructionsRead = true
+	snapshot.Input.Results[0].Result.Instructions = []OwnerInstruction{{
+		ID: "fixture-instruction", Type: "instruction", State: "error", Created: at.Add(-25 * time.Hour).Format(time.RFC3339),
+		PromotionID: "fixture-promotion", CurrentID: "fixture-current", PromotedAt: at.Add(-24 * time.Hour).Format(time.RFC3339),
+		Assignee: "fixture-coop-lead", Words: "Review the exact release evidence.", Reason: "Earlier resolution evidence.", ErrorCode: "conflict",
+	}}
 	snapshot.Input.Results[0].Result.Roster = append(snapshot.Input.Results[0].Result.Roster, RosterEntry{
 		Session: "fixture-coop", Handle: "fixture-coop-1", Role: "coder", Harness: usage.Pi,
 		Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,
