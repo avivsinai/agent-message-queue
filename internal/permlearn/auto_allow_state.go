@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -68,7 +69,23 @@ func verifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record recordedPat
 			record.Question.SettingsIdentity == nil || !strings.Contains(string(data), "Settings file identity: "+record.Question.SettingsIdentity.Digest()+"\n") {
 			return ErrInvalidDecision
 		}
-		return nil
+		message, err := format.ParseMessage(data)
+		if err != nil {
+			return ErrInvalidDecision
+		}
+		decision, ok, err := format.ParseDecision(message.Header.Context)
+		if err != nil || !ok {
+			return ErrInvalidDecision
+		}
+		for _, option := range decision.Options {
+			if option.Label == WriteDecisionLabel() {
+				if option.Summary != WriteDecisionSummary(record.Question) {
+					return ErrInvalidDecision
+				}
+				return nil
+			}
+		}
+		return ErrInvalidDecision
 	}
 	return fs.ErrNotExist
 }

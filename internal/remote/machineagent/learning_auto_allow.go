@@ -11,6 +11,9 @@ import (
 // its signed owner answer. File presence is verified separately from the
 // classifier; the live classifier check remains an explicit owner operation.
 func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
+	if !permlearn.AutoAllowConsentEnabled() {
+		return nil
+	}
 	application, err := permlearn.AutoAllowForQuestion(root, questionID)
 	if err != nil || application.Rule == "" || application.Verified || application.Forgotten {
 		return err

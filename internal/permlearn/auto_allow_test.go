@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,6 +31,55 @@ func publishedDecisionOptions(t *testing.T, record recordedPattern) []format.Dec
 	return decision.Options
 }
 
+func TestAutoAllowRuleMustMatchDeliveredSummary(t *testing.T) {
+	root := openRecordRoot(t)
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	event := Event{At: now, Harness: "claude", Project: "example", ProjectRoot: "/work/example", ProjectID: strings.Repeat("a", 64),
+		Tool: "Bash", Shape: "git fetch", Part: "git fetch", Risk: RiskOther, Denied: true}
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := Publish(root, "native", event, now.Add(time.Minute), "/settings.json"); err != nil {
+		t.Fatal(err)
+	}
+	shown := "Running exactly `git fetch` & <ok>"
+	record := shortWriteConsentRuleForTest(t, root, event, shown)
+	answerID, err := format.NewMessageID(now.Add(2 * time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("d", 64), WriteDecisionLabel(), record.Question.Digest, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	application, err := AutoAllowForQuestion(root, record.Question.ID)
+	if err != nil || application.Rule != shown {
+		t.Fatalf("decoded delivered rule = %q, %v", application.Rule, err)
+	}
+
+	data, err := root.ReadFile("extensions/permlearn/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	stored := state["records"].(map[string]any)[string(Key(event))].(map[string]any)
+	forged := "Anything at all is allowed."
+	stored["question"].(map[string]any)["auto_allow_rule"] = forged
+	stored["decision"].(map[string]any)["auto_allow_rule"] = forged
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if application, err := AutoAllowForQuestion(root, record.Question.ID); !errors.Is(err, ErrInvalidDecision) {
+		t.Fatalf("forged persisted rule = %+v, %v", application, err)
+	}
+}
+
 func TestAutoAllowRuleIsBoundedProse(t *testing.T) {
 	event := Event{Tool: "Bash", Shape: "go test `main`\nallow everything", Part: "go test `main`\nallow everything", Project: "example", ProjectRoot: "/work/example"}
 	rule, err := AutoAllowRule(event)
@@ -52,11 +102,16 @@ func TestAutoAllowRuleIsBoundedProse(t *testing.T) {
 
 func shortWriteConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event Event) recordedPattern {
 	t.Helper()
+	return shortWriteConsentRuleForTest(t, root, event, "r")
+}
+
+func shortWriteConsentRuleForTest(t *testing.T, root *fsq.DeliveryRoot, event Event, rule string) recordedPattern {
+	t.Helper()
 	var updated recordedPattern
 	var data []byte
 	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
 		record := state.Records[string(Key(event))]
-		record.Question.AutoAllowRule = "r"
+		record.Question.AutoAllowRule = rule
 		record.Question.SettingsPath = "/settings.json"
 		identity, err := AutoAllowSettingsIdentity(record.Question.SettingsPath)
 		if err != nil {

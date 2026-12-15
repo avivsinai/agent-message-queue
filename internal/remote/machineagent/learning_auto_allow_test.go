@@ -15,6 +15,24 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
+func TestLearningWriteChoiceWaitsForConsentGate(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	t.Cleanup(permlearn.SetAutoAllowConsentEnabledForTest(false))
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
+	state := learningClaimState(t, f, claim.TaskRef)
+	if state.Answer == nil || state.LearningApplyFailed {
+		t.Fatalf("closed-gate apply state = %+v", state)
+	}
+	record := learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Applied || record.Decision.RuleWritePending {
+		t.Fatalf("closed-gate decision = %+v", record.Decision)
+	}
+	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
+		t.Fatalf("closed gate wrote settings: %v", err)
+	}
+}
+
 func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
 	record := learningRecord(t, root, event)
@@ -253,6 +271,7 @@ func TestLearningTwoOpenQuestionsBothApply(t *testing.T) {
 		shortLearningConsentForTest(t, root, event, settingsPath, settingsVia)
 		events = append(events, event)
 	}
+	t.Cleanup(permlearn.SetAutoAllowConsentEnabledForTest(true))
 	f.s.askTick(now)
 	messages := f.agentMessages(machineChanA)
 	if len(messages) != 2 {

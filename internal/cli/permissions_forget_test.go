@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -586,8 +587,14 @@ func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(final, link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		t.Fatalf("create settings symlink: %v", err)
 	}
 	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
 	if err != nil {
@@ -603,6 +610,12 @@ func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
 	}
 	question := state["records"].(map[string]any)[string(record.Key)].(map[string]any)["question"].(map[string]any)
 	question["settings_path"], question["settings_via"] = final, link
+	identity, err := permlearn.AutoAllowSettingsIdentity(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question["settings_identity"] = identity
+	state["records"].(map[string]any)[string(record.Key)].(map[string]any)["decision"].(map[string]any)["settings_identity"] = identity
 	data, err = json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)

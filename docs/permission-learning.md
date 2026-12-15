@@ -166,9 +166,11 @@ ask uses a new question identity. Replies to a closed or superseded
 decision-question claim do not decide the newer question.
 
 Only the enrolled owner can answer a decision question. A different signer
-changes no learning state. A same-user process that forges the machine agent's
-claim file can cause a settings write; this is not a new privilege boundary
-because that process can already write `settings.json` directly. Reconciliation consumes only a delivered
+changes no learning state. A sandbox may open the queue root without having
+write access to Claude settings. Queue access is not treated as settings
+access. Before applying a write choice, AMQ requires the delivered write
+option's decoded summary to match the exact rule, final path, link route, and
+file identity in state. Reconciliation consumes only a delivered
 decision-question claim and stores its canonical option, question ID and
 question digest, answer message ID,
 signed event ID, and decision time in one transaction. The committed AMQ

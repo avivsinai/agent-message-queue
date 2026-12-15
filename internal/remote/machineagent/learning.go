@@ -107,7 +107,7 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		} else {
 			err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
 				record.Answer.Label, record.QuestionDigest, record.Answer.At)
-			if err == nil {
+			if err == nil && record.Answer.Label == permlearn.WriteDecisionLabel() {
 				err = applyLearningAutoAllow(root, id)
 				record.LearningApplyFailed = err != nil
 				if err != nil && !errors.Is(err, permlearn.ErrRecordLockBusy) {

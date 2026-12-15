@@ -198,6 +198,7 @@ func learningQuestionInHome(t *testing.T, setupSettings func(home string)) (*sta
 	if err := permlearn.PublishWithSettings(root, binding.Handle, event, now, settingsPath, settingsVia); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(permlearn.SetAutoAllowConsentEnabledForTest(true))
 	shortLearningConsentForTest(t, root, event, settingsPath, settingsVia)
 	f.s.askTick(now)
 	messages := f.agentMessages(machineChanA)
