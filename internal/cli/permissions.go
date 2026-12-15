@@ -363,7 +363,10 @@ func permissionsForget(store *permlearn.Store, key permlearn.PatternKey) (permle
 		reason = currentReason
 		if err == nil && reason == permlearn.AutoAllowForgetUncertain {
 			status, verifyErr := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, autoAllowRecordIdentity(record), decision.AutoAllowRule)
-			if verifyErr == nil && !status.Present {
+			if verifyErr != nil {
+				return false, verifyErr
+			}
+			if !status.Present {
 				reason = permlearn.AutoAllowForgetNone
 			}
 		}
@@ -431,16 +434,21 @@ func runPermissionsReset(args []string) error {
 	}
 	keep := map[permlearn.PatternKey]bool{}
 	manual := map[string]string{}
+	failures := map[string]string{}
 	for _, record := range records {
 		if record.Decision == nil || record.Decision.AutoAllowRule == "" || record.Decision.AutoAllowForgotten || record.Question == nil {
 			continue
 		}
 		reason, forgetErr := permissionsForget(store, record.Key)
-		if forgetErr == nil && reason != permlearn.AutoAllowForgetUncertain {
+		if forgetErr != nil {
+			keep[record.Key] = true
+			failures[record.Question.SettingsPath+"\x00"+record.Decision.AutoAllowRule] = record.Question.SettingsPath + "\n  " + record.Decision.AutoAllowRule + "\n  forget: " + forgetErr.Error()
 			continue
 		}
-		keep[record.Key] = true
-		manual[record.Question.SettingsPath+"\x00"+record.Decision.AutoAllowRule] = record.Question.SettingsPath + "\n  " + record.Decision.AutoAllowRule
+		if reason == permlearn.AutoAllowForgetUncertain {
+			keep[record.Key] = true
+			manual[record.Question.SettingsPath+"\x00"+record.Decision.AutoAllowRule] = record.Question.SettingsPath + "\n  " + record.Decision.AutoAllowRule
+		}
 	}
 	preserved, err := store.ResetKeeping(keep, time.Now())
 	if err != nil {
@@ -451,6 +459,17 @@ func runPermissionsReset(args []string) error {
 		return nil
 	}
 	fmt.Println("Permission learning state was reset; the previous file was preserved")
+	if len(failures) > 0 {
+		fmt.Println("Forget could not run; these records were kept:")
+		keys := make([]string, 0, len(failures))
+		for key := range failures {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Println(failures[key])
+		}
+	}
 	if len(manual) > 0 {
 		fmt.Println("Manual cleanup is still required; these records were kept:")
 		keys := make([]string, 0, len(manual))

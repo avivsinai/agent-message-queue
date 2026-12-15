@@ -374,6 +374,7 @@ func (r *SettingsRuleRegistry) CommitSettingsRuleForget(settingsPath, rule, refe
 		}
 		delete(entry.References, reference)
 		delete(entry.Pending, reference)
+		delete(entry.AddIntent, reference)
 		if len(entry.References) == 0 && len(entry.Pending) == 0 {
 			delete(state.Rules, key)
 		}

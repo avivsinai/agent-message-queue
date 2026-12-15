@@ -130,6 +130,41 @@ func TestSettingsIdentityReplacementsSurviveRulesAndStayBounded(t *testing.T) {
 	}
 }
 
+func TestSettingsRuleRegistryDropsRetiredAddIntent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	registry := openSettingsRegistryForTest(t, path)
+	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
+	root := openRecordRoot(t)
+	owner := SettingsRuleReference(root, "owner")
+	readded := SettingsRuleReference(root, "readded")
+	if err := registry.BeginSettingsRuleWrite(path, rule, owner, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.FinishSettingsRuleWrite(path, rule, owner, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.BeginSettingsRuleWrite(path, rule, readded, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.CommitSettingsRuleForget(path, rule, readded); err != nil {
+		t.Fatal(err)
+	}
+	// The owner re-added the rule before this queue's replay found it present.
+	if err := registry.BeginSettingsRuleWrite(path, rule, readded, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.FinishSettingsRuleWrite(path, rule, readded, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.CommitSettingsRuleForget(path, rule, owner); err != nil {
+		t.Fatal(err)
+	}
+	remove, reason, err := registry.SettingsRuleForgetAction(path, rule, readded)
+	if err != nil || remove || reason != AutoAllowForgetPreexisting {
+		t.Fatalf("owner re-added rule became removable AMQ ownership: %t, %q, %v", remove, reason, err)
+	}
+}
+
 func TestSettingsRuleRegistryFailsClosedOnCorruptionAndLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	registry := openSettingsRegistryForTest(t, path)

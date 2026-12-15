@@ -94,8 +94,11 @@ Its `.amq-permission-rules.lock` serializes updates. AMQ therefore writes one
 sidecar in the Claude config directory, mode 0600. It retains the newest 64
 identity transitions after rule references are gone, so an earlier consent
 still works after a later forget. The sidecar is removed only when both rule
-references and identity transitions are empty. A queue record or one HOME
-alone is not proof that no other live record uses the rule.
+references and identity transitions are empty. Once AMQ has written the
+file, its sidecar therefore remains even with no rule references. A pinned
+identity older than the retained 64 transitions refuses with
+`auto-mode settings file identity changed after consent`. A queue record or
+one HOME alone is not proof that no other live record uses the rule.
 
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
@@ -194,13 +197,15 @@ owner-edited exact rule produces no removal claim. After an external file
 replacement, forget refuses while the exact rule remains but reconciles this
 queue's reference once the owner has removed that rule, whether the owner
 edited the file in place or replaced it. Identity is device and inode only:
-an outside save that reuses the same inode on Linux can still match. After successful
-removal or retention, the stored decision has `applied=false`.
+an outside save that reuses the same inode on Linux can still match. After
+successful removal or retention, the stored decision has `applied=false`.
 
 The shared registry takes its own lock and fails closed when unreadable.
 Pre-existing, pending, and crash-uncertain entries are never deleted. AMQ
 records ownership only after exact settings verification; write intent alone
-is not ownership. The removal decision re-reads the registry and current queue
+is not ownership. Retiring a reference also clears its add intent, so an exact
+rule the owner adds again by hand is not removed as AMQ-owned. The removal
+decision re-reads the registry and current queue
 state under the settings lock. Removal, absence verification, reference
 cleanup, and the forgotten-state commit hold that same lock. A durable
 forgotten marker refuses a delayed answer retry or verification that would
@@ -212,7 +217,9 @@ receive a tombstone or lose its registry reference. Reset first runs this same
 forget path for every live rule. Safe references are retired before their
 records are dropped. A shared rule stays for the other queue. An uncertain
 rule and its record stay in place, with the settings path and rule printed for
-manual cleanup.
+manual cleanup. When forget cannot run, reset keeps the record and prints the
+actual error instead. The remove-by-hand instruction appears only for
+uncertain ownership.
 
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means

@@ -262,6 +262,26 @@ func TestPermissionsForgetMissingConfigDirectoryFailsClosed(t *testing.T) {
 	if err != nil || after.Decision.AutoAllowForgotten {
 		t.Fatalf("uncertain missing-directory state = %+v, %v", after.Decision, err)
 	}
+	out, err = captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
+	if err != nil || !strings.Contains(out, "auto-mode settings directory is unavailable") || strings.Contains(out, "Remove the uncertain rules by hand") {
+		t.Fatalf("reset missing-directory report = %q, %v", out, err)
+	}
+}
+
+func TestPermissionsResetReportsInvalidJSON(t *testing.T) {
+	home, record, _ := permissionAutoAllowFixture(t, true)
+	settings := claude.SettingsPath(home)
+	if err := os.WriteFile(settings, []byte(`{"autoMode":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
+	if err != nil || !strings.Contains(out, "Forget could not run") || !strings.Contains(out, "settings contain invalid JSON") || strings.Contains(out, "Remove the uncertain rules by hand") {
+		t.Fatalf("reset invalid-JSON report = %q, %v", out, err)
+	}
+	after, err := permissionOpenStore(t, home).Show(record.Key)
+	if err != nil || after.Decision.AutoAllowForgotten {
+		t.Fatalf("failed forget changed the decision: %+v, %v", after.Decision, err)
+	}
 }
 
 func TestPermissionsForgetAfterExternalReplacementRetiresAbsentRule(t *testing.T) {
