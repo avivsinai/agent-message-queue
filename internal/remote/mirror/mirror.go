@@ -787,8 +787,9 @@ func marker(dir, name string) bool {
 }
 
 // switchedFile holds when the decision that set the current switch was
-// made (RFC 3339). Without it an off marker dates the switch, else no
-// decision was made. switchLockFile serializes the switch.
+// made (RFC 3339). Without it an off marker holds the decision it fenced;
+// legacy empty off markers use their modification time. switchLockFile
+// serializes the switch.
 const (
 	switchedFile   = "switched"
 	switchLockFile = switchedFile + ".lock"
@@ -855,6 +856,13 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 			if err := writeMode(dir, ModeOff); err != nil {
 				return err
 			}
+			// Persist the attempted decision on the protective marker before
+			// recording the switch. If the latter fails, the same signed
+			// decision cannot date after the marker's filesystem mtime and
+			// enable on after repair.
+			if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), stamp, 0o600); err != nil {
+				return err
+			}
 		}
 		if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), stamp, 0o600); err != nil {
 			return err
@@ -876,16 +884,31 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 }
 
 // switchedAt is when the current switch was decided. With no switchedFile
-// it is the off marker's time when the mirror is off, and zero when it is
-// on. A switchedFile that cannot be read or parsed is an error: no
-// decision may be dated before it.
+// it is the decision recorded on the off marker, or the modification time of
+// a legacy empty marker. A decision time that cannot be read or parsed is an
+// error: no decision may be dated before it.
 func switchedAt(dir string) (time.Time, error) {
 	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
 	if errors.Is(err, os.ErrNotExist) {
-		if fi, err := os.Lstat(filepath.Join(dir, offFile)); err == nil && fi.Mode().IsRegular() {
-			return fi.ModTime(), nil
+		raw, err = fsq.ReadRegularNoFollowBounded(filepath.Join(dir, offFile), 64)
+		if errors.Is(err, os.ErrNotExist) {
+			return time.Time{}, nil
 		}
-		return time.Time{}, nil
+		if err != nil {
+			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
+		}
+		if len(bytes.TrimSpace(raw)) != 0 {
+			var at time.Time
+			if err := at.UnmarshalText(bytes.TrimSpace(raw)); err != nil {
+				return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
+			}
+			return at, nil
+		}
+		fi, err := os.Lstat(filepath.Join(dir, offFile))
+		if err != nil {
+			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
+		}
+		return fi.ModTime(), nil
 	}
 	if err != nil {
 		return time.Time{}, fmt.Errorf("mirror switch time: %w", err)

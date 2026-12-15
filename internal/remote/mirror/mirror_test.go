@@ -523,6 +523,12 @@ func TestFailedOnSwitchFencesItsDecision(t *testing.T) {
 	if got := ModeOf(dir); got != ModeOff {
 		t.Fatalf("failed on switch exposed %s; want off", got)
 	}
+	// CI run 49465777412: Linux observed the protective off mtime just before
+	// the decision whose timestamp write failed. Preserve that boundary.
+	fence := decided.Add(-time.Nanosecond)
+	if err := os.Chtimes(filepath.Join(dir, offFile), fence, fence); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(dir, switchedFile)); err != nil {
 		t.Fatal(err)
 	}
