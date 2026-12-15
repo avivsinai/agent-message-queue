@@ -429,6 +429,20 @@ func TestAwayRetentionKeepsOpenQuestionPeriod(t *testing.T) {
 	}
 }
 
+func TestAwayRetentionKeepsEndedDecisionOverlap(t *testing.T) {
+	created := requestNow.Add(-10 * time.Hour)
+	decision := awayDecision("ended-overlap-decision", created)
+	state := requestSnapshot(decision)
+	state.Input.Config = DefaultConfig()
+	state.AwayPeriods = []AwayPeriod{{StartedAt: created.Add(time.Hour), Until: created.Add(2 * time.Hour)}}
+	if err := state.retainAwayPeriods(t.Context(), requestNow); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AwayPeriods) != 1 {
+		t.Fatal("retention dropped an ended away period that paused a live decision")
+	}
+}
+
 func TestAwayRetentionUsesDefaultDecisionWindow(t *testing.T) {
 	created := requestNow.Add(-10 * time.Hour)
 	decision := awayDecision("configured-window-decision", created)
