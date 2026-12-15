@@ -38,9 +38,8 @@ The seat must have a live AMQ wake owner. Setup proves that owner against the
 native process and its registry entry, attaches the tab without creating a
 phone binding, takes the attachment instance from its sentinel, and writes the
 existing capture configuration. The endpoint runs under its own `remote`
-handle. If a running endpoint does not allow the seat, setup refuses before
-writing and prints the restart command with the endpoint's reported seat union.
-It rechecks the allowlist after attachment before writing configuration.
+handle. Another seat with its own terminal needs no endpoint restart. Setup
+refuses a terminal already enabled for another seat and names that seat.
 
 Setup enables AMQ inspect, submit, IPC, and the prompt-capture sentinel for the
 tab. It does not install or repair hooks. Its output reports the prompt-hook

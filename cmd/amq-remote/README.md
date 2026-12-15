@@ -55,9 +55,8 @@ endpoint import lead's mailbox, including ordinary mail.
 On macOS, `amq-remote instruction capture setup --root ROOT --seat SEAT`
 proves the seat's managed wake owner against the live Claude process, attaches
 without a phone binding, and writes capture configuration from the live
-attachment. It never installs a hook. A running endpoint must already allow
-the seat; otherwise setup refuses before writing and prints the restart command
-with the endpoint's reported union of capture seats.
+attachment. It never installs a hook. Another seat with its own terminal needs
+no endpoint restart. A terminal already enabled for another seat is refused.
 
 ## Commands
 

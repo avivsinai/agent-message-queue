@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -128,22 +126,12 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 	}
 	installCommand := "CLAUDE_CONFIG_DIR=" + shQuote(filepath.Dir(settings)) + " " + shQuote(self) + " claude install-prompt-hook"
 
-	features, endpointRunning, err := captureEndpointFeatures(stateDir)
-	if err != nil {
-		return nil, protocol.ExitActionRequired, err
-	}
-	if endpointRunning {
-		if err := requireCaptureSeat(root.Base(), features, *seat); err != nil {
-			return nil, protocol.ExitActionRequired, fmt.Errorf("no files changed: %w", err)
-		}
-	}
-
 	reg := ipc.RegisterRequest{Kind: candidate.Kind, Target: candidate.Target, Config: candidate.Config}
 	session, err := registerTarget(stateDir, reg)
 	started := false
 	if isEndpointUnreachable(err) {
 		if _, err = persistAdapter(stateDir, manifest.Adapter{Kind: reg.Kind, Target: reg.Target, Config: reg.Config}); err == nil {
-			if err = startCaptureEndpoint(root.Base(), stateDir, *seat); err == nil {
+			if err = startCaptureEndpoint(root.Base(), stateDir); err == nil {
 				started = true
 				session, err = awaitRegister(stateDir, reg)
 			}
@@ -160,17 +148,12 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeUnshared,
 			"endpoint attached %s to native session %q, expected %q; capture configuration was not written", session.TargetID, attachedNative, native.ID)
 	}
-	// The endpoint may have restarted with a different allowlist during attach.
-	// Never write capture configuration against the pre-attach answer.
-	features, endpointRunning, err = captureEndpointFeatures(stateDir)
+	_, endpointRunning, err := captureEndpointFeatures(stateDir)
 	if err != nil {
 		return nil, protocol.ExitActionRequired, err
 	}
 	if !endpointRunning {
 		return nil, protocol.ExitActionRequired, protocol.Refuse(protocol.CodeEndpointUnreachable, "endpoint stopped after attachment; capture configuration was not written")
-	}
-	if err := requireCaptureSeat(root.Base(), features, *seat); err != nil {
-		return nil, protocol.ExitActionRequired, fmt.Errorf("capture allowlist changed during setup; capture configuration was not written: %w", err)
 	}
 	instance, err := captureAttachmentInstance(stateDir, session.TargetID, native.ID)
 	if err != nil {
@@ -200,9 +183,8 @@ func runInstructionCaptureSetup(args []string, probe *jsonProbe) (any, int, erro
 		"configuration":         cfg,
 		"configuration_changed": changed,
 		"previous_binding":      previous,
-		"attachment": map[string]any{"target_id": session.TargetID, "native_session": native.ID, "instance": instance,
-			"endpoint_handle": features.EndpointHandle, "capture_seats": features.CaptureSeats},
-		"endpoint": map[string]any{"started": started, "manifest": manifest.DefaultPath(stateDir), "log": filepath.Join(stateDir, "up.log")},
+		"attachment":            map[string]any{"target_id": session.TargetID, "native_session": native.ID, "instance": instance},
+		"endpoint":              map[string]any{"started": started, "manifest": manifest.DefaultPath(stateDir), "log": filepath.Join(stateDir, "up.log")},
 		"hook": map[string]any{"settings": settings, "state": hookState, "form": hookForm,
 			"prompt_removed": promptRemoved, "install_command": installCommand,
 			"custom_settings_group": claude.PromptHookGroup(os.Getenv("HOME"), self), "note": hookNote},
@@ -253,21 +235,4 @@ func captureAttachmentInstance(stateDir, target, nativeSession string) (string, 
 		return "", fmt.Errorf("want one live attachment sentinel for %s in %s; found %d; capture configuration was not written", target, stateDir, len(matches))
 	}
 	return matches[0], nil
-}
-
-func requireCaptureSeat(root string, features ipc.Features, seat string) error {
-	if features.EndpointHandle == "" || len(features.CaptureSeats) == 0 {
-		return protocol.Refuse(protocol.CodeUnsupported, "running endpoint cannot prove its capture seats; restart it with the current AMQ release and explicit --capture-seat values")
-	}
-	if slices.Contains(features.CaptureSeats, seat) {
-		return nil
-	}
-	seats := append([]string(nil), features.CaptureSeats...)
-	seats = append(seats, seat)
-	slices.Sort(seats)
-	parts := []string{"amq-remote", "up", "--root", shQuote(root), "--me", shQuote(features.EndpointHandle)}
-	for _, candidate := range seats {
-		parts = append(parts, "--capture-seat", shQuote(candidate))
-	}
-	return protocol.Refuse(protocol.CodeUnshared, "running endpoint does not allow capture seat %s. Stop its supervisor, then run: %s", seat, strings.Join(parts, " "))
 }

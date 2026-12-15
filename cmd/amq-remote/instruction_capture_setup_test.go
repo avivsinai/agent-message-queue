@@ -73,7 +73,6 @@ func newCaptureSetupFixture(t *testing.T, seats ...string) *captureSetupFixture 
 		t.Fatal(err)
 	}
 	server.SetRegistrar(liveRegistrar(rootPath, stateDir, "remote", ep))
-	server.SetCaptureSeats(seats, "remote")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(ctx) }()
@@ -114,7 +113,7 @@ func (f *captureSetupFixture) readConfig(t *testing.T, seat string) instruction.
 }
 
 func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
+	fixture := newCaptureSetupFixture(t)
 	out, code, err := fixture.call(t, "lead")
 	if err != nil || code != 0 {
 		t.Fatalf("setup code=%d err=%v", code, err)
@@ -142,7 +141,7 @@ func TestInstructionCaptureSetupUsesLiveAttachmentAndIsIdempotent(t *testing.T) 
 }
 
 func TestInstructionCaptureSetupNeedsOnlyRootAndSeat(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
+	fixture := newCaptureSetupFixture(t)
 	out, code, err := runInstructionCaptureSetup([]string{"--root", fixture.rootPath, "--seat", "lead"}, &jsonProbe{})
 	if err != nil || code != 0 || out == nil {
 		t.Fatalf("ROOT+SEAT setup out=%#v code=%d err=%v", out, code, err)
@@ -150,7 +149,7 @@ func TestInstructionCaptureSetupNeedsOnlyRootAndSeat(t *testing.T) {
 }
 
 func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
+	fixture := newCaptureSetupFixture(t)
 	identity, err := fsq.SnapshotDeliveryRoot(fixture.rootPath)
 	if err != nil {
 		t.Fatal(err)
@@ -176,57 +175,69 @@ func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
 	}
 }
 
-func TestInstructionCaptureSetupRefusesSecondSeatBeforeWrites(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
-	_, code, err := fixture.call(t, "team-lead")
-	if code == 0 || err == nil || !strings.Contains(err.Error(), "--capture-seat 'lead' --capture-seat 'team-lead'") {
-		t.Fatalf("second-seat refusal code=%d err=%v", code, err)
-	}
-	if _, statErr := os.Stat(manifest.DefaultPath(fixture.stateDir)); !os.IsNotExist(statErr) {
-		t.Fatalf("preflight wrote manifest: %v", statErr)
-	}
-	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
-		t.Fatal("preflight wrote capture config")
-	}
-}
-
-func TestInstructionCaptureSetupRechecksAllowlistAfterAttach(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "team-lead")
-	oldFeatures := captureEndpointFeatures
-	calls := 0
-	captureEndpointFeatures = func(stateDir string) (ipc.Features, bool, error) {
-		calls++
-		if calls == 2 {
-			return ipc.Features{EndpointHandle: "remote", CaptureSeats: []string{"lead"}}, true, nil
+func TestInstructionCaptureSetupConfiguresSecondSeatWithoutRestart(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	oldCandidate := captureOwnerCandidateForSetup
+	captureOwnerCandidateForSetup = func(_ string, seat string) (registry.Candidate, claude.Session, error) {
+		candidate := fixture.candidate
+		if seat == "team-lead" {
+			candidate.Target = "cc-team"
 		}
-		return oldFeatures(stateDir)
+		return candidate, fixture.native, nil
 	}
-	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
-	_, code, err := fixture.call(t, "team-lead")
-	if code == 0 || err == nil || !strings.Contains(err.Error(), "allowlist changed") {
-		t.Fatalf("allowlist race code=%d err=%v", code, err)
+	t.Cleanup(func() { captureOwnerCandidateForSetup = oldCandidate })
+	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
+		t.Fatalf("first seat code=%d err=%v", code, err)
 	}
-	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
-		t.Fatal("allowlist race wrote capture config")
+	if _, code, err := fixture.call(t, "team-lead"); err != nil || code != 0 {
+		t.Fatalf("second seat code=%d err=%v", code, err)
+	}
+	lead, team := fixture.readConfig(t, "lead"), fixture.readConfig(t, "team-lead")
+	if !lead.Enabled || !team.Enabled || lead.TargetID != "cc-owner" || team.TargetID != "cc-team" {
+		t.Fatalf("two-seat configs: lead=%#v team=%#v", lead, team)
 	}
 }
 
-func TestInstructionCaptureSetupRejectsOldEndpointBeforeWrites(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
+func TestInstructionCaptureSetupRefusesDuplicateTerminal(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
+		t.Fatalf("first seat code=%d err=%v", code, err)
+	}
+	_, code, err := fixture.call(t, "team-lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), `seat "lead"`) {
+		t.Fatalf("duplicate terminal code=%d err=%v", code, err)
+	}
+	if cfg := fixture.readConfig(t, "team-lead"); cfg.Enabled {
+		t.Fatal("duplicate terminal wrote capture config")
+	}
+}
+
+func TestInstructionCaptureSetupRefusesEndpointStoppedAfterAttach(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
+	oldFeatures := captureEndpointFeatures
+	captureEndpointFeatures = func(string) (ipc.Features, bool, error) { return ipc.Features{}, false, nil }
+	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
+	_, code, err := fixture.call(t, "lead")
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "endpoint stopped after attachment") {
+		t.Fatalf("stopped endpoint code=%d err=%v", code, err)
+	}
+	if cfg := fixture.readConfig(t, "lead"); cfg.Enabled {
+		t.Fatal("stopped endpoint wrote capture config")
+	}
+}
+
+func TestInstructionCaptureSetupAcceptsEndpointWithoutCaptureMetadata(t *testing.T) {
+	fixture := newCaptureSetupFixture(t)
 	oldFeatures := captureEndpointFeatures
 	captureEndpointFeatures = func(string) (ipc.Features, bool, error) { return ipc.Features{}, true, nil }
 	t.Cleanup(func() { captureEndpointFeatures = oldFeatures })
-	_, code, err := fixture.call(t, "lead")
-	if code == 0 || err == nil || !strings.Contains(err.Error(), "cannot prove its capture seats") {
-		t.Fatalf("old endpoint code=%d err=%v", code, err)
-	}
-	if _, statErr := os.Stat(manifest.DefaultPath(fixture.stateDir)); !os.IsNotExist(statErr) {
-		t.Fatalf("old-endpoint refusal wrote manifest: %v", statErr)
+	if _, code, err := fixture.call(t, "lead"); err != nil || code != 0 {
+		t.Fatalf("older endpoint code=%d err=%v", code, err)
 	}
 }
 
 func TestInstructionCaptureSetupRejectsNativeMismatch(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
+	fixture := newCaptureSetupFixture(t)
 	oldCandidate := captureOwnerCandidateForSetup
 	captureOwnerCandidateForSetup = func(string, string) (registry.Candidate, claude.Session, error) {
 		return fixture.candidate, claude.Session{ID: "different-session"}, nil
@@ -242,7 +253,7 @@ func TestInstructionCaptureSetupRejectsNativeMismatch(t *testing.T) {
 }
 
 func TestInstructionCaptureSetupReportsPromptRemovedWithoutInstalling(t *testing.T) {
-	fixture := newCaptureSetupFixture(t, "lead")
+	fixture := newCaptureSetupFixture(t)
 	settings := filepath.Join(fixture.home, ".claude", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
 		t.Fatal(err)

@@ -237,10 +237,6 @@ type Features struct {
 	// does not report it.
 	Version     string              `json:"version,omitempty"`
 	SelfUpgrade *selfupgrade.Status `json:"self_upgrade,omitempty"`
-	// EndpointHandle and CaptureSeats report the capture allowlist fixed at
-	// startup. Empty means an older endpoint that cannot prove it.
-	EndpointHandle string   `json:"endpoint_handle,omitempty"`
-	CaptureSeats   []string `json:"capture_seats,omitempty"`
 }
 
 // EndpointFeatures asks the endpoint at stateDir which features it serves.
@@ -291,16 +287,14 @@ type captureBindingState struct {
 }
 
 type Server struct {
-	ep             *core.Endpoint
-	listener       net.Listener
-	path           string
-	registrar      Registrar
-	link           LinkHandler
-	activity       ActivityHandler
-	prompt         PromptHandler
-	version        string
-	endpointHandle string
-	captureSeats   []string
+	ep        *core.Endpoint
+	listener  net.Listener
+	path      string
+	registrar Registrar
+	link      LinkHandler
+	activity  ActivityHandler
+	prompt    PromptHandler
+	version   string
 
 	captureMu         sync.Mutex
 	captureConnMu     sync.Mutex
@@ -317,12 +311,6 @@ func (s *Server) SetPromptHandler(h PromptHandler) { s.prompt = h }
 // SetCaptureBinding installs the live consent check for capture connections.
 // Call it before Serve. A nil check relies on the prompt handler's consent.
 func (s *Server) SetCaptureBinding(check func(PromptRequest) bool) { s.captureBinding = check }
-
-// SetCaptureSeats publishes the capture allowlist fixed at endpoint startup.
-func (s *Server) SetCaptureSeats(seats []string, endpointHandle string) {
-	s.captureSeats = append([]string(nil), seats...)
-	s.endpointHandle = endpointHandle
-}
 
 // SetActivityHandler installs the activity stream handler. Call it before
 // Serve.
@@ -586,8 +574,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		}
 		writeRecord(conn, Response{Reply: reply})
 	case req.Features:
-		features := Features{Link: true, Version: s.version, EndpointHandle: s.endpointHandle,
-			CaptureSeats: append([]string(nil), s.captureSeats...)}
+		features := Features{Link: true, Version: s.version}
 		if s.selfUpgrade != nil {
 			observed := s.selfUpgrade()
 			features.SelfUpgrade = observed

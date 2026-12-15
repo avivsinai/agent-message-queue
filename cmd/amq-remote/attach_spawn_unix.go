@@ -17,8 +17,8 @@ var startEndpoint = func(root, stateDir string) error {
 	return startEndpointWithArgs(root, stateDir, nil)
 }
 
-var startCaptureEndpoint = func(root, stateDir, seat string) error {
-	return startEndpointWithArgs(root, stateDir, []string{"--me", "remote", "--capture-seat", seat})
+var startCaptureEndpoint = func(root, stateDir string) error {
+	return startEndpointWithArgs(root, stateDir, []string{"--me", "remote"})
 }
 
 func startEndpointWithArgs(root, stateDir string, extra []string) error {
