@@ -42,7 +42,7 @@ func runCleanup(args []string) error {
 	mailboxFlag := fs.String(
 		"mailbox",
 		"",
-		"Remove one agent mailbox under --root when it holds no unread mail, dead letters, extension data, or live wake",
+		"Remove one agent mailbox under --root when it holds no unread mail, dead letters, referenced pictures, extension data, or live wake",
 	)
 	historyOlderFlag := fs.String(
 		"history-older-than",
@@ -86,9 +86,11 @@ func runCleanup(args []string) error {
 		"armed follow-up timer is never removed.",
 		"--mailbox uses --root as given and removes <root>/agents/<handle>, with its",
 		"read history (inbox/cur), outbox, and receipts. It refuses (exit 6) while",
-		"inbox/tmp, inbox/new, any dlq leaf, or extensions/ holds an entry, or while a",
-		"live or uncertain wake holds the handle. One lock (meta/removing.lock)",
-		"serializes removals under a root; a second run exits 6 (busy). A dry run,",
+		"inbox/tmp, inbox/new, any dlq leaf, or extensions/ holds an entry, while",
+		"remote-files holds a picture named by unread mail, an open obligation, or",
+		"a retryable dead letter, or while a live or uncertain wake holds the handle.",
+		"One lock (meta/removing.lock) serializes removals under a root; a picture",
+		"send holds the shared side. A second cleanup exits 6 (busy). A dry run,",
 		"and a run that finds nothing to remove, write nothing. The mailbox moves to",
 		"meta/removing/<handle>-<nonce>, is checked, checked again after 250 ms, and",
 		"is put back if anything arrived. A delivery that stalls longer than that",

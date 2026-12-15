@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,9 @@ func TestCleanupMailboxKeepsPictureNamedByReadOpenQuestion(t *testing.T) {
 	err := runCleanup([]string{"--mailbox", "alice", "--root", root, "--yes", "--json"})
 	if GetExitCode(err) != ExitActionRequired {
 		t.Fatalf("cleanup removed a read-open question's legacy attachment: %v", err)
+	}
+	if !strings.Contains(err.Error(), "answer") {
+		t.Fatalf("read-open refusal does not name the answer action: %v", err)
 	}
 	if _, err := os.Stat(image); err != nil {
 		t.Fatalf("read-open question picture missing: %v", err)

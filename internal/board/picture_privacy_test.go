@@ -13,6 +13,24 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func TestPublicPictureViewReloadsAmbiguousSummary(t *testing.T) {
+	entry := thread.Entry{
+		ID: "relative", From: "alice", To: []string{"user"}, Kind: format.KindQuestion,
+		Created: time.Now().UTC().Format(time.RFC3339Nano), Body: "[image: My Docs;v2/x.png]",
+	}
+	snapshot := teamEvidenceFixture(t, "relative-evidence", entry)
+	snapshot.Messages = maps.Clone(snapshot.Messages)
+	for key, stored := range snapshot.Messages {
+		stored.Body = ""
+		stored.Derived = derivedFromEntry(entry)
+		snapshot.Messages[key] = stored
+	}
+	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	if len(model.Inbox.Items) != 1 || strings.Contains(model.Inbox.Items[0].Summary, "My Docs") {
+		t.Fatalf("compact relative summary leaked a path fragment: %#v", model.Inbox.Items)
+	}
+}
+
 func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const path = "agents/alice/remote-files/id_0_" + digest + ".png"

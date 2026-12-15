@@ -119,7 +119,7 @@ func (s mailboxState) refusalMessage(handle, root string) string {
 			handle, s.DLQ.Tmp, s.DLQ.New, s.DLQ.Cur, handle, root, handle, root,
 		)
 	case mailboxRefusalReferenced:
-		return fmt.Sprintf("mailbox %s holds %d picture(s) named by unread or dead-letter mail under %s; drain or purge that mail before removal", handle, s.ReferencedFiles, root)
+		return fmt.Sprintf("mailbox %s holds %d picture(s) named by unread, open, or dead-letter mail under %s; drain or purge that mail, or answer the open question, before removal", handle, s.ReferencedFiles, root)
 	case mailboxRefusalExtensions:
 		return fmt.Sprintf(
 			"mailbox %s holds extension data (%s); the owning layer removes its extension data first",

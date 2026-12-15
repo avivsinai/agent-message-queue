@@ -16,7 +16,7 @@ func (s Snapshot) publicPictureView() Snapshot {
 	}
 	var messages map[string]Message
 	for key, message := range s.Messages {
-		if message.Body == "" && message.Derived != nil && picture.ContextCount(message.Context) > 0 && s.evidence != nil {
+		if message.Body == "" && message.Derived != nil && (picture.ContextCount(message.Context) > 0 || strings.Contains(message.Derived.Summary, "[image: ")) && s.evidence != nil {
 			message.Body = s.verifiedMessage(key).Body
 		}
 		originalBody, originalDerived, originalContextLen := message.Body, message.Derived, len(message.Context)

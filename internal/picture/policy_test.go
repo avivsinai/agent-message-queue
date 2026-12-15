@@ -11,6 +11,8 @@ func TestNativeAbsoluteAdmissionMatchesStoredReferences(t *testing.T) {
 		`[image: C:/queue/agents/alice/remote-files/legacy.png]`,
 		`[image: C:\queue\agents/alice\remote-files\legacy.png]`,
 		`[image: \\server\queue\agents\alice\remote-files\legacy.png]`,
+		`[image: \/server\queue\agents\alice\remote-files\legacy.png]`,
+		`[image: \queue\agents\alice\remote-files\legacy.png]`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			strict := References(body)

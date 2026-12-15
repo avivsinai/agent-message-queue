@@ -349,8 +349,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		}
 		context[picture.ContextKey] = refs
 		body = picture.AppendBody(body, refs)
-		// A crash before the message commit can leave unreferenced files;
-		// ordinary history retention removes them later.
+		// A crash before publication leaves a dot-prefixed staging file that
+		// no cleanup removes. A crash after inbox commit leaves the question
+		// naming a missing picture.
 	}
 	msg := format.Message{
 		Header: format.Header{

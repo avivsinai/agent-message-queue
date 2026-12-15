@@ -13,8 +13,6 @@ const canonicalPathPattern = `agents/([a-z0-9_][a-z0-9_-]*)/remote-files/([A-Za-
 
 var canonicalPath = regexp.MustCompile(`^` + canonicalPathPattern + `$`)
 
-// StoredReference matches whole-line relative and legacy absolute references.
-var StoredReference = regexp.MustCompile(`(?m)^\[image: ((?:` + canonicalPathPattern + `)|(?:/[^\]\n]+)|(?:[A-Za-z]:[\\/][^\]\n]+)|(?:\\\\[^\]\n]+))\]\r?$`)
 var displayReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
 
 // RawReference is one parsed stored or legacy reference.
@@ -28,19 +26,32 @@ type RawReference struct {
 	end   int
 }
 
-// References returns whole-line relative and legacy absolute references.
+// References returns whole-line canonical and absolute references. It uses
+// the tolerant parser so admission and historical reads agree.
 func References(body string) []RawReference {
-	matches := StoredReference.FindAllStringSubmatch(body, -1)
-	refs := make([]RawReference, 0, len(matches))
-	for _, match := range matches {
-		normalized := strings.ReplaceAll(match[1], "\\", "/")
-		refs = append(refs, RawReference{Path: match[1], Handle: match[2], Name: path.Base(normalized), Absolute: storedPathAbsolute(normalized)})
+	var refs []RawReference
+	for _, ref := range DisplayReferences(body) {
+		if (ref.Handle != "" || ref.Absolute) && wholeLine(body, ref.start, ref.end) {
+			refs = append(refs, ref)
+		}
 	}
 	return refs
 }
 
+func wholeLine(body string, start, end int) bool {
+	rest := strings.TrimPrefix(body[end:], "\r")
+	return (start == 0 || body[start-1] == '\n') && (rest == "" || rest[0] == '\n')
+}
+
 func storedPathAbsolute(normalized string) bool {
-	return strings.HasPrefix(normalized, "/") || len(normalized) >= 3 && normalized[1] == ':' && normalized[2] == '/'
+	if strings.HasPrefix(normalized, "/") {
+		return true
+	}
+	if len(normalized) < 3 || normalized[1] != ':' || normalized[2] != '/' {
+		return false
+	}
+	drive := normalized[0] | 0x20
+	return drive >= 'a' && drive <= 'z'
 }
 
 // DisplayReferences parses already-stored references tolerantly. It accepts
