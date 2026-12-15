@@ -5,7 +5,14 @@ package core
 func (e *Endpoint) NativePromptLocatorValid(req PromptReport) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	h := e.promptHandoverLocked(req.TargetID)
+	target, ok := e.targets[req.TargetID]
+	if !ok {
+		return false
+	}
+	h, ok := target.att.(interface{ PromptInstance() string })
+	if !ok {
+		return false
+	}
 	if h == nil || req.Instance == "" || h.PromptInstance() != req.Instance {
 		return false
 	}

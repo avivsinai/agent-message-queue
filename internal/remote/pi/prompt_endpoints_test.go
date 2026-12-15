@@ -1,0 +1,67 @@
+package pi
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
+	root := t.TempDir()
+	const session = "2026-12-15T00-00-00-000Z_01234567-0123-0123-0123-0123456789ab"
+	const generation = "01234567-0123-0123-0123-0123456789ab"
+	stateDir := filepath.Join(root, "extensions", "remote")
+	dir := bridgePath(root, "lead", piWire)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := map[string]any{"protocol": piWire.protocol, "live": true, "pid": os.Getpid(),
+		"at": time.Now().UTC().Format(time.RFC3339Nano), "session_generation": generation,
+		"bridge_revision": 13, "session_id": session, "prompt_state_dir": stateDir, "prompt_target": "pi:lead"}
+	write := func() {
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	endpoints := PromptEndpoints(root, session)
+	if len(endpoints) != 1 || endpoints[0] != (PromptEndpoint{StateDir: stateDir, Target: "pi:lead", Instance: generation}) {
+		t.Fatalf("exact discovery = %#v", endpoints)
+	}
+	attachment, err := New("pi:lead", "lead", bridgeDir{dir: dir, root: root, names: piWire})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := attachment.PromptInstance(); got != generation {
+		t.Fatalf("PromptInstance = %q", got)
+	}
+	for name, change := range map[string]func(){
+		"wrong target":       func() { record["prompt_target"] = "pi:other" },
+		"wrong generation":   func() { record["session_generation"] = "unpinned" },
+		"noncanonical state": func() { record["prompt_state_dir"] = t.TempDir() },
+		"wrong session":      func() { record["session_id"] = "other-session" },
+		"missing endpoint":   func() { delete(record, "prompt_state_dir") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := record
+			record = make(map[string]any, len(original))
+			for key, value := range original {
+				record[key] = value
+			}
+			change()
+			write()
+			if got := PromptEndpoints(root, session); len(got) != 0 {
+				t.Fatalf("discovery = %#v", got)
+			}
+			if got := attachment.PromptInstance(); got != "" {
+				t.Fatalf("PromptInstance = %q", got)
+			}
+		})
+	}
+}

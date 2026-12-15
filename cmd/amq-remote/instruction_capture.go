@@ -62,7 +62,7 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 			return
 		}
 		result, err := instruction.CaptureTerminal(deliveryRoot, instruction.TerminalInput{
-			Harness: "claude", NativeSession: req.NativeSession, Seat: seat,
+			Harness: requestHarness(req), NativeSession: req.NativeSession, Seat: seat,
 			TargetID: req.TargetID, Instance: req.Instance, EventID: req.EventID,
 			Interactive: true, Words: req.Words, ObservedAt: at,
 			SourceBodySHA256: req.SourceBodySHA256,
@@ -102,7 +102,7 @@ func ownerCaptureBinding(verify func(core.PromptReport) bool, root, seat string)
 		}
 		defer func() { _ = deliveryRoot.Close() }()
 		cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
-		if err != nil || !cfg.Enabled || cfg.Harness != "claude" ||
+		if err != nil || !cfg.Enabled || cfg.Harness != requestHarness(req) ||
 			cfg.NativeSession != req.NativeSession || cfg.TargetID != req.TargetID || cfg.Instance != req.Instance {
 			return false
 		}
@@ -113,4 +113,11 @@ func ownerCaptureBinding(verify func(core.PromptReport) bool, root, seat string)
 func promptReport(req ipc.PromptRequest) core.PromptReport {
 	return core.PromptReport{TargetID: req.TargetID, Instance: req.Instance,
 		Prompt: core.Prompt{NativeSession: req.NativeSession, Mode: req.Mode}, StubID: req.StubID}
+}
+
+func requestHarness(req ipc.PromptRequest) string {
+	if req.Harness == "" {
+		return "claude"
+	}
+	return req.Harness
 }

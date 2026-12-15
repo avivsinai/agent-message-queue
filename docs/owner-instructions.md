@@ -52,10 +52,10 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
+Pi interactive typed input uses the same opt-in capture channel. The bridge starts a bounded asynchronous helper with only the root and native session in argv; exact words travel on its private stdin. The helper discovers the live bridge whose target, generation, native session, and canonical endpoint match the configured terminal. Capture errors and timeouts never change or delay the input delivered to Pi. Extension input is not captured as typed owner input.
 
-A Claude terminal must match its live target, instance, native session, and
-`UserPromptSubmit` report. The hook sends a metadata-only probe and optional
+A terminal must match its live target, instance, native session, and
+harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
 digest only after consent on that channel. The endpoint binds consent to the
 target, instance, native session, and a generation. Attachment replacement

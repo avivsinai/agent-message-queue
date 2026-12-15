@@ -93,6 +93,7 @@ type PromptRequest struct {
 	TargetID         string `json:"target_id"`
 	Instance         string `json:"instance"`
 	NativeSession    string `json:"native_session"`
+	Harness          string `json:"harness,omitempty"`
 	Mode             string `json:"mode"`
 	Words            string `json:"words,omitempty"`
 	EventID          string `json:"event_id,omitempty"`

@@ -110,7 +110,7 @@ posts no option-less copy of a pi prompt beside it.
 
 ## Owner terminal evidence
 
-Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
+After the owner enables capture for this exact Pi terminal with `amq instruction configure`, interactive typed input is observed through the existing owner-instruction evidence channel. Capture is asynchronous and fail-open: disabled capture, a missing binding, helper errors, and timeouts leave the input unchanged and save no evidence. Extension input and injected wake text are not typed owner input.
 
 ## Doorbell guard
 

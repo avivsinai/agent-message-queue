@@ -21,12 +21,26 @@ type ActionGateFixture = {
 	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
+const captureFixtures = new Map<string, { calls: { args: string[]; options: Record<string, unknown> }[]; words: string[] }>();
 mock.method(childProcess, "execFile", (
 	command: string,
 	args: string[],
 	options: { cwd?: string },
 	callback: (error: Error | null, stdout: string, stderr: string) => void,
 ) => {
+	if (command === "amq-remote" && args[0] === "pi" && args[1] === "prompt-hook") {
+		const input = captureFixtures.get(args[args.indexOf("--session") + 1] ?? "");
+		if (!input) throw new Error("unexpected owner-input capture endpoint");
+		input.calls.push({ args: [...args], options });
+		return {
+			on() { return this; },
+			stdin: {
+				on() { return this; },
+				end(body: string) { input.words.push(body); queueMicrotask(() => callback(null, "", "")); },
+			},
+			unref() {},
+		} as unknown as childProcess.ChildProcess;
+	}
 	assert.equal(command, "amq");
 	assert.deepEqual(args.slice(0, 4), ["--no-update-check", "gate", "check", "--json"]);
 	const fixture = actionGateFixtures.get(options.cwd ?? "") ?? { calls: [], reply: { decision: "allow" } };
@@ -73,6 +87,7 @@ function normalize(text: string): string {
 			if ("at" in rec) rec.at = "2000-01-01T00:00:00.000Z";
 			if ("delivered_at" in rec) rec.delivered_at = "2000-01-01T00:00:00.000Z";
 			if ("session_generation" in rec) rec.session_generation = "golden-generation";
+			if ("prompt_state_dir" in rec) rec.prompt_state_dir = "/amq/extensions/remote";
 			return `${JSON.stringify(rec)}\n`;
 		})
 		.join("");
@@ -642,6 +657,36 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 		for (const rel of [`receipts/${REF}.json`, "bridge.liveness", `events/${REF}.jsonl`, `events/${ORPHAN}.jsonl`]) {
 			assert.equal(produced(rel), golden(rel), rel);
 		}
+	} finally {
+		await h.done();
+	}
+});
+
+test("typed input is observed asynchronously without changing the event", async () => {
+	const h = harness();
+	captureFixtures.set("pi-session-1", { calls: [], words: [] });
+	await h.start();
+	try {
+		await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
+		await h.emit("input", { text: "extension text", source: "extension", images: [] });
+		const fixture = captureFixtures.get("pi-session-1");
+		assert.deepEqual(fixture?.words, ["owner instruction"]);
+		assert.equal(fixture?.calls[0]?.args[0], "pi");
+		assert.equal(fixture?.calls[0]?.options.timeout, 5000);
+	} finally {
+		captureFixtures.delete("pi-session-1");
+		await h.done();
+	}
+});
+
+test("an owner-input observer error leaves input unchanged", async (t) => {
+	const h = harness();
+	await h.start();
+	t.mock.method(childProcess, "execFile", () => { throw new Error("helper unavailable"); });
+	try {
+		const result = await h.emit("input", { text: "still delivered", source: "interactive", images: [] });
+		assert.equal(result, undefined);
+		assert.equal(h.sent.length, 0);
 	} finally {
 		await h.done();
 	}
@@ -1238,7 +1283,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 12);
+		assert.equal(live.bridge_revision, 13);
 		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
@@ -3088,7 +3133,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 12);
+		assert.equal(live.bridge_revision, 13);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";

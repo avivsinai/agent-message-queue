@@ -34,7 +34,9 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // request stops an idle TUI with a clean editor and no extension prompt.
 // Revision 12 adds process- and generation-bound prompt provenance and the
 // live open-prompt count used to retain long dialog incidents for diagnosis.
-export const BRIDGE_REVISION = 12;
+// Revision 13 publishes the exact owner-input capture endpoint in liveness;
+// typed input reaches the agent before its bounded asynchronous observation.
+export const BRIDGE_REVISION = 13;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
 const DOORBELL_BUSY_REVISION = 9;
@@ -229,6 +231,8 @@ type Bridge = {
 	doorbell: { claimed: Map<string, number>; queued: { attempt: string; queuedAt: number; enqueued: boolean } | null; done: Set<string>; turn: string; agentEnded: boolean };
 	ownerNotice: { shown: boolean };
 	displaced: (b: Bridge) => void;
+	// endpointStateDir is the endpoint this bridge reports owner input to.
+	endpointStateDir: string;
 	// sessionId is pi's own session id; "" disables activity records.
 	sessionId: string;
 	// turn is the id of the open turn, "" outside one. turns counts turns.
@@ -714,8 +718,26 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	pi.on("agent_settled", (_event, ctx) => settleArms(pi, ctx));
 	// pi emits input before the run that the input starts.
 	pi.on("input", (event) => {
-		if (arms.size === 0) return undefined;
-		if (event.source === "interactive" && event.streamingBehavior === undefined) endTypedArms(pi);
+		if (arms.size > 0 && event.source === "interactive" && event.streamingBehavior === undefined) endTypedArms(pi);
+		if (event.source === "interactive") {
+			const b = bridge;
+			// Pi has already accepted this input. Observation is asynchronous
+			// and fail-open: no error or timeout changes the event.
+			if (b && event.text && b.sessionId) {
+				try {
+					const child = childProcess.execFile("amq-remote", ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId], {
+						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
+						stdio: ["pipe", "ignore", "ignore"],
+					}, () => {});
+					child.on("error", () => {});
+					child.stdin?.on("error", () => {});
+					child.stdin?.end(event.text);
+					child.unref();
+				} catch {
+					// Capture is optional; input is never held for it.
+				}
+			}
+		}
 		return undefined;
 	});
 
@@ -1270,6 +1292,10 @@ function bridgeDir(identity: AmqIdentity): string {
 	return path.join(identity.root, "agents", identity.handle, "extensions", "pi-bridge");
 }
 
+function endpointStateDir(identity: AmqIdentity): string {
+	return path.join(identity.root, "extensions", "remote");
+}
+
 // start starts the bridge and takes the mailbox by writing liveness, or
 // returns null when the bridge cannot run. displaced is called when another
 // generation's liveness later replaces this bridge's.
@@ -1316,6 +1342,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		orphans: null,
 		ownerNotice,
 		displaced,
+		endpointStateDir: endpointStateDir(identity),
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
@@ -2211,6 +2238,8 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		// The wake holds in that state and retries after this becomes true.
 		urgent_steer: b.deliver ? undefined : URGENT_STEER_REVISION,
 		doorbell: b.ready,
+		prompt_state_dir: b.endpointStateDir,
+		prompt_target: `pi:${b.identity.handle}`,
 		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued

@@ -3,23 +3,29 @@ package main
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/integrations/pi"
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const piUsage = "Usage: amq-remote pi bridge-path"
+const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook --root ROOT --session ID"
 
 // piSubcommand hands out the pi extension built into this binary. A pi host
 // loads the file it prints, so the bridge always matches the amq-remote on
 // the machine.
-func piSubcommand(args []string, stdout, stderr io.Writer) int {
+func piSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "prompt-hook" {
+		return piPromptHook(args[1:], stdin)
+	}
 	if len(args) != 1 || args[0] != "bridge-path" {
 		say(stderr, "%s", piUsage)
 		return protocol.ExitUsage
@@ -35,6 +41,26 @@ func piSubcommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	say(stdout, "%s", path)
+	return 0
+}
+
+// piPromptHook is fail-open: typed pi input has already continued to the
+// agent when this observer runs. Only its routing facts are in argv; words
+// stay on the private stdin pipe.
+func piPromptHook(args []string, stdin io.Reader) int {
+	defer func() { _ = recover() }()
+	fs := flag.NewFlagSet("pi prompt-hook", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	root := fs.String("root", "", "AMQ root")
+	session := fs.String("session", "", "pi native session")
+	if fs.Parse(args) != nil || *root == "" || *session == "" || fs.NArg() != 0 {
+		return 0
+	}
+	words, err := io.ReadAll(io.LimitReader(stdin, instruction.MaxPromptBytes+1))
+	if err != nil || len(words) > instruction.MaxPromptBytes {
+		return 0
+	}
+	ReportPiPrompt(*root, *session, string(words), time.Now().Add(promptHookBudget))
 	return 0
 }
 

@@ -313,7 +313,11 @@ verify the path fail-closed before reading it.
 
 Revision 12 publishes `open_prompts`, the number of extension prompts
 currently open. It identifies prompt markers for doctor diagnosis, not wake
-delivery.
+delivery. Revision 13 publishes `prompt_state_dir`, exactly the root's
+`extensions/remote` directory, and `prompt_target`, the adapter target. With
+`session_generation` and `session_id`, these fields identify the endpoint used
+for the opt-in owner-input capture consent channel; they never carry prompt
+content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once when the
@@ -1020,3 +1024,15 @@ request and an advisory-only record under
 process, generation, root, and handle. `doctor --ops` reads this record only
 when the live bridge process and generation match, and it never touches
 `.wake.dialog` or holds wake delivery.
+
+## Bridge revision 13: owner-input capture endpoint
+
+Revision 13 publishes the exact remote endpoint and target in `bridge.liveness`.
+Interactive input continues to Pi unchanged. The extension asynchronously
+starts `amq-remote pi prompt-hook --root ROOT --session ID`, with no owner
+words in argv, environment, or logs, and writes the exact input to the
+helper's private stdin. The helper discovers the live native binding and uses
+the existing metadata-probe, enabled exact-binding consent, same-connection
+content frame, and saved-evidence readback protocol. A disabled or missing
+binding, helper failure, or timeout saves no evidence and does not alter the
+Pi input event. Extension input is not interactive typed input.
