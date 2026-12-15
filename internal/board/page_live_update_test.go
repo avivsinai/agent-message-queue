@@ -48,13 +48,15 @@ function sendForm(view, handle) {
     querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
 }
 function inboxRow(id, labels) {
-  const controls = element();
+  const controls = element(), optionsNode = element();
   const result = element(), note = element();
-  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}}));
-  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0,
+  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}, disabled:false}));
+  const checkInput = {value:""}, checkButton = {dataset:{}, textContent:""};
+  const check = element({hidden:true, querySelector(s){return s === "input" ? checkInput : s === "button" ? checkButton : null;}});
+  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0, optionsNode,
     closest(s){return s === ".view" ? this.view : null;},
-    querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; return null;},
-    querySelectorAll(s){return s === "[data-option]" ? buttons : [];}});
+    querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; if (s === ".check-thread") return check; return null;},
+    querySelectorAll(s){if (s.includes("[data-option]")) return buttons; if (s === ".options, .own-words, .audit-choices, .audit-batch-actions") return [optionsNode]; return [];}});
 }
 function toolRow(id) {
   const row = inboxRow(id);
@@ -118,6 +120,7 @@ const inbox = inboxView([row]), nextInbox = inboxView([inboxRow("question-1"), i
 const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-1", ["Different"]), inboxRow("question-2")]);
 const fourthInbox = inboxView([toolRow("tool-new"), inboxRow("question-2")]);
 const fifthInbox = inboxView([toolRow("tool-new-2"), inboxRow("question-2")]);
+const deliveryInboxes = [8, 9, 10].map(generation => inboxView([toolRow("tool-delivery-" + generation), inboxRow("question-2")]));
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
@@ -128,7 +131,7 @@ const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
-  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
+  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
@@ -299,6 +302,38 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
   assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, undefined, "a later update re-armed the reselected card");
   assert.strictEqual(fetches.length, 15, "the reselection update did not finish");
+  for (const [index, state] of ["sending", "sent", "unconfirmed"].entries()) {
+    const before = currentViews[1].rows[1];
+    activeElement = before;
+    before.dataset.delivery = state;
+    before.querySelector(".answer-result").textContent = state + " result";
+    before.querySelector(".answer-note").textContent = state + " note";
+    if (state === "unconfirmed") {
+      const check = before.querySelector(".check-thread");
+      check.hidden = false;
+      check.querySelector("input").value = "amq trace --id request-1";
+      check.querySelector("button").dataset.command = "amq trace --id request-1";
+      check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
+    }
+    nextModel.generation = 8 + index;
+    await poll();
+    await new Promise(function(resolve){setTimeout(resolve, 0);});
+    assert.strictEqual(currentViews[1], deliveryInboxes[index], state + " replacement failed: " + statuses[statuses.length - 1]);
+    const restored = deliveryInboxes[index].rows[1];
+    assert.strictEqual(restored.dataset.delivery, state, state + " state was lost on replacement");
+    assert.strictEqual(restored.querySelector(".answer-result").textContent, state + " result", state + " result was lost");
+    assert.strictEqual(restored.querySelector(".answer-note").textContent, state + " note", state + " note was lost");
+    assert.ok(restored.querySelectorAll("[data-option]").every(button => button.disabled), state + " controls were re-enabled");
+    if (state === "sent") assert.strictEqual(restored.optionsNode.hidden, true, "sent options were shown again");
+    if (state === "unconfirmed") {
+      const check = restored.querySelector(".check-thread");
+      assert.strictEqual(check.hidden, false, "unconfirmed Check Thread receipt was lost");
+      assert.strictEqual(check.querySelector("input").value, "amq trace --id request-1", "Check Thread command was lost");
+      assert.strictEqual(check.querySelector("button").dataset.command, "amq trace --id request-1", "Check Thread copy command was lost");
+      assert.strictEqual(check.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "Check Thread button text was lost");
+    }
+    assert.strictEqual(fetches.length, 17 + index * 2, state + " replacement did not finish");
+  }
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))
@@ -369,7 +404,7 @@ const context = {
   },
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
-  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
   staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null

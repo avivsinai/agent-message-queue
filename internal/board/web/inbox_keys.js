@@ -59,7 +59,7 @@
 
   // holdThenSend keeps the answer local until the hold ends. The caller owns
   // the existing POST; keepalive is true only when pagehide flushes it.
-  function holdThenSend(row, ms, send, label, deny) {
+  function holdThenSend(row, ms, send, label, effect) {
     if (holds.has(row)) { return holds.get(row); }
     if (!(ms > 0)) {
       send(false);
@@ -99,7 +99,7 @@
       cleanup();
       send(keepalive === true);
     }
-    var controller = {cancel: cancel, flush: flush, deny: deny === true};
+    var controller = {cancel: cancel, flush: flush, cancelOnHide: effect !== "allow"};
     holds.set(row, controller);
     timer = window.setTimeout(function () { flush(false); }, ms);
     return controller;
@@ -170,7 +170,7 @@
   });
   window.addEventListener("pagehide", function () {
     holds.forEach(function (hold, row) {
-      if (row.dataset.door === "one-way" || hold.deny) { hold.cancel(); }
+      if (row.dataset.door === "one-way" || hold.cancelOnHide) { hold.cancel(); }
       else { hold.flush(true); }
     });
   });

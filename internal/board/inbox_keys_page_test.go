@@ -31,7 +31,7 @@ func TestAnswerHoldReachesPage(t *testing.T) {
 
 func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow)
-	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Deny deploy"},{"label":"Deny."},{"label":"Denylist"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go","effect":"allow"},{"label":"Deny deploy","effect":"deny"},{"label":"Deny.","effect":"deny"},{"label":"Denylist","effect":"allow"},{"label":"Keep blocked","effect":"deny"}],"recommended":"Deny deploy","door":"one-way","blocking":true}}`), &ask.Context); err != nil {
 		t.Fatal(err)
 	}
 	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
@@ -42,9 +42,11 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	for _, want := range []string{
 		`data-door="one-way"`,
 		`tabindex="0"`,
-		`data-option="Deny deploy" data-deny class="recommended-choice"`,
-		`data-option="Deny." data-deny hidden`,
-		`data-option="Denylist" hidden`,
+		`data-option="Deny deploy" data-effect="deny" data-deny class="recommended-choice"`,
+		`data-option="Keep blocked" data-effect="deny" data-deny`,
+		`data-option="Go" data-effect="allow"`,
+		`data-option="Deny." data-effect="deny" data-deny hidden`,
+		`data-option="Denylist" data-effect="allow" hidden`,
 	} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("live Inbox markup lacks %s", want)
@@ -123,7 +125,7 @@ function makeRow(door) {
     closest(selector){return selector === "[data-question]" ? this : null;}};
   inbox.row = row; inbox.rows = [row];
   optionButtons = ["Allow deploy", "Deny deploy"].map(function(label){
-    return {dataset:{option:label}, textContent:label, disabled:false,
+    return {dataset:{option:label, effect:label === "Deny deploy" ? "deny" : "allow"}, textContent:label, disabled:false,
       classList:{toggle(name, on){this[name] = on;}}, setAttribute(){}, removeAttribute(){},
       hasAttribute(name){return name === "data-option" || (name === "data-deny" && label === "Deny deploy");},
       closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-option]")) return this; return null;},
@@ -221,6 +223,16 @@ assert.strictEqual(sends.length, 4, "pagehide sent a one-way answer early");
 newRow("");
 key("2"); key("Enter"); pagehide(); tick(15000);
 assert.strictEqual(sends.length, 4, "pagehide sent a denial early");
+newRow("");
+optionButtons[1].dataset.option = "Keep blocked";
+key("2"); key("Enter");
+assert.ok(text(controls).includes("Keep blocked"), "typed effect changed the visible answer");
+pagehide(); tick(15000);
+assert.strictEqual(sends.length, 4, "pagehide sent a typed denial with a non-Deny label");
+newRow("");
+optionButtons[0].dataset.effect = "unknown";
+key("1"); key("Enter"); pagehide(); tick(15000);
+assert.strictEqual(sends.length, 4, "pagehide flushed an unknown effect");
 
 // Replacing the view keeps the persistent content listener alive.
 inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return this.rows;},

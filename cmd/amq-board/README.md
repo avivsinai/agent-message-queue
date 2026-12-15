@@ -416,8 +416,9 @@ sent, Undo needs no retract message, and snapshot polling waits so the hold
 stays visible. Live updates preserve an unchanged armed option; a changed
 option requires reselection and never falls back to the recommendation.
 Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
-Hiding the page flushes an ordinary non-denial hold once with `keepalive`;
-one-way-door and denial holds cancel instead. New holds use the latest
+Hiding the page flushes a hold with a typed `allow` effect once with
+`keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
+cancel instead. New holds use the latest
 `answer_hold` after a live update.
 Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 

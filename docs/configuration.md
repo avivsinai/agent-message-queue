@@ -161,8 +161,8 @@ live Inbox holds an answer before posting it. The default is `15s`; `0s`
 sends at once. A negative, malformed, or above-`10m` value is refused and
 keeps the last good value. The hold is local: `z`, `Esc`, or Undo cancels
 before any request. Snapshot polling waits while a hold is pending. Hiding
-the page flushes an ordinary non-denial hold once with `keepalive`;
-one-way-door and denial holds cancel instead. Board sync and serve reload
+the page flushes a hold with a typed `allow` effect once with `keepalive`;
+one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. Board sync and serve reload
 this setting with the rest of the board configuration, and an open page uses
 the refreshed value for new holds after a live update.
 

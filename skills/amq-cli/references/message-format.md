@@ -227,8 +227,8 @@ command per option:
 ```json
 {"decision": {
   "options": [
-    {"label": "Opt-in", "summary": "Off unless the user turns it on.", "pros": ["no surprise for current users"], "cons": ["few will find it"]},
-    {"label": "On by default", "summary": "On for every wake.", "pros": ["protects everyone"], "cons": ["changes behaviour for current users"]}
+    {"label": "Opt-in", "effect": "allow", "summary": "Off unless the user turns it on.", "pros": ["no surprise for current users"], "cons": ["few will find it"]},
+    {"label": "On by default", "effect": "allow", "summary": "On for every wake.", "pros": ["protects everyone"], "cons": ["changes behaviour for current users"]}
   ],
   "recommended": "Opt-in",
   "why": "The opt-in lane keeps the user in control and still covers every wake.",
@@ -238,7 +238,13 @@ command per option:
 ```
 
 Send it with `amq send --to user --kind question --subject "..." --body @file
---context @decision.json`. `send` and `reply` refuse, as a usage error that
+--context @decision.json`. An option may carry `effect: "allow"` or
+`effect: "deny"`. The board uses this typed effect, not the visible label,
+to decide whether hiding the page may flush a held answer. An allow hold
+flushes once with `keepalive`; a deny, missing, or unknown effect cancels
+without a POST. One-way-door holds always cancel.
+
+`send` and `reply` refuse, as a usage error that
 names the field, a decision that is not an object with 2 to 6 options, an option that is
 not an object, or an option or decision field whose value does not have
 the contract's JSON type (including `null`); a
