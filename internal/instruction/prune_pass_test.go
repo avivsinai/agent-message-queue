@@ -489,6 +489,86 @@ func TestPruneSelectedCapturesAssemblesMixedOrdinaryAndParkedGroup(t *testing.T)
 	}
 }
 
+func TestPruneSelectedCapturesKeepsParkedOnlyGroupNoLongerSelected(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	first := writePruneConflict(t, root, cfg, "parked-unselected", "same verified words", "0123456789abcdef", old)
+	second := writePruneConflict(t, root, cfg, "parked-unselected", "same verified words", "fedcba9876543210", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("preview = %v, %v", plan, err)
+	}
+	cfg.MaxAgeSeconds = int64(365 * 24 * time.Hour / time.Second)
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("cleanup of a group the settings no longer select = %v, %v", removed, err)
+	}
+	for _, path := range []string{first, second} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("unselected parked-only group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneSelectedCapturesChecksOrdinaryAddedToUnselectedParkedGroup(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := input.ObservedAt.Add(-time.Hour)
+	parked := writeExpiredPruneConflict(t, root, cfg, "parked-unselected-added-copy", old)
+	plan, err := PlanCapturePruning(root, input.ObservedAt)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("preview = %v, %v", plan, err)
+	}
+	cfg.MaxAgeSeconds = int64(365 * 24 * time.Hour / time.Second)
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw := append(readPruneBytes(t, root, parked), []byte("changed ordinary copy\n")...)
+	ordinary := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxCur), "parked-unselected-added-copy.md")
+	if _, err := root.WriteFileAtomic(filepath.Dir(ordinary), filepath.Base(ordinary), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneSelectedCaptures(root, input.ObservedAt, plan)
+	if err == nil || len(removed) != 0 {
+		t.Fatalf("cleanup with an added ordinary sibling = %v, %v", removed, err)
+	}
+	for _, path := range []string{parked, ordinary} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("group with added ordinary sibling lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneKeepsParkedSingletonThatFailsRecordCheck(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	parked := writeExpiredPruneConflict(t, root, cfg, "parked-bad-proof", input.ObservedAt.Add(-time.Hour))
+	data := append(readPruneBytes(t, root, parked), []byte("words outside the proof\n")...)
+	if _, err := root.WriteFileAtomic(filepath.Dir(parked), filepath.Base(parked), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, false)
+	if len(paths) != 0 {
+		t.Fatalf("parked copy with an invalid proof was removed: %v, %v", paths, err)
+	}
+	if _, err := root.Stat(parked); err != nil {
+		t.Fatalf("parked copy with an invalid proof is gone: %v", err)
+	}
+}
+
 func TestPrunePreviewRejectsChangedOrdinaryInParkedOnlyGroup(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 1

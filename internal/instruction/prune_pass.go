@@ -277,7 +277,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		}
 	}
 	for _, f := range readable {
-		if !blockedGroups[f.id] && (removeIDs[f.id] || approvedGroups[f.id]) {
+		if !blockedGroups[f.id] && removeIDs[f.id] {
 			selected = append(selected, f)
 			selectedGroups[f.id] = true
 		}
