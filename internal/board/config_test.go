@@ -28,12 +28,27 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"bad sources object", `{"liveness_window":"5m","sources":{"beads":"yes","github":false}}`, oneBadKeyChecks("sources")},
 		// Bead agent-message-queue-qxxr: all three timing keys were ignored
 		// by the hand-written decoder list despite having struct tags.
-		{"timing keys apply", `{"ready_grace":"30m","dialog_wait":"10m","decided_window":"48h"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
-			if cfg.Board.ReadyGrace != 30*time.Minute || cfg.Board.DialogWait != 10*time.Minute || cfg.Board.DecidedWindow != 48*time.Hour {
-				t.Fatalf("timing settings = (%v, %v, %v), want (30m, 10m, 48h)", cfg.Board.ReadyGrace, cfg.Board.DialogWait, cfg.Board.DecidedWindow)
+		{"timing keys apply", `{"ready_grace":"30m","dialog_wait":"10m","decided_window":"48h","answer_hold":"20s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.ReadyGrace != 30*time.Minute || cfg.Board.DialogWait != 10*time.Minute || cfg.Board.DecidedWindow != 48*time.Hour || cfg.Board.AnswerHold != 20*time.Second {
+				t.Fatalf("timing settings = (%v, %v, %v, %v), want (30m, 10m, 48h, 20s)", cfg.Board.ReadyGrace, cfg.Board.DialogWait, cfg.Board.DecidedWindow, cfg.Board.AnswerHold)
 			}
 			if len(warnings) != 0 {
 				t.Fatalf("valid timing keys warned: %v", warnings)
+			}
+		}},
+		{"answer hold allows immediate sending", `{"answer_hold":"0s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.AnswerHold != 0 || len(warnings) != 0 {
+				t.Fatalf("answer_hold = %v, warnings = %v; want immediate without a warning", cfg.Board.AnswerHold, warnings)
+			}
+		}},
+		{"negative answer hold keeps the default", `{"answer_hold":"-1s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.AnswerHold != 15*time.Second || len(warnings) != 1 || !strings.Contains(warnings[0], "answer_hold") {
+				t.Fatalf("answer_hold = %v, warnings = %v; want the 15s default and one refusal", cfg.Board.AnswerHold, warnings)
+			}
+		}},
+		{"answer hold above ten minutes keeps the default", `{"answer_hold":"25d"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.AnswerHold != 15*time.Second || len(warnings) != 1 || !strings.Contains(warnings[0], "answer_hold") {
+				t.Fatalf("answer_hold = %v, warnings = %v; want the 15s default and one refusal", cfg.Board.AnswerHold, warnings)
 			}
 		}},
 		{"invalid json uses defaults", `not json`, func(t *testing.T, cfg FileConfig, warnings []string) {

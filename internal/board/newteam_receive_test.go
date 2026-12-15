@@ -45,7 +45,8 @@ if (JSON.parse(signature(value)).mission !== value.mission) throw new Error("req
 if (issue(Object.assign({},value,{mission:" \n\t"}),3) === "") throw new Error("whitespace-only Mission was accepted");
 `
 	harness := `const vm=require("vm");const context={console};vm.createContext(context);` + "vm.runInContext(" + strconv.Quote(program) + ",context);"
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("New team Mission draft: %v\n%s", err, output)
 	}
@@ -101,7 +102,8 @@ const vm = require("vm");
 const context = {console};
 vm.createContext(context);
 ` + "vm.runInContext(" + strconv.Quote(program) + ", context);"
-	cmd := exec.Command("node", "-e", harness)
+	cmd := exec.Command("node", "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("New team launch labels: %v\n%s", err, output)
 	}
@@ -213,7 +215,8 @@ const context = {TextEncoder,Date,console};
 context.globalThis=context;
 vm.createContext(context);
 ` + "vm.runInContext(" + strconv.Quote(program) + ", context);"
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("New team response handling: %v\n%s", err, output)
 	}
