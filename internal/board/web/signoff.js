@@ -94,7 +94,13 @@ function amqSignoffFlow(deps) {
       undo.addEventListener("click", function () { finish(true); }, {once: true});
     });
     if (cancelled) {
-      report("Undone. No answer was sent.", false);
+      try {
+        var cancellation = await post("signoff/cancel", {nonce: answer.nonce}, token);
+        if (!cancellation.ok) { throw new Error("cancel refused"); }
+        report("Undone. No answer was sent.", false);
+      } catch (_) {
+        report("No answer was sent, but the board did not confirm Undo.", true);
+      }
       return null;
     }
     report("Sending the signed one-way answer…", false);

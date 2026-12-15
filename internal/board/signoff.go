@@ -390,6 +390,10 @@ func (l *Live) completeSignoff(nonce, digest string, now time.Time) (signoffEntr
 	if now.Before(entry.verifiedAt.Add(signoffUndoHold)) {
 		return signoffEntry{}, errors.New("the 15-second Undo hold is still active")
 	}
+	if !now.Before(signoffEntryExpiry(entry)) {
+		delete(l.signoff.entries, nonce)
+		return signoffEntry{}, errors.New("passkey challenge expired")
+	}
 	delete(l.signoff.entries, nonce)
 	return entry, nil
 }
@@ -440,6 +444,32 @@ func (l *Live) handleSignoffVerify(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"nonce": wire.Nonce})
+}
+
+func (l *Live) handleSignoffCancel(w http.ResponseWriter, r *http.Request, host string) {
+	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
+		if r.Method != http.MethodPost {
+			writeSignoffError(w, http.StatusMethodNotAllowed, "use POST")
+		}
+		return
+	}
+	var body struct {
+		Nonce string `json:"nonce"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || body.Nonce == "" {
+		writeSignoffError(w, http.StatusBadRequest, "invalid signoff cancellation")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		writeSignoffError(w, http.StatusBadRequest, "invalid signoff cancellation")
+		return
+	}
+	l.signoffMu.Lock()
+	delete(l.signoff.entries, body.Nonce)
+	l.signoffMu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]bool{"cancelled": true})
 }
 
 func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host string) {
