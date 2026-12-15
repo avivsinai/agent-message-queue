@@ -40,7 +40,7 @@ type ServerConfig struct {
 	// Both AuthorizePull and SourceServe are required to accept a pull.
 	SourceServe      func(context.Context, *Conn, zaptx.Hello) error
 	ProbeReservation func(zaptx.Probe) (reserved bool, err error)
-	TrackerReachable func(context.Context, string) bool
+	TrackerReachable func(context.Context, string) error
 	PendingTransfers func(string) ([]xferv3.PendingMetadata, error)
 	PreflightOffer   func(zaptx.Offer) error
 	Offer            func(zaptx.Offer, io.Reader) error
@@ -296,8 +296,15 @@ func serveProbe(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, 
 	}
 	answer := zaptx.ProbeOK{Versions: cfg.Versions, DstSlotReserved: reserved, DstSlotIncarnation: incarnation,
 		Gate: zaptx.ProbeGate{State: g.State, Reason: g.Reason}, Epoch: observation.Epoch, Activated: observation.Activated, Surrendered: observation.Surrendered}
-	if cfg.TrackerReachable != nil && cfg.TrackerReachable(ctx, probe.TrackerRemote) {
-		answer.TrackerRemote = probe.TrackerRemote
+	if cfg.TrackerReachable != nil {
+		switch trackerError(cfg.TrackerReachable(ctx, probe.TrackerRemote)) {
+		case "":
+			answer.TrackerRemote = probe.TrackerRemote
+		case "TRACKER_SCHEMA_MISMATCH":
+			return false, conn.Refuse("TRACKER_SCHEMA_MISMATCH", "upgrade bd on the destination host")
+		default:
+			return false, conn.Refuse("TRACKER_UNAVAILABLE", "check the destination tracker")
+		}
 	}
 	push := cfg.AuthorizeHello != nil && cfg.PreflightOffer != nil && cfg.Offer != nil && cfg.Prepared != nil && cfg.Grant != nil && cfg.Activated != nil && cfg.Ack != nil && cfg.Abort != nil
 	if push || cfg.PendingTransfers != nil {
@@ -348,6 +355,8 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 			return refuseOrError(conn, code, "send a fresh handoff for each mailbox on the source", err)
 		case "TRACKER_UNAVAILABLE":
 			return refuseOrError(conn, code, "check the declared source tracker", err)
+		case "TRACKER_SCHEMA_MISMATCH":
+			return refuseOrError(conn, code, "upgrade bd on the source host", err)
 		case "TX_IN_FLIGHT", "UNSETTLED_STATE", "WRITERS_UNRESOLVED":
 			return refuseOrError(conn, code, "settle the source before pulling", err)
 		default:
@@ -397,6 +406,18 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 		return err
 	}
 	return cfg.SourceServe(ctx, conn, hello)
+}
+
+// Callback errors cross only as typed protocol categories, never diagnostics.
+func trackerError(err error) string {
+	if err == nil {
+		return ""
+	}
+	code, _, _ := strings.Cut(err.Error(), ":")
+	if code == "TRACKER_SCHEMA_MISMATCH" || code == "TRACKER_UNAVAILABLE" {
+		return code
+	}
+	return "TRACKER_UNAVAILABLE"
 }
 
 func refuseOrError(conn *Conn, code, line string, err error) error {
