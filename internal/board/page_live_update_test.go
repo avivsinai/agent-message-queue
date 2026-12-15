@@ -2,6 +2,7 @@ package board
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -168,7 +169,7 @@ const document = {
     if (id === currentViews[0].openDetails.id) return currentViews[0].openDetails;
     if (id === "card-action") return currentViews[0].button;
     if (["model", "freshness-window", "board-tasks"].includes(id)) return modelElement;
-    return null;
+    return (currentViews[1] && currentViews[1].rows || []).find(r => r.id === id) || null;
   },
   addEventListener(){}
 };
@@ -189,7 +190,7 @@ const window = {
     const buttons = row.querySelectorAll("[data-option]"), index = buttons.findIndex(button => button.dataset.option === label);
     if (index < 0) { row.dataset.reselectRequired = "true"; return false; }
     delete row.dataset.reselectRequired; row.dataset.armedOption = String(index + 1); return true;
-  }}
+  }, requireReselect(row){delete row.dataset.armedOption; row.dataset.reselectRequired = "true";}}
 };
 const context = {
   document, window, console, Map, WeakMap, JSON, Date, Promise, Error, history:{},
@@ -291,17 +292,47 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(currentViews[1], fourthInbox, "the settled card was not removed");
   assert.strictEqual(activeElement, fourthInbox.rows[1], "focus stayed on the removed answered card");
   assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "focus carried an armed answer to another question");
-  assert.strictEqual(fourthInbox.rows[1].dataset.armedOption, "2", "restoring another armed card overrode focus reselection");
+  assert.strictEqual(fourthInbox.rows[1].dataset.armedOption, undefined, "focus reselection kept an armed answer");
   assert.strictEqual(fetches.length, 13, "the settled-card update did not finish");
   nextModel.generation = 7;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
-  assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, "2", "a later update lost the other armed option");
+  assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, undefined, "a later update re-armed the reselected card");
   assert.strictEqual(fetches.length, 15, "the reselection update did not finish");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))
+}
+
+func TestPageScriptRestoreOptionDoesNotMoveFocus(t *testing.T) {
+	data, err := os.ReadFile("web/inbox_keys.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	start := strings.Index(source, "  function options(row) {")
+	end := strings.Index(source[start:], "  function armedOption(row) {")
+	if start < 0 || end < 0 {
+		t.Fatal("Inbox option restoration block not found")
+	}
+	harness := `const vm = require("vm");
+const assert = require("assert");
+const other = {};
+let activeElement = other;
+const result = {textContent:""};
+const buttons = ["Allow", "Deny"].map(label => ({dataset:{option:label}, classList:{toggle(){}}, setAttribute(){}}));
+const row = {dataset:{}, focus(){activeElement = this;},
+  querySelector(selector){return selector === ".answer-result" ? result : null;},
+  querySelectorAll(selector){return selector === "[data-option]" ? buttons : [];}};
+const context = {console};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+context.restoreOption(row, "Allow");
+assert.strictEqual(activeElement, other, "restoring an armed card stole focus");
+assert.strictEqual(row.dataset.armedOption, "1", "the exact option was not restored");
+`
+	runPageScript(t, harness, source[start:start+end])
 }
 
 // A replacement must not turn an indeterminate dispatch into a new action ID.

@@ -27,7 +27,6 @@
       button.setAttribute("aria-pressed", String(armed));
     });
     delete row.dataset.reselectRequired;
-    row.focus();
     row.dataset.armedOption = String(n);
     status(row, "Option " + n + " armed: " + buttons[n - 1].dataset.option + ". Enter sends.");
     return true;
@@ -37,9 +36,13 @@
     for (var i = 0; i < buttons.length; i++) {
       if (buttons[i].dataset.option === label) { armOption(row, i + 1); return true; }
     }
-    row.dataset.reselectRequired = "true";
-    status(row, "Options changed. Pick 1-9 first.");
+    requireReselect(row, "Options changed. Pick 1-9 first.");
     return false;
+  }
+  function requireReselect(row, text) {
+    clearArmed(row);
+    row.dataset.reselectRequired = "true";
+    status(row, text);
   }
   function armedOption(row) {
     var n = Number(row.dataset.armedOption);
@@ -102,7 +105,7 @@
     return controller;
   }
 
-  window.amqInboxKeys = {holdThenSend: holdThenSend, restoreOption: restoreOption, pending: function () { return holds.size > 0; }};
+  window.amqInboxKeys = {holdThenSend: holdThenSend, restoreOption: restoreOption, requireReselect: requireReselect, pending: function () { return holds.size > 0; }};
   var inbox = document.getElementById("view-inbox");
   var content = document.getElementById("content");
   if (!inbox || !inbox.dataset.writeToken || !content) { return; }
@@ -126,7 +129,7 @@
     }
     if (row.dataset.delivery) { return; }
     if (/^[1-9]$/.test(key)) {
-      if (armOption(row, Number(key))) { event.preventDefault(); }
+      if (armOption(row, Number(key))) { event.preventDefault(); if (event.target !== row) { row.focus(); } }
     } else if (key === "Enter" && event.target === row) {
       var button = row.dataset.reselectRequired ? null : armedOption(row);
       if (!button && !row.dataset.reselectRequired && row.dataset.door !== "one-way") {
@@ -152,6 +155,12 @@
     }
   }
   content.addEventListener("keydown", onInboxKey);
+  content.addEventListener("focusin", function (event) {
+    var row = event.target.closest("[data-question]");
+    if (!row || event.target === row || row.dataset.delivery || !row.dataset.armedOption) { return; }
+    clearArmed(row);
+    status(row, "");
+  });
   content.addEventListener("click", function (event) {
     var button = event.target.closest("[data-undo-answer]");
     if (!button) { return; }

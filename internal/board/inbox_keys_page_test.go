@@ -81,7 +81,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	block := "var restoreReplacedInbox = function () {};\n" + source[start:start+end] + string(raw)
 	harness := `const vm = require("vm");
 const assert = require("assert");
-let now = 0, nextTimer = 1, timers = [], keydown, pagehide, activeElement, answerClick;
+let now = 0, nextTimer = 1, timers = [], keydown, focusin, pagehide, activeElement, answerClick;
 let row, optionButtons, controls, result, note, own;
 const sends = [], clicks = [], dispatched = [];
 function tick(ms) {
@@ -139,7 +139,7 @@ let inbox = {dataset:{writeToken:"token"},
   querySelectorAll(){return this.rows;}, contains(candidate){return this.rows.includes(candidate);},
   addEventListener(name, fn){if (name === "keydown") keydown = fn;}};
 const content = {querySelectorAll(){return inbox.rows;},
-  addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn;}};
+  addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn; if (name === "focusin") focusin = fn;}};
 const document = {body:{dataset:{answerHoldMs:"15000"}},
   getElementById(id){if (id === "view-inbox") return inbox; if (id === "content") return content; return null;},
   createElement(){return node();}, createTextNode(value){return node(value);}};
@@ -168,6 +168,7 @@ function key(value, target, extra) {
   return event;
 }
 function newRow(door) { makeRow(door); }
+function focus(target) { activeElement = target; if (focusin) focusin({target:target}); }
 function click(target) { clicks.forEach(fn => fn({target:target, preventDefault(){}})); }
 
 newRow("");
@@ -228,6 +229,20 @@ inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return this.rows;},
 newRow("");
 key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener");
+
+// Moving from an armed row to a button clears the stale row answer.
+{
+  newRow("");
+  key("1");
+  focus(optionButtons[1]);
+  assert.strictEqual(row.dataset.armedOption, undefined, "button focus kept the row answer armed");
+  assert.strictEqual(result.textContent, "", "button focus kept the stale armed status");
+  const before = sends.length;
+  key("Enter", optionButtons[1]);
+  optionButtons[1].click(); tick(15000);
+  assert.strictEqual(sends.length, before + 1, "focused button did not send exactly once");
+  assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "focused button sent the stale row answer");
+}
 
 // A digit on a focused button moves Enter to the armed row option.
 {
@@ -312,7 +327,9 @@ assert.strictEqual(row.dataset.reselectRequired, "true", "a missing option did n
 
 newRow("");
 key("2");
-row.dataset.reselectRequired = "true";
+window.amqInboxKeys.requireReselect(row, "Focus moved. Pick 1-9 first.");
+assert.strictEqual(row.dataset.armedOption, undefined, "reselection kept an armed answer");
+assert.strictEqual(result.textContent, "Focus moved. Pick 1-9 first.", "reselection kept the stale armed status");
 const beforePriority = sends.length;
 key("Enter"); tick(15000);
 assert.strictEqual(sends.length, beforePriority, "a restored option bypassed reselection");

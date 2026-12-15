@@ -1719,7 +1719,7 @@
       });
       if (nextFocus) {
         nextFocus.focus();
-        if (focusArmed) { nextFocus.dataset.reselectRequired = "true"; }
+        if (focusArmed) { window.amqInboxKeys.requireReselect(nextFocus, "Focus moved. Pick 1-9 first."); }
       }
     };
     restoreReplacedInbox();
