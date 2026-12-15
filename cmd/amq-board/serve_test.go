@@ -184,7 +184,7 @@ func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 	if err != nil {
 		t.Skipf("IPv6 loopback unavailable: %v", err)
 	}
-	defer squat.Close()
+	defer func() { _ = squat.Close() }()
 	_, port, _ := net.SplitHostPort(squat.Addr().String())
 	if v6, err := listenLocalhostIPv6(net.JoinHostPort("127.0.0.1", port)); err == nil {
 		_ = v6.Close()
