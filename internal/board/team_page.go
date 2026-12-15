@@ -38,13 +38,12 @@ type TeamViewPage struct {
 }
 
 type TeamSessionPage struct {
-	Session         string `json:"session"`
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Repo            string `json:"repo,omitempty"`
-	Created         string `json:"created,omitempty"`
-	RecordReadError bool   `json:"record_read_error,omitempty"`
-	recordReadNote  string
+	Session         string           `json:"session"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Repo            string           `json:"repo,omitempty"`
+	Created         string           `json:"created,omitempty"`
+	RecordReadError bool             `json:"record_read_error,omitempty"`
 	QuestionErrors  []string         `json:"question_errors,omitempty"`
 	ThreadErrors    []string         `json:"thread_errors,omitempty"`
 	PresenceErrors  []string         `json:"presence_errors,omitempty"`
@@ -58,16 +57,16 @@ type TeamSessionPage struct {
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
 	closed            bool
+	recordReadNote    string
 	sessionLaunchView `json:"-"`
 }
 
 type teamAgentFace struct {
-	Handle        string `json:"handle"`
-	Role          string `json:"role"`
-	RoleLabel     string `json:"-"`
-	Directory     string `json:"cwd"`
-	Model         string `json:"model"`
-	modelDisplay  string
+	Handle        string                 `json:"handle"`
+	Role          string                 `json:"role"`
+	RoleLabel     string                 `json:"-"`
+	Directory     string                 `json:"cwd"`
+	Model         string                 `json:"model"`
 	Harness       string                 `json:"harness,omitempty"`
 	State         string                 `json:"state"`
 	StateWord     string                 `json:"-"`
@@ -80,6 +79,8 @@ type teamAgentFace struct {
 	ObservedModel *ObservedModel         `json:"observed_model,omitempty"`
 	ModelRequest  *CoderModelRequest     `json:"model_request,omitempty"`
 	ModelChange   *CoderRow              `json:"-"`
+
+	modelDisplay string
 }
 
 func teamSessionID(session string) string {

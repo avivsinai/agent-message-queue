@@ -25,12 +25,11 @@ type CodersView struct {
 }
 
 type CoderRow struct {
-	Session       string `json:"session"`
-	Handle        string `json:"handle"`
-	Role          string `json:"role,omitempty"`
-	Cwd           string `json:"cwd,omitempty"`
-	ModelAlias    string `json:"model"`
-	modelDisplay  string
+	Session       string         `json:"session"`
+	Handle        string         `json:"handle"`
+	Role          string         `json:"role,omitempty"`
+	Cwd           string         `json:"cwd,omitempty"`
+	ModelAlias    string         `json:"model"`
 	ModelIDs      []string       `json:"model_ids"`
 	ObservedModel *ObservedModel `json:"observed_model,omitempty"`
 	ModelChoices  []string       `json:"model_choices"`
@@ -49,6 +48,8 @@ type CoderRow struct {
 	Last           *CoderLastMessage      `json:"last"`
 	LastAt         string                 `json:"last_at"`
 	ModelRequest   *CoderModelRequest     `json:"model_request,omitempty"`
+
+	modelDisplay string
 }
 
 // CoderModelRequest reports a saved owner request, never an applied change.
