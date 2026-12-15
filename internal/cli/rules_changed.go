@@ -294,7 +294,7 @@ func sendRulesChangeNotice(admission *zapgate.Handle, root, seat, version string
 		message.admission = admission
 		message.body = rulesChangeSteps(seatRole(root, seat), version)
 		message.silent = true
-		outcome, err := sendOutgoing(message)
+		outcome, err := sendOutgoingAuthorized(message)
 		if err == nil {
 			*delivered = true
 		}

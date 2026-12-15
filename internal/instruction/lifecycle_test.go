@@ -784,6 +784,14 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 
 	locked := make(chan struct{})
 	release := make(chan struct{})
+	unlock := func() { close(release) }
+	defer func() {
+		select {
+		case <-release:
+		default:
+			unlock()
+		}
+	}()
 	lockDone := make(chan error, 1)
 	go func() {
 		lockDone <- WithOwnerEvidenceLock(root, func() error {
@@ -801,20 +809,47 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 	owner.Operation = ActionResolve
 	owner.MessageID = "owner-conflicting-deviation"
 	owner.ExpectedID, owner.State, owner.Reason = current.CurrentID, StateDeviated, "owner outcome\n"
+	// Hold the missing sender result until the real outbox copy has landed.
+	// Apply must revalidate it after acquiring the evidence lock.
+	originalReader := lifecycleSenderOutboxReader
+	scanned := make(chan struct{})
+	finishScan := make(chan struct{})
+	finish := func() { close(finishScan) }
+	defer func() {
+		select {
+		case <-finishScan:
+		default:
+			finish()
+		}
+	}()
+	lifecycleSenderOutboxReader = func(root *fsq.DeliveryRoot, handle, name string) (format.Message, bool, error) {
+		if handle == "coder" && name == done.MessageID+".md" {
+			close(scanned)
+			<-finishScan
+			return format.Message{}, false, nil
+		}
+		return originalReader(root, handle, name)
+	}
+	t.Cleanup(func() { lifecycleSenderOutboxReader = originalReader })
 	ownerResult := make(chan error, 1)
 	go func() {
 		_, _, err := Apply(root, owner)
 		ownerResult <- err
 	}()
-	// Apply has time to scan the inbox-only copy before its outbox exists.
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-scanned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Apply did not scan the inbox-only sender copy")
+	}
+	lifecycleSenderOutboxReader = originalReader
 	if err := root.EnsureAgentDirsSynced("coder"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", "coder", "outbox", "sent"), done.MessageID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	finish()
+	unlock()
 	select {
 	case err := <-ownerResult:
 		if !errors.Is(err, ErrConflict) {

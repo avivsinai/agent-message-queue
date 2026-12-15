@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -23,7 +25,7 @@ const followUpHelp = "Notify me if the recipient has not closed this request, or
 const newsWithinHelp = "One notice if the recipient sends you nothing about this message within this time (e.g. 20m)"
 
 // outgoingMessage is a send or reply whose route, capabilities, and rosters
-// are authorized. deliverOutgoing owns every step from there to the report.
+// are authorized. sendOutgoingAuthorized owns every step from there to the report.
 type outgoingMessage struct {
 	command string // names --wait-for errors: "send" or "reply"
 	verb    string // leads the text report: "Sent" or "Replied"
@@ -90,7 +92,7 @@ type outgoingMessage struct {
 	displaySession       string
 	sourceSessionDisplay string
 	jsonExtra            map[string]any
-	// outID, when non-nil, receives the message id deliverOutgoing minted.
+	// outID, when non-nil, receives the message id sendOutgoing minted.
 	outID *string
 	// silent suppresses every printer from send/reply. The embedding command
 	// owns its stdout. Outbox errors still reach the caller through return.
@@ -119,11 +121,112 @@ type outgoingOutcome struct {
 	WaitErr  error
 }
 
-// deliverOutgoing builds, delivers, records, and reports one authorized
-// message.
-func deliverOutgoing(m outgoingMessage) error {
-	o, err := sendOutgoing(m)
-	return reportOutgoing(m, o, err)
+// deliverWithOwnerReferenceLock serializes a user-bound delivery with pruning
+// when its refs name owner evidence.
+func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	if !slices.Contains(m.recipients, thread.HumanHandle) {
+		return deliver(m)
+	}
+	return instruction.WithOwnerEvidenceReferenceLock(m.deliveryFS, m.refs, func() error {
+		return deliver(m)
+	})
+}
+
+func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver func() error) error {
+	type evidenceRoot struct {
+		root *fsq.DeliveryRoot
+		refs []string
+	}
+	var roots []evidenceRoot
+	for _, message := range []outgoingMessage{first, second} {
+		if message.deliveryFS == nil || !slices.Contains(message.recipients, thread.HumanHandle) {
+			continue
+		}
+		index := slices.IndexFunc(roots, func(current evidenceRoot) bool {
+			return os.SameFile(current.root.FileInfo(), message.deliveryFS.FileInfo())
+		})
+		if index < 0 {
+			roots = append(roots, evidenceRoot{root: message.deliveryFS, refs: slices.Clone(message.refs)})
+			continue
+		}
+		roots[index].refs = append(roots[index].refs, message.refs...)
+	}
+	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.root.Base(), b.root.Base()) })
+	var deliverAt func(int) error
+	deliverAt = func(index int) error {
+		if index == len(roots) {
+			return deliver()
+		}
+		return instruction.WithOwnerEvidenceReferenceLock(roots[index].root, roots[index].refs, func() error {
+			return deliverAt(index + 1)
+		})
+	}
+	return deliverAt(0)
+}
+
+func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
+	type evidenceRoot struct {
+		root   *fsq.DeliveryRoot
+		refs   []string
+		source bool
+	}
+	var roots []evidenceRoot
+	add := func(root *fsq.DeliveryRoot, refs []string, source bool) {
+		if root == nil {
+			return
+		}
+		index := slices.IndexFunc(roots, func(current evidenceRoot) bool {
+			return os.SameFile(current.root.FileInfo(), root.FileInfo())
+		})
+		if index < 0 {
+			roots = append(roots, evidenceRoot{root: root, refs: slices.Clone(refs), source: source})
+			return
+		}
+		roots[index].refs = append(roots[index].refs, refs...)
+		roots[index].source = roots[index].source || source
+	}
+	add(m.sourceFS, nil, true)
+	if m.deliveryFS != nil && slices.Contains(m.recipients, thread.HumanHandle) {
+		add(m.deliveryFS, m.refs, false)
+	}
+	canonicalPath := func(root *fsq.DeliveryRoot) string {
+		path, err := filepath.EvalSymlinks(root.Base())
+		if err != nil {
+			return root.Base()
+		}
+		return path
+	}
+	slices.SortFunc(roots, func(a, b evidenceRoot) int {
+		return strings.Compare(canonicalPath(a.root), canonicalPath(b.root))
+	})
+	var lockAt func(int) error
+	lockAt = func(index int) error {
+		if index == len(roots) {
+			return send()
+		}
+		current := roots[index]
+		next := func() error { return lockAt(index + 1) }
+		if current.source {
+			return instruction.WithOwnerEvidenceLock(current.root, next)
+		}
+		return instruction.WithOwnerEvidenceReferenceLock(current.root, current.refs, next)
+	}
+	return lockAt(0)
+}
+
+func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
+	var out outgoingOutcome
+	send := func() error {
+		var err error
+		out, err = sendOutgoing(m)
+		return err
+	}
+	if m.me != thread.HumanHandle {
+		err := deliverWithOwnerReferenceLock(m, func(outgoingMessage) error { return send() })
+		return out, err
+	}
+	err := withOwnerSendEvidenceLocks(m, send)
+	return out, err
 }
 
 func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {

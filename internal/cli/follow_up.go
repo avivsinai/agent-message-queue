@@ -6,6 +6,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 // promoteFollowUps delivers me's due follow-up notices before a command
@@ -43,10 +44,10 @@ func promoteFollowUpsAtPath(root, me string, now time.Time) error {
 }
 
 func promoteFollowUpsInRoot(root *fsq.DeliveryRoot, me string, now time.Time) error {
-	return followup.Promote(root, me, now, func(timer followup.Timer) (string, string) {
+	return followup.PromoteWithDelivery(root, me, now, func(timer followup.Timer) (string, string) {
 		if timer.TargetProject != "" || (timer.TargetSession != "" && timer.TargetSession != resolveSessionName(root.Base())) {
 			return "", ""
 		}
 		return inspectWakeHolds(root.Base(), timer.To, now, senderHoldView).senderText(timer.To)
-	})
+	}, instruction.DeliverToInbox)
 }

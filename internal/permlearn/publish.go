@@ -14,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -271,7 +272,7 @@ func clearQuestionReservation(root *fsq.DeliveryRoot, id string) error {
 
 func deliverQuestion(root *fsq.DeliveryRoot, question Question, data []byte) error {
 	name := question.ID + ".md"
-	_, err := fsq.DeliverToInboxes(root, []string{thread.HumanHandle}, name, data)
+	_, err := instruction.DeliverToInboxes(root, []string{thread.HumanHandle}, name, data)
 	if !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -322,7 +323,7 @@ func CloseQuestion(root *fsq.DeliveryRoot, question Question, reason string) err
 	if err != nil {
 		return err
 	}
-	_, err = fsq.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data)
+	_, err = instruction.DeliverToInboxes(root, []string{thread.HumanHandle}, id+".md", data)
 	if !errors.Is(err, os.ErrExist) {
 		return err
 	}
