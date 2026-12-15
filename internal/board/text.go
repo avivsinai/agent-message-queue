@@ -151,6 +151,9 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 	if inbox.ToolApprovalsUnavailable {
 		fmt.Fprintf(b, "  %s\n", toolApprovalsUnavailableNotice())
 	}
+	if inbox.AwayUntil != nil {
+		fmt.Fprintf(b, "  Away until %s\n", inbox.AwayUntil.Format(time.RFC3339))
+	}
 	shown := inbox.Items[:min(len(inbox.Items), viewLimit)]
 	for _, it := range shown {
 		var facts []string
@@ -270,12 +273,29 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 			}
 		}
 	}
-	if len(inbox.Decided) > 0 && !detail {
-		fmt.Fprintf(b, "  Decided without you · %d in the last %s\n", len(inbox.Decided), decidedWindowFor(inbox))
+	awayDecided := make([]DecidedRecord, 0, len(inbox.Decided))
+	regularDecided := make([]DecidedRecord, 0, len(inbox.Decided))
+	for _, rec := range inbox.Decided {
+		if rec.Away {
+			awayDecided = append(awayDecided, rec)
+		} else {
+			regularDecided = append(regularDecided, rec)
+		}
 	}
-	if len(inbox.Decided) > 0 && detail {
+	if len(awayDecided) > 0 {
+		fmt.Fprintf(b, "  Decided while you were away · %d in the paused window\n", len(awayDecided))
+		if detail {
+			for _, rec := range awayDecided {
+				fmt.Fprintf(b, "    %s · %s chose %q\n", cleanTitle(rec.Title), clean(rec.From), clean(rec.Decided))
+			}
+		}
+	}
+	if len(regularDecided) > 0 && !detail {
+		fmt.Fprintf(b, "  Decided without you · %d in the last %s\n", len(regularDecided), decidedWindowFor(inbox))
+	}
+	if len(regularDecided) > 0 && detail {
 		fmt.Fprintf(b, "\nDecided without you · last %s\n", decidedWindowFor(inbox))
-		shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+		shownDecided := regularDecided[:min(len(regularDecided), decidedViewLimit)]
 		for _, rec := range shownDecided {
 			line := cleanTitle(rec.Title)
 			if rec.From != "" {
@@ -314,11 +334,11 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				fmt.Fprintf(b, "    read: %s\n", rec.Read.commandWithHint())
 			}
 		}
-		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
+		if n := len(regularDecided) - len(shownDecided); n > 0 {
 			fmt.Fprintf(b, "  %d more: amq-board --json\n", n)
 		}
 	}
-	if detail && len(inbox.Decided) > 0 && len(inbox.Mail) > 0 {
+	if detail && len(regularDecided) > 0 && len(inbox.Mail) > 0 {
 		fmt.Fprintln(b)
 	}
 	for _, mail := range inbox.Mail {

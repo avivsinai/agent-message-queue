@@ -31,6 +31,8 @@ const (
 	ActionDispatchMove   = "dispatch.move"
 	ActionDispatchFinish = "dispatch.finish"
 	ActionGateDeny       = "gate.deny"
+	ActionStartAway      = "away.start"
+	ActionReturnAway     = "away.return"
 )
 
 func validGateRequestID(id string) bool {
@@ -435,6 +437,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	awayFieldsEmpty := q.Item == "" && q.Option == "" && q.Text == "" && q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action != "answer" && len(q.Context) > 0 {
 		return AnswerRequest{}, false
 	}
@@ -448,6 +451,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	switch q.Action {
+	case ActionStartAway, ActionReturnAway:
+		return q, awayFieldsEmpty && q.Payload != ""
 	case "withdraw-order":
 		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":
