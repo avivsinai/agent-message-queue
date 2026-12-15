@@ -200,6 +200,27 @@ func TestGateInterruptDoesNotReleaseExecution(t *testing.T) {
 	})
 }
 
+func TestGateCompletionSurvivesUnreadableQueuePolicy(t *testing.T) {
+	repo, home := setupSharedCheckoutApproval(t)
+	config := filepath.Join(os.Getenv("AM_ROOT"), "meta", "config.json")
+	good, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGateCall(t, home, repo, "toolu_fixture", gateHookType, "git restore .", "ask")
+	if err := os.WriteFile(config, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGateCall(t, home, repo, "toolu_fixture", gatePostHookType, "git restore .", "")
+	if err := os.WriteFile(config, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Spent {
+		t.Fatalf("unreadable queue policy orphaned the completed call: %+v", requests)
+	}
+}
+
 func TestGateCompletionSurvivesPolicyDisabledAfterReservation(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)

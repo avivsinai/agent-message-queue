@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // clientTestDeadline bounds every blocking wait: a regression FAILS, never hangs CI.
@@ -19,11 +20,7 @@ const clientTestDeadline = 5 * time.Second
 // handler-invocation counter into both callback paths.
 func newStandInClient(t *testing.T, onNotif func(), onReq func(ServerRequest)) (*Client, net.Listener) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -67,11 +64,7 @@ func newStandInClient(t *testing.T, onNotif func(), onReq func(ServerRequest)) (
 // FIRST frame the client sends back to the test via onFrame.
 func newClientWithServerHook(t *testing.T, onFrame func([]byte)) (*Client, net.Listener) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -152,11 +145,7 @@ func TestCloseStopsReqWorker(t *testing.T) {
 // ctx.Err within its deadline instead of blocking behind the wedged writer.
 // Regression: bead agent-message-queue-7xl.
 func TestCallWaitsBoundedBehindWedgedWriter(t *testing.T) {
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -350,11 +339,7 @@ func TestServerRequestHandlerPanicAnswersOnlyNonInteractive(t *testing.T) {
 // closes it only after the pump exits), so the send lands. Reverted order:
 // reqQ is already closed and the send panics the test process.
 func TestCloseConcurrentWithInboundServerRequest(t *testing.T) {
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {

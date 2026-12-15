@@ -5,10 +5,11 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // Regression: agent-message-queue-611.22.40, the opClose arm of readText called writeFrame, which acquires
@@ -21,11 +22,7 @@ import (
 // poisoned and the pump still exits. Same discipline applied to
 // Client.Respond, the one remaining unbounded write.
 func TestCloseFramePumpExitsBehindWedgedWriter(t *testing.T) {
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -91,11 +88,7 @@ func TestCloseFramePumpExitsBehindWedgedWriter(t *testing.T) {
 // with the writer slot held, Respond must return an error within the
 // bounded budget instead of blocking forever on the unbounded slot wait.
 func TestRespondBoundedBehindHeldWriterSlot(t *testing.T) {
-	dir, err := os.MkdirTemp("", "amqcx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testenv.ShortSocketDir(t, "amqcx")
 	sock := filepath.Join(dir, "s.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {

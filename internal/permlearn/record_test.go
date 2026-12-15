@@ -101,7 +101,7 @@ func TestRecordEventRefusesMissingProjectIdentity(t *testing.T) {
 	event := recordedEvent(t, "project")
 	event.ProjectID = ""
 	root := openRecordRoot(t)
-	if err := RecordEvent(root, event); err == nil {
+	if _, err := RecordEvent(root, event); err == nil {
 		t.Fatal("record with no project identity was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(root.Base(), recordStateDir, "state.json")); !os.IsNotExist(err) {
@@ -112,11 +112,11 @@ func TestRecordEventRefusesMissingProjectIdentity(t *testing.T) {
 func TestRecordEventCoalescesSources(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "project")
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	event.Denied = true
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	state, err := readRecordedState(root)
@@ -129,10 +129,53 @@ func TestRecordEventCoalescesSources(t *testing.T) {
 	}
 }
 
+func TestRecordEventNonBashStoresOnlyAllowlistedShape(t *testing.T) {
+	root := openRecordRoot(t)
+	secret := strings.Repeat("opaque", 4) + "Text"
+	for _, tc := range []struct {
+		name      string
+		tool      string
+		input     map[string]any
+		wantShape string
+	}{
+		{name: "unknown notebook", tool: "NotebookWrite", input: map[string]any{"path": 42, "content": secret}, wantShape: "***"},
+		{name: "unknown string values", tool: "CustomTool", input: map[string]any{"path": "/raw/" + secret}, wantShape: "***"},
+		{name: "write shape", tool: "Write", input: map[string]any{"file_path": "notes/report.md", "content": secret}, wantShape: "Write ***"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{"hook_event_name": "PermissionRequest", "tool_name": tc.tool, "tool_input": tc.input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, err := ParseAtRoot(payload, time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event.Shape != tc.wantShape {
+				t.Fatalf("shape = %q, want %q", event.Shape, tc.wantShape)
+			}
+			storedMetadata := event.Shape + event.Part + string(Key(event))
+			if strings.Contains(storedMetadata, secret) {
+				t.Fatalf("raw input reached event metadata: %q", storedMetadata)
+			}
+			if _, err := RecordEvent(root, event); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := root.ReadFile(filepath.Join(recordStateDir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), secret) {
+				t.Fatal("raw input reached saved state")
+			}
+		})
+	}
+}
+
 func TestRecordEventRecentRepeatSkipsWrite(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "project")
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root.Base(), recordStateDir, "state.json")
@@ -140,7 +183,7 @@ func TestRecordEventRecentRepeatSkipsWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordEvent(root, event); err != nil {
+	if _, err := RecordEvent(root, event); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)
@@ -154,13 +197,13 @@ func TestRecordEventZapAdmission(t *testing.T) {
 	if err := zapgate.SlotAdd(root.Base(), filepath.Join(root.Base(), "control"), "env", "inc"); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordEvent(root, recordedEvent(t, "project")); err != nil {
+	if _, err := RecordEvent(root, recordedEvent(t, "project")); err != nil {
 		t.Fatalf("registered slot: %v", err)
 	}
 	if err := zapgate.Pause(root.Base()); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordEvent(root, recordedEvent(t, "other")); err == nil {
+	if _, err := RecordEvent(root, recordedEvent(t, "other")); err == nil {
 		t.Fatal("paused slot accepted a write")
 	}
 }
@@ -179,10 +222,10 @@ func TestRecordEventConcurrentCallsAccountForEveryWriter(t *testing.T) {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			switch err := RecordEvent(root, events[worker]); {
+			switch _, err := RecordEvent(root, events[worker]); {
 			case err == nil:
 				recorded.Add(1)
-			case errors.Is(err, errRecordLockBusy):
+			case errors.Is(err, ErrRecordLockBusy):
 				busy.Add(1)
 			default:
 				errs <- err
@@ -203,6 +246,43 @@ func TestRecordEventConcurrentCallsAccountForEveryWriter(t *testing.T) {
 	state, err := readRecordedState(root)
 	if err != nil || len(state.Records) != int(recorded.Load()) || recorded.Load() == 0 || recorded.Load()+busy.Load() != workers {
 		t.Fatalf("recorded = %d, busy = %d, state = %d, %v", recorded.Load(), busy.Load(), len(state.Records), err)
+	}
+}
+
+func TestRecordEventCapacityKeepsClosePending(t *testing.T) {
+	root := openRecordRoot(t)
+	t0 := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	question := testQuestion(0)
+	question.PublishedAt = time.Time{}
+	state := recordedState{Version: 1, Records: map[string]recordedPattern{
+		"close-pending": {Key: "close-pending", Sources: []Source{SourcePrompt}, LastSeen: t0.Add(-time.Hour),
+			Status: Pending, Question: question, SuppressUntil: t0.Add(ReaskDelay), PhoneClosed: true, ClosePending: true},
+	}}
+	for i := 1; i < maxRecordedPatterns; i++ {
+		key := fmt.Sprintf("key-%04d", i)
+		state.Records[key] = recordedPattern{Key: PatternKey(key), Sources: []Source{SourcePrompt}, LastSeen: t0.Add(time.Duration(i) * time.Nanosecond)}
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	event := recordedEvent(t, "capacity-close-pending")
+	event.At = t0.Add(time.Hour)
+	if _, err := RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	state, err = readRecordedState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Records["close-pending"]; !ok {
+		t.Fatal("record with pending close was evicted")
+	}
+	if _, ok := state.Records["key-0001"]; ok {
+		t.Fatal("oldest ordinary record was retained")
 	}
 }
 
@@ -228,12 +308,12 @@ func TestRecordEventDropsOldestAtCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	hot.At = t0.Add(23 * time.Hour)
-	if err := RecordEvent(root, hot); err != nil {
+	if _, err := RecordEvent(root, hot); err != nil {
 		t.Fatal(err)
 	}
 	newEvent := recordedEvent(t, "new-project")
 	newEvent.At = t0.Add(23*time.Hour + 30*time.Minute)
-	if err := RecordEvent(root, newEvent); err != nil {
+	if _, err := RecordEvent(root, newEvent); err != nil {
 		t.Fatal(err)
 	}
 	state, err = readRecordedState(root)
@@ -264,10 +344,13 @@ func TestRecordEventBusyLockSkipsWithinDeadline(t *testing.T) {
 	}
 	defer func() { _ = lock.Unlock(file) }()
 	result := make(chan error, 1)
-	go func() { result <- RecordEvent(root, recordedEvent(t, "project")) }()
+	go func() {
+		_, err := RecordEvent(root, recordedEvent(t, "project"))
+		result <- err
+	}()
 	select {
 	case err := <-result:
-		if !errors.Is(err, errRecordLockBusy) {
+		if !errors.Is(err, ErrRecordLockBusy) {
 			t.Fatalf("busy record error = %v", err)
 		}
 	case <-time.After(time.Second):

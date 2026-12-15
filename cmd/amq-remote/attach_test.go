@@ -35,16 +35,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // Bead agent-message-queue-611.31: attach registers the invoking session in a
 // running endpoint without a restart, and persists it for the next start.
 func TestLiveRegisterAttachesAndPersistsTheTarget(t *testing.T) {
-	root, err := os.MkdirTemp("", "ar")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testenv.ShortSocketDir(t, "ar")
 	stateDir := filepath.Join(root, stateDirName)
 	store, err := requests.Open(stateDir)
 	if err != nil {
@@ -1521,15 +1518,8 @@ func TestAttachIdentitySkipsARootReplacedAfterThePinCheck(t *testing.T) {
 // row. attach --self --native records the attached session's harness in the
 // handle's existing mailbox of the session's root.
 func TestNativeAttachRecordsTheHarness(t *testing.T) {
-	tmp, err := os.MkdirTemp("", "a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
-	root, err := filepath.EvalSymlinks(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tmp := testenv.ShortSocketDir(t, "a")
+	root := tmp
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(binding.EnvPath, filepath.Join(canonicalTempDir(t), "binding.json"))
 	t.Setenv("AM_ROOT", root)
