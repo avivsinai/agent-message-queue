@@ -248,6 +248,10 @@ vm.runInContext(SOURCE, context);
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "overlay recovery did not refresh the open tab");
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 1, "an identical overlay refetched the full page");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

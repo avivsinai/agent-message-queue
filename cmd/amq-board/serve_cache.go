@@ -285,12 +285,15 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)
 	}
-	model.OverlayRevision = ownerOverlayRevision(ownerRevision, err != nil)
+	ownerStateDegraded := err != nil || probeErr != nil
+	model.OverlayRevision = ownerOverlayRevision(ownerRevision, ownerStateDegraded)
+	if ownerStateDegraded {
+		model.InstructionsRead = false
+		model.Instructions = nil
+	}
 	if err != nil {
 		// Public facts can survive a degraded read. Owner-only rows cannot:
 		// neither a retained snapshot nor a retained model may restore them.
-		model.InstructionsRead = false
-		model.Instructions = nil
 		// A degraded answer is not a cached generation. The probe must not
 		// retain its error bytes once the publication recovers; force the
 		// next request to reload instead of serving the degraded page.
