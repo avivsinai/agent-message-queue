@@ -723,7 +723,7 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 	}
 	write()
 	st := inspect()
-	wantURL := "http://localhost:4242/" + record.Token + "/"
+	wantURL := "http://127.0.0.1:4242/" + record.Token + "/"
 	if st.State != "current" || !st.Running || st.URL != wantURL {
 		t.Fatalf("serve status = %+v, want current URL %q", st, wantURL)
 	}
@@ -882,8 +882,8 @@ func TestServeStatusBindsURLToStoreAndLiveProcess(t *testing.T) {
 	}
 	record.URL = "http://localhost:4242"
 	write()
-	if st := inspect(); st.URL != "http://localhost:4242/"+record.Token+"/" {
-		t.Fatalf("the published localhost URL was withheld: %+v", st)
+	if st := inspect(); st.URL != "http://127.0.0.1:4242/"+record.Token+"/" {
+		t.Fatalf("an unproven localhost record did not fall back to IPv4: %+v", st)
 	}
 	record.URL = "http://127.0.0.1:4242"
 	write()

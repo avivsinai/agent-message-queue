@@ -9,6 +9,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -949,7 +951,45 @@ func boardServeStatusURL(r serveRecord) string {
 	if r.URL != base {
 		return ""
 	}
-	return fmt.Sprintf("http://localhost:%d/%s/", port, r.Token)
+	if boardServeLocalhostProven(r.Token, port) {
+		base = fmt.Sprintf("http://localhost:%d", port)
+	} else {
+		base = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	return base + "/" + r.Token + "/"
+}
+
+// boardServeLocalhostProven distinguishes a new dual-loopback serve from a
+// released IPv4-only serve without changing the sealed record. The token path
+// and board headers prove that this board, not another IPv6 listener, answers.
+func boardServeLocalhostProven(token string, port int) bool {
+	address := net.JoinHostPort("::1", strconv.Itoa(port))
+	req, err := http.NewRequest(http.MethodGet, "http://"+address+"/"+token+"/", nil)
+	if err != nil {
+		return false
+	}
+	req.Host = net.JoinHostPort("localhost", strconv.Itoa(port))
+	transport := &http.Transport{
+		Proxy:             nil,
+		DialContext:       (&net.Dialer{Timeout: 250 * time.Millisecond}).DialContext,
+		DisableKeepAlives: true,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   500 * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = response.Body.Close()
+	return response.StatusCode == http.StatusOK &&
+		response.Header.Get("Cache-Control") == "no-store" &&
+		response.Header.Get("Content-Type") == "text/html; charset=utf-8" &&
+		response.Header.Get("Content-Security-Policy") != ""
 }
 
 func runServiceUninstall(asJSON bool) int {

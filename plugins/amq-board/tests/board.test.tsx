@@ -81,6 +81,7 @@ type World = {
   // The amq-board run answers nothing for this long, on the mocked clock.
   hangMs: number
   serveURL: string
+  fetchURL?: string
 }
 
 function engine(on: On) {
@@ -107,7 +108,7 @@ function engine(on: On) {
   })
   on('http.fetch', (_, e) => {
     world.fetches++
-    expect(e.url).toBe(`${world.serveURL}/abc123/pane.json`)
+    expect(e.url).toBe(`${world.fetchURL ?? world.serveURL}/abc123/pane.json`)
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(MODEL) } }
   })
   on('process.run', (_, e) => {
@@ -240,6 +241,7 @@ test('an amq-board run that does not answer ends the refresh at 90 s', async ($,
 test('a transitional localhost serve record stays readable', async ($, on) => {
   const { world, clock } = engine(on)
   world.serveURL = 'http://localhost:4242'
+  world.fetchURL = 'http://127.0.0.1:4242'
   on('fs.read', () => ({ value: JSON.stringify({ url: world.serveURL, token: 'abc123', pid: 7, started_at: '' }) }))
 
   await $.session.start({ cwd: '/work/proj', surface: 'terminal', isInteractive: true })

@@ -58,17 +58,22 @@ func runServe(args []string) int {
 	if err := boardRunFromStore(version); err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 	}
-	// The inherited descriptor is consumed here regardless of later routing,
-	// ownership or adoption failures. It must never leak to answer actions.
+	// Inherited descriptors are consumed here regardless of later routing,
+	// ownership or adoption failures. They must never leak to answer actions.
 	inheritedLn, inheritErr := inheritServeListener(os.Environ())
+	inheritedV6, inheritV6Err := inheritServeIPv6Listener(os.Environ())
+	refreshHandoff := inheritedLn != nil || inheritErr != nil || inheritedV6 != nil || inheritV6Err != nil
 	adopted := false
 	_ = os.Unsetenv(serveRefreshEnvName)
+	_ = os.Unsetenv(serveRefreshIPv6EnvName)
 	defer func() {
-		// Before adoption we own the inbound listener. Once adopted, the
-		// concrete net.Listener transferred into http.Server.Serve on start
-		// and its serving loop owns it; do not close it from this defer.
+		// Before adoption we own the inbound listeners. Once adopted, their
+		// serving loops own them; do not close them from this defer.
 		if !adopted && inheritedLn != nil {
 			_ = inheritedLn.Close()
+		}
+		if inheritedV6 != nil {
+			_ = inheritedV6.Close()
 		}
 	}()
 	dir, err := os.Getwd()
@@ -191,17 +196,34 @@ func runServe(args []string) int {
 			return exitGeneral
 		}
 	}
-	host, err := servePublicHost(ln.Addr().String())
-	if err != nil {
-		_ = ln.Close()
-		fmt.Fprintln(os.Stderr, "amq-board serve:", err)
-		return exitGeneral
+	if inheritV6Err != nil {
+		logf("self-refresh has no IPv6 listener: %s", board.PublicCommandDetail("IPv6 descriptor unreadable", inheritV6Err))
 	}
-	v6, err := listenLocalhostIPv6(ln.Addr().String())
-	if err != nil {
-		_ = ln.Close()
-		_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable; serve refused:", err)
-		return exitGeneral
+	var v6 net.Listener
+	if adopted && inheritedV6 != nil {
+		if sameServeLoopbackPort(ln, inheritedV6) {
+			v6, inheritedV6 = inheritedV6, nil
+		} else {
+			logf("self-refresh has no IPv6 listener: inherited address does not match the IPv4 port")
+		}
+	}
+	if !refreshHandoff {
+		v6, err = listenLocalhostIPv6(ln.Addr().String())
+		if err != nil {
+			_ = ln.Close()
+			_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable; serve refused:", err)
+			return exitGeneral
+		}
+	}
+	host := ln.Addr().String()
+	if v6 != nil {
+		host, err = servePublicHost(ln.Addr().String())
+		if err != nil {
+			_ = ln.Close()
+			_ = v6.Close()
+			fmt.Fprintln(os.Stderr, "amq-board serve:", err)
+			return exitGeneral
+		}
 	}
 	admitted := newServeAdmissions()
 	srv := &http.Server{
@@ -231,24 +253,28 @@ func runServe(args []string) int {
 	// Serve; I drain that channel immediately before starting the next
 	// Serve so a stale closed-listener error can never be misread as a
 	// post-resume failure in the intended current Serve call.
-	var served chan error
+	var served, servedV6 chan error
 	startServe := func(ln net.Listener) {
 		served = make(chan error, 1)
-		go func() { served <- srv.Serve(ln) }()
+		server := srv
+		go func() { served <- server.Serve(ln) }()
 	}
 	startServe(ln)
 	serveIPv6 := func(v6 net.Listener) {
+		servedV6 = nil
 		if v6 != nil {
-			go func() { _ = srv.Serve(v6) }()
+			servedV6 = make(chan error, 1)
+			server := srv
+			go func() { servedV6 <- server.Serve(v6) }()
 		}
 	}
 	serveIPv6(v6)
 
 	// The refresh driver has one controller per running pid. State lives beside
 	// serve.<pid>.json so a service sharing the same home does not race on
-	// the record. Replace hand-off captures the listener descriptor BEFORE
-	// the http server stops (so an unready candidate leaves the listener
-	// usable); the driver passes the new descriptor through env only.
+	// the record. Replace hand-off captures both listener descriptors BEFORE
+	// the http server stops (so an unready candidate leaves the listeners
+	// usable); the driver passes the new descriptors through env only.
 	stateDir := filepath.Join(pidDir, "board")
 	ctrl := newBoardServeController(stateDir, pid, *noSelfUpgrade, logf)
 	refresh := newServeRefreshDriver(ctrl, logf)
@@ -298,26 +324,24 @@ loop:
 			if !ready {
 				continue
 			}
-			running := srv
-			nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
-				srv: &srv, ln: ln, admitted: admitted, dec: dec, refresh: refresh,
+			nextLn, nextV6, outcome := stepBoardServeRefresh(serveRefreshInput{
+				srv: &srv, ln: ln, v6: v6, admitted: admitted, dec: dec, refresh: refresh,
 				env: os.Environ(), argv: os.Args, logf: logf,
 				drainTimeout:   answerTimeout + 5*time.Second,
 				receiveStopped: func() { <-served },
-				waitPageWork:   live.WaitTimeout,
+				receiveIPv6Stopped: func() {
+					if servedV6 != nil {
+						<-servedV6
+					}
+				},
+				waitPageWork: live.WaitTimeout,
 			})
 			switch outcome {
 			case serveRefreshedNext:
 				break loop
 			case serveResumedOld:
-				ln = nextLn
+				ln, v6 = nextLn, nextV6
 				startServe(ln)
-				v6, err := reclaimIPv6(running, srv, ln.Addr().String())
-				if err != nil {
-					_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable:", err)
-					code = exitGeneral
-					break loop
-				}
 				serveIPv6(v6)
 				continue
 			case serveAborted:
@@ -524,9 +548,9 @@ func removeServeUpgradeFiles(dir string, pid int) {
 // serveStoredURL keeps the released discovery record compatible with older readers.
 func serveStoredURL(listenAddr string) string { return "http://" + listenAddr }
 
-// servePublicHost is the one host the board publishes for its loopback
-// listener. WebAuthn needs the localhost relying party, so the serve record,
-// the page Host check, adoption and status all use this form.
+// servePublicHost is the owner-facing WebAuthn origin for a proven dual-
+// loopback serve. The discovery record keeps its literal listener URL, and
+// status preserves that host instead of assuming an old serve has IPv6.
 func servePublicHost(listenAddr string) (string, error) {
 	_, port, err := net.SplitHostPort(listenAddr)
 	if err != nil {
@@ -551,14 +575,11 @@ func listenLocalhostIPv6(listenAddr string) (net.Listener, error) {
 	return v6, err
 }
 
-// reclaimIPv6 returns the [::1] listener a resumed server must add. Only a
-// retired server (its Shutdown closed every listener) needs a new one. After a
-// drain timeout the old server keeps serving its IPv6 listener.
-func reclaimIPv6(running, resumed *http.Server, listenAddr string) (net.Listener, error) {
-	if running == resumed {
-		return nil, nil
-	}
-	return listenLocalhostIPv6(listenAddr)
+func sameServeLoopbackPort(v4, v6 net.Listener) bool {
+	v4Addr, v4OK := v4.Addr().(*net.TCPAddr)
+	v6Addr, v6OK := v6.Addr().(*net.TCPAddr)
+	return v4OK && v6OK && v4Addr.IP.Equal(net.IPv4(127, 0, 0, 1)) &&
+		v6Addr.IP.Equal(net.IPv6loopback) && v4Addr.Port == v6Addr.Port
 }
 
 func serveAnnouncement(host, secret, recordPath string, terminal bool) string {

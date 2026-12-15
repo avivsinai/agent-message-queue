@@ -1,9 +1,10 @@
 package main
 
 // Serve descriptor hand-over for self-refresh (spec R6). The next image's
-// entry point reads AMQ_BOARD_SERVE_LISTENER_FD: when present and the
-// sealed serve.<pid>.json checks pass, the new serve adopts the same
-// address, URL secret, action token, and process-start token it recorded
+// entry point reads AMQ_BOARD_SERVE_LISTENER_FD and, for a dual-loopback
+// serve, AMQ_BOARD_SERVE_IPV6_LISTENER_FD. When the sealed serve.<pid>.json
+// checks pass, the new serve adopts the same addresses, URL secret, action
+// token, and process-start token it recorded
 // before exec, so the open browser page continues without reload.
 //
 // The record in serve.<pid>.json gains the write token (for /actions POSTs)
@@ -31,9 +32,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 )
 
-// serveRefreshEnvName carries the FD number of the inherited listener and
-// the address the listener must still be bound to. Format: "<fd> <addr>".
-const serveRefreshEnvName = "AMQ_BOARD_SERVE_LISTENER_FD"
+// The hand-over env entries carry each inherited listener's FD number and
+// bound address. Format: "<fd> <addr>".
+const (
+	serveRefreshEnvName     = "AMQ_BOARD_SERVE_LISTENER_FD"
+	serveRefreshIPv6EnvName = "AMQ_BOARD_SERVE_IPV6_LISTENER_FD"
+)
 
 // readServeRecordForAdoption validates AND decodes the sealed hand-over
 // record through a single owned no-follow open (R6 guard list):
@@ -118,7 +122,7 @@ func isHex32(s string) bool {
 	return true
 }
 
-// inheritServeListener inspects the inherited descriptor named by the
+// inheritServeListenerNamed inspects an inherited descriptor named by the
 // hand-over env. The returned listener is the kernel's truth: it is
 // materialized from the numeric FD via net.FileListener so the caller
 // compares its Addr() to the recorded URL rather than whatever string
@@ -138,7 +142,15 @@ func parseServeListenerFD(raw string) (int, error) {
 }
 
 func inheritServeListener(env []string) (net.Listener, error) {
-	raw := lookupEnv(env, serveRefreshEnvName)
+	return inheritServeListenerNamed(env, serveRefreshEnvName)
+}
+
+func inheritServeIPv6Listener(env []string) (net.Listener, error) {
+	return inheritServeListenerNamed(env, serveRefreshIPv6EnvName)
+}
+
+func inheritServeListenerNamed(env []string, name string) (net.Listener, error) {
+	raw := lookupEnv(env, name)
 	if raw == "" {
 		return nil, nil
 	}

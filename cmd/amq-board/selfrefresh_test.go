@@ -120,8 +120,13 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ownServeFile(pid)), append(data, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, reason := readServeRecordForAdoption(dir, pid, holder, host); reason != "" {
+	adopted, reason := readServeRecordForAdoption(dir, pid, holder, host)
+	if reason != "" {
 		t.Fatalf("released IPv4 record rejected: %s", reason)
+	}
+	wantURL := "http://" + host + "/" + rec.Token + "/"
+	if got := boardServeStatusURL(adopted); got != wantURL {
+		t.Fatalf("adopted legacy URL = %q, want literal IPv4 URL %q", got, wantURL)
 	}
 }
 
