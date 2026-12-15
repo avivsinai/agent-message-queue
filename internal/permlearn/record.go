@@ -251,7 +251,7 @@ func validateRecordedState(state recordedState) error {
 				return fmt.Errorf("invalid permission learning question")
 			}
 			if record.Question.AutoAllowRule != "" &&
-				(!validAutoAllowRule(record.Question.AutoAllowRule) || len(Offered(Class(record.Event))) == 1) {
+				(!ValidAutoAllowRule(record.Question.AutoAllowRule) || len(Offered(Class(record.Event))) == 1) {
 				return fmt.Errorf("invalid auto-mode question rule")
 			}
 		} else if record.Published {

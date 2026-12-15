@@ -37,7 +37,8 @@ func AutoAllowRule(event Event) (string, error) {
 		" project is allowed: the owner approved this exact action.", nil
 }
 
-func validAutoAllowRule(rule string) bool {
+// ValidAutoAllowRule reports whether rule is bounded single-line prose.
+func ValidAutoAllowRule(rule string) bool {
 	return rule != "" && len(rule) <= maxAutoAllowRuleBytes && utf8.ValidString(rule) && autoAllowText(rule) == rule
 }
 

@@ -1,0 +1,361 @@
+package claude
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+)
+
+const (
+	maxAutoModeSettingsBytes = 1 << 20
+	autoModeWriteAttempts    = 3
+)
+
+// AutoAllowStatus describes the user file only. Present does not claim that
+// Claude's classifier ran or that a managed rule cannot block the action.
+type AutoAllowStatus struct {
+	Present          bool
+	ClassifyAllShell bool
+}
+
+type autoModeSnapshot struct {
+	path     string
+	resolved string
+	data     []byte
+	info     os.FileInfo
+	perm     os.FileMode
+}
+
+// EnsureAutoAllow inserts rule once into the user autoMode.allow list. The
+// callback runs before the first write and records whether AMQ introduced the
+// rule. Existing lists keep their entries and their $defaults choice intact.
+func EnsureAutoAllow(path, rule string, beforeWrite func(added bool) error) (added bool, err error) {
+	return ensureAutoAllow(path, rule, beforeWrite, nil)
+}
+
+func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error, beforeRecheck func() error) (added bool, err error) {
+	if !permlearn.ValidAutoAllowRule(rule) {
+		return false, fmt.Errorf("invalid auto-mode allow rule")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+		for attempt := 0; attempt < autoModeWriteAttempts; attempt++ {
+			snapshot, err := readAutoModeSnapshot(path)
+			if err != nil {
+				return err
+			}
+			edited, present, err := editAutoAllow(snapshot.data, rule, false)
+			if err != nil {
+				return err
+			}
+			added = !present
+			if beforeWrite != nil {
+				if err := beforeWrite(added); err != nil {
+					return err
+				}
+			}
+			if present {
+				return nil
+			}
+			if beforeRecheck != nil {
+				if err := beforeRecheck(); err != nil {
+					return err
+				}
+			}
+			current, err := readAutoModeSnapshot(path)
+			if err != nil {
+				return err
+			}
+			if !sameAutoModeSnapshot(snapshot, current) {
+				continue
+			}
+			_, err = fsq.WriteFileAtomicFollowLinks(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), edited, snapshot.perm)
+			return err
+		}
+		return fmt.Errorf("auto-mode settings changed during every write attempt")
+	})
+	return added, err
+}
+
+// RemoveAutoAllow removes only the exact rule string. It leaves $defaults,
+// lookalike rules, the allow list and every unrelated byte in place.
+func RemoveAutoAllow(path, rule string) (removed bool, err error) {
+	if !permlearn.ValidAutoAllowRule(rule) {
+		return false, fmt.Errorf("invalid auto-mode allow rule")
+	}
+	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+		for attempt := 0; attempt < autoModeWriteAttempts; attempt++ {
+			snapshot, err := readAutoModeSnapshot(path)
+			if err != nil {
+				return err
+			}
+			edited, present, err := editAutoAllow(snapshot.data, rule, true)
+			if err != nil {
+				return err
+			}
+			if !present {
+				return nil
+			}
+			current, err := readAutoModeSnapshot(path)
+			if err != nil {
+				return err
+			}
+			if !sameAutoModeSnapshot(snapshot, current) {
+				continue
+			}
+			_, err = fsq.WriteFileAtomicFollowLinks(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), edited, snapshot.perm)
+			removed = err == nil
+			return err
+		}
+		return fmt.Errorf("auto-mode settings changed during every write attempt")
+	})
+	return removed, err
+}
+
+// VerifyAutoAllow rereads the user settings file. It verifies exact rule
+// presence; it never invokes the classifier.
+func VerifyAutoAllow(path, rule string) (AutoAllowStatus, error) {
+	if !permlearn.ValidAutoAllowRule(rule) {
+		return AutoAllowStatus{}, fmt.Errorf("invalid auto-mode allow rule")
+	}
+	snapshot, err := readAutoModeSnapshot(path)
+	if err != nil {
+		return AutoAllowStatus{}, err
+	}
+	_, autoMode, err := parseAutoMode(snapshot.data)
+	if err != nil {
+		return AutoAllowStatus{}, err
+	}
+	status := AutoAllowStatus{}
+	if autoMode == nil {
+		return status, nil
+	}
+	if classify, ok := autoMode.fields["classifyAllShell"]; ok {
+		if classify.value.kind != 't' && classify.value.kind != 'f' {
+			return AutoAllowStatus{}, fmt.Errorf("autoMode.classifyAllShell must be a boolean")
+		}
+		status.ClassifyAllShell = classify.value.text == "true"
+	}
+	allow, ok := autoMode.fields["allow"]
+	if !ok {
+		return status, nil
+	}
+	values, err := autoAllowStrings(allow.value)
+	if err != nil {
+		return AutoAllowStatus{}, err
+	}
+	matches := 0
+	for _, value := range values {
+		if value == rule {
+			matches++
+		}
+	}
+	if matches > 1 {
+		return AutoAllowStatus{}, fmt.Errorf("autoMode.allow contains duplicate exact rules")
+	}
+	status.Present = matches == 1
+	return status, nil
+}
+
+func readAutoModeSnapshot(path string) (autoModeSnapshot, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return autoModeSnapshot{}, err
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, linkErr := os.Lstat(absolute); linkErr == nil {
+			return autoModeSnapshot{}, fmt.Errorf("settings symlink does not resolve to a file")
+		}
+		dir, dirErr := filepath.EvalSymlinks(filepath.Dir(absolute))
+		if dirErr != nil {
+			return autoModeSnapshot{}, dirErr
+		}
+		resolved = filepath.Join(dir, filepath.Base(absolute))
+	} else if err != nil {
+		return autoModeSnapshot{}, err
+	}
+	snapshot := autoModeSnapshot{path: absolute, resolved: resolved, perm: 0o600}
+	info, err := os.Stat(resolved)
+	if errors.Is(err, fs.ErrNotExist) {
+		snapshot.data = []byte("{}")
+		return snapshot, nil
+	}
+	if err != nil {
+		return autoModeSnapshot{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return autoModeSnapshot{}, fmt.Errorf("settings path is not a regular file")
+	}
+	data, err := fsq.ReadRegularNoFollowBounded(resolved, maxAutoModeSettingsBytes)
+	if err != nil {
+		return autoModeSnapshot{}, err
+	}
+	after, err := os.Stat(resolved)
+	if err != nil || !os.SameFile(info, after) {
+		return autoModeSnapshot{}, fmt.Errorf("settings file changed while being read")
+	}
+	snapshot.data, snapshot.info, snapshot.perm = data, info, info.Mode().Perm()
+	return snapshot, nil
+}
+
+func sameAutoModeSnapshot(before, after autoModeSnapshot) bool {
+	if before.resolved != after.resolved || !bytes.Equal(before.data, after.data) {
+		return false
+	}
+	if before.info == nil || after.info == nil {
+		return before.info == nil && after.info == nil
+	}
+	return os.SameFile(before.info, after.info)
+}
+
+func parseAutoMode(data []byte) (jsonSpan, *jsonSpan, error) {
+	if !json.Valid(data) {
+		return jsonSpan{}, nil, fmt.Errorf("settings contain invalid JSON")
+	}
+	root, err := parseJSONSpans(data)
+	if err != nil {
+		return jsonSpan{}, nil, err
+	}
+	field, ok := root.fields["autoMode"]
+	if !ok {
+		return root, nil, nil
+	}
+	if field.value.kind != '{' {
+		return jsonSpan{}, nil, fmt.Errorf("autoMode must be an object")
+	}
+	return root, &field.value, nil
+}
+
+func autoAllowStrings(node jsonSpan) ([]string, error) {
+	if node.kind != '[' {
+		return nil, fmt.Errorf("autoMode.allow must be an array")
+	}
+	values := make([]string, len(node.elements))
+	for i, element := range node.elements {
+		if element.kind != '"' {
+			return nil, fmt.Errorf("autoMode.allow entries must be strings")
+		}
+		values[i] = element.text
+	}
+	return values, nil
+}
+
+func editAutoAllow(data []byte, rule string, remove bool) ([]byte, bool, error) {
+	root, autoMode, err := parseAutoMode(data)
+	if err != nil {
+		return nil, false, err
+	}
+	encoded, err := json.Marshal(rule)
+	if err != nil {
+		return nil, false, err
+	}
+	if autoMode == nil {
+		if remove {
+			return data, false, nil
+		}
+		property := []byte(`"autoMode": {"allow": ["$defaults", ` + string(encoded) + `]}`)
+		return insertJSONObjectProperty(data, root, property), false, nil
+	}
+	allow, ok := autoMode.fields["allow"]
+	if !ok {
+		if remove {
+			return data, false, nil
+		}
+		property := []byte(`"allow": ["$defaults", ` + string(encoded) + `]`)
+		return insertJSONObjectProperty(data, *autoMode, property), false, nil
+	}
+	values, err := autoAllowStrings(allow.value)
+	if err != nil {
+		return nil, false, err
+	}
+	match := -1
+	for i, value := range values {
+		if value != rule {
+			continue
+		}
+		if match >= 0 {
+			return nil, false, fmt.Errorf("autoMode.allow contains duplicate exact rules")
+		}
+		match = i
+	}
+	if !remove {
+		if match >= 0 {
+			return data, true, nil
+		}
+		return insertJSONArrayElement(data, allow.value, encoded), false, nil
+	}
+	if match < 0 {
+		return data, false, nil
+	}
+	start, end := allow.value.elements[match].start, allow.value.elements[match].end
+	if len(allow.value.elements) > 1 {
+		if match < len(allow.value.elements)-1 {
+			end = allow.value.elements[match+1].start
+		} else {
+			start = allow.value.elements[match-1].end
+		}
+	}
+	edited := make([]byte, 0, len(data)-(end-start))
+	edited = append(edited, data[:start]...)
+	edited = append(edited, data[end:]...)
+	return edited, true, nil
+}
+
+func insertJSONArrayElement(data []byte, array jsonSpan, encoded []byte) []byte {
+	if len(array.elements) == 0 {
+		return insertJSONBytes(data, array.end-1, encoded)
+	}
+	last := array.elements[len(array.elements)-1]
+	addition := append([]byte(", "), encoded...)
+	if strings.Contains(string(data[last.end:array.end]), "\n") {
+		addition = append([]byte(",\n"+jsonLineIndent(data, last.start)), encoded...)
+	}
+	return insertJSONBytes(data, last.end, addition)
+}
+
+func insertJSONObjectProperty(data []byte, object jsonSpan, property []byte) []byte {
+	if len(object.ordered) == 0 {
+		return insertJSONBytes(data, object.end-1, property)
+	}
+	last := object.ordered[len(object.ordered)-1]
+	addition := append([]byte(", "), property...)
+	if strings.Contains(string(data[last.value.end:object.end]), "\n") {
+		addition = append([]byte(",\n"+jsonLineIndent(data, last.keyStart)), property...)
+	}
+	return insertJSONBytes(data, last.value.end, addition)
+}
+
+func jsonLineIndent(data []byte, offset int) string {
+	start := offset
+	for start > 0 && data[start-1] != '\n' {
+		start--
+	}
+	end := start
+	for end < len(data) && (data[end] == ' ' || data[end] == '\t') {
+		end++
+	}
+	return string(data[start:end])
+}
+
+func insertJSONBytes(data []byte, offset int, addition []byte) []byte {
+	edited := make([]byte, 0, len(data)+len(addition))
+	edited = append(edited, data[:offset]...)
+	edited = append(edited, addition...)
+	edited = append(edited, data[offset:]...)
+	if !json.Valid(edited) {
+		panic("internal error: invalid settings edit")
+	}
+	return edited
+}
