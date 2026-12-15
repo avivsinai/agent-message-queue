@@ -1880,7 +1880,7 @@ harness home for a harness that writes no record; for example
 
 ## The page
 
-The live server binds 127.0.0.1 on a free port, publishes it as
+The live server binds 127.0.0.1 and [::1] on the same free port, publishes it as
 `http://localhost:<port>`, and uses a random token on
 every route and Host checks against DNS rebinding. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host

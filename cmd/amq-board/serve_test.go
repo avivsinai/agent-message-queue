@@ -197,3 +197,35 @@ func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 	}
 	_ = v6.Close()
 }
+
+func TestServeResumeKeepsOrReclaimsIPv6Port(t *testing.T) {
+	v4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = v4.Close() }()
+	v6, err := listenLocalhostIPv6(v4.Addr().String())
+	if err != nil || v6 == nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	running := &http.Server{Handler: http.NotFoundHandler()}
+	go func() { _ = running.Serve(v6) }()
+	// One request proves Serve tracks the listener before Shutdown.
+	response, err := http.Get("http://" + v6.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	// A drain timeout resumes the same server, which still holds [::1].
+	if again, err := reclaimIPv6(running, running, v4.Addr().String()); err != nil || again != nil {
+		t.Fatalf("undrained resume: listener=%v err=%v", again, err)
+	}
+	if err := running.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	again, err := reclaimIPv6(running, &http.Server{}, v4.Addr().String())
+	if err != nil || again == nil {
+		t.Fatalf("retired server: listener=%v err=%v", again, err)
+	}
+	_ = again.Close()
+}

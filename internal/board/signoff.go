@@ -208,24 +208,33 @@ func (wire signoffWire) request() AnswerRequest {
 	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text}
 }
 
-func decodeSignoff(w http.ResponseWriter, r *http.Request) (signoffWire, bool) {
+// decodeSignoff applies the ordinary answer route's body and text limits; the
+// signed POST also carries the assertion fields. It returns a refusal reason.
+func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (signoffWire, string) {
 	var wire signoffWire
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, answerRequestMaxBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
-		return signoffWire{}, false
+		return signoffWire{}, invalid
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return signoffWire{}, false
+		return signoffWire{}, invalid
 	}
 	if wire.Action != "answer" || wire.Item == "" || (wire.Option == "") == (wire.Text == "") {
-		return signoffWire{}, false
+		return signoffWire{}, invalid
 	}
-	return wire, true
+	if len(wire.Text) > answerTextMaxBytes {
+		return signoffWire{}, fmt.Sprintf("the answer is %d bytes; the limit is %s", len(wire.Text), answerTextLimit())
+	}
+	return wire, ""
 }
 
 func (l *Live) signoffAuthorized(w http.ResponseWriter, r *http.Request, host string) bool {
 	parsed, err := url.Parse("http://" + host)
+	if err == nil && parsed.Hostname() == "localhost" && loopbackHostAlias(host, r.Host) && r.Header.Get("Origin") == "http://"+r.Host {
+		writeSignoffError(w, http.StatusForbidden, fmt.Sprintf("signed answers need the page opened on localhost; open http://%s/ and answer again", host))
+		return false
+	}
 	if err != nil || parsed.Hostname() != "localhost" || parsed.Port() == "" || r.Host != host ||
 		len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host ||
 		len(r.Header.Values("X-AMQ-Write-Token")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-AMQ-Write-Token")), []byte(l.WriteToken)) != 1 {
@@ -262,9 +271,9 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		}
 		return
 	}
-	wire, ok := decodeSignoff(w, r)
-	if !ok {
-		writeSignoffError(w, http.StatusBadRequest, "invalid one-way answer")
+	wire, refused := decodeSignoff(w, r, "invalid one-way answer")
+	if refused != "" {
+		writeSignoffError(w, http.StatusBadRequest, refused)
 		return
 	}
 	key, refused := l.signoffKey(r.Context())
@@ -340,9 +349,12 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		}
 		return
 	}
-	wire, ok := decodeSignoff(w, r)
-	if !ok || wire.Nonce == "" || wire.CredentialID == "" {
-		writeSignoffError(w, http.StatusBadRequest, "invalid signed answer")
+	wire, refused := decodeSignoff(w, r, "invalid signed answer")
+	if refused == "" && (wire.Nonce == "" || wire.CredentialID == "") {
+		refused = "invalid signed answer"
+	}
+	if refused != "" {
+		writeSignoffError(w, http.StatusBadRequest, refused)
 		return
 	}
 	key, refused := l.signoffKey(r.Context())

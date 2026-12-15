@@ -298,6 +298,7 @@ loop:
 			if !ready {
 				continue
 			}
+			running := srv
 			nextLn, outcome := stepBoardServeRefresh(serveRefreshInput{
 				srv: &srv, ln: ln, admitted: admitted, dec: dec, refresh: refresh,
 				env: os.Environ(), argv: os.Args, logf: logf,
@@ -311,8 +312,7 @@ loop:
 			case serveResumedOld:
 				ln = nextLn
 				startServe(ln)
-				// The stopped server closed its IPv6 listener; take the port back.
-				v6, err := listenLocalhostIPv6(ln.Addr().String())
+				v6, err := reclaimIPv6(running, srv, ln.Addr().String())
 				if err != nil {
 					_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable:", err)
 					code = exitGeneral
@@ -546,6 +546,16 @@ func listenLocalhostIPv6(listenAddr string) (net.Listener, error) {
 		return nil, nil
 	}
 	return v6, err
+}
+
+// reclaimIPv6 returns the [::1] listener a resumed server must add. Only a
+// retired server (its Shutdown closed every listener) needs a new one. After a
+// drain timeout the old server keeps serving its IPv6 listener.
+func reclaimIPv6(running, resumed *http.Server, listenAddr string) (net.Listener, error) {
+	if running == resumed {
+		return nil, nil
+	}
+	return listenLocalhostIPv6(listenAddr)
 }
 
 func serveAnnouncement(host, secret, recordPath string, terminal bool) string {

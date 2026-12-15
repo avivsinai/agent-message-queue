@@ -316,8 +316,20 @@ func TestOrdinaryAnswerAcceptsLegacyLoopbackHost(t *testing.T) {
 	req.URL.Path = "/token/signoff/challenge"
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("legacy signoff origin HTTP %d", response.Code)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "open http://localhost:1234/") {
+		t.Fatalf("legacy signoff origin HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	for _, pair := range [][2]string{{"localhost:1234", "http://127.0.0.1:1234"}, {"127.0.0.1:1234", "http://localhost:1234"}} {
+		mixed := httptest.NewRequest(http.MethodPost, "http://"+pair[0]+"/token/actions", bytes.NewReader(raw))
+		mixed.Host = pair[0]
+		mixed.Header.Set("Origin", pair[1])
+		mixed.Header.Set("Content-Type", "application/json")
+		mixed.Header.Set("X-AMQ-Write-Token", "write-token")
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, mixed)
+		if response.Code != http.StatusForbidden || f.count() != 1 {
+			t.Fatalf("mixed Host %s Origin %s: HTTP %d submissions=%d", pair[0], pair[1], response.Code, f.count())
+		}
 	}
 }
 
@@ -382,5 +394,19 @@ func TestSignoffAssertionCoversTheActionDigest(t *testing.T) {
 		ClientData: clientData, Authenticator: authData, Signature: signature}
 	if response := signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("assertion for another digest: HTTP %d submissions=%d", response.Code, f.count())
+	}
+}
+
+func TestSignoffFreeTextUsesTheAnswerLimit(t *testing.T) {
+	f := newSignoffFixture(t)
+	text := strings.Repeat("a", answerTextMaxBytes-400)
+	issued := f.issueText(t, text)
+	f.now = f.now.Add(15 * time.Second)
+	if response := f.answerText(issued, text); response.Code != http.StatusOK || f.count() != 1 {
+		t.Fatalf("text under the page limit: HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
+	}
+	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Text: strings.Repeat("a", 70*1024)}, "localhost:1234", "http://localhost:1234", "write-token")
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "the limit is 64 KiB") {
+		t.Fatalf("70 KB text: HTTP %d body=%q", response.Code, response.Body.String())
 	}
 }
