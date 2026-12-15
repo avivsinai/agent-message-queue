@@ -106,18 +106,19 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 }
 
 func ownerInstructionActionOutcome(q board.AnswerRequest, action string, raw []byte, cmdErr error) ownerActionOutcome {
-	var report struct {
-		ActionID  string                `json:"action_id"`
-		Record    instruction.Record    `json:"record"`
-		Lifecycle instruction.Lifecycle `json:"lifecycle"`
-	}
+	var report map[string]json.RawMessage
+	var actionID string
+	var record instruction.Record
+	var lifecycle instruction.Lifecycle
 	wantState := instruction.StateDone
 	if action == board.ActionInstructionDrop {
 		wantState = instruction.StateWithdrawn
 	}
-	if cmdErr == nil && json.Unmarshal(raw, &report) == nil && report.ActionID != "" && report.Record.MessageID == q.Item &&
-		report.Lifecycle.State == wantState && report.Lifecycle.CurrentID == report.ActionID && report.Lifecycle.ResolutionID == report.ActionID {
-		return ownerActionOutcome{result: board.AnswerResult{ActionID: q.ActionID, ID: report.ActionID, Item: q.Item, Outcome: action, OK: true},
+	valid := json.Unmarshal(raw, &report) == nil && json.Unmarshal(report["action_id"], &actionID) == nil &&
+		json.Unmarshal(report["record"], &record) == nil && json.Unmarshal(report["lifecycle"], &lifecycle) == nil
+	if cmdErr == nil && valid && actionID != "" && record.MessageID == q.Item &&
+		lifecycle.State == wantState && lifecycle.CurrentID == actionID && lifecycle.ResolutionID == actionID {
+		return ownerActionOutcome{result: board.AnswerResult{ActionID: q.ActionID, ID: actionID, Item: q.Item, Outcome: action, OK: true},
 			state: board.OwnerActionDone, terminal: true, commit: true}
 	}
 	reason := "instruction action is indeterminate; inspect the instruction before retrying"

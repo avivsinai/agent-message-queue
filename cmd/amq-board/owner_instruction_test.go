@@ -43,19 +43,16 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	type mutation struct {
-		Lifecycle instruction.Lifecycle `json:"lifecycle"`
-	}
 	promotedRaw := fixture.run("instruction", "promote", id, "--root", root, "--me", "lead", "--assignee", "worker", "--json")
-	var promoted mutation
-	if err := json.Unmarshal(promotedRaw, &promoted); err != nil || promoted.Lifecycle.State != instruction.StateOpen {
+	promoted, err := instructionLifecycleJSON(promotedRaw)
+	if err != nil || promoted.State != instruction.StateOpen {
 		t.Fatalf("promotion = %#v, %v", promoted, err)
 	}
 
 	env := fixture.env
 	env.HasInstructionLifecycle = true
 	read := (source.AMQ{}).Read(t.Context(), env)
-	if !read.InstructionsRead || len(read.Instructions) != 1 || read.Instructions[0].CurrentID != promoted.Lifecycle.CurrentID {
+	if !read.InstructionsRead || len(read.Instructions) != 1 || read.Instructions[0].CurrentID != promoted.CurrentID {
 		t.Fatalf("source instructions = %#v, read=%v", read.Instructions, read.InstructionsRead)
 	}
 	state, err := fixture.store.ReadContext(t.Context())
@@ -76,7 +73,7 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	if _, found, err := fixture.store.LookupOwnerAction(stale); err != nil || found {
 		t.Fatalf("stale done wrote owner action: found=%v err=%v", found, err)
 	}
-	drop := board.AnswerRequest{Action: board.ActionInstructionDrop, ActionID: ownerSendTestID("A-181818181818"), Item: id, Expect: promoted.Lifecycle.CurrentID}
+	drop := board.AnswerRequest{Action: board.ActionInstructionDrop, ActionID: ownerSendTestID("A-181818181818"), Item: id, Expect: promoted.CurrentID}
 	dropped := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, drop, matches)
 	if dropped.OK || dropped.Indeterminate || dropped.Reason != instruction.WithdrawnResolveWritesDisabledMessage {
 		t.Fatalf("gated board drop = %+v", dropped)
@@ -85,7 +82,7 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 		t.Fatalf("gated drop wrote owner action: found=%v err=%v", found, err)
 	}
 
-	again := board.AnswerRequest{Action: board.ActionInstructionAgain, ActionID: ownerSendTestID("A-191919191919"), Item: id, Expect: promoted.Lifecycle.CurrentID}
+	again := board.AnswerRequest{Action: board.ActionInstructionAgain, ActionID: ownerSendTestID("A-191919191919"), Item: id, Expect: promoted.CurrentID}
 	againResult := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, again, matches)
 	if !againResult.OK || againResult.ID == "" || againResult.Item != id || againResult.Recipient != "worker" {
 		t.Fatalf("ask again = %+v", againResult)
@@ -115,7 +112,7 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 		t.Fatal("ask again did not deliver the exact referenced owner words")
 	}
 
-	done := board.AnswerRequest{Action: board.ActionInstructionDone, ActionID: ownerSendTestID("A-202020202020"), Item: id, Expect: promoted.Lifecycle.CurrentID}
+	done := board.AnswerRequest{Action: board.ActionInstructionDone, ActionID: ownerSendTestID("A-202020202020"), Item: id, Expect: promoted.CurrentID}
 	doneResult := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, done, matches)
 	if !doneResult.OK || doneResult.ID == "" || doneResult.Item != id {
 		t.Fatalf("done = %+v", doneResult)
@@ -125,8 +122,18 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 		t.Fatalf("done replay = %+v", replay)
 	}
 	shownRaw := fixture.run("instruction", "show", id, "--root", root, "--me", "user", "--json")
-	var shown mutation
-	if err := json.Unmarshal(shownRaw, &shown); err != nil || shown.Lifecycle.State != instruction.StateDone || shown.Lifecycle.ResolutionID != doneResult.ID {
-		t.Fatalf("done show = %#v, %v", shown.Lifecycle, err)
+	shown, err := instructionLifecycleJSON(shownRaw)
+	if err != nil || shown.State != instruction.StateDone || shown.ResolutionID != doneResult.ID {
+		t.Fatalf("done show = %#v, %v", shown, err)
 	}
+}
+
+func instructionLifecycleJSON(data []byte) (instruction.Lifecycle, error) {
+	var report map[string]json.RawMessage
+	if err := json.Unmarshal(data, &report); err != nil {
+		return instruction.Lifecycle{}, err
+	}
+	var lifecycle instruction.Lifecycle
+	err := json.Unmarshal(report["lifecycle"], &lifecycle)
+	return lifecycle, err
 }
