@@ -162,6 +162,22 @@ func CaptureConfigs(root *fsq.DeliveryRoot) ([]CaptureConfig, []CaptureConfigIss
 	return configs, issues, nil
 }
 
+// EnabledCaptureConflict returns the other seat that owns the exact enabled
+// terminal binding. Malformed peer files remain local to those seats.
+func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (string, error) {
+	configs, _, err := CaptureConfigs(root)
+	if err != nil {
+		return "", err
+	}
+	for _, cfg := range configs {
+		if cfg.Seat != candidate.Seat && cfg.Enabled && cfg.Harness == candidate.Harness &&
+			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID && cfg.Instance == candidate.Instance {
+			return cfg.Seat, nil
+		}
+	}
+	return "", nil
+}
+
 // ReadCaptureConfig reloads settings on every call. An absent file is disabled,
 // not enabled with a default seat. A malformed file is never treated as disabled.
 func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, error) {
@@ -244,6 +260,15 @@ func WriteCaptureConfig(root *fsq.DeliveryRoot, cfg CaptureConfig) error {
 	return WithOwnerEvidenceLock(root, func() error {
 		if err := cfg.validate(root, cfg.Seat); err != nil {
 			return err
+		}
+		if cfg.Enabled {
+			conflict, err := EnabledCaptureConflict(root, cfg)
+			if err != nil {
+				return err
+			}
+			if conflict != "" {
+				return fmt.Errorf("terminal is already enabled for owner capture by seat %q", conflict)
+			}
 		}
 		data, err := json.MarshalIndent(cfg, "", "  ")
 		if err != nil {
