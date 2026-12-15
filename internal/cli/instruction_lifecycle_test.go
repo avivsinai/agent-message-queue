@@ -233,6 +233,9 @@ func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
 		t.Fatalf("picture context error = %v", err)
 	}
 	original := runSendJSONForTest(t, "--root", root, "--me", "coder", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
+	if err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", `{"pictures":[]}`}); err == nil || !strings.Contains(err.Error(), "reserved for --picture") {
+		t.Fatalf("reply picture context error = %v", err)
+	}
 	if err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", `{"instruction_lifecycle":{}}`}); err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
 		t.Fatalf("reply reserved context error = %v", err)
 	}

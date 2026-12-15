@@ -4,7 +4,6 @@ package picture
 
 import (
 	"bytes"
-	"encoding/binary"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -78,41 +77,10 @@ func readSource(sourceRoot, source string) ([]byte, error) {
 	return data, nil
 }
 
-func dimensions(mime string, data []byte) (int, int, error) {
-	if mime != "image/webp" {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-		return cfg.Width, cfg.Height, err
+func dimensions(_ string, data []byte) (int, int, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, refuse("decode", 1)
 	}
-	return webPDimensions(data)
+	return cfg.Width, cfg.Height, nil
 }
-
-// webPDimensions reads only the VP8, VP8L, or VP8X header. This reader
-// does not decode pixels.
-func webPDimensions(data []byte) (int, int, error) {
-	if len(data) < 30 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
-		return 0, 0, errInvalidWebP
-	}
-	switch string(data[12:16]) {
-	case "VP8 ":
-		if !bytes.Equal(data[23:26], []byte{0x9d, 0x01, 0x2a}) {
-			return 0, 0, errInvalidWebP
-		}
-		width := int(binary.LittleEndian.Uint16(data[26:28]) & 0x3fff)
-		height := int(binary.LittleEndian.Uint16(data[28:30]) & 0x3fff)
-		return width, height, nil
-	case "VP8L":
-		if data[20] != 0x2f {
-			return 0, 0, errInvalidWebP
-		}
-		bits := binary.LittleEndian.Uint32(data[21:25])
-		return int(bits&0x3fff) + 1, int((bits>>14)&0x3fff) + 1, nil
-	case "VP8X":
-		width := int(data[24]) | int(data[25])<<8 | int(data[26])<<16
-		height := int(data[27]) | int(data[28])<<8 | int(data[29])<<16
-		return width + 1, height + 1, nil
-	default:
-		return 0, 0, errInvalidWebP
-	}
-}
-
-var errInvalidWebP = &Refusal{Code: "dimensions", Count: 1}

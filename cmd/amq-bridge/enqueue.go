@@ -88,7 +88,10 @@ func putPinned(cfg bridge.EnqueueConfig, dest xferv3.Dest, message []byte) error
 	if err != nil {
 		return fmt.Errorf("parse message: %w", err)
 	}
-	if err := picture.Authorize(nil, dest.Alias(), parsed.Body, picture.ContextCount(parsed.Header.Context)); err != nil {
+	if err := picture.ValidateContext(parsed.Header.Context); err != nil {
+		return usageError("%v", err)
+	}
+	if err := picture.Authorize(dest.Alias(), parsed.Body, picture.ContextCount(parsed.Header.Context)); err != nil {
 		return usageError("%v", err)
 	}
 	source, err := xferv3.ParseHost(cfg.SourceHost)

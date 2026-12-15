@@ -2,31 +2,49 @@ package picture
 
 import (
 	"maps"
+	"path"
 	"regexp"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// StoredReference matches only the canonical agent-facing stored form. Other
-// textual uses of "[image:" stay ordinary text.
-var StoredReference = regexp.MustCompile(`(?m)^\[image: (agents/([a-z0-9_][a-z0-9_-]*)/remote-files/([A-Za-z0-9][A-Za-z0-9_.-]{0,255}))\]\r?$`)
+const canonicalPathPattern = `agents/([a-z0-9_][a-z0-9_-]*)/remote-files/([A-Za-z0-9][A-Za-z0-9_.-]{0,255})`
 
-// RawReference is one parsed canonical body reference.
+var canonicalPath = regexp.MustCompile(`^` + canonicalPathPattern + `$`)
+
+// StoredReference matches whole-line relative and legacy absolute references.
+var StoredReference = regexp.MustCompile(`(?m)^\[image: ((?:` + canonicalPathPattern + `)|(?:/[^\]\n]+))\]\r?$`)
+var displayReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
+
+// RawReference is one parsed stored or legacy reference.
 type RawReference struct {
-	Path   string
-	Handle string
-	Name   string
+	Path     string
+	Handle   string
+	Name     string
+	Absolute bool
 }
 
-// References returns canonical stored image references in body.
+// References returns whole-line relative and legacy absolute references.
 func References(body string) []RawReference {
 	matches := StoredReference.FindAllStringSubmatch(body, -1)
 	refs := make([]RawReference, 0, len(matches))
 	for _, match := range matches {
-		refs = append(refs, RawReference{Path: match[1], Handle: match[2], Name: match[3]})
+		refs = append(refs, RawReference{Path: match[1], Handle: match[2], Name: path.Base(match[1]), Absolute: strings.HasPrefix(match[1], "/")})
+	}
+	return refs
+}
+
+// DisplayReferences retains the loose historical forms used by cleanup.
+func DisplayReferences(body string) []RawReference {
+	matches := displayReference.FindAllStringSubmatch(body, -1)
+	refs := make([]RawReference, 0, len(matches))
+	for _, match := range matches {
+		ref := RawReference{Path: match[1], Name: path.Base(match[1]), Absolute: strings.HasPrefix(match[1], "/")}
+		if canonical := canonicalPath.FindStringSubmatch(ref.Path); canonical != nil {
+			ref.Handle = canonical[1]
+		}
+		refs = append(refs, ref)
 	}
 	return refs
 }
@@ -51,6 +69,16 @@ func ContextCount(context map[string]any) int {
 	return count
 }
 
+// ValidateContext reserves picture metadata for validated CLI admission.
+func ValidateContext(context map[string]any) error {
+	for key := range context {
+		if strings.EqualFold(key, ContextKey) {
+			return refuse("reserved_context", 1)
+		}
+	}
+	return nil
+}
+
 // RedactBody removes local paths from public and phone projections while
 // preserving the fact that pictures exist.
 func RedactBody(body string) string {
@@ -58,6 +86,14 @@ func RedactBody(body string) string {
 		return body
 	}
 	return StoredReference.ReplaceAllString(body, "[picture attached]")
+}
+
+// RedactText also matches a reference flattened into a display summary.
+func RedactText(text string) string {
+	if !strings.Contains(text, "[image: ") {
+		return text
+	}
+	return displayReference.ReplaceAllString(text, "[picture attached]")
 }
 
 // PublicContext removes picture references and digests from a public face.
@@ -81,58 +117,13 @@ func PublicContext(context map[string]any) map[string]any {
 	return out
 }
 
-// Authorize applies the one image-recipient policy. root and handle are the
-// canonical routed destination. A nil root is an unresolved remote destination
-// and therefore fails closed only when the message bears images.
-func Authorize(root *fsq.DeliveryRoot, handle, body string, attachments int) error {
+// Authorize admits image-bearing messages only to the owner. The CLI also
+// requires the source and destination to be the same physical root. Remote
+// aliases are agent destinations until a transfer protocol exists.
+func Authorize(handle, body string, attachments int) error {
 	count := attachments + len(References(body))
-	if count == 0 {
+	if count == 0 || handle == thread.HumanHandle {
 		return nil
 	}
-	if handle == thread.HumanHandle {
-		return nil
-	}
-	if root == nil {
-		return refuse("recipient_unknown", count)
-	}
-	record, err := agentidentity.ReadPinned(root, handle)
-	if err != nil || record.Launch == nil {
-		return refuse("recipient_unknown", count)
-	}
-	model := normalizeModel(record.Launch.Model)
-	if model == "" {
-		return refuse("recipient_unknown", count)
-	}
-	if !imageCapableFamily(model) {
-		return refuse("recipient_unknown", count)
-	}
-	return nil
-}
-
-func normalizeModel(model string) string {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if open := strings.LastIndex(model, "["); open > 0 && strings.HasSuffix(model, "]") {
-		model = strings.TrimSpace(model[:open])
-	}
-	return model
-}
-
-// imageCapableFamily is a closed allowlist. A new family requires explicit
-// evidence that its destination accepts image input; unknown families refuse.
-func imageCapableFamily(model string) bool {
-	base := model
-	if slash := strings.LastIndex(base, "/"); slash >= 0 {
-		base = base[slash+1:]
-	}
-	for _, alias := range []string{"opus", "sonnet", "haiku", "fable", "codex", "o1", "o3", "o4"} {
-		if base == alias || strings.HasPrefix(base, alias+"-") || strings.HasPrefix(base, alias+":") {
-			return true
-		}
-	}
-	for _, prefix := range []string{"claude-", "gpt-", "gemini-"} {
-		if strings.HasPrefix(base, prefix) {
-			return true
-		}
-	}
-	return false
+	return refuse("recipient_agent", count)
 }

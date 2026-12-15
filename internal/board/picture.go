@@ -15,9 +15,13 @@ func (s Snapshot) publicPictureView() Snapshot {
 	}
 	var messages map[string]Message
 	for key, message := range s.Messages {
+		if message.Body == "" && message.Derived != nil && picture.ContextCount(message.Context) > 0 && s.evidence != nil {
+			message.Body = s.verifiedMessage(key).Body
+		}
 		body := picture.RedactBody(message.Body)
 		context := picture.PublicContext(message.Context)
-		if body == message.Body && len(context) == len(message.Context) {
+		derivedDirty := message.Derived != nil && picture.RedactText(message.Derived.Summary) != message.Derived.Summary
+		if body == message.Body && len(context) == len(message.Context) && !derivedDirty {
 			continue
 		}
 		if messages == nil {
@@ -25,13 +29,23 @@ func (s Snapshot) publicPictureView() Snapshot {
 		}
 		message.Body = body
 		message.Context = context
-		if message.Derived != nil {
-			message.Derived = derivedFromEntry(thread.Entry{Subject: message.Subject, Body: message.Body, Refs: message.Refs})
-		}
+		message.Derived = publicPictureDerived(message)
 		messages[key] = message
 	}
 	if messages != nil {
 		s.Messages = messages
 	}
 	return s
+}
+
+func publicPictureDerived(message Message) *MessageDerived {
+	if message.Derived == nil {
+		return nil
+	}
+	if message.Body != "" {
+		return derivedFromEntry(thread.Entry{Subject: message.Subject, Body: message.Body, Refs: message.Refs})
+	}
+	derived := *message.Derived
+	derived.Summary = picture.RedactText(derived.Summary)
+	return &derived
 }

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -221,6 +221,7 @@ func runCleanup(args []string) error {
 	}
 	var historyCandidates []fsq.HistoryFile
 	var historyBytes int64
+	var refreshHistory func() error
 	if historySelected {
 		var cutoff time.Time
 		if historyDuration > 0 {
@@ -271,17 +272,22 @@ func runCleanup(args []string) error {
 				open[fsq.HistoryID(filepath.Base(occurrence.Path))] = true
 			}
 		}
-		images, err := referencedRemoteFiles(root, open)
-		if err != nil {
+		refreshHistory = func() error {
+			images, err := referencedRemoteFiles(root, open)
+			if err != nil {
+				return err
+			}
+			candidates, err := fsq.FindHistoryFiles(root, cutoff, historyMax, open, images)
+			if err != nil {
+				return err
+			}
+			candidates = slices.DeleteFunc(candidates, func(candidate fsq.HistoryFile) bool {
+				return keptHistoryFiles[filepath.Base(candidate.Path)]
+			})
+			historyCandidates, err = keepClosersOfKeptOpeners(root, candidates, closers, historyIDs(scan))
 			return err
 		}
-		if historyCandidates, err = fsq.FindHistoryFiles(root, cutoff, historyMax, open, images); err != nil {
-			return err
-		}
-		historyCandidates = slices.DeleteFunc(historyCandidates, func(candidate fsq.HistoryFile) bool {
-			return keptHistoryFiles[filepath.Base(candidate.Path)]
-		})
-		if historyCandidates, err = keepClosersOfKeptOpeners(root, historyCandidates, closers, historyIDs(scan)); err != nil {
+		if err := refreshHistory(); err != nil {
 			return err
 		}
 		if !cutoff.IsZero() {
@@ -381,8 +387,45 @@ func runCleanup(args []string) error {
 		return err
 	}
 	defer admission.Release()
-
 	removed := 0
+	if historySelected {
+		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
+		if err != nil {
+			return err
+		}
+		delivery, err := fsq.OpenDeliveryRoot(absPath(root), identity)
+		if err != nil {
+			return err
+		}
+		err = delivery.WithMailboxRemovalLock(func() error {
+			if err := refreshHistory(); err != nil {
+				return err
+			}
+			historyBytes = 0
+			for _, path := range captureCandidates {
+				if info, err := os.Stat(path); err == nil {
+					historyBytes += info.Size()
+				} else if !os.IsNotExist(err) {
+					return err
+				}
+			}
+			for _, candidate := range historyCandidates {
+				historyBytes += candidate.Size
+			}
+			for _, candidate := range historyCandidates {
+				if err := os.Remove(candidate.Path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				removed++
+			}
+			return nil
+		})
+		_ = delivery.Close()
+		if err != nil {
+			return err
+		}
+	}
+
 	for _, path := range tmpCandidates {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
@@ -397,12 +440,6 @@ func runCleanup(args []string) error {
 		if done {
 			removed++
 		}
-	}
-	for _, candidate := range historyCandidates {
-		if err := os.Remove(candidate.Path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		removed++
 	}
 	if historySelected && len(captureCandidates) > 0 {
 		pruned, err := pruneInstructionHistory(absPath(root), now, capturePlan)
@@ -609,10 +646,6 @@ func parseByteSize(s string) (int64, error) {
 	return n << shift, nil
 }
 
-// imageReference is the prompt line that hands a fetched remote file to an
-// agent.
-var imageReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
-
 // historyMessageDirs are the mailbox directories that hold message files:
 // unread mail first, then read mail and sent copies.
 func historyMessageDirs(root, agent string) []string {
@@ -680,13 +713,60 @@ func referencedRemoteFiles(root string, open map[string]bool) (map[string]bool, 
 				if err != nil {
 					continue // kept as unparsable; it names nothing readable
 				}
-				for _, m := range imageReference.FindAllStringSubmatch(msg.Body, -1) {
-					names[filepath.Base(m[1])] = true
+				for _, ref := range picture.DisplayReferences(msg.Body) {
+					names[ref.Name] = true
 				}
 			}
 		}
 	}
+	if err := referencedDLQFiles(root, names); err != nil {
+		return nil, err
+	}
 	return names, nil
+}
+
+func referencedDLQFiles(root string, names map[string]bool) error {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return err
+	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = delivery.Close() }()
+	agents, err := fsq.ListAgents(root)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, agent := range agents {
+		for _, box := range []string{"new", "cur"} {
+			dir := filepath.Join(fsq.AgentBase(root, agent), "dlq", box)
+			entries, err := os.ReadDir(dir)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
+					continue
+				}
+				envelope, body, err := fsq.ReadDLQEnvelope(delivery, filepath.Join("agents", agent, "dlq", box, entry.Name()))
+				if err != nil {
+					return err
+				}
+				if envelope.RetryState == fsq.RetryStateDelivered || envelope.RetryDelivered {
+					continue
+				}
+				for _, ref := range picture.DisplayReferences(string(body)) {
+					names[ref.Name] = true
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // keepClosersOfKeptOpeners removes from candidates every message, with its

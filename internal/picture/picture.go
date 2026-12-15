@@ -23,7 +23,7 @@ const (
 )
 
 // Refusal contains only a fixed reason code and a count. Source paths, file
-// names, model names, digests, and image bytes never enter an error message.
+// names, digests, and image bytes never enter an error message.
 type Refusal struct {
 	Code  string
 	Count int
@@ -64,7 +64,8 @@ type Ref struct {
 }
 
 // Validate reads each source exactly once and validates the whole batch
-// before Store creates any queue file.
+// before Store creates any queue file. PNG/JPEG decode fully after the pixel
+// cap. WebP refuses until a full decoder is available.
 func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 	if len(paths) > MaxCount {
 		return nil, refuse("count", len(paths))
@@ -82,8 +83,6 @@ func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 			ext = "png"
 		case "image/jpeg":
 			ext = "jpg"
-		case "image/webp":
-			ext = "webp"
 		default:
 			return nil, refuse("type", len(paths))
 		}
@@ -91,11 +90,17 @@ func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 			return nil, refuse("extension", len(paths))
 		}
 		width, height, err := dimensions(mime, data)
-		if err != nil || width <= 0 || height <= 0 {
+		if err != nil {
+			return nil, err
+		}
+		if width <= 0 || height <= 0 {
 			return nil, refuse("dimensions", len(paths))
 		}
 		if int64(width)*int64(height) > MaxPixels {
 			return nil, refuse("pixels", len(paths))
+		}
+		if err := validateFullImage(mime, data); err != nil {
+			return nil, err
 		}
 		sum := sha256.Sum256(data)
 		pictures = append(pictures, Picture{
@@ -150,6 +155,9 @@ func Store(root *fsq.DeliveryRoot, sender, messageID string, pictures []Picture)
 		}
 		refs = append(refs, ref)
 	}
+	if err := root.SyncDirChain(dir); err != nil {
+		return nil, rollback(refuse("store_sync", len(pictures)))
+	}
 	return refs, nil
 }
 
@@ -182,8 +190,6 @@ func extensionForMIME(mime string) string {
 		return "png"
 	case "image/jpeg":
 		return "jpg"
-	case "image/webp":
-		return "webp"
 	default:
 		return ""
 	}

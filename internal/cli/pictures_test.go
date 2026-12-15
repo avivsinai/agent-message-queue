@@ -9,10 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
 const pictureTestRaw = "[image: agents/alice/remote-files/2026-01-01T00-00-00.000Z_pid1_a_0_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png]"
@@ -42,15 +40,6 @@ func pictureTestSource(t *testing.T, dir, name string, data []byte) string {
 	return path
 }
 
-func pictureTestIdentity(t *testing.T, root, handle, model string) {
-	t.Helper()
-	record := agentidentity.New(handle, "pi", "", time.Now())
-	record.Launch = &agentidentity.LaunchFacts{Model: model}
-	if err := agentidentity.Publish(openDeliveryRootForCLITest(t, root), record); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func pictureTestSetup(t *testing.T, agents ...string) (root, source string) {
 	t.Helper()
 	root = initializedSendMailboxRoot(t, agents...)
@@ -71,18 +60,16 @@ func assertPictureQueueRefusal(t *testing.T, err error, code, root string, befor
 
 func TestPicturePolicyWiring(t *testing.T) {
 	for _, tc := range []struct {
-		name, command, model, body, code string
+		name, command, body, code string
 	}{
-		{"send raw unknown", "send", "mystery-model", pictureTestRaw, "recipient_unknown"},
-		{"host raw", "host", "", pictureTestRaw, "recipient_unknown"},
-		{"handoff raw", "handoff", "unsupported-model", pictureTestRaw, "recipient_unknown"},
-		{"text-only control", "send", "mystery-model", "ordinary text", ""},
+		{"send agent raw", "send", pictureTestRaw, "recipient_agent"},
+		{"host raw", "host", pictureTestRaw, "recipient_agent"},
+		{"handoff second recipient", "handoff", pictureTestRaw, "recipient_agent"},
+		{"owner across sessions", "session", pictureTestRaw, "recipient_root"},
+		{"text-only control", "send", "ordinary [image: agents/alice/remote-files/id.png] text", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, source := pictureTestSetup(t, "alice", "destination", reservedHumanHandle)
-			if tc.command != "host" {
-				pictureTestIdentity(t, root, "destination", tc.model)
-			}
+			root, _ := pictureTestSetup(t, "alice", "destination", reservedHumanHandle)
 			if tc.command == "host" {
 				if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
 					t.Fatal(err)
@@ -92,50 +79,31 @@ func TestPicturePolicyWiring(t *testing.T) {
 				}
 			}
 			if tc.command == "handoff" {
-				if err := writeHandoffFixtureQueue(t, root, []string{"alice", "destination", "requester"}); err != nil {
+				if err := writeHandoffFixtureQueue(t, root, []string{"alice", "destination", reservedHumanHandle}); err != nil {
 					t.Fatal(err)
 				}
-				request := handoffSend(t, root, "requester", "alice", "todo", "work")
-				beforeInbox := inboxCount(t, root, "destination")
-				beforeOutbox := len(mustReadDir(t, fsq.AgentOutboxSent(root, "alice")))
-				err := runHandoff([]string{"--root", root, "--me", "alice", "--id", request, "--to", "destination",
+				request := handoffSend(t, root, "destination", "alice", "todo", "work")
+				before := snapshotTreeDigest(t, root)
+				err := runHandoff([]string{"--root", root, "--me", "alice", "--id", request, "--to", reservedHumanHandle,
 					"--commit", handoffTestCommit, "--body", tc.body})
-				if err == nil || !strings.Contains(err.Error(), "code="+tc.code) {
-					t.Fatalf("handoff error = %v, want %s", err, tc.code)
-				}
-				if inboxCount(t, root, "destination") != beforeInbox || len(mustReadDir(t, fsq.AgentOutboxSent(root, "alice"))) != beforeOutbox {
-					t.Fatal("refused handoff delivered a review or notice")
-				}
+				assertPictureQueueRefusal(t, err, tc.code, root, before)
 				return
 			}
-			attachment := tc.body == ""
 			args := []string{"--root", root, "--me", "alice", "--body", tc.body}
-			if attachment {
-				args[5] = "question"
+			destination := "destination"
+			if tc.command == "host" {
+				destination = "mac/destination"
 			}
-			var opener string
-			switch tc.command {
-			case "send", "host":
-				destination := "destination"
-				if tc.command == "host" {
-					destination = "mac/destination"
-				}
-				args = append(args, "--to", destination)
-			case "reply":
-				opener = runSendJSONForTest(t, "--root", root, "--me", "destination", "--to", "alice", "--kind", "question", "--body", "question", "--json")["id"].(string)
-				args = append(args, "--id", opener)
+			if tc.command == "session" {
+				root = filepath.Join(t.TempDir(), "custom-mail")
+				ensureSendSessionAgent(t, filepath.Join(root, "cto"), "alice")
+				ensureSendSessionAgent(t, filepath.Join(root, "qa"), reservedHumanHandle)
+				args = []string{"--root", root, "--from-session", "cto", "--session", "qa", "--me", "alice", "--body", tc.body}
+				destination = reservedHumanHandle
 			}
-			if attachment {
-				path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
-				args = append(args, "--picture", path)
-			}
+			args = append(args, "--to", destination)
 			before := snapshotTreeDigest(t, root)
-			var err error
-			if tc.command == "reply" {
-				err = runReply(args)
-			} else {
-				err = runSend(args)
-			}
+			err := runSend(args)
 			if tc.code == "" {
 				if err != nil {
 					t.Fatalf("text-only send refused: %v", err)
@@ -145,4 +113,18 @@ func TestPicturePolicyWiring(t *testing.T) {
 			assertPictureQueueRefusal(t, err, tc.code, root, before)
 		})
 	}
+	t.Run("handoff outgoing guards", func(t *testing.T) {
+		root, _ := pictureTestSetup(t, "alice", reservedHumanHandle)
+		delivery := openDeliveryRootForCLITest(t, root)
+		before := snapshotTreeDigest(t, root)
+		err := authorizeOutgoingBody(outgoingMessage{
+			command: "handoff", recipients: []string{reservedHumanHandle},
+			context: map[string]any{"pictures": []any{}}, sourceFS: delivery, deliveryFS: delivery,
+		}, "ordinary text")
+		assertPictureQueueRefusal(t, err, "reserved_context", root, before)
+		err = authorizeOutgoingBody(outgoingMessage{
+			recipients: []string{"destination"}, pictures: make([]picture.Picture, 1), sourceFS: delivery, deliveryFS: delivery,
+		}, "ordinary text")
+		assertPictureQueueRefusal(t, err, "recipient_agent", root, before)
+	})
 }

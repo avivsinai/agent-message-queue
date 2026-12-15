@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	const path = "agents/alice/remote-files/id_0_" + digest + ".png"
 	entry := thread.Entry{
 		ID: "id", From: "alice", To: []string{"user"}, Kind: format.KindQuestion,
-		Created: time.Now().UTC().Format(time.RFC3339Nano), Body: "[image: " + path + "]",
+		Created: time.Now().UTC().Format(time.RFC3339Nano), Body: "Choose the layout for agent-message-queue-abcd\n[image: " + path + "]",
 		Context: map[string]any{
 			"task_ref": "t-one",
 			"pictures": []any{map[string]any{"ref": path, "sha256": digest}},
@@ -31,9 +32,19 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 		t.Fatalf("main-shaped row failed evidence verification: %v", err)
 	}
 	snapshot := teamEvidenceFixture(t, "evidence", entry)
-	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	persisted := snapshot
+	persisted.Messages = maps.Clone(snapshot.Messages)
+	for key, stored := range persisted.Messages {
+		stored.Body = ""
+		stored.Derived = derivedFromEntry(entry)
+		persisted.Messages[key] = stored
+	}
+	model := persisted.Project(DefaultConfig(), time.Now(), "test")
+	if len(model.Inbox.Items) != 1 || !strings.Contains(model.Inbox.Items[0].Summary, "Choose the layout") || !strings.Contains(model.Inbox.Items[0].Summary, "[picture attached]") {
+		t.Fatalf("persisted picture summary = %#v", model.Inbox.Items)
+	}
 	ctx := context.Background()
-	if err := snapshot.ViewContext(ctx).FillModel(ctx, &model, true); err != nil {
+	if err := persisted.ViewContext(ctx).FillModel(ctx, &model, true); err != nil {
 		t.Fatal(err)
 	}
 	var text, html bytes.Buffer
@@ -42,6 +53,20 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	}
 	if err := WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"relative": entry.Body,
+		"legacy":   "[image: /private/queue/agents/alice/remote-files/legacy.png]",
+	} {
+		team := teamChatMessage(Message{Body: body}, teamMemberRef{})
+		if strings.Contains(team.Body, "agents/alice") || strings.Contains(team.Body, "/private/") || !strings.Contains(team.Body, "[picture attached]") {
+			t.Fatalf("%s team picture text = %q", name, team.Body)
+		}
+	}
+	legacySnapshot := Snapshot{Messages: map[string]Message{"legacy": {Derived: &MessageDerived{Summary: "Choose [image: /private/legacy.png] and [image: " + path + "]"}}}}
+	derived := legacySnapshot.publicPictureView().Messages["legacy"].Derived
+	if strings.Contains(derived.Summary, "/private/") || strings.Contains(derived.Summary, path) || strings.Count(derived.Summary, "[picture attached]") != 2 {
+		t.Fatalf("flattened summary = %q", derived.Summary)
 	}
 	jsonFace, err := json.Marshal(model)
 	if err != nil {

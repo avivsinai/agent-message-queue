@@ -12,9 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -73,9 +71,6 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	queue := t.TempDir()
-	if err := fsq.EnsureAgentDirs(queue, "alice"); err != nil {
-		t.Fatal(err)
-	}
 	root := openPictureRoot(t, queue)
 	refs, err := Store(root, "alice", "2026-01-01T00-00-00.000Z_pid1_a", pictures)
 	if err != nil {
@@ -104,6 +99,26 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsIncompletePNG(t *testing.T) {
+	valid := imageBytes(t, "png", 2, 3)
+	for _, tc := range []struct {
+		name, code string
+		data       []byte
+	}{
+		{"truncated", "decode", valid[:len(valid)-1]},
+		{"trailing", "trailing", append(append([]byte(nil), valid...), 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSource(t, dir, "input.png", tc.data)
+			_, err := Validate(dir, []string{path})
+			if err == nil || refusalCode(t, err) != tc.code {
+				t.Fatalf("error = %v, want %s", err, tc.code)
+			}
+		})
+	}
+}
+
 func TestStoreRollbackRemovesOnlyNewFiles(t *testing.T) {
 	dir := t.TempDir()
 	paths := []string{
@@ -115,9 +130,6 @@ func TestStoreRollbackRemovesOnlyNewFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	queue := t.TempDir()
-	if err := fsq.EnsureAgentDirs(queue, "alice"); err != nil {
-		t.Fatal(err)
-	}
 	root := openPictureRoot(t, queue)
 	const id = "2026-01-01T00-00-00.000Z_pid1_a"
 	dirPath := fsq.AgentRemoteFiles(queue, "alice")
@@ -139,47 +151,6 @@ func TestStoreRollbackRemovesOnlyNewFiles(t *testing.T) {
 	data, err := os.ReadFile(existingPath)
 	if err != nil || string(data) != "existing" {
 		t.Fatalf("pre-existing collision changed: %q, %v", data, err)
-	}
-}
-
-func TestAuthorizeRecipientPolicy(t *testing.T) {
-	queue := t.TempDir()
-	for _, handle := range []string{"claude", "blocked", "missing"} {
-		if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
-			t.Fatal(err)
-		}
-	}
-	root := openPictureRoot(t, queue)
-	for handle, model := range map[string]string{"claude": "anthropic/claude-sonnet-4-5", "blocked": "unsupported-model"} {
-		rec := agentidentity.New(handle, "pi", "", time.Now())
-		rec.Launch = &agentidentity.LaunchFacts{Model: model}
-		if err := agentidentity.Publish(root, rec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const raw = "[image: agents/alice/remote-files/id_0_abc.png]"
-	for _, tc := range []struct {
-		name, handle, body, code string
-		root                     *fsq.DeliveryRoot
-		attachments              int
-	}{
-		{"inline reference is text only", "missing", "ordinary [image: agents/alice/remote-files/id.png] text", "", root, 0},
-		{"owner", "user", raw, "", nil, 0},
-		{"known family", "claude", raw, "", root, 0},
-		{"unsupported raw", "blocked", raw, "recipient_unknown", root, 0},
-		{"unsupported attachment", "blocked", "", "recipient_unknown", root, 1},
-		{"missing identity", "missing", raw, "recipient_unknown", root, 0},
-		{"unresolved remote", "host/agent", raw, "recipient_unknown", nil, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := Authorize(tc.root, tc.handle, tc.body, tc.attachments)
-			if tc.code == "" && err != nil {
-				t.Fatalf("Authorize: %v", err)
-			}
-			if tc.code != "" && refusalCode(t, err) != tc.code {
-				t.Fatalf("error = %v, want %s", err, tc.code)
-			}
-		})
 	}
 }
 

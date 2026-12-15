@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/picture"
-	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // publicRootRef hides an absolute machine-local queue root. An already opaque
@@ -181,9 +180,7 @@ func (s Snapshot) MessageForPublicKey(key string) (Message, bool) {
 func publicMessage(message Message, labelKey []byte) Message {
 	message.Body = picture.RedactBody(message.Body)
 	message.Context = picture.PublicContext(message.Context)
-	if message.Derived != nil {
-		message.Derived = derivedFromEntry(thread.Entry{Subject: message.Subject, Body: message.Body, Refs: message.Refs})
-	}
+	message.Derived = publicPictureDerived(message)
 	message.Namespace = publicMessageNamespace(message.Namespace, labelKey)
 	message.Key = publicMessageKey(message.Key, labelKey)
 	message.Root = publicRootRef(message.Root, labelKey)

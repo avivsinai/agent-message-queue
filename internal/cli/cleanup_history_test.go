@@ -381,6 +381,27 @@ func TestCleanupHistoryKeepsCorruptDeadLetterReceiptAndReferencedRemoteFile(t *t
 	}
 }
 
+func TestCleanupHistoryKeepsRetryableDLQPicture(t *testing.T) {
+	root := newCleanupMailboxRoot(t, "alice")
+	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "retry.png")
+	if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(image, []byte("picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCleanupPictureQuestion(t, root, "alice", "retry", image)
+	if _, err := fsq.MoveToDLQ(openDeliveryRootForCLITest(t, root), "alice", "retry.md", "retry", "parse_error", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCleanup([]string{"--history-max-size", "1B", "--root", root, "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(image); err != nil {
+		t.Fatalf("retryable DLQ picture missing: %v", err)
+	}
+}
+
 // Review of the disk bounds, round 1, finding 5: size cleanup deleted the
 // answer of a question while a copy of the question stayed, so the question
 // looked open again.

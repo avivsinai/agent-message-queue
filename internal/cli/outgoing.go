@@ -287,6 +287,20 @@ func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 	if err := authorizeOutgoingBody(m, m.body); err != nil {
 		return o, err
 	}
+	if len(m.pictures)+picture.ContextCount(m.context)+len(picture.References(m.body)) > 0 {
+		err := m.sourceFS.WithMailboxRemovalLock(func() error {
+			o, resultErr = sendOutgoingLocked(m)
+			return resultErr
+		})
+		return o, err
+	}
+	return sendOutgoingLocked(m)
+}
+
+func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) {
+	if err := authorizeOutgoingBody(m, m.body); err != nil {
+		return o, err
+	}
 	if m.admission == nil {
 		return o, errors.New("sendOutgoing: admission handle is required")
 	}

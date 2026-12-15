@@ -50,7 +50,6 @@ type ownerAuditCandidate struct {
 // ProjectOwnerAudits resolves owner decisions against retained reviewed
 // events. Only immutable decisions in the owner's outbox/sent qualify.
 func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
-	s = s.publicPictureView()
 	origins := map[reviewedEventRef]reviewedFindings{}
 	messages := make([]Message, 0, len(s.Messages))
 	for _, message := range s.Messages {

@@ -41,7 +41,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
 	var pictureFlags multiStringFlag
-	fs.Var(&pictureFlags, "picture", "Attach a local PNG, JPEG or WebP to an owner question (repeatable)")
+	fs.Var(&pictureFlags, "picture", "Attach a local PNG or JPEG to an owner question (repeatable)")
 	waitForFlag := fs.String("wait-for", "", "Wait for receipt stage after reply (e.g., drained)")
 	waitTimeoutFlag := fs.Duration("wait-timeout", 120*time.Second, "Timeout for --wait-for")
 	followUpFlag := fs.Duration("follow-up", 0, followUpHelp)
@@ -57,7 +57,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"Cross-session replies are routed via reply_to header.",
 		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
-		"Replies in owner-question threads accept repeatable --picture paths below the current directory: PNG, JPEG or WebP, 4 MiB each, 6 pictures and 24 MiB total, 40 megapixels. Windows refuses with code=platform.",
+		"Direct replies to owner questions accept repeatable --picture paths below the current directory: PNG or JPEG, 4 MiB each, 6 pictures and 24 MiB total, 40 megapixels. Windows refuses with code=platform.",
 		"Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.",
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",

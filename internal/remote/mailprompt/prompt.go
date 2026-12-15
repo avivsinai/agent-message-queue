@@ -44,7 +44,21 @@ type Prompt struct {
 // mailbox is an error NotDeliveredReason recognizes; any other error leaves
 // the outcome unknown. A committed write whose sync failed is delivered.
 func Publish(root *fsq.DeliveryRoot, id string, created time.Time, p Prompt) error {
-	if err := picture.Authorize(root, p.To, p.Body, picture.ContextCount(p.Context)); err != nil {
+	// A prior delivery stays delivered when admission policy changes. This
+	// read-only check precedes carrier repair and every other write.
+	if held, err := InboxHasMessage(root, p.To, id); err != nil {
+		return err
+	} else if held {
+		if err := root.EnsureAgentDirs(p.From); err != nil {
+			return err
+		}
+		_, err = config.EnsureAgentIfConfiguredOn(root, p.From)
+		return err
+	}
+	if err := picture.ValidateContext(p.Context); err != nil {
+		return &notDeliveredError{reason: err.Error()}
+	}
+	if err := picture.Authorize(p.To, p.Body, picture.ContextCount(p.Context)); err != nil {
 		return &notDeliveredError{reason: err.Error()}
 	}
 	// The handle answers p.From with `amq reply`, which cannot create a
@@ -58,14 +72,6 @@ func Publish(root *fsq.DeliveryRoot, id string, created time.Time, p Prompt) err
 	// before this publisher delivers a prompt.
 	if _, err := config.EnsureAgentIfConfiguredOn(root, p.From); err != nil {
 		return err
-	}
-	// Only a readable message with this id, read through the pinned root,
-	// proves the earlier delivery: a directory or a dangling link at the
-	// name is not one.
-	if held, err := InboxHasMessage(root, p.To, id); err != nil {
-		return err
-	} else if held {
-		return nil
 	}
 	message := format.Message{
 		Header: format.Header{
