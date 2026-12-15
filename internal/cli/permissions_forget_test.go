@@ -55,7 +55,10 @@ func permissionAutoAllowFixture(t *testing.T, added bool, verified ...bool) (str
 	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	if err := os.MkdirAll(filepath.Dir(state.Question.SettingsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(state.Question.SettingsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +290,7 @@ func permissionAddSharedDecision(t *testing.T, home string, record permlearn.Pat
 	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", out, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	registry, err := permlearn.OpenSettingsRuleRegistry(question.SettingsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +359,7 @@ func TestPermissionsConcurrentSharedForget(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{"autoMode":{"allow":["$defaults",`+strconvQuoteCLI(rule)+`]}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		registry, err := permlearn.OpenSettingsRuleRegistry(home)
+		registry, err := permlearn.OpenSettingsRuleRegistry(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -434,7 +437,7 @@ func TestPermissionsSharedRuleAliasedPath(t *testing.T) {
 }
 
 func TestPermissionsForgetPreservesUncertainOwnership(t *testing.T) {
-	home, record, rule := permissionAutoAllowFixture(t, true)
+	_, record, rule := permissionAutoAllowFixture(t, true)
 	path := record.Question.SettingsPath
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -443,7 +446,7 @@ func TestPermissionsForgetPreservesUncertainOwnership(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(amqhome.Under(home), "extensions", "permlearn", "settings-rules.json")); err != nil {
+	if err := os.Remove(permlearn.SettingsRuleRegistryPath(path)); err != nil {
 		t.Fatal(err)
 	}
 	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
@@ -526,6 +529,70 @@ func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
 	data, err = os.ReadFile(final)
 	if err != nil || !bytes.Equal(data, original) {
 		t.Fatalf("reset changed linked target: %q, %v", data, err)
+	}
+}
+
+func TestPermissionsSharedSettingsAcrossHomes(t *testing.T) {
+	homeOne, homeTwo := t.TempDir(), t.TempDir()
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	settings := filepath.Join(config, "settings.json")
+	rule := "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action."
+	if _, err := claude.EnsureAutoAllowAt(settings, "", rule, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{homeOne, homeTwo} {
+		if err := os.MkdirAll(amqhome.Under(home), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := permlearn.OpenSettingsRuleRegistry(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	second, err := permlearn.OpenSettingsRuleRegistry(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	firstRef, secondRef := "first-home", "second-home"
+	if err := first.BeginSettingsRuleWrite(settings, rule, firstRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.FinishSettingsRuleWrite(settings, rule, firstRef, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.BeginSettingsRuleWrite(settings, rule, secondRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.FinishSettingsRuleWrite(settings, rule, secondRef, false); err != nil {
+		t.Fatal(err)
+	}
+	forget := func(registry *permlearn.SettingsRuleRegistry, reference string) (bool, error) {
+		return claude.CommitAutoAllowForgetAt(settings, "", rule, func() (bool, error) {
+			remove, _, err := registry.SettingsRuleForgetAction(settings, rule, reference)
+			return remove, err
+		}, func() error { return registry.CommitSettingsRuleForget(settings, rule, reference) })
+	}
+	removed, err := forget(first, firstRef)
+	if err != nil || removed {
+		t.Fatalf("first cross-HOME forget = %t, %v", removed, err)
+	}
+	status, err := claude.VerifyAutoAllowAt(settings, "", rule)
+	if err != nil || !status.Present {
+		t.Fatalf("first forget removed shared rule: %+v, %v", status, err)
+	}
+	removed, err = forget(second, secondRef)
+	if err != nil || !removed {
+		t.Fatalf("last cross-HOME forget = %t, %v", removed, err)
+	}
+	status, err = claude.VerifyAutoAllowAt(settings, "", rule)
+	if err != nil || status.Present {
+		t.Fatalf("last forget retained rule: %+v, %v", status, err)
+	}
+	if _, err := os.Stat(filepath.Join(config, ".amq-permission-rules.json")); !os.IsNotExist(err) {
+		t.Fatalf("empty settings sidecar remains: %v", err)
 	}
 }
 

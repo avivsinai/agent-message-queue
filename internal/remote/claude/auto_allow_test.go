@@ -154,6 +154,47 @@ func TestConsentedSettingsTargetMustRemainFixed(t *testing.T) {
 	}
 }
 
+func TestConsentedSettingsDirectoryLinkMustRemainFixed(t *testing.T) {
+	for _, operation := range []string{"apply", "forget"} {
+		t.Run(operation, func(t *testing.T) {
+			home := t.TempDir()
+			first, second := filepath.Join(home, "first"), filepath.Join(home, "second")
+			for _, dir := range []string{first, second} {
+				writeAutoAllowFixture(t, filepath.Join(dir, "settings.json"), `{}`)
+			}
+			config := filepath.Join(home, ".claude")
+			if err := os.Symlink(first, config); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			final, via, err := AutoModeSettingsLocation(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(config); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(second, config); err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			if operation == "apply" {
+				_, err = EnsureAutoAllowAt(final, via, testAutoAllowRule, func(bool) error { called = true; return nil })
+			} else {
+				_, err = CommitAutoAllowForgetAt(final, via, testAutoAllowRule, func() (bool, error) { called = true; return true, nil }, nil)
+			}
+			if err == nil || called {
+				t.Fatalf("moved directory link %s = %v, callback = %t, via = %q", operation, err, called, via)
+			}
+			for _, path := range []string{filepath.Join(first, "settings.json"), filepath.Join(second, "settings.json")} {
+				data, readErr := os.ReadFile(path)
+				if readErr != nil || string(data) != `{}` {
+					t.Fatalf("target %s changed: %q, %v", path, data, readErr)
+				}
+			}
+		})
+	}
+}
+
 func TestEnsureAutoAllowRetriesExternalWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"model":"before","autoMode":{"allow":[]}}`)

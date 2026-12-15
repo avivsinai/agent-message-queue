@@ -108,11 +108,7 @@ func TestLearningApplyRefusesMovedSettingsTarget(t *testing.T) {
 			t.Fatalf("target %s changed: %q, %v", path, data, err)
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".amq", "extensions", "permlearn", "settings-rules.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(permlearn.SettingsRuleRegistryPath(firstPath)); !os.IsNotExist(err) {
 		t.Fatalf("moved target changed registry: %v", err)
 	}
 }
@@ -150,11 +146,7 @@ func TestLearningApplyKeepsUnchangedSettingsLink(t *testing.T) {
 	if info, err := os.Lstat(linkPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("settings link was replaced: %v, %v", info, err)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	registry, err := permlearn.OpenSettingsRuleRegistry(finalPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,11 +196,8 @@ func TestLearningApplyRefusesForgedStoredPath(t *testing.T) {
 
 func TestLearningApplyCorruptRegistryDoesNotWrite(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	registryPath := filepath.Join(home, ".amq", "extensions", "permlearn", "settings-rules.json")
+	record := learningRecord(t, root, event)
+	registryPath := permlearn.SettingsRuleRegistryPath(record.Question.SettingsPath)
 	if err := os.MkdirAll(filepath.Dir(registryPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +205,6 @@ func TestLearningApplyCorruptRegistryDoesNotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(registryPath) })
-	record := learningRecord(t, root, event)
 	startAskOwner(t, f)
 	replyToDecisionPost(t, f, post, "2", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)

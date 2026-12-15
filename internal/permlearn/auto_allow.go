@@ -67,14 +67,6 @@ func ValidAutoAllowQuestionSettings(path, via string) bool {
 	return ValidAutoAllowSettingsPath(path)
 }
 
-func canonicalAutoAllowSettingsPath(path string) string {
-	path = filepath.Clean(path)
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(dir, filepath.Base(path))
-	}
-	return path
-}
-
 // ValidAutoAllowRule reports whether rule is bounded single-line prose.
 func ValidAutoAllowRule(rule string) bool {
 	return rule != "" && len(rule) <= maxAutoAllowRuleBytes && utf8.ValidString(rule) &&

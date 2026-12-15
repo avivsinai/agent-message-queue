@@ -324,11 +324,7 @@ func runPermissionsForget(args []string) error {
 	if record.Question == nil {
 		return fmt.Errorf("auto-mode decision has no question settings path")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	registry, err := permlearn.OpenSettingsRuleRegistry(record.Question.SettingsPath)
 	if err != nil {
 		return err
 	}
@@ -341,7 +337,7 @@ func runPermissionsForget(args []string) error {
 			return false, err
 		}
 		if current.Decision == nil || current.Question == nil || current.Decision.AutoAllowRule != decision.AutoAllowRule ||
-			current.Question.SettingsPath != record.Question.SettingsPath {
+			current.Question.SettingsPath != record.Question.SettingsPath || current.Question.SettingsVia != record.Question.SettingsVia {
 			return false, permlearn.ErrInvalidDecision
 		}
 		if current.Decision.AutoAllowForgotten {

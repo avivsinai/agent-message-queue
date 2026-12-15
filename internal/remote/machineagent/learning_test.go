@@ -1,6 +1,7 @@
 package machineagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -210,7 +211,7 @@ func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
 	startAskOwner(t, f)
 	replyToDecisionPost(t, f, post, "2", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
-	if first.Answer == nil || !first.LearningApplyFailed {
+	if first.Answer == nil || !first.LearningApplyFailed || !first.LearningRecorded || !first.LearningFailed {
 		t.Fatalf("first apply failure = %+v", first)
 	}
 	base := first.LearningAfter
@@ -225,7 +226,7 @@ func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
 		t.Fatalf("invalid settings changed: %q, %v", got, err)
 	}
 	state := learningClaimState(t, f, claim.TaskRef)
-	if !state.LearningFailed || !state.LearningApplyFailed {
+	if !state.LearningFailed || !state.LearningApplyFailed || !state.LearningRecorded || !state.LearningNotice {
 		t.Fatalf("apply retry state = %+v", state)
 	}
 }
@@ -257,6 +258,61 @@ func TestLearningAllowWrongClassifyTypeStaysUnapplied(t *testing.T) {
 	got, err := os.ReadFile(path)
 	if err != nil || string(got) != string(original) {
 		t.Fatalf("wrong-type settings changed: %q, %v", got, err)
+	}
+}
+
+func TestLearningWriteChoiceSurvivesStateLockRetries(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	held, err := root.OpenLockFile("extensions/permlearn", "state.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	locked, err := amqlock.TryLock(held)
+	if err != nil || !locked {
+		t.Fatalf("learning lock = %t, %v", locked, err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
+	first := learningClaimState(t, f, claim.TaskRef)
+	if first.Answer == nil || first.LearningAttempts != 1 || first.LearningFailed {
+		t.Fatalf("first locked write answer = %+v", first)
+	}
+	base := first.LearningAfter
+	f.s.askTick(base)
+	f.s.askTick(base.Add(2 * time.Second))
+	lockedState := learningClaimState(t, f, claim.TaskRef)
+	if lockedState.LearningAttempts != 3 || lockedState.LearningFailed {
+		t.Fatalf("locked write answer became terminal = %+v", lockedState)
+	}
+	if err := amqlock.Unlock(held); err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(base.Add(4 * time.Second))
+	record := learningRecord(t, root, event)
+	if record.Decision == nil || !record.Decision.Applied {
+		t.Fatalf("released-lock decision = %+v", record.Decision)
+	}
+	state := learningClaimState(t, f, claim.TaskRef)
+	if !state.LearningRecorded || state.LearningFailed || state.LearningApplyFailed {
+		t.Fatalf("released-lock claim = %+v", state)
+	}
+	settingsBefore, err := os.ReadFile(record.Question.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryBefore, err := os.ReadFile(permlearn.SettingsRuleRegistryPath(record.Question.SettingsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.askTick(base.Add(6 * time.Second))
+	settingsAfter, err := os.ReadFile(record.Question.SettingsPath)
+	if err != nil || !bytes.Equal(settingsBefore, settingsAfter) {
+		t.Fatalf("second tick rewrote settings: %v", err)
+	}
+	registryAfter, err := os.ReadFile(permlearn.SettingsRuleRegistryPath(record.Question.SettingsPath))
+	if err != nil || !bytes.Equal(registryBefore, registryAfter) {
+		t.Fatalf("second tick rewrote registry: %v", err)
 	}
 }
 

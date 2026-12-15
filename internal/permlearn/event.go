@@ -28,8 +28,9 @@ type Event struct {
 	Denied      bool      `json:"denied"`
 	Risk        RiskClass `json:"risk"`
 	Part        string    `json:"part"`
-	// ActionExact records Shape == Part without retaining display text.
-	ActionExact bool `json:"action_exact,omitempty"`
+	// ActionExact is computed from original shell segments before display loss.
+	ActionExact  bool `json:"action_exact,omitempty"`
+	exactnessSet bool
 }
 
 // Parse converts one Claude hook payload into an Event. now is explicit so
@@ -70,7 +71,10 @@ func Parse(data []byte, now time.Time) (Event, error) {
 		if event.Reason != "" {
 			event.Reason = bashCommandShape(payload.Reason)
 		}
+		exact := exactActionEligibility(command)
 		event.setAnalysis(analyzeCommand(event.Tool, event.Shape, event.Reason, command))
+		event.ActionExact = event.Risk != RiskUnknown && exact
+		event.exactnessSet = true
 		return event, nil
 	}
 	analysisText := ""

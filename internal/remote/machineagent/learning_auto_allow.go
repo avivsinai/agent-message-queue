@@ -2,8 +2,6 @@ package machineagent
 
 import (
 	"fmt"
-	"os"
-
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -17,11 +15,7 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	if err != nil || application.Rule == "" || application.Verified || application.Forgotten {
 		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	registry, err := permlearn.OpenSettingsRuleRegistry(application.SettingsPath)
 	if err != nil {
 		return err
 	}

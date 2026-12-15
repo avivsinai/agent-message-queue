@@ -58,10 +58,13 @@ project, local, or managed settings.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the exact normalized action, and the canonical
-full project path. It does not reconstruct raw tool input. A boolean records
-whether the full sanitized shape equaled the selected part; display text is
-still cleared before storage. Argument-bearing commands such as `kill 1234`
-and `go test ./...` therefore produce no exact-action rule. Controls and
+full project path. It does not reconstruct raw tool input. Original parsed
+shell segments decide eligibility before display masking, and only a boolean
+is stored. Any compound, directory-changing command or option, repository
+location override, or unknown analysis clears that boolean. Plain `git fetch`
+can offer a rule; `cd ../other && git fetch` cannot. Argument-bearing commands
+such as `kill 1234` and `go test ./...` also produce no exact-action rule.
+Display text is still cleared before storage. Controls and
 newlines become spaces, backticks are escaped, wildcards and shapes over 200
 bytes are refused. Empty, wildcard, masked, unbounded, partial, or oversized
 shapes produce no write option but still allow a record-only question. Tool
@@ -76,10 +79,14 @@ Before delivery AMQ also measures the body and every option with space for the
 phone's fixed text. If the whole question exceeds 3000 bytes, it publishes
 only the two record-only choices. Symlink aliases of the same final settings
 target count as one shared destination; a link that moves after consent is not
-such an alias. One AMQ-home registry keyed by
-that canonical final settings identity tracks write intent and verified AMQ
-ownership across every queue root. A queue record alone is not proof that no
-other live queue uses the rule.
+such an alias. The original path is retained before any parent
+canonicalization, so a moved settings-directory symlink also refuses apply and
+forget. One `.amq-permission-rules.json` sidecar beside the final settings file
+tracks write intent and verified AMQ ownership across queue roots and HOMEs.
+Its `.amq-permission-rules.lock` serializes updates. AMQ therefore writes one
+sidecar in the Claude config directory, mode 0600, and removes it after its
+last reference is gone. A queue record or one HOME alone is not proof that no
+other live record uses the rule.
 
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
@@ -104,10 +111,12 @@ classifier still reads `autoMode.allow`, so these rules remain in effect. To
 check the live classifier, the owner runs `claude auto-mode config`, confirms
 the effective rule, and then runs one approved action in headless auto mode.
 
-Answer recording and settings application share the same three-attempt
-backoff. A settings failure leaves the choice remembered with `applied=false`
-and sends `Choice remembered. Auto-mode rule was not verified.` instead of
-claiming that the answer was not recorded.
+The explicit write choice commits its signed decision separately from
+settings application. State-lock contention remains retryable after three
+attempts, including after the decision commits, so releasing the lock allows
+the recorded write to finish. A non-lock settings failure leaves the choice
+remembered with `applied=false`, sends `Choice remembered. Auto-mode rule was
+not verified.`, and does not enter a retry loop.
 
 Publication commits the question ID, thread, creation time, actor, content
 digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes
@@ -138,8 +147,8 @@ signed event ID, and decision time in one transaction. The committed AMQ
 question digest is never overwritten. Signed bodies and owner keys are not
 stored.
 
-Owner-answer store and lock failures are retried three times with a two-second
-backoff. After the final failure AMQ sends exactly one `Not recorded. Answer in
+Other owner-answer store and lock failures are retried three times with a
+two-second backoff. After the final failure AMQ sends exactly one `Not recorded. Answer in
 the terminal.` reply. A failed notice send retries only that notice, never the
 owner's answer. A terminal decision that wins during backoff sends one
 `Not recorded: already decided in the terminal.` reply. Phone-question close

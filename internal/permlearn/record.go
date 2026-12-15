@@ -168,7 +168,12 @@ func RecordEvent(root *fsq.DeliveryRoot, event Event) ([]PatternKey, error) {
 	key := string(Key(event))
 	var evicted []PatternKey
 	sizeEvicted, err := updateRecordedState(root, PatternKey(key), func(state *recordedState) (bool, error) {
-		event.ActionExact = autoAllowText(event.Shape) == autoAllowText(event.Part)
+		if !event.exactnessSet {
+			event.ActionExact = autoAllowText(event.Shape) == autoAllowText(event.Part)
+		}
+		if event.Risk == RiskUnknown {
+			event.ActionExact = false
+		}
 		event.Shape, event.Reason = "", ""
 		source := SourcePrompt
 		if event.Denied {

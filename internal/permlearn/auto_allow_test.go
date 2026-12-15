@@ -1,6 +1,7 @@
 package permlearn
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -267,6 +268,69 @@ func TestAutoAllowLongRootStillPublishesRememberOnlyQuestion(t *testing.T) {
 	decision, ok, err := format.ParseDecision(message.Header.Context)
 	if err != nil || !ok || len(decision.Options) != 2 {
 		t.Fatalf("long-root options = %+v, %t, %v", decision.Options, ok, err)
+	}
+}
+
+func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		allow   bool
+	}{
+		{name: "plain fetch", command: "git fetch", allow: true},
+		{name: "plain make", command: "make test", allow: true},
+		{name: "and cd", command: "cd ../other && git fetch"},
+		{name: "sequence cd", command: "cd x; git fetch"},
+		{name: "fallback cd", command: "cd x || git fetch"},
+		{name: "unknown alpha compound", command: "cd alpha && make test"},
+		{name: "unknown beta compound", command: "cd beta && make test"},
+		{name: "newline cd", command: "cd x\ngit fetch"},
+		{name: "pushd", command: "pushd x && git fetch"},
+		{name: "subshell", command: "(cd x; git fetch)"},
+		{name: "git directory option", command: "git -C ../other fetch"},
+		{name: "env directory option", command: "env -C x git fetch"},
+		{name: "git directory assignment", command: "GIT_DIR=x git fetch"},
+		{name: "git dir flag", command: "git --git-dir=x fetch"},
+		{name: "git work tree flag", command: "git --work-tree=x fetch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := openRecordRoot(t)
+			payload, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/work/example",
+				"tool_input": map[string]any{"command": tc.command}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, err := ParseAtRoot(payload, time.Now(), "/work/example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecordEvent(root, event); err != nil {
+				t.Fatal(err)
+			}
+			if err := Publish(root, "native", event, event.At, filepath.Join(t.TempDir(), "settings.json")); err != nil {
+				t.Fatal(err)
+			}
+			record, err := (&Store{root: root}).Show(Key(event))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Event.Shape != "" || record.Event.Reason != "" {
+				t.Fatal("raw command display text was retained")
+			}
+			if record.Event.ActionExact != tc.allow {
+				t.Fatalf("command %q stored ActionExact = %t", tc.command, record.Event.ActionExact)
+			}
+			if record.Question == nil {
+				if tc.allow {
+					t.Fatal("plain fetch has no question")
+				}
+				return
+			}
+			options := publishedDecisionOptions(t, record)
+			if tc.allow && len(options) != 3 || !tc.allow && len(options) != 2 {
+				t.Fatalf("command %q options = %d, rule = %q", tc.command, len(options), record.Question.AutoAllowRule)
+			}
+		})
 	}
 }
 

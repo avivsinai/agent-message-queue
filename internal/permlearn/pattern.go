@@ -883,6 +883,41 @@ func analyzeNested(command string, depth int) analysis {
 	return analyzeSegments(segments, depth+1)
 }
 
+// exactActionEligibility uses the original parsed shell words. Any compound,
+// directory change, or repository-location override makes the action record-only.
+func exactActionEligibility(command string) bool {
+	segments, err := shellSegments(command)
+	if err != nil || len(segments) != 1 || unsafeSyntax(segments[0]) {
+		return false
+	}
+	words, ok := splitBashWords(command)
+	if !ok {
+		return false
+	}
+	for _, word := range words {
+		if word.operator {
+			return false
+		}
+	}
+	argv, err := unwrap(segments[0])
+	if err != nil || len(argv) == 0 {
+		return false
+	}
+	switch path.Base(argv[0]) {
+	case "cd", "pushd", "popd":
+		return false
+	}
+	for _, word := range segments[0] {
+		if strings.HasPrefix(word, "GIT_DIR=") || strings.HasPrefix(word, "GIT_WORK_TREE=") ||
+			word == "-C" || strings.HasPrefix(word, "-C") || word == "--chdir" || strings.HasPrefix(word, "--chdir=") ||
+			word == "--git-dir" || strings.HasPrefix(word, "--git-dir=") ||
+			word == "--work-tree" || strings.HasPrefix(word, "--work-tree=") {
+			return false
+		}
+	}
+	return true
+}
+
 func analyzeSegments(segments [][]string, depth int) analysis {
 	best := analysis{class: RiskOther}
 	pipe, changedDirectory := false, false

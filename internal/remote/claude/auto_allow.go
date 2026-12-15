@@ -31,11 +31,11 @@ func AutoModeSettingsPath(home string) (string, error) {
 // AutoModeSettingsLocation returns the final target and the original
 // settings.json link when different. Publication binds both to the question.
 func AutoModeSettingsLocation(home string) (path, via string, err error) {
-	return autoModeSettingsLocation(hookfile.Canonical(filepath.Clean(SettingsPath(home))))
+	return autoModeSettingsLocation(filepath.Clean(SettingsPath(home)))
 }
 
 func autoModeSettingsLocation(original string) (path, via string, err error) {
-	original = hookfile.Canonical(filepath.Clean(original))
+	original = filepath.Clean(original)
 	if !permlearn.ValidAutoAllowSettingsPath(original) {
 		return "", "", fmt.Errorf("settings path must resolve to a clean absolute settings.json path for auto-mode writes")
 	}

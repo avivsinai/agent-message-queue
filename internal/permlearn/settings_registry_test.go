@@ -6,17 +6,15 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-func openSettingsRegistryForTest(t *testing.T) *SettingsRuleRegistry {
+func openSettingsRegistryForTest(t *testing.T, settingsPath string) *SettingsRuleRegistry {
 	t.Helper()
-	home := t.TempDir()
-	if err := os.MkdirAll(amqhome.Under(home), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := OpenSettingsRuleRegistry(home)
+	registry, err := OpenSettingsRuleRegistry(settingsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,8 +23,8 @@ func openSettingsRegistryForTest(t *testing.T) *SettingsRuleRegistry {
 }
 
 func TestSettingsRuleRegistrySharesAcrossQueueRoots(t *testing.T) {
-	registry := openSettingsRegistryForTest(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
+	registry := openSettingsRegistryForTest(t, path)
 	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
 	firstRoot, secondRoot := openRecordRoot(t), openRecordRoot(t)
 	first := SettingsRuleReference(firstRoot, "pattern")
@@ -64,8 +62,8 @@ func TestSettingsRuleRegistrySharesAcrossQueueRoots(t *testing.T) {
 }
 
 func TestSettingsRuleRegistryPreservesPendingAndPreexisting(t *testing.T) {
-	registry := openSettingsRegistryForTest(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
+	registry := openSettingsRegistryForTest(t, path)
 	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
 	root := openRecordRoot(t)
 	pending := SettingsRuleReference(root, "pending")
@@ -78,32 +76,33 @@ func TestSettingsRuleRegistryPreservesPendingAndPreexisting(t *testing.T) {
 	}
 	preexisting := SettingsRuleReference(root, "preexisting")
 	preexistingPath := filepath.Join(t.TempDir(), "settings.json")
-	if err := registry.BeginSettingsRuleWrite(preexistingPath, rule, preexisting); err != nil {
+	preexistingRegistry := openSettingsRegistryForTest(t, preexistingPath)
+	if err := preexistingRegistry.BeginSettingsRuleWrite(preexistingPath, rule, preexisting); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.FinishSettingsRuleWrite(preexistingPath, rule, preexisting, false); err != nil {
+	if err := preexistingRegistry.FinishSettingsRuleWrite(preexistingPath, rule, preexisting, false); err != nil {
 		t.Fatal(err)
 	}
-	remove, _, err = registry.SettingsRuleForgetAction(preexistingPath, rule, preexisting)
+	remove, _, err = preexistingRegistry.SettingsRuleForgetAction(preexistingPath, rule, preexisting)
 	if err != nil || remove {
 		t.Fatalf("pre-existing rule authorized removal: %v %v", remove, err)
 	}
 }
 
 func TestSettingsRuleRegistryFailsClosedOnCorruptionAndLock(t *testing.T) {
-	registry := openSettingsRegistryForTest(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
+	registry := openSettingsRegistryForTest(t, path)
 	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
-	if _, err := registry.root.WriteFileAtomic("extensions/permlearn", "settings-rules.json", []byte("bad"), 0o600); err != nil {
+	if _, err := registry.root.WriteFileAtomic(".", settingsRegistryFilename, []byte("bad"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := registry.SettingsRuleForgetAction(path, rule, "reference"); err == nil {
 		t.Fatal("corrupt registry authorized a decision")
 	}
-	if err := os.Remove(filepath.Join(registry.root.Base(), "extensions/permlearn/settings-rules.json")); err != nil {
+	if err := os.Remove(SettingsRuleRegistryPath(path)); err != nil {
 		t.Fatal(err)
 	}
-	held, err := registry.root.OpenLockFile("extensions/permlearn", "settings-rules.lock", 0o600)
+	held, err := registry.root.OpenLockFile(".", settingsRegistryLockname, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}

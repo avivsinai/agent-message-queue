@@ -105,11 +105,30 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		if closing {
 			err = permlearn.SuppressQuestionAfterClose(root, id, now)
 		} else {
-			err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
-				record.Answer.Label, record.QuestionDigest, record.Answer.At)
-			if err == nil {
+			applying := record.LearningDecisionRecorded
+			if !applying {
+				err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
+					record.Answer.Label, record.QuestionDigest, record.Answer.At)
+				if err == nil {
+					record.LearningDecisionRecorded = true
+					if !s.writeLearningStateLocked(dir, id, record) {
+						_ = root.Close()
+						return false
+					}
+					applying = true
+				}
+			}
+			if applying {
 				err = applyLearningAutoAllow(root, id)
 				record.LearningApplyFailed = err != nil
+				if err != nil && !errors.Is(err, permlearn.ErrRecordLockBusy) {
+					record.LearningDecisionRecorded = false
+					record.LearningRecorded = true
+					record.LearningFailed = true
+					record.LearningAfter = time.Time{}
+					_ = root.Close()
+					return s.writeLearningStateLocked(dir, id, record)
+				}
 			}
 		}
 		_ = root.Close()
@@ -119,6 +138,8 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 			record.LearningClosed = true
 		} else {
 			record.LearningRecorded = true
+			record.LearningDecisionRecorded = false
+			record.LearningApplyFailed = false
 		}
 		record.LearningAfter = time.Time{}
 		return s.writeLearningStateLocked(dir, id, record)
@@ -135,6 +156,11 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		return s.writeLearningStateLocked(dir, id, record)
 	}
 	if closing {
+		record.LearningAfter = now.Add(learningRecordBackoff)
+		s.writeLearningStateLocked(dir, id, record)
+		return false
+	}
+	if !closing && record.Answer != nil && record.Answer.Label == permlearn.WriteDecisionLabel() && errors.Is(err, permlearn.ErrRecordLockBusy) {
 		record.LearningAfter = now.Add(learningRecordBackoff)
 		s.writeLearningStateLocked(dir, id, record)
 		return false

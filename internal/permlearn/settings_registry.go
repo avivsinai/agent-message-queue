@@ -11,19 +11,24 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-const maxSettingsRegistryBytes = 4 << 20
+const (
+	maxSettingsRegistryBytes = 4 << 20
+	settingsRegistryFilename = ".amq-permission-rules.json"
+	settingsRegistryLockname = ".amq-permission-rules.lock"
+)
 
 // SettingsRuleRegistry is the owner-side, cross-queue ownership ledger for
 // exact rules in final settings files. It never authorizes a settings write.
 type SettingsRuleRegistry struct {
-	root *fsq.DeliveryRoot
+	root         *fsq.DeliveryRoot
+	settingsPath string
+	missing      bool
 }
 
 type settingsRuleEntry struct {
@@ -39,13 +44,33 @@ type settingsRuleState struct {
 	Rules   map[string]*settingsRuleEntry `json:"rules"`
 }
 
-// OpenSettingsRuleRegistry opens the shared native AMQ-home registry.
-func OpenSettingsRuleRegistry(home string) (*SettingsRuleRegistry, error) {
-	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+// SettingsRuleRegistryPath is the sidecar shared by every HOME and queue that
+// uses one final settings file.
+func SettingsRuleRegistryPath(settingsPath string) string {
+	return filepath.Join(filepath.Dir(settingsPath), settingsRegistryFilename)
+}
+
+// OpenSettingsRuleRegistry opens the sidecar beside the final settings file.
+func OpenSettingsRuleRegistry(settingsPath string) (*SettingsRuleRegistry, error) {
+	if !ValidAutoAllowFinalSettingsPath(settingsPath) {
+		return nil, fmt.Errorf("invalid final settings path")
+	}
+	settingsPath = filepath.Clean(settingsPath)
+	root, err := gateconfig.OpenNativeRoot(filepath.Dir(settingsPath))
+	if errors.Is(err, fs.ErrNotExist) {
+		return &SettingsRuleRegistry{settingsPath: settingsPath, missing: true}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &SettingsRuleRegistry{root: root}, nil
+	return &SettingsRuleRegistry{root: root, settingsPath: settingsPath}, nil
+}
+
+func (r *SettingsRuleRegistry) checkPath(settingsPath string) error {
+	if r == nil || !r.missing && r.root == nil || filepath.Clean(settingsPath) != r.settingsPath {
+		return fmt.Errorf("settings rule registry identity mismatch")
+	}
+	return nil
 }
 
 func (r *SettingsRuleRegistry) Close() error {
@@ -67,13 +92,16 @@ func (s *Store) SettingsRuleReferenceForStore(key PatternKey) string {
 }
 
 func settingsRuleKey(settingsPath, rule string) string {
-	digest := sha256.Sum256([]byte("amq-permlearn-settings-rule-v1\x00" + canonicalAutoAllowSettingsPath(settingsPath) + "\x00" + rule))
+	digest := sha256.Sum256([]byte("amq-permlearn-settings-rule-v1\x00" + filepath.Clean(settingsPath) + "\x00" + rule))
 	return hex.EncodeToString(digest[:])
 }
 
 func (r *SettingsRuleRegistry) read() (settingsRuleState, error) {
 	state := settingsRuleState{Version: 1, Rules: map[string]*settingsRuleEntry{}}
-	file, _, err := r.root.OpenRegularNoFollow("extensions/permlearn/settings-rules.json")
+	if r.missing {
+		return state, nil
+	}
+	file, _, err := r.root.OpenRegularNoFollow(settingsRegistryFilename)
 	if errors.Is(err, fs.ErrNotExist) {
 		return state, nil
 	}
@@ -95,7 +123,7 @@ func (r *SettingsRuleRegistry) read() (settingsRuleState, error) {
 		return settingsRuleState{}, fmt.Errorf("invalid settings rule registry")
 	}
 	for key, entry := range state.Rules {
-		if entry == nil || !ValidAutoAllowFinalSettingsPath(entry.SettingsPath) || !ValidAutoAllowRule(entry.Rule) ||
+		if entry == nil || entry.SettingsPath != r.settingsPath || !ValidAutoAllowRule(entry.Rule) ||
 			entry.References == nil || settingsRuleKey(entry.SettingsPath, entry.Rule) != key {
 			return settingsRuleState{}, fmt.Errorf("invalid settings rule registry entry")
 		}
@@ -104,15 +132,22 @@ func (r *SettingsRuleRegistry) read() (settingsRuleState, error) {
 }
 
 func (r *SettingsRuleRegistry) update(apply func(*settingsRuleState) error, write bool) error {
-	if r == nil || r.root == nil {
+	if r == nil || !r.missing && r.root == nil {
 		return fmt.Errorf("settings rule registry is unavailable")
+	}
+	if r.missing {
+		if write {
+			return fs.ErrNotExist
+		}
+		state := settingsRuleState{Version: 1, Rules: map[string]*settingsRuleEntry{}}
+		return apply(&state)
 	}
 	admission, err := zapgate.Admit(r.root.Base())
 	if err != nil {
 		return err
 	}
 	defer admission.Release()
-	file, err := r.root.OpenLockFile("extensions/permlearn", "settings-rules.lock", 0o600)
+	file, err := r.root.OpenLockFile(".", settingsRegistryLockname, 0o600)
 	if err != nil {
 		return err
 	}
@@ -149,7 +184,14 @@ func (r *SettingsRuleRegistry) update(apply func(*settingsRuleState) error, writ
 	if len(data) > maxSettingsRegistryBytes {
 		return fmt.Errorf("settings rule registry exceeds size limit")
 	}
-	_, err = r.root.WriteFileAtomic("extensions/permlearn", "settings-rules.json", data, 0o600)
+	if len(state.Rules) == 0 {
+		err := r.root.Remove(settingsRegistryFilename)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	_, err = r.root.WriteFileAtomic(".", settingsRegistryFilename, data, 0o600)
 	return err
 }
 
@@ -160,6 +202,9 @@ func emptySettingsRuleEntry(settingsPath, rule string) *settingsRuleEntry {
 // BeginSettingsRuleWrite records intent only. Added remains false until the
 // exact settings write has been verified.
 func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, reference string) error {
+	if err := r.checkPath(settingsPath); err != nil {
+		return err
+	}
 	return r.update(func(state *settingsRuleState) error {
 		key := settingsRuleKey(settingsPath, rule)
 		entry := state.Rules[key]
@@ -180,6 +225,9 @@ func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, refere
 // FinishSettingsRuleWrite records verified ownership and one live reference.
 // added is true only when this call introduced the exact rule.
 func (r *SettingsRuleRegistry) FinishSettingsRuleWrite(settingsPath, rule, reference string, added bool) error {
+	if err := r.checkPath(settingsPath); err != nil {
+		return err
+	}
 	return r.update(func(state *settingsRuleState) error {
 		key := settingsRuleKey(settingsPath, rule)
 		entry := state.Rules[key]
@@ -196,6 +244,12 @@ func (r *SettingsRuleRegistry) FinishSettingsRuleWrite(settingsPath, rule, refer
 // SettingsRuleForgetAction decides from verified cross-queue ownership. Any
 // pending or unknown ownership preserves the settings entry.
 func (r *SettingsRuleRegistry) SettingsRuleForgetAction(settingsPath, rule, reference string) (bool, AutoAllowForgetReason, error) {
+	if err := r.checkPath(settingsPath); err != nil {
+		return false, AutoAllowForgetPreexisting, err
+	}
+	if r.missing {
+		return false, AutoAllowForgetNone, nil
+	}
 	var remove bool
 	reason := AutoAllowForgetPreexisting
 	err := r.update(func(state *settingsRuleState) error {
@@ -224,6 +278,12 @@ func (r *SettingsRuleRegistry) SettingsRuleForgetAction(settingsPath, rule, refe
 // CommitSettingsRuleForget removes only the caller's reference after the
 // settings operation. It never changes settings ownership into a verified add.
 func (r *SettingsRuleRegistry) CommitSettingsRuleForget(settingsPath, rule, reference string) error {
+	if err := r.checkPath(settingsPath); err != nil {
+		return err
+	}
+	if r.missing {
+		return nil
+	}
 	return r.update(func(state *settingsRuleState) error {
 		key := settingsRuleKey(settingsPath, rule)
 		entry := state.Rules[key]
