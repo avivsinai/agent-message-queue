@@ -78,7 +78,7 @@
   </div>
 </section>
 {{end}}
-{{define "inbox-item"}}<article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}}{{if and $.WriteToken .GateKey}} data-tool-approval="{{.GateKey}}"{{end}}{{if .Audit}} data-owner-audit data-reviewed-event="{{.Audit.ReviewedEvent}}" data-audit-task="{{.Audit.Task}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
+{{define "inbox-item"}}<article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}}{{if and $.WriteToken .Door}} data-one-way="true"{{end}}{{if and $.WriteToken .GateKey}} data-tool-approval="{{.GateKey}}"{{end}}{{if .Audit}} data-owner-audit data-reviewed-event="{{.Audit.ReviewedEvent}}" data-audit-task="{{.Audit.Task}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
 
     <div class="item-main">
       <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
@@ -93,7 +93,7 @@
       {{if .IfLater}}<p class="if-later">If you answer later: {{.IfLater}}</p>{{end}}
     </div>
     {{if $actionable}}<div class="answer-controls" hidden>
-      {{if not .Audit}}<details class="own-words"><summary>Answer in your own words</summary><p class="muted">Free text is limited to {{$.AnswerLimit}}.</p><label>Your answer<textarea rows="3"></textarea></label><button type="button" data-answer>Send answer</button></details>{{end}}
+      {{if and (not .Audit) (not .Door)}}<details class="own-words"><summary>Answer in your own words</summary><p class="muted">Free text is limited to {{$.AnswerLimit}}.</p><label>Your answer<textarea rows="3"></textarea></label><button type="button" data-answer>Send answer</button></details>{{end}}
       <p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div>
     </div>{{end}}
     {{if or .Buttons .NoAnswer .Link .GateKey}}<div class="owner-actions{{if and $.WriteToken .GateKey}} gate-actions{{end}}">{{if and $.WriteToken .GateKey}}<button type="button" data-gate-action="gate.deny" hidden>Deny this tool call</button>{{end}}{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if .NoAnswer}}<p class="command-unavailable">{{.NoAnswer}}</p>{{end}}{{if .Notes}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{range .Notes}}<p>{{.Command}}</p>{{end}}</div></details>{{end}}</div>{{end}}

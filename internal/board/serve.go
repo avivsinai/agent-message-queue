@@ -95,6 +95,8 @@ type Live struct {
 	// increments the private cache revision before returning to the browser.
 	gateMu       sync.RWMutex
 	gateRevision uint64
+	signoffMu    sync.Mutex
+	signoff      signoffState
 	running      bool
 	refreshDone  chan struct{} // closed by the refresh that owns running
 	lastForce    time.Time
@@ -480,6 +482,14 @@ func (l *Live) Handler(token, host string) http.Handler {
 		seg, rest, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		if subtle.ConstantTimeCompare([]byte(seg), []byte(token)) != 1 {
 			http.NotFound(w, r)
+			return
+		}
+		if rest == "signoff/challenge" && r.URL.EscapedPath() == "/"+token+"/signoff/challenge" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+			l.handleSignoffChallenge(w, r, host)
+			return
+		}
+		if rest == "signoff/answer" && r.URL.EscapedPath() == "/"+token+"/signoff/answer" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+			l.handleSignoffAnswer(w, r, host)
 			return
 		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil) {

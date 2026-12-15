@@ -1,0 +1,77 @@
+package board
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestSignoffPageHoldAndUndo(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	raw, err := os.ReadFile("web/signoff.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := string(raw) + `
+global.atob = function (value) { return Buffer.from(value, "base64").toString("binary"); };
+global.btoa = function (value) { return Buffer.from(value, "binary").toString("base64"); };
+function bytes(value) { return Uint8Array.from(Buffer.from(value)).buffer; }
+function button() {
+  return {children: [], listeners: {}, parentNode: null,
+    appendChild(node) { node.parentNode = this; this.children.push(node); },
+    removeChild(node) { this.children = this.children.filter(function (child) { return child !== node; }); node.parentNode = null; },
+    addEventListener(name, fn) { this.listeners[name] = fn; }};
+}
+global.document = {createElement: function () { return button(); }};
+var controls = button();
+var row = {closest() { return {dataset: {writeToken: "token"}}; }, querySelector() { return controls; }};
+function fixture() {
+  var timers = [], answers = [], reports = [];
+  var deps = {
+    fetch: async function (path, options) {
+      if (path === "signoff/answer") { answers.push(JSON.parse(options.body)); return {ok: true, json: async function () { return {id: "receipt"}; }}; }
+      return {ok: true, json: async function () { return {nonce: "nonce", challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", credential_id: "Y3JlZGVudGlhbC1vbmU", rp_id: "localhost"}; }};
+    },
+    credentials: {get: async function (request) {
+      if (request.publicKey.userVerification !== "required") { throw new Error("UV was not required"); }
+      return {rawId: bytes("credential-one"), response: {clientDataJSON: bytes("client"), authenticatorData: bytes("auth"), signature: bytes("signature")}};
+    }},
+    setTimeout: function (fn, ms) { var timer = {fn: fn, ms: ms, cleared: false}; timers.push(timer); return timer; },
+    clearTimeout: function (timer) { timer.cleared = true; }
+  };
+  return {deps: deps, timers: timers, answers: answers, reports: reports};
+}
+async function flush() { for (var index = 0; index < 12; index++) { await Promise.resolve(); } }
+(async function () {
+  var success = fixture();
+  var flow = amqSignoffFlow(success.deps);
+  var pending = flow(row, {action: "answer", item: "item", option: "go"}, function (message) { success.reports.push(message); });
+  await flush();
+  if (success.answers.length !== 0 || success.timers.length !== 1 || success.timers[0].ms !== 15000) { throw new Error("answer posted during hold: " + JSON.stringify({answers: success.answers.length, timers: success.timers.length})); }
+  success.timers[0].fn();
+  var signed = await pending;
+  if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce") { throw new Error("hold did not post exactly once"); }
+
+  var undone = fixture();
+  flow = amqSignoffFlow(undone.deps);
+  pending = flow(row, {action: "answer", item: "item", option: "go"}, function (message) { undone.reports.push(message); });
+  await flush();
+  var undo = controls.children[controls.children.length - 1];
+  undo.listeners.click();
+  if (await pending !== null || undone.answers.length !== 0 || !undone.timers[0].cleared) { throw new Error("Undo posted or left a live timer"); }
+  console.log("signoff hold and Undo passed");
+})().catch(function (err) { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-e", harness)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("signoff page: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "signoff hold and Undo passed") {
+		t.Fatalf("signoff page output: %s", output)
+	}
+}

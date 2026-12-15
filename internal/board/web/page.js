@@ -1426,6 +1426,8 @@
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
     var auditChoices = new WeakMap();
+    var signoff = null;
+    if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
     function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval]"); }
@@ -1557,19 +1559,29 @@
         result(row, "Delivery unconfirmed. Check the thread:", "", true);
       }
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
-        var reply = await response.json();
-        if (response.ok && reply.id) {
+        var response, reply;
+        if (row.dataset.oneWay === "true" && payload.option) {
+          if (!signoff) { delete row.dataset.delivery; disable(row, false); result(row, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "", true); return; }
+          var signed = await signoff(row, payload, function (message, error) { result(row, message, "", error); });
+          if (!signed) { delete row.dataset.delivery; disable(row, false); return; }
+          if (!signed.response) { uncertain(); return; }
+          response = signed.response;
+          reply = signed.reply;
+        } else {
+          response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
+          reply = await response.json();
+        }
+        if (response.ok && reply && reply.id) {
           row.dataset.delivery = "sent";
           row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
           var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
           var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
           result(row, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
-        } else if (response.status >= 400 && response.status < 500 && reply.reason) {
+        } else if (response.status >= 400 && response.status < 500 && reply && reply.reason) {
           delete row.dataset.delivery;
           disable(row, false);
           result(row, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
-        } else { uncertain(reply.check_thread); }
+        } else { uncertain(reply && reply.check_thread); }
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });

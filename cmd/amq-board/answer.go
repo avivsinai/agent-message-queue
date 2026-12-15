@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,6 +211,22 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		}
 	}
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
+	if q.Action == "answer" {
+		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, q.SignoffCredential)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		if oneWay {
+			if q.SignoffDigest == "" {
+				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
+			}
+			if subtle.ConstantTimeCompare([]byte(digest), []byte(q.SignoffDigest)) != 1 {
+				return refuse("the question or its options changed after the passkey challenge")
+			}
+		} else if q.SignoffDigest != "" || q.SignoffCredential != "" {
+			return refuse("passkey proof does not match an ordinary answer")
+		}
+	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
 		return refuse(err.Error())

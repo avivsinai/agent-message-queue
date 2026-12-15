@@ -51,6 +51,10 @@ type AnswerRequest struct {
 	Labels                                      []string        `json:",omitempty"`
 	// Payload is strict action-owned JSON, never provider argv or a path.
 	Payload string
+	// Signoff fields are server-only proof bindings. Browser decoding never
+	// sets them, and they never enter public JSON.
+	SignoffDigest     string `json:"-"`
+	SignoffCredential string `json:"-"`
 }
 
 type AnswerResult struct {

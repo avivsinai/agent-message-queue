@@ -31,7 +31,7 @@ import (
 
 const serveUsage = `Usage: amq-board serve [--session <name>] [--no-self-upgrade]
 
-Serve the published board on 127.0.0.1. The token URL protects the page.
+Serve the published board on localhost. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
 Run amq-board sync --watch separately for source updates.
 Configuration reloads on refresh; a refused edit keeps the last good value.
@@ -101,7 +101,7 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
-	passkeyStatus := passkey.ReadStatus(ctx, passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID)))
+	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID)))
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
@@ -117,6 +117,7 @@ func runServe(args []string) int {
 	if live.AnswerNotice != "" {
 		logf("warning: %s", live.AnswerNotice)
 	}
+	live.SetSignoffKey(signoffKey)
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
@@ -186,7 +187,13 @@ func runServe(args []string) int {
 			return exitGeneral
 		}
 	}
-	host := ln.Addr().String()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		fmt.Fprintln(os.Stderr, "amq-board serve:", err)
+		return exitGeneral
+	}
+	host := net.JoinHostPort("localhost", port)
 	admitted := newServeAdmissions()
 	srv := &http.Server{
 		Handler:           admitted.wrap(live.Handler(secret, host)),

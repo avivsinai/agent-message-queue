@@ -179,8 +179,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
 		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
-		if scenario == "blocking" {
+		if scenario == "blocking" || scenario == "one_way" {
 			decisionContext = `{"decision":{"blocking":true,"options":[{"label":"Today"},{"label":"Later"}]}}`
+		}
+		if scenario == "one_way" {
+			decisionContext = `{"decision":{"blocking":true,"door":"one-way","options":[{"label":"Today"},{"label":"Later"}]}}`
 		}
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 	}
@@ -1082,6 +1085,34 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 // without blocking — the kind of block a stale page was written before —
 // so the page keeps the item without options and the answer is refused
 // with nothing sent.
+func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
+	if len(f.model.Inbox.Items) != 1 || f.model.Inbox.Items[0].Door != board.DoorOneWay {
+		t.Fatalf("one-way fixture did not project: %+v", f.model.Inbox.Items)
+	}
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
+		t.Fatalf("unsigned one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a named option") || len(f.answers(t)) != 0 {
+		t.Fatalf("free-text one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later", SignoffCredential: "credential"}
+	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, q.SignoffCredential)
+	if err != nil || !oneWay {
+		t.Fatalf("digest = %q, %v, %v", digest, oneWay, err)
+	}
+	submit := ownerAnswer(t.Context(), f.store, f.env)
+	q.SignoffDigest = "stale-digest"
+	if result := submit(t.Context(), q); result.ID != "" || !strings.Contains(result.Reason, "changed after the passkey challenge") || len(f.answers(t)) != 0 {
+		t.Fatalf("stale signed answer: %+v", result)
+	}
+	q.SignoffDigest = digest
+	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
+		t.Fatalf("current signed answer: %+v", result)
+	}
+}
+
 func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
 	t.Parallel()
 	exe := buildAnswerCLI(t)

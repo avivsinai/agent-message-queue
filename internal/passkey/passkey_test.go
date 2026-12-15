@@ -1,11 +1,13 @@
 package passkey
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 )
 
 func registrationVector(challenge []byte, rpid, origin string, flags byte) (clientData, attestation []byte) {
@@ -36,6 +38,33 @@ func TestFingerprintLiteral(t *testing.T) {
 	fingerprint, err := Fingerprint(key)
 	if err != nil || fingerprint != "39e884196a380e511feed293a1ce9fb9b1ece16d27410d251789acb90e82bb5e" {
 		t.Fatalf("Fingerprint = %q, %v", fingerprint, err)
+	}
+}
+
+type statusMetadataStore struct {
+	metadata Metadata
+	loads    int
+}
+
+func (s *statusMetadataStore) Load(context.Context) (Metadata, error) {
+	s.loads++
+	return s.metadata, nil
+}
+func (*statusMetadataStore) Create(context.Context, Metadata) error { return nil }
+func (*statusMetadataStore) Save(context.Context, Metadata) error   { return nil }
+func (*statusMetadataStore) Delete(context.Context) error           { return nil }
+
+func TestReadStatusWithKeyReadsOnce(t *testing.T) {
+	challenge := []byte("status challenge")
+	clientData, attestation := registrationVector(challenge, "localhost", "http://localhost:51234", webauthnFlagUP|webauthnFlagUV|0x40)
+	key, err := VerifyRegistration(challenge, "localhost", "http://localhost:51234", clientData, attestation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &statusMetadataStore{metadata: Metadata{Key: key, RegisteredAt: time.Unix(1, 0).UTC()}}
+	status, publicKey := ReadStatusWithKey(t.Context(), store)
+	if store.loads != 1 || status.State != "ready" || publicKey == nil || *publicKey != key {
+		t.Fatalf("loads=%d status=%+v key=%+v", store.loads, status, publicKey)
 	}
 }
 
