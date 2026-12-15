@@ -111,13 +111,13 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 		if chosen == nil {
 			return fmt.Errorf("option %d: %w", answer.Option, ErrBoardNoSuchChoice)
 		}
-		if req.Kind == HistoryKindPermission && !chosen.Deny {
-			return fmt.Errorf("permission allow: %w", ErrBoardApprovalRequired)
+		if req.Kind != HistoryKindQuestion && !(req.Kind == HistoryKindPermission && chosen.Deny) {
+			return fmt.Errorf("approval-type option: %w", ErrBoardApprovalRequired)
 		}
 		selected.Option = chosen.N
 	case answer.Option == 0 && req.FreeText:
-		if req.Kind == HistoryKindPermission {
-			return fmt.Errorf("permission free text: %w", ErrBoardApprovalRequired)
+		if req.Kind != HistoryKindQuestion {
+			return fmt.Errorf("non-question free text: %w", ErrBoardApprovalRequired)
 		}
 		if len(answer.Text) > 64<<10 {
 			return fmt.Errorf("free text exceeds 64 KiB: %w", ErrBoardNoSuchChoice)

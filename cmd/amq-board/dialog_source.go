@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -41,11 +42,13 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 		}
 		dir, err := dialog.DirRead(bound.Name)
 		if err != nil {
-			return err
+			log.Printf("amq-board: dialog binding %q skipped: %v", bound.Name, err)
+			continue
 		}
 		rows, err := board.OpenDialogs(dir, now)
 		if err != nil {
-			return err
+			log.Printf("amq-board: dialog binding %q skipped: %v", bound.Name, err)
+			continue
 		}
 		for i := range rows {
 			rows[i].Binding = bound.Name

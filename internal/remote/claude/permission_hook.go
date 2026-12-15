@@ -432,7 +432,11 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				}
 				if approval == nil {
 					if resolve(outcome, opt.Label, answerBy(a)) {
-						_ = writeDecision(stdout, opt.Value, sessionRules, nil, "")
+						reason := ""
+						if opt.Deny && answerBy(a) == dialog.ByBoard {
+							reason = "Denied from owner board"
+						}
+						_ = writeDecision(stdout, opt.Value, sessionRules, nil, reason)
 					}
 					return 0
 				}

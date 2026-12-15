@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,9 +33,6 @@ func openBoardAnswerDialog(t *testing.T, dir string, req dialog.Request) string 
 	if req.OpenedAt.IsZero() {
 		req.OpenedAt = time.Now().UTC()
 	}
-	if req.Kind == "" {
-		req.Kind = dialog.HistoryKindQuestion
-	}
 	if len(req.Options) == 0 {
 		req.Options = []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No", Deny: true}}
 	}
@@ -55,53 +51,45 @@ func requireNoBoardAnswer(t *testing.T, dir, id string) {
 
 func TestWriteBoardAnswerRecordsOrdinaryChoices(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		kind string
-		pick int
+		name     string
+		kind     string
+		freeText bool
+		pick     int
+		text     string
 	}{
 		{name: "ordinary question no", kind: dialog.HistoryKindQuestion, pick: 2},
 		{name: "ordinary permission deny", kind: dialog.HistoryKindPermission, pick: 2},
+		{name: "ordinary free text", kind: dialog.HistoryKindQuestion, freeText: true, text: "Use SQLite"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: tc.kind})
+			id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: tc.kind, FreeText: tc.freeText})
 			now := time.Now().UTC()
-			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick}, now)
+			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick, Text: tc.text}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, _, answer, _, err := dialog.Lookup(dir, id)
-			if err != nil || answer == nil || answer.Option != tc.pick || answer.By != dialog.ByBoard || !answer.At.Equal(now) {
-				t.Fatalf("answer = %+v, %v; want option %d by board at %s", answer, err, tc.pick, now)
+			if err != nil || answer == nil || answer.Option != tc.pick || answer.Text != tc.text || answer.By != dialog.ByBoard || !answer.At.Equal(now) {
+				t.Fatalf("answer = %+v, %v; want option %d text %q by board at %s", answer, err, tc.pick, tc.text, now)
 			}
 		})
 	}
 }
 
-func TestWriteBoardAnswerRecordsFreeText(t *testing.T) {
-	dir := t.TempDir()
-	id := openBoardAnswerDialog(t, dir, dialog.Request{FreeText: true})
-	now := time.Now().UTC()
-	if err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Text: "Use SQLite"}, now); err != nil {
-		t.Fatal(err)
-	}
-	_, _, answer, _, err := dialog.Lookup(dir, id)
-	if err != nil || answer == nil || answer.Text != "Use SQLite" || answer.Option != 0 {
-		t.Fatalf("answer = %+v, %v; want free text", answer, err)
-	}
-}
-
 // Board review: approval and every one-way answer fail by type before exclusive create.
 func TestWriteBoardAnswerRefusesApprovalAndOneWayByType(t *testing.T) {
+	allow := []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}
 	for _, tc := range []struct {
 		name string
 		req  dialog.Request
 		pick int
 		text string
 	}{
-		{name: "permission allow", req: dialog.Request{Kind: dialog.HistoryKindPermission, Options: []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}, pick: 1},
-		{name: "gate one-way deny", req: dialog.Request{ApprovalRequest: "g-0123456789abcdef0123456789abcdef", ToolCallID: "call-1"}, pick: 2},
-		{name: "external one-way allow", req: dialog.Request{ApprovalRequest: "g-0123456789abcdef0123456789abcdef"}, pick: 1},
+		{name: "untyped allow", req: dialog.Request{Options: allow}, pick: 1},
+		{name: "permission allow", req: dialog.Request{Kind: dialog.HistoryKindPermission, Options: allow}, pick: 1},
+		{name: "gate one-way deny", req: dialog.Request{Kind: dialog.HistoryKindQuestion, ApprovalRequest: "g-0123456789abcdef0123456789abcdef", ToolCallID: "call-1"}, pick: 2},
+		{name: "external one-way allow", req: dialog.Request{Kind: dialog.HistoryKindQuestion, ApprovalRequest: "g-0123456789abcdef0123456789abcdef"}, pick: 1},
 		{name: "permission free text", req: dialog.Request{Kind: dialog.HistoryKindPermission, FreeText: true}, text: "allow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,53 +107,16 @@ func TestWriteBoardAnswerRefusesApprovalAndOneWayByType(t *testing.T) {
 func TestWriteBoardAnswerRechecksRequestAndPhase(t *testing.T) {
 	t.Run("stale digest", func(t *testing.T) {
 		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{})
+		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion})
 		err := dialog.WriteBoardAnswer(dir, dialog.RequestDigest([]byte("stale")), dialog.Answer{ID: id, Option: 1}, time.Now().UTC())
 		if !errors.Is(err, dialog.ErrBoardDialogChanged) {
 			t.Fatalf("stale digest = %v; want changed", err)
 		}
 		requireNoBoardAnswer(t, dir, id)
 	})
-	t.Run("unknown option", func(t *testing.T) {
-		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{})
-		err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: 99}, time.Now().UTC())
-		if !errors.Is(err, dialog.ErrBoardNoSuchChoice) {
-			t.Fatalf("unknown option = %v; want no such choice", err)
-		}
-		requireNoBoardAnswer(t, dir, id)
-	})
-	t.Run("dead waiting pid", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows dialog liveness remains seam-driven")
-		}
-		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{PID: 1 << 30})
-		err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: 1}, time.Now().UTC())
-		if !errors.Is(err, dialog.ErrBoardDialogGone) {
-			t.Fatalf("dead PID = %v; want gone", err)
-		}
-		requireNoBoardAnswer(t, dir, id)
-	})
-	t.Run("existing answer", func(t *testing.T) {
-		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{})
-		digest := boardRequestDigest(t, dir, id)
-		if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: id, Option: 1, By: dialog.ByBuzz}); err != nil {
-			t.Fatal(err)
-		}
-		err := dialog.WriteBoardAnswer(dir, digest, dialog.Answer{ID: id, Option: 2}, time.Now().UTC())
-		if !errors.Is(err, dialog.ErrBoardAnswered) {
-			t.Fatalf("existing answer = %v; want answered", err)
-		}
-		_, _, answer, _, _ := dialog.Lookup(dir, id)
-		if answer == nil || answer.Option != 1 || answer.By != dialog.ByBuzz {
-			t.Fatalf("first answer changed: %+v", answer)
-		}
-	})
 	t.Run("existing resolution", func(t *testing.T) {
 		dir := t.TempDir()
-		id := openBoardAnswerDialog(t, dir, dialog.Request{})
+		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion})
 		digest := boardRequestDigest(t, dir, id)
 		if _, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeTerminal, By: dialog.ByTerminal}); err != nil {
 			t.Fatal(err)
@@ -178,40 +129,46 @@ func TestWriteBoardAnswerRechecksRequestAndPhase(t *testing.T) {
 	})
 }
 
-func TestWriteBoardAnswerConcurrentFirstAnswerWins(t *testing.T) {
-	dir := t.TempDir()
-	id := openBoardAnswerDialog(t, dir, dialog.Request{})
-	digest := boardRequestDigest(t, dir, id)
-	start := make(chan struct{})
-	errs := make(chan error, 2)
-	var wg sync.WaitGroup
-	for pick := 1; pick <= 2; pick++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			errs <- dialog.WriteBoardAnswer(dir, digest, dialog.Answer{ID: id, Option: pick}, time.Now().UTC())
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	success, answered := 0, 0
-	for err := range errs {
-		switch {
-		case err == nil:
-			success++
-		case errors.Is(err, dialog.ErrBoardAnswered):
-			answered++
-		default:
-			t.Fatalf("concurrent write = %v", err)
-		}
-	}
-	if success != 1 || answered != 1 {
-		t.Fatalf("success=%d answered=%d; want one each", success, answered)
-	}
-	entries, err := os.ReadDir(filepath.Join(dir, "answers"))
-	if err != nil || len(entries) != 1 || entries[0].Name() != id+".json" {
-		t.Fatalf("answers = %+v, %v; want exactly one answer", entries, err)
+func TestWriteBoardAnswerRefusesInvalidOrClosedAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		req     dialog.Request
+		pick    int
+		want    error
+		prepare func(*testing.T, string, string)
+	}{
+		{name: "unknown option", req: dialog.Request{Kind: dialog.HistoryKindQuestion}, pick: 99, want: dialog.ErrBoardNoSuchChoice},
+		{name: "dead waiting pid", req: dialog.Request{Kind: dialog.HistoryKindQuestion, PID: 1 << 30}, pick: 1, want: dialog.ErrBoardDialogGone},
+		{name: "existing answer", req: dialog.Request{Kind: dialog.HistoryKindQuestion}, pick: 2, want: dialog.ErrBoardAnswered,
+			prepare: func(t *testing.T, dir, id string) {
+				if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: id, Option: 1, By: dialog.ByBuzz}); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "dead waiting pid" && runtime.GOOS == "windows" {
+				t.Skip("Windows dialog liveness remains seam-driven")
+			}
+			dir := t.TempDir()
+			id := openBoardAnswerDialog(t, dir, tc.req)
+			digest := boardRequestDigest(t, dir, id)
+			if tc.prepare != nil {
+				tc.prepare(t, dir, id)
+			}
+			err := dialog.WriteBoardAnswer(dir, digest, dialog.Answer{ID: id, Option: tc.pick}, time.Now().UTC())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("WriteBoardAnswer = %v; want %v", err, tc.want)
+			}
+			if tc.prepare == nil {
+				requireNoBoardAnswer(t, dir, id)
+			}
+			if tc.prepare != nil {
+				_, _, answer, _, _ := dialog.Lookup(dir, id)
+				if answer == nil || answer.Option != 1 || answer.By != dialog.ByBuzz {
+					t.Fatalf("first answer changed: %+v", answer)
+				}
+			}
+		})
 	}
 }

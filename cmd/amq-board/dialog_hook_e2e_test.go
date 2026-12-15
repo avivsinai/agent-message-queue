@@ -75,6 +75,7 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 		HookSpecificOutput struct {
 			Decision struct {
 				Behavior     string         `json:"behavior"`
+				Message      string         `json:"message"`
 				UpdatedInput map[string]any `json:"updatedInput"`
 			} `json:"decision"`
 		} `json:"hookSpecificOutput"`
@@ -92,5 +93,45 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "answers", req.ID+".json")); err != nil {
 		t.Fatalf("ordinary answer file missing: %v", err)
+	}
+
+	stdin, _ = json.Marshal(map[string]any{
+		"session_id": "s-1", "hook_event_name": "PermissionRequest",
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "rm -rf node_modules"},
+	})
+	out.Reset()
+	ended = make(chan struct{})
+	go func() {
+		claude.RunPermissionHook(strings.NewReader(string(stdin)), &out, make(chan struct{}), nil)
+		close(ended)
+	}()
+	req = dialog.Request{}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		open, err := dialog.Requests(dir)
+		if err == nil && len(open) == 1 {
+			req = open[0]
+			break
+		}
+	}
+	if req.ID == "" || req.Kind != dialog.HistoryKindPermission {
+		t.Fatal("the hook opened no permission request")
+	}
+	items, err = board.OpenDialogs(dir, time.Now().UTC())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("OpenDialogs = %+v, %v; want one permission request", items, err)
+	}
+	if err := dialog.WriteBoardAnswer(dir, items[0].Digest, dialog.Answer{ID: req.ID, Option: 2}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the permission hook did not end")
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("permission hook output %q: %v", out.String(), err)
+	}
+	if got.HookSpecificOutput.Decision.Behavior != "deny" || got.HookSpecificOutput.Decision.Message != "Denied from owner board" {
+		t.Fatalf("decision = %s; want denial named after the owner board", out.String())
 	}
 }

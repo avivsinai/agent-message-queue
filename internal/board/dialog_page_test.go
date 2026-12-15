@@ -57,12 +57,18 @@ vm.createContext(context);
   if (requests.length !== 1) throw new Error("second click did not send");
   const payload = JSON.parse(requests[0].init.body);
   if (payload.action !== "dialog.answer" || payload.item !== "agent-dialog/" + dialogID || payload.expect !== "sha256:digest" || payload.option !== "Deny") throw new Error("wrong denial payload: " + JSON.stringify(payload));
-  if (row.dataset.dialogConfirm !== undefined || row.dataset.delivery !== "unconfirmed") throw new Error("failure did not clear confirmation");
+  if (row.dataset.dialogConfirm !== undefined || row.dataset.delivery !== "unconfirmed" || button.textContent !== "Deny") throw new Error("failure did not clear confirmation and restore the label");
   await answer({target:button});
   if (requests.length !== 1 || row.dataset.dialogConfirm !== "Deny") throw new Error("first retry click sent a request");
   failed = false;
   await answer({target:button});
   if (requests.length !== 2 || row.dataset.delivery !== "sent" || !options.hidden) throw new Error("accepted denial did not close its controls");
+  const ordinary = {dataset:{dialogOption:"Postgres"}, disabled:false, textContent:"Choose Postgres", setAttribute(){}, removeAttribute(){},
+    closest(s){return s.includes("data-dialog-option") ? this : s === "[data-dialog-item]" ? row : null;}};
+  delete row.dataset.delivery;
+  context.confirmedAt = 0;
+  await answer({target:ordinary});
+  if (ordinary.textContent !== "Choose Postgres" || requests.length !== 2) throw new Error("stale question click changed its label or sent a request");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-e", harness)

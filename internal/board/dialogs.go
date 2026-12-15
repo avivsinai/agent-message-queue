@@ -119,6 +119,10 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		if dialog.External(item.Request) || item.Request.ToolCallID != "" {
 			continue
 		}
+		opened := item.Request.OpenedAt
+		if !opened.IsZero() && m.GeneratedAt.Sub(opened) <= m.Config.DialogWait {
+			continue
+		}
 		included = append(included, item)
 		if item.SeatHandle != "" {
 			replaceIDs["dialog/"+item.SeatSession+"/"+item.SeatHandle] = true
@@ -128,7 +132,7 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		}
 	}
 	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool {
-		return it.dialog != nil || replaceIDs[it.ID] || it.dialogPromptID != "" && replacePrompts[it.dialogPromptID]
+		return strings.HasPrefix(it.ID, "agent-dialog/") || replaceIDs[it.ID] || it.dialogPromptID != "" && replacePrompts[it.dialogPromptID]
 	})
 	for _, item := range included {
 		m.Inbox.Items = append(m.Inbox.Items, dialogOwnerItemFromRequest(item))

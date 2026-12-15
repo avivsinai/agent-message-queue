@@ -367,8 +367,7 @@ The Inbox is what waits on the owner, by one rule:
    that no closer closed, opened within `obligation_max_age`, default 14 d);
 2. a card under Needs you: an open bead of type `decision`, an in-progress
    bead with a human assignee, or work whose blocker needs a human;
-3. a verified open agent dialog, or a seat whose terminal holds a prompt
-   marker past `dialog_wait`.
+3. a seat whose terminal holds a prompt marker past `dialog_wait`.
 
 The text header, the Flow strip, the pane's `waiting_total` and the
 Requests headline all count these items. Items are listed blocking first,

@@ -1591,7 +1591,9 @@
       if (!button) { return; }
       var row = button.closest("[data-dialog-item]");
       if (!row || button.disabled || row.dataset.delivery === "sending") { return; }
-      if (stale(row)) { delete row.dataset.dialogConfirm; button.textContent = "Deny"; return; }
+      var label = button.dataset.dialogLabel || button.textContent;
+      button.dataset.dialogLabel = label;
+      if (stale(row)) { delete row.dataset.dialogConfirm; button.textContent = label; return; }
       var denial = button.dataset.dialogDeny !== undefined;
       if (denial && row.dataset.dialogConfirm !== button.dataset.dialogDeny) {
         row.dataset.dialogConfirm = button.dataset.dialogDeny;
@@ -1607,7 +1609,6 @@
         payload.text = row.querySelector(".own-words textarea").value;
         if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
       }
-      var label = button.textContent;
       function failed(message) {
         delete row.dataset.delivery; delete row.dataset.dialogConfirm;
         button.textContent = label;

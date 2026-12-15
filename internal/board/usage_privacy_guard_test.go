@@ -248,7 +248,8 @@ func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, 
 	req := dialog.Request{ID: dialog.NewID(), Harness: mark("OwnerItem.From"), Kind: dialog.HistoryKindQuestion,
 		Text: mark("OwnerItem.Title"), OpenedAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
 		Options: []dialog.Option{{N: 1, Label: mark("OwnerItem.Options[0].Label")}}}
-	model := Model{GeneratedAt: req.OpenedAt, PublishedAt: req.OpenedAt, Config: DefaultConfig(), Version: "fixture"}
+	generated := req.OpenedAt.Add(10 * time.Minute)
+	model := Model{GeneratedAt: generated, PublishedAt: generated, Config: DefaultConfig(), Version: "fixture"}
 	AttachDialogs(&model, []DialogItem{{ID: req.ID, Binding: "/private/binding", Request: req, Digest: "sha256:private-dialog-digest"}})
 	if len(model.Inbox.Items) != 1 {
 		panic("dialog privacy fixture did not project one card")
