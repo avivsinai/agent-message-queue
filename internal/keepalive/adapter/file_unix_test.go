@@ -14,7 +14,7 @@ import (
 
 // The Homebrew target registration resolves the symlink before File.Inject;
 // this is the direct Cellar target that the injector then receives.
-func TestFileAdapterInjectPreservesExecutableTarget(t *testing.T) {
+func TestFileAdapterInjectRefusesRegisteredExecutableTarget(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "bin", "amq")
 	if err := os.Mkdir(filepath.Dir(binary), 0o700); err != nil {
@@ -23,7 +23,16 @@ func TestFileAdapterInjectPreservesExecutableTarget(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("binary\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := (File{}).Inject(context.Background(), binary, "wake"); err == nil {
+	target := filepath.Join(dir, "amq")
+	if err := os.Symlink(binary, target); err != nil {
+		t.Fatal(err)
+	}
+	file := File{}
+	resolved, err := file.NormalizeTarget(target)
+	if err == nil {
+		t.Fatal("NormalizeTarget() error = nil, want executable target refusal")
+	}
+	if err := file.Inject(context.Background(), resolved, "wake"); err == nil {
 		t.Fatal("Inject() error = nil, want executable target refusal")
 	}
 	info, err := os.Stat(binary)
