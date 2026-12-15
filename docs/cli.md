@@ -1648,7 +1648,7 @@ Usage:
 
 Open a declared team record without touching harnesses or launch state.
 Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
-A launched record must use amq launch close --session <session>.
+A launched record must use amq session resume <session>.
 
 Options:
   -json

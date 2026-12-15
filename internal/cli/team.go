@@ -68,6 +68,8 @@ func resolveTeamSession(common *commonFlags, session string) (string, string, er
 func resolveTeamRecordBase(common *commonFlags, session string) (string, error) {
 	_, base, err := resolveTeamSession(common, session)
 	if err != nil && GetExitCode(err) == ExitNotFound {
+		// Closing an existing declaration must not require its child folder.
+		// Re-resolve only the base through the same pins and owner context.
 		root, _, resolveErr := resolveMailboxRoot(common, "")
 		if resolveErr == nil {
 			resolveErr = guardMailboxContext("team", root, false, false, common.rootExplicit())
@@ -116,15 +118,17 @@ func runTeamClose(args []string) error {
 
 func runTeamLifecycle(operation string, args []string) error {
 	summary, action, message, write := "Close", "closed", "Closed ", team.CloseDeclaredRecord
+	launched := "A launched record must use amq launch close --session <session>."
 	if operation == "open" {
 		summary, action, message, write = "Open", "opened", "Opened ", team.OpenDeclaredRecord
+		launched = "A launched record must use amq session resume <session>."
 	}
 	fs := flag.NewFlagSet("team "+operation, flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	usage := usageWithFlags(fs, "amq team "+operation+" [options] <session>",
 		summary+" a declared team record without touching harnesses or launch state.",
 		"Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.",
-		"A launched record must use amq launch close --session <session>.")
+		launched)
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); handled || err != nil {
 		return err
 	}
@@ -140,6 +144,12 @@ func runTeamLifecycle(operation string, args []string) error {
 		return err
 	}
 	record, err := write(base, session)
+	if operation == "open" && errors.Is(err, iofs.ErrNotExist) {
+		// Reopening needs the session folder, as declaration does.
+		if _, _, childErr := resolveTeamSession(common, session); childErr != nil {
+			return childErr
+		}
+	}
 	if operation == "open" && errors.Is(err, team.ErrLaunchBindingExists) {
 		return ActionRequiredError("%v", err)
 	}

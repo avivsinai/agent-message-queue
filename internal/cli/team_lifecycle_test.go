@@ -65,7 +65,7 @@ func TestTeamLifecycleRefusals(t *testing.T) {
 		{name: "launched open", want: "open", origin: team.OriginLaunched, session: "alpha", exit: ExitError, reason: "this team was launched; use amq session resume alpha"},
 		{name: "missing record", want: "close", origin: team.OriginDeclared, session: "missing", exit: ExitNotFound},
 		{name: "corrupt record", want: "open", origin: team.OriginDeclared, session: "alpha", corrupt: true, exit: ExitActionRequired},
-		{name: "reopen without child", want: "open", origin: team.OriginDeclared, session: "alpha", exit: ExitNotFound, setup: func(t *testing.T, root string) {
+		{name: "reopen without child", want: "open", origin: team.OriginDeclared, session: "alpha", exit: ExitNotFound, reason: `session "alpha" not found at `, setup: func(t *testing.T, root string) {
 			if err := runTeamClose([]string{"alpha"}); err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestTeamLifecycleRefusals(t *testing.T) {
 			if GetExitCode(err) != test.exit || stdout != "" {
 				t.Fatalf("error = %v, exit %d, stdout %q; want exit %d and no stdout", err, GetExitCode(err), stdout, test.exit)
 			}
-			if test.reason != "" && err.Error() != test.reason {
+			if !strings.HasPrefix(err.Error(), test.reason) {
 				t.Fatalf("reason = %q, want %q", err.Error(), test.reason)
 			}
 			after, readErr := os.ReadFile(path)
