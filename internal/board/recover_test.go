@@ -230,25 +230,32 @@ func TestRecoveryRefusalsKeepTheInterruptedPublicationUnchanged(t *testing.T) {
 
 func TestRecoverRefusesUnprovenObsoleteJournals(t *testing.T) {
 	for _, test := range []struct {
-		name           string
-		journal        string
-		matchingBackup bool
-		maskBackupHost bool
-		wantReason     string
+		name            string
+		journal         string
+		matchingBackup  bool
+		maskBackupField string
+		maskBackupValue any
+		wantReason      string
 	}{
 		{name: "invalid operation", journal: "{\"generation\":2,\"ops\":[{\"p\":[],\"v\":{}}]}\n", matchingBackup: true},
 		{name: "unrelated valid chain", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n"},
 		// Regression for the #2552 review: a foreign backup base whose host_id
 		// a journal op restores must still fail the base identity check.
-		{name: "journal masks foreign backup host", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"host_id\"],\"v\":\"host-test\"}]}\n", matchingBackup: true, maskBackupHost: true, wantReason: "publication_identity"},
+		{name: "journal masks foreign backup host", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"host_id\"],\"v\":\"host-test\"}]}\n", matchingBackup: true, maskBackupField: "host_id", maskBackupValue: "foreign-host", wantReason: "publication_identity"},
+		// Regression for zf79: a same-root same-host backup from another
+		// project must refuse even when a journal op restores the project ID.
+		{name: "predecessor backup from another project", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n", matchingBackup: true, maskBackupField: "project_id", maskBackupValue: "project-other", wantReason: "publication_identity"},
+		// Regression for zf79: a journal that changes the project ID out from
+		// under a valid primary base must refuse on the replayed state.
+		{name: "replayed project ID change", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"project_id\"],\"v\":\"project-other\"}]}\n", matchingBackup: true, wantReason: "publication_identity"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store, _ := acquisitionTestStore(t)
 			prepareRecoveryCompaction(t, store, 3)
 			writeRecoveryJournal(test.journal)(t, store)
-			if test.maskBackupHost {
+			if test.maskBackupField != "" {
 				// The retained journal still matches the backup byte for byte;
-				// the replayed state looks local because gen 2 sets host_id
+				// the replayed state looks local when a gen 2 op sets the field
 				// back, so only the base header check catches the foreign base.
 				// Rewrite the backup directly: keepBackup's rename is a no-op
 				// when the backup already links the same base.
@@ -261,7 +268,7 @@ func TestRecoverRefusesUnprovenObsoleteJournals(t *testing.T) {
 				if err := json.Unmarshal(raw, &snapshot); err != nil {
 					t.Fatal(err)
 				}
-				snapshot["host_id"] = "foreign-host"
+				snapshot[test.maskBackupField] = test.maskBackupValue
 				raw, err = json.Marshal(snapshot)
 				if err != nil {
 					t.Fatal(err)

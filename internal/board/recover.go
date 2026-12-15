@@ -140,6 +140,16 @@ func (s Store) recoveryPlan(ctx context.Context, marker []byte) (recoveryPlan, e
 	if err := s.validatePublicationBase(head); err != nil {
 		return recoveryPlan{}, refuseRecovery("publication_identity", err)
 	}
+	// The CLI resolves a store with no project pin, so root and host checks
+	// alone would accept a same-root backup or replay from a reinitialized
+	// project. Honor an existing pin first, then pin the primary header's
+	// project for every predecessor and replayed document below.
+	if s.ProjectID == "" {
+		if head.ProjectID == "" {
+			return recoveryPlan{}, refuseRecovery("publication_identity", errors.New("primary snapshot has no project ID"))
+		}
+		s.ProjectID = head.ProjectID
+	}
 	if newBasePending && head.Generation == generation {
 		if len(journal) > 0 {
 			if err := s.validateObsoleteJournal(ctx, journal, head.Generation); err != nil {
@@ -153,7 +163,7 @@ func (s Store) recoveryPlan(ctx context.Context, marker []byte) (recoveryPlan, e
 		}
 		return plan, nil
 	}
-	doc, err := s.validatedRecoveryDocument(ctx, rawPublication{base: base, journal: journal})
+	doc, _, err := s.validatedRecoveryDocument(ctx, rawPublication{base: base, journal: journal})
 	if err != nil {
 		return recoveryPlan{}, err
 	}
@@ -196,31 +206,40 @@ func (s Store) validateObsoleteJournal(ctx context.Context, journal []byte, gene
 	if !bytes.Equal(journal, backupJournal) {
 		return refuseRecovery("retained_publication_invalid", errors.New("retained journal differs from predecessor journal"))
 	}
-	doc, err := s.validatedRecoveryDocument(ctx, rawPublication{base: backupBase, journal: backupJournal})
+	doc, _, err := s.validatedRecoveryDocument(ctx, rawPublication{base: backupBase, journal: backupJournal})
 	if err != nil {
 		return err
 	}
 	return requirePredecessorGeneration(doc, generation)
 }
 
-func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPublication) (document, error) {
+func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPublication) (document, Snapshot, error) {
 	doc, err := publication.document(publication.content(), true)
 	if err != nil {
-		return document{}, refuseRecovery("retained_publication_invalid", err)
+		return document{}, Snapshot{}, refuseRecovery("retained_publication_invalid", err)
 	}
 	// The base header must carry this store's identity on its own: a journal
 	// op that changes the field back must not mask a foreign backup.
 	if err := s.validatePublicationBase(doc.base); err != nil {
-		return document{}, refuseRecovery("publication_identity", err)
+		return document{}, Snapshot{}, refuseRecovery("publication_identity", err)
 	}
-	if _, err := s.readParsed(ctx, doc, nil, false); err != nil {
-		return document{}, refuseRecovery("retained_publication_invalid", err)
+	state, err := s.readParsed(ctx, doc, nil, false)
+	if err != nil {
+		if errors.Is(err, ErrProjectChanged) {
+			return document{}, Snapshot{}, refuseRecovery("publication_identity", err)
+		}
+		return document{}, Snapshot{}, refuseRecovery("retained_publication_invalid", err)
 	}
-	return doc, nil
+	// A journal that changes the project ID out from under a valid primary
+	// base must not validate either: the replayed state keeps the pin.
+	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
+		return document{}, Snapshot{}, refuseRecovery("publication_identity", fmt.Errorf("replayed project ID %q does not match primary project %q", state.ProjectID, s.ProjectID))
+	}
+	return doc, state, nil
 }
 
 func (s Store) validateRecoveredPublication(ctx context.Context, publication rawPublication) error {
-	_, err := s.validatedRecoveryDocument(ctx, publication)
+	_, _, err := s.validatedRecoveryDocument(ctx, publication)
 	return err
 }
 
