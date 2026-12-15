@@ -161,7 +161,8 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 
 func validateDecision(decision Decision) error {
 	label, ok := DecisionLabel(decision.Kind)
-	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied && decision.AutoAllowRule == "" {
+	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied && decision.AutoAllowRule == "" ||
+		decision.AutoAllowRule != "" && decision.Kind != KindWrite {
 		return ErrInvalidDecision
 	}
 	switch decision.Proof.Channel {
@@ -171,7 +172,11 @@ func validateDecision(decision Decision) error {
 			return ErrInvalidDecision
 		}
 	case "buzz":
-		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == legacyLabelAllow
+		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == legacyLabelAllow ||
+			decision.Kind == KindBlock && decision.Proof.OptionLabel == legacyLabelBlock
+		if decision.Kind == KindWrite {
+			labelOK = decision.AutoAllowRule != "" && decision.Proof.OptionLabel == WriteDecisionLabel(decision.AutoAllowRule)
+		}
 		if !labelOK || !validMessageID(decision.Proof.QuestionID) ||
 			!validDigest(decision.Proof.QuestionDigest) || !validMessageID(decision.Proof.AnswerMessageID) ||
 			!validDigest(decision.Proof.EventID) {

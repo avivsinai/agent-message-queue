@@ -128,16 +128,52 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	return f, root, event, messages[0], claim
 }
 
-func TestLearningQuestionSignedAnswerRecordsProof(t *testing.T) {
-	f, root, event, post, _ := learningQuestion(t)
+func TestLearningRememberOnlyDefaultWritesNothing(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
 	startAskOwner(t, f)
 	replyToDecisionPost(t, f, post, "1", time.Now())
+	record := learningRecord(t, root, event)
+	decision := record.Decision
+	if decision == nil || decision.Kind != permlearn.KindRemember || decision.Applied || decision.RuleAdded ||
+		decision.RuleWritePending || decision.AutoAllowRule != "" {
+		t.Fatalf("remember-only decision = %+v", decision)
+	}
+	if state := learningClaimState(t, f, claim.TaskRef); state.LearningApplyFailed {
+		t.Fatalf("remember-only state = %+v", state)
+	}
+	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
+		t.Fatalf("default wrote settings: %v", err)
+	}
+}
+
+func TestLearningDenyWritesNothing(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "3", time.Now())
+	record := learningRecord(t, root, event)
+	decision := record.Decision
+	if decision == nil || decision.Kind != permlearn.KindBlock || decision.Applied || decision.RuleAdded ||
+		decision.RuleWritePending || decision.AutoAllowRule != "" {
+		t.Fatalf("deny decision = %+v", decision)
+	}
+	if state := learningClaimState(t, f, claim.TaskRef); state.LearningApplyFailed {
+		t.Fatalf("deny state = %+v", state)
+	}
+	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
+		t.Fatalf("deny wrote settings: %v", err)
+	}
+}
+
+func TestLearningWriteConsentWritesExactShownRule(t *testing.T) {
+	f, root, event, post, _ := learningQuestion(t)
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	record := learningRecord(t, root, event)
 	if record.Decision == nil {
 		t.Fatalf("decision = %+v", record.Decision)
 	}
 	decision := record.Decision
-	if decision.Kind != permlearn.KindAllow || !decision.Applied || !decision.RuleAdded || decision.RuleWritePending ||
+	if decision.Kind != permlearn.KindWrite || !decision.Applied || !decision.RuleAdded || decision.RuleWritePending ||
 		decision.AutoAllowRule != record.Question.AutoAllowRule || decision.Proof.Channel != "buzz" ||
 		decision.Proof.EventID == "" || decision.Proof.AnswerMessageID == "" || decision.Proof.QuestionDigest == "" {
 		t.Fatalf("decision proof = %+v", decision)
@@ -170,7 +206,7 @@ func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("first apply failure = %+v", first)
@@ -179,7 +215,7 @@ func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
 	f.s.askTick(base)
 	f.s.askTick(base.Add(2 * time.Second))
 	record := learningRecord(t, root, event)
-	if record.Decision == nil || record.Decision.Kind != permlearn.KindAllow || record.Decision.Applied || record.Decision.RuleWritePending {
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindWrite || record.Decision.Applied || record.Decision.RuleWritePending {
 		t.Fatalf("invalid settings decision = %+v", record.Decision)
 	}
 	got, err := os.ReadFile(path)
@@ -207,7 +243,7 @@ func TestLearningAllowWrongClassifyTypeStaysUnapplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("wrong-type apply = %+v", first)
@@ -235,7 +271,7 @@ func TestLearningQuestionLockRetriesEndWithOneTerminalNotice(t *testing.T) {
 	}
 	defer func() { _ = amqlock.Unlock(held) }()
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "4", time.Now())
+	replyToDecisionPost(t, f, post, "3", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil {
 		t.Fatal("answer claim is missing")
@@ -362,7 +398,7 @@ func TestLearningQuestionTerminalConflictSendsOneNotice(t *testing.T) {
 		t.Fatalf("learning lock = %t, %v", locked, err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	if err := amqlock.Unlock(held); err != nil {
 		t.Fatal(err)
 	}

@@ -313,7 +313,7 @@ func runPermissionsForget(args []string) error {
 	if err != nil {
 		return err
 	}
-	if record.Decision == nil || record.Decision.Kind != permlearn.KindAllow || record.Decision.AutoAllowRule == "" {
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindWrite || record.Decision.AutoAllowRule == "" {
 		return fmt.Errorf("%s has no applied auto-mode rule", key)
 	}
 	decision := *record.Decision

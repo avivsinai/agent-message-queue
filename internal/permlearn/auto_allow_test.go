@@ -48,7 +48,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	answerAt := now.Add(2 * time.Minute)
-	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("b", 64), LabelAllow, record.Question.Digest, answerAt); err != nil {
+	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("b", 64), WriteDecisionLabel(record.Question.AutoAllowRule), record.Question.Digest, answerAt); err != nil {
 		t.Fatal(err)
 	}
 	rule := record.Question.AutoAllowRule
@@ -66,7 +66,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	if err := FinishAutoAllow(root, record.Key, rule, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("b", 64), LabelAllow, record.Question.Digest, answerAt); err != nil {
+	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("b", 64), WriteDecisionLabel(record.Question.AutoAllowRule), record.Question.Digest, answerAt); err != nil {
 		t.Fatalf("applied answer was not idempotent: %v", err)
 	}
 	applied, err := AutoAllowForQuestion(root, record.Question.ID)
@@ -147,10 +147,29 @@ func TestNoSettingsPathGivesRememberedOnlyQuestion(t *testing.T) {
 }
 
 func TestAutoAllowRuleRequiresBoundedActionShape(t *testing.T) {
-	for _, part := range []string{"", " \t\n "} {
+	for _, part := range []string{"", " \t\n ", "***", strings.Repeat("x", 1025)} {
 		event := Event{Tool: "WebFetch", Part: part, ProjectRoot: "/work/example"}
 		if rule, err := AutoAllowRule(event); err == nil {
 			t.Fatalf("shape %q produced a tool-wide rule: %q", part, rule)
+		}
+	}
+	data, err := questionMessage(recordedPattern{Event: Event{Tool: "Bash", Part: "***"}, Question: &Question{
+		ID: "2026-12-15T00-01-00.000Z_pid1_question", From: "seat", Thread: "permlearn/question", Created: time.Now(),
+	}}, RiskOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := format.ParseMessage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, ok, err := format.ParseDecision(message.Header.Context)
+	if err != nil || !ok || len(decision.Options) != 2 {
+		t.Fatalf("no-shape choices = %+v, %t, %v", decision.Options, ok, err)
+	}
+	for _, option := range decision.Options {
+		if option.Label == LabelWrite {
+			t.Fatal("write consent offered without a bounded rule")
 		}
 	}
 }
@@ -191,7 +210,7 @@ func TestAutoAllowSameFolderNameInAnotherProjectStillAsks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordPhoneDecision(root, firstRecord.Question.ID, answerID, strings.Repeat("c", 64), LabelAllow,
+	if err := RecordPhoneDecision(root, firstRecord.Question.ID, answerID, strings.Repeat("c", 64), WriteDecisionLabel(firstRecord.Question.AutoAllowRule),
 		firstRecord.Question.Digest, now.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +242,7 @@ func TestQuestionShowsExactAutoAllowRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if question.AutoAllowRule != rule || question.SettingsPath != testQuestionSettingsPath() ||
-		!strings.Contains(string(data), "Auto-mode allow rule: "+rule) ||
+		!strings.Contains(string(data), "Proposed auto-mode rule: "+rule) ||
 		!strings.Contains(string(data), "User settings file: "+testQuestionSettingsPath()+"\n") {
 		t.Fatalf("question did not bind the exact rule and settings path\nrule: %q\nquestion: %+v\n%s", rule, question, data)
 	}

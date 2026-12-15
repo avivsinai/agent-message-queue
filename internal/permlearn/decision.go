@@ -12,23 +12,33 @@ import (
 type Kind string
 
 const (
-	KindAllow Kind = "allow"
-	KindTool  Kind = "tool"
-	KindTeach Kind = "teach"
-	KindBlock Kind = "block"
+	KindAllow    Kind = "allow" // legacy remember-only answer
+	KindTool     Kind = "tool"  // legacy remember-only answer
+	KindTeach    Kind = "teach" // legacy remember-only answer
+	KindRemember Kind = "remember"
+	KindWrite    Kind = "write"
+	KindBlock    Kind = "block"
 )
 
 const (
-	LabelAllow       = "Allow and remember"
+	LabelAllow       = "Allow and remember" // legacy remember-only answer
 	legacyLabelAllow = "Allow (remember only)"
 	LabelTool        = "Tool (remember only)"
 	LabelTeach       = "Teach (remember only)"
-	LabelBlock       = "Keep blocked"
+	LabelRemember    = "Remember only"
+	LabelWrite       = "Remember and write user rule"
+	LabelWritePrefix = "Remember and write this user-wide rule: "
+	LabelBlock       = "Deny"
+	legacyLabelBlock = "Keep blocked"
 )
 
 // DecisionLabel is the exact owner-visible label for a learning choice.
 func DecisionLabel(kind Kind) (string, bool) {
 	switch kind {
+	case KindRemember:
+		return LabelRemember, true
+	case KindWrite:
+		return LabelWritePrefix, true
 	case KindAllow:
 		return LabelAllow, true
 	case KindTool:
@@ -40,6 +50,21 @@ func DecisionLabel(kind Kind) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// WriteDecisionLabel is the exact explicit settings-consent option.
+func WriteDecisionLabel(_ string) string {
+	return LabelWrite
+}
+
+// WriteDecisionSummary carries the exact rule, final path, durability and scope
+// inside the signed option; the short label fits the phone's 40-codepoint cap.
+func WriteDecisionSummary(question *Question) string {
+	if question == nil {
+		return ""
+	}
+	return LabelWritePrefix + question.AutoAllowRule + ". User-wide, persistent classifier prose in " +
+		question.SettingsPath + "; not an enforced project boundary."
 }
 
 // OwnerProof records how the owner decided without retaining signed bytes or
@@ -78,6 +103,9 @@ func validMessageID(id string) bool {
 }
 
 func kindOffered(event Event, kind Kind) bool {
+	if kind == KindRemember || kind == KindWrite {
+		return len(Offered(Class(event))) > 1
+	}
 	for _, offered := range Offered(Class(event)) {
 		if offered == kind {
 			return true
@@ -86,10 +114,9 @@ func kindOffered(event Event, kind Kind) bool {
 	return false
 }
 
-// Offered uses an allow-list of classes reviewed as safe for all four owner
-// choices. Narrowing it later requires a migration: read-side validation
-// intentionally rejects a stored decision that is no longer offered.
-// Unknown, empty, and every hard class retain only "keep blocked".
+// Offered retains the legacy validation contract. New questions render only
+// Remember only, explicit write consent when a faithful rule exists, and Deny.
+// Hard classes retain only Deny.
 func Offered(class RiskClass) []Kind {
 	switch class {
 	case RiskOther, RiskStop, RiskRemoteGit, RiskWrite:

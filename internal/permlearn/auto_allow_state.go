@@ -37,7 +37,7 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 			return AutoAllowState{}, ErrInvalidDecision
 		}
 		decision := *record.Decision
-		if decision.Kind != KindAllow || decision.AutoAllowRule == "" {
+		if decision.Kind != KindWrite || decision.AutoAllowRule == "" {
 			return AutoAllowState{}, nil
 		}
 		if err := verifyDeliveredAutoAllowQuestion(root, record); err != nil {
@@ -130,7 +130,7 @@ func changeAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, change
 			return false, fs.ErrNotExist
 		}
 		decision := *record.Decision
-		if decision.Kind != KindAllow || decision.AutoAllowRule == "" || decision.AutoAllowRule != rule {
+		if decision.Kind != KindWrite || decision.AutoAllowRule == "" || decision.AutoAllowRule != rule {
 			return false, ErrInvalidDecision
 		}
 		if err := change(&decision); err != nil {

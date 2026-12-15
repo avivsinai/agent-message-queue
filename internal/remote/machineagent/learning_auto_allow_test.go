@@ -47,7 +47,7 @@ func TestLearningApplyUsesStoredPathNotServiceEnv(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	record = learningRecord(t, root, event)
 	inSession, _ := os.ReadFile(filepath.Join(session, "settings.json"))
 	inDefault, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
@@ -78,7 +78,7 @@ func TestLearningApplyRefusesForgedStoredPath(t *testing.T) {
 			}
 			setLearningStoredPath(t, root, event, victim)
 			startAskOwner(t, f)
-			replyToDecisionPost(t, f, post, "1", time.Now())
+			replyToDecisionPost(t, f, post, "2", time.Now())
 			got, _ := os.ReadFile(victim)
 			if string(got) != string(original) {
 				t.Fatalf("forged stored path %s was written: %s", victim, got)
@@ -109,7 +109,7 @@ func TestLearningApplyCorruptRegistryDoesNotWrite(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(registryPath) })
 	record := learningRecord(t, root, event)
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("corrupt-registry apply = %+v", first)
@@ -130,7 +130,7 @@ func TestLearningApplyMissingParentStaysUnapplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
+	replyToDecisionPost(t, f, post, "2", time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("missing-parent apply = %+v", first)

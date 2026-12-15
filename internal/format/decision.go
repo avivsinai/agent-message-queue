@@ -25,7 +25,7 @@ const (
 	decisionMinOptions  = 2
 	decisionMaxOptions  = 6
 	decisionLabelMax    = 40
-	decisionSummaryMax  = 200
+	decisionSummaryMax  = 8192 // full-path settings consent includes the exact rule and scope
 	decisionPointsMax   = 5
 	decisionPointMax    = 120
 	decisionIfLaterMax  = 200

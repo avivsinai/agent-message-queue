@@ -157,34 +157,27 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	if question == nil {
 		return nil, fmt.Errorf("permission learning question is missing")
 	}
-	options := make([]format.DecisionOption, 0, 4)
-	for _, kind := range Offered(class) {
-		label, _ := DecisionLabel(kind)
-		if kind == KindAllow && question.AutoAllowRule == "" {
-			label = legacyLabelAllow
+	options := make([]format.DecisionOption, 0, 3)
+	if len(Offered(class)) > 1 {
+		options = append(options, format.DecisionOption{Label: LabelRemember, Summary: "Default. Record the choice and write no settings."})
+		if question.AutoAllowRule != "" {
+			options = append(options, format.DecisionOption{Label: WriteDecisionLabel(question.AutoAllowRule),
+				Summary: WriteDecisionSummary(question)})
 		}
-		summary := "Remembered only. No settings change now."
-		if kind == KindAllow && question.AutoAllowRule != "" {
-			summary = "Write the exact auto-mode allow rule below after verification."
-		}
-		if kind == KindBlock {
-			summary = "Keep this pattern blocked."
-		}
-		options = append(options, format.DecisionOption{Label: label, Summary: summary})
 	}
+	options = append(options, format.DecisionOption{Label: LabelBlock, Summary: "Deny. Write no settings."})
 	part := record.Event.Part
 	if part == "" {
 		part = record.Event.Tool
 	}
 	body := "A repeated permission pattern needs a learning decision.\n\nPattern: " + part +
 		"\nRisk: " + string(class) + "\n"
+	body += "\nRemember only is the default and writes no settings. Deny writes no settings.\n"
 	if question.AutoAllowRule != "" {
-		body += "\nAuto-mode allow rule: " + question.AutoAllowRule +
+		body += "\nProposed auto-mode rule: " + question.AutoAllowRule +
 			"\nUser settings file: " + question.SettingsPath +
-			"\n\nAllow writes this exact rule to that user auto-mode settings file after verification. Tool and Teach are remembered only. " +
-			"The current permission result does not change.\n"
-	} else {
-		body += "\nNo settings change now. The current permission result does not change.\n"
+			"\n\nOnly the explicit Remember and write option writes this exact rule. It is user-wide, persistent classifier prose, " +
+			"not an enforced project boundary. Ordinary permissions and managed denies still apply. The current permission result does not change.\n"
 	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: question.ID, From: question.From, To: []string{thread.HumanHandle},
@@ -192,8 +185,8 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
 		Context: map[string]any{
 			format.TaskRefKey: question.Thread,
-			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
-				Why: "Allow can write the exact shown auto-mode rule; other choices are remembered without changing settings."},
+			format.DecisionKey: format.Decision{Options: options, Recommended: LabelRemember, Blocking: false, Door: format.DoorTwoWay,
+				Why: "Remember only is the default. Settings change requires the separate explicit write option."},
 		},
 	}, Body: body}
 	return message.Marshal()
@@ -357,6 +350,26 @@ func suppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time, 
 	return err
 }
 
+func decisionKindForLabel(question *Question, label string) (Kind, bool) {
+	if question != nil && question.AutoAllowRule != "" && label == WriteDecisionLabel(question.AutoAllowRule) {
+		return KindWrite, true
+	}
+	switch label {
+	case LabelRemember:
+		return KindRemember, true
+	case LabelBlock, legacyLabelBlock:
+		return KindBlock, true
+	case LabelAllow, legacyLabelAllow:
+		return KindAllow, true
+	case LabelTool:
+		return KindTool, true
+	case LabelTeach:
+		return KindTeach, true
+	default:
+		return "", false
+	}
+}
+
 // RecordPhoneDecision consumes one delivered decision-question claim. The
 // existing signed-reply verifier remains the only verifier; this function binds
 // its proof to the stored question.
@@ -365,13 +378,6 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 	at = at.UTC().Round(0)
 	if at.After(time.Now().Add(ownerDecisionClockSkew)) {
 		return ErrInvalidDecision
-	}
-	var kind Kind
-	for _, candidate := range []Kind{KindAllow, KindTool, KindTeach, KindBlock} {
-		option, _ := DecisionLabel(candidate)
-		if option == label || candidate == KindAllow && label == legacyLabelAllow {
-			kind = candidate
-		}
 	}
 	evicted, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
 		key := PatternKey("")
@@ -387,11 +393,15 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 		if key == "" {
 			return false, fs.ErrNotExist
 		}
+		kind, ok := decisionKindForLabel(state.Records[string(key)].Question, label)
+		if !ok {
+			return false, ErrInvalidDecision
+		}
 		decision := Decision{Key: key, Kind: kind, At: at, Proof: OwnerProof{
 			Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
 			AnswerMessageID: answerID, EventID: eventID,
 		}}
-		if kind == KindAllow && label == LabelAllow {
+		if kind == KindWrite {
 			decision.AutoAllowRule = state.Records[string(key)].Question.AutoAllowRule
 		}
 		if err := validateDecision(decision); err != nil {

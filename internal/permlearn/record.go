@@ -277,7 +277,7 @@ func validateRecordedState(state recordedState) error {
 				return fmt.Errorf("decision was not offered for this risk class")
 			}
 			decision := record.Decision
-			if decision.AutoAllowRule != "" && (decision.Kind != KindAllow || decision.Proof.OptionLabel != LabelAllow || record.Question == nil ||
+			if decision.AutoAllowRule != "" && (decision.Kind != KindWrite || decision.Proof.OptionLabel != WriteDecisionLabel(decision.AutoAllowRule) || record.Question == nil ||
 				decision.AutoAllowRule != record.Question.AutoAllowRule || !ValidAutoAllowSettingsPath(record.Question.SettingsPath)) {
 				return fmt.Errorf("auto-mode decision does not match its question")
 			}

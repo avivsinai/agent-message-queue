@@ -615,9 +615,15 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
 	}
-	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
-	if !reflect.DeepEqual(labels, want) {
-		t.Fatalf("labels = %v", labels)
+	want := []string{LabelRemember, LabelWrite, LabelBlock}
+	if !reflect.DeepEqual(labels, want) || decision.Recommended != LabelRemember {
+		t.Fatalf("labels = %v, recommended = %q", labels, decision.Recommended)
+	}
+	write := decision.Options[1].Summary
+	for _, want := range []string{record.Question.AutoAllowRule, record.Question.SettingsPath, "persistent classifier prose", "not an enforced project boundary"} {
+		if !strings.Contains(write, want) {
+			t.Fatalf("write consent omitted %q: %s", want, write)
+		}
 	}
 	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])
