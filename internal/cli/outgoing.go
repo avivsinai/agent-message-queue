@@ -150,7 +150,7 @@ func evidenceRootOrderKey(root *fsq.DeliveryRoot) string {
 func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver func() error) error {
 	type evidenceRoot struct {
 		root *fsq.DeliveryRoot
-		path string
+		key  string
 		refs []string
 	}
 	var roots []evidenceRoot
@@ -169,9 +169,9 @@ func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver
 	}
 	if len(roots) > 1 {
 		for i := range roots {
-			roots[i].path = evidenceRootOrderKey(roots[i].root)
+			roots[i].key = evidenceRootOrderKey(roots[i].root)
 		}
-		slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
+		slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.key, b.key) })
 	}
 	var deliverAt func(int) error
 	deliverAt = func(index int) error {
@@ -188,7 +188,7 @@ func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver
 func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 	type evidenceRoot struct {
 		root   *fsq.DeliveryRoot
-		path   string
+		key    string
 		refs   []string
 		source bool
 	}
@@ -213,9 +213,9 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 	}
 	if len(roots) > 1 {
 		for i := range roots {
-			roots[i].path = evidenceRootOrderKey(roots[i].root)
+			roots[i].key = evidenceRootOrderKey(roots[i].root)
 		}
-		slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
+		slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.key, b.key) })
 	}
 	var lockAt func(int) error
 	lockAt = func(index int) error {
