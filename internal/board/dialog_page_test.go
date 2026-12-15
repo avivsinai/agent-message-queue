@@ -34,7 +34,7 @@ const controls = {hidden:true}, options = {hidden:false};
 const row = {dataset:{dialogItem:"agent-dialog/" + dialogID, dialogDigest:"sha256:digest", dialogPermission:"true"},
   querySelector(s){return {".answer-result":result, ".answer-note":note, ".answer-controls":controls, ".options":options, ".own-words":null}[s] || null;},
   querySelectorAll(s){return s === ".options, .own-words" ? [options] : [];}};
-const button = {dataset:{dialogDeny:"2"}, disabled:false, textContent:"Deny",
+const button = {dataset:{dialogDeny:"2",dialogChoice:"Deny"}, disabled:false, textContent:"Deny",
   setAttribute(){}, removeAttribute(){}, hasAttribute(name){return name === "data-dialog-deny";},
   closest(s){return s.includes("data-dialog-deny") ? this : s === "[data-dialog-item]" ? row : null;}};
 const inbox = {dataset:{writeToken:"t"}};
@@ -62,8 +62,8 @@ vm.createContext(context);
   if (requests.length !== 1 || row.dataset.dialogConfirm !== "2") throw new Error("first retry click sent a request");
   failed = false;
   await answer({target:button});
-  if (requests.length !== 2 || row.dataset.delivery !== "sent" || !options.hidden) throw new Error("accepted denial did not close its controls");
-  const ordinary = {dataset:{dialogOption:"1"}, disabled:false, textContent:"Choose Postgres", setAttribute(){}, removeAttribute(){},
+  if (requests.length !== 2 || row.dataset.delivery !== "sent" || !options.hidden || result.textContent !== "Answer recorded: Deny.") throw new Error("accepted denial did not close its controls and show its label");
+  const ordinary = {dataset:{dialogOption:"1",dialogChoice:"Postgres"}, disabled:false, textContent:"Choose Postgres", setAttribute(){}, removeAttribute(){},
     closest(s){return s.includes("data-dialog-option") ? this : s === "[data-dialog-item]" ? row : null;}};
   delete row.dataset.delivery;
   context.confirmedAt = 0;

@@ -59,10 +59,10 @@ func ClassifyBoardRequest(req Request) BoardAnswerClass {
 		switch {
 		case req.Harness == "claude" && req.Tool == "":
 			class = BoardAnswerQuestion
-		case req.Harness == "codex" && req.Tool == "request_user_input" && !strings.Contains(req.Text, "Reply with one line per question, in order."):
+		case req.Harness == "codex" && req.Tool == "request_user_input":
 			class = BoardAnswerQuestion
 		}
-		if !req.FreeText {
+		if !req.FreeText || req.QuestionCount != 1 {
 			return BoardAnswerTerminal
 		}
 	case HistoryKindPermission:

@@ -125,6 +125,8 @@ type Model struct {
 	PublishedAgeSeconds int64  `json:"published_age_seconds"`
 	Config              Config `json:"-"`
 	labelKey            []byte
+	dialogOverlayBase   string
+	dialogOverlayFolded bool
 	freshness           Freshness
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`

@@ -255,9 +255,9 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		return 0
 	}
 	options, sessionRules := dialogOptions(in)
-	asked, isQuestion := question{}, false
+	asked, isQuestion, questionCount := question{}, false, 0
 	if in.ToolName == toolAskUserQuestion {
-		asked, isQuestion = singleQuestion(in.ToolInput)
+		asked, questionCount, isQuestion = singleQuestion(in.ToolInput)
 	}
 	tool := in.ToolName
 	kind := dialog.HistoryKindPermission
@@ -275,9 +275,10 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	opened := h.now()
 	req := dialog.Request{
 		ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: tool,
-		FreeText: isQuestion,
-		Kind:     kind,
-		Text:     text, Complete: complete, Options: options,
+		FreeText:      isQuestion,
+		QuestionCount: questionCount,
+		Kind:          kind,
+		Text:          text, Complete: complete, Options: options,
 		OpenedAt: opened.UTC(), PID: os.Getpid(),
 		PromptID: dialog.ClaudePromptID(in.SessionID, in.AgentID, in.ToolName, in.ToolUseID),
 	}
@@ -665,23 +666,27 @@ type askedQuestions struct {
 // singleQuestion returns the question of input when it is exactly one
 // single-select question with a text and at least two options whose labels
 // are not empty and differ.
-func singleQuestion(input json.RawMessage) (question, bool) {
+func singleQuestion(input json.RawMessage) (question, int, bool) {
 	var in askedQuestions
-	if json.Unmarshal(input, &in) != nil || len(in.Questions) != 1 {
-		return question{}, false
+	if json.Unmarshal(input, &in) != nil {
+		return question{}, 0, false
+	}
+	count := len(in.Questions)
+	if count != 1 {
+		return question{}, count, false
 	}
 	q := in.Questions[0]
 	if q.MultiSelect || strings.TrimSpace(q.Question) == "" || len(q.Options) < 2 {
-		return question{}, false
+		return question{}, count, false
 	}
 	seen := map[string]bool{}
 	for _, o := range q.Options {
 		if strings.TrimSpace(o.Label) == "" || seen[o.Label] {
-			return question{}, false
+			return question{}, count, false
 		}
 		seen[o.Label] = true
 	}
-	return question{Text: q.Question, Options: q.Options}, true
+	return question{Text: q.Question, Options: q.Options}, count, true
 }
 
 // answeredInput is input with the answer to q: the form Claude Code takes
@@ -711,7 +716,7 @@ func dialogOptions(in permissionInput) ([]dialog.Option, []json.RawMessage) {
 	// allow or a deny cannot carry.
 	switch in.ToolName {
 	case toolAskUserQuestion:
-		q, ok := singleQuestion(in.ToolInput)
+		q, _, ok := singleQuestion(in.ToolInput)
 		if !ok {
 			return nil, nil
 		}

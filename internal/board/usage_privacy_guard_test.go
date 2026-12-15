@@ -245,7 +245,7 @@ func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, 
 		marked[path] = true
 		return path + nativeMarkerSuffix
 	}
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, FreeText: true,
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1, Session: fixtureNativeSessionID,
 		Text: mark("OwnerItem.Title"), OpenedAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
 		Options: []dialog.Option{{N: 1, Label: mark("OwnerItem.Options[0].Label")}}}
 	generated := req.OpenedAt.Add(10 * time.Minute)

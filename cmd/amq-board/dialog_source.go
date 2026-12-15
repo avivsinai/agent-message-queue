@@ -54,9 +54,11 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 			log.Printf("amq-board: dialog binding=%q skipped: %q", bound.name, err)
 			continue
 		}
+		seatHandle := dialogSeatHandle(m, bound)
 		for i := range rows {
 			rows[i].Binding = bound.name
 			rows[i].SeatSession = bound.queueSession
+			rows[i].SeatHandle = seatHandle
 			if rows[i].TerminalReason == "" && (rows[i].Request.Harness != bound.harness || rows[i].Request.Session != bound.session) {
 				rows[i].TerminalReason = board.DialogTerminalReason
 			}
@@ -67,4 +69,20 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 	board.AttachDialogs(m, items)
 	board.FoldDialogOverlayRevision(m)
 	return nil
+}
+
+func dialogSeatHandle(m *board.Model, bound nativeGateBinding) string {
+	for _, group := range m.Roster {
+		if group.Session != bound.queueSession {
+			continue
+		}
+		for _, agents := range [][]board.RosterAgent{group.Agents, group.Quiet} {
+			for _, agent := range agents {
+				if agent.ValidHandle && agent.HasReadyRecord && agent.ReadyProvider == bound.harness && agent.ReadySessionID == bound.session {
+					return agent.Handle
+				}
+			}
+		}
+	}
+	return ""
 }

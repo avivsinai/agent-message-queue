@@ -1815,6 +1815,7 @@ func (a *Attachment) dialogFor(req ServerRequest) *openDialog {
 		d.req.Options, d.reply = permissionChoices(p.Permissions)
 	case methodToolUserInput:
 		d.req.Tool = "request_user_input"
+		d.req.QuestionCount = len(p.Questions)
 		for _, q := range p.Questions {
 			if q.Header != "" {
 				line("%s: %s", q.Header, q.Question)

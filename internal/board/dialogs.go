@@ -148,7 +148,7 @@ func AttachDialogs(m *Model, items []DialogItem) {
 				continue
 			}
 		} else {
-			replaceIDs[seat] = exactSeat
+			replaceIDs[seat] = replaceIDs[seat] || exactSeat
 		}
 		if item.SeatSession != "" && handleCounts[item.SeatHandle] > 1 {
 			card.From = item.SeatHandle + " (" + item.SeatSession + ")"
@@ -170,11 +170,15 @@ func FoldDialogOverlayRevision(m *Model) {
 		ID, Digest, NoAnswer string
 		Blocking             bool
 	}
+	previous := m.OverlayRevision
+	if m.dialogOverlayFolded {
+		previous = m.dialogOverlayBase
+	}
 	state := struct {
 		Previous   string
 		Incomplete bool
 		Cards      []card
-	}{Previous: m.OverlayRevision, Incomplete: m.Inbox.DialogsUnavailable}
+	}{Previous: previous, Incomplete: m.Inbox.DialogsUnavailable}
 	for _, item := range m.Inbox.Items {
 		if !strings.HasPrefix(item.ID, "agent-dialog/") {
 			continue
@@ -189,6 +193,7 @@ func FoldDialogOverlayRevision(m *Model) {
 	mac := hmac.New(sha256.New, m.labelKey)
 	_, _ = mac.Write(raw)
 	m.OverlayRevision = "sha256:" + hex.EncodeToString(mac.Sum(nil))
+	m.dialogOverlayBase, m.dialogOverlayFolded = previous, true
 }
 
 func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
@@ -217,7 +222,7 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: item.Digest, Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
 	if class == dialog.BoardAnswerQuestion {
 		owner.Kind, owner.Title = "question", req.Text
-		owner.Summary = "Answer the agent's question here or in its terminal."
+		owner.Summary = req.Text
 		owner.NoAnswer = ""
 		for _, option := range req.Options {
 			owner.Options = append(owner.Options, OwnerOption{Label: option.Label})

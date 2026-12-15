@@ -23,20 +23,22 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 		req   dialog.Request
 		class string
 	}{
-		{name: "claude question", class: "question", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Which database?", FreeText: true,
+		{name: "claude question", class: "question", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Which database?", FreeText: true, QuestionCount: 1,
 			Options: []dialog.Option{{N: 1, Label: "Postgres", Value: "Postgres"}, {N: 2, Label: "SQLite", Value: "SQLite"}}}},
 		{name: "claude permission", class: "deny", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindPermission, Tool: "Bash", Text: "run ls", Options: []dialog.Option{allow, deny}}},
-		{name: "codex question", class: "question", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: "Branch: Which branch?", FreeText: true}},
+		{name: "codex question", class: "question", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: "Branch: Which branch?", FreeText: true, QuestionCount: 1}},
 		{name: "codex mcp form", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "mcp_elicitation", Text: "MCP server db asks: Log in\nform: private schema", FreeText: true,
 			Options: []dialog.Option{{N: 1, Label: "Accept", Scope: dialog.ScopeOnce}, {N: 2, Label: "Decline", Deny: true, Scope: dialog.ScopeOnce}, {N: 3, Label: "Cancel"}}}},
-		{name: "codex multi question", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: "First question\nSecond question\nReply with one line per question, in order.", FreeText: true}},
+		{name: "codex multi question", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: "First question\nSecond question\nReply with one line per question, in order.", FreeText: true, QuestionCount: 2}},
+		{name: "codex long multi question", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindQuestion, Tool: "request_user_input", Text: strings.Repeat("q", 65<<10), FreeText: true, QuestionCount: 2}},
+		{name: "claude multi question", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "First?\nSecond?", FreeText: true, QuestionCount: 2}},
 		{name: "codex cancel without decline", class: "terminal", req: dialog.Request{Harness: "codex", Kind: dialog.HistoryKindPermission, Tool: "exec", Text: "$ ls", Options: []dialog.Option{allow, {N: 2, Label: "Cancel turn", Value: "cancel", Deny: true}}}},
 		{name: "acp reject once", class: "deny", req: dialog.Request{Harness: "acp", Kind: dialog.HistoryKindPermission, Text: "private tool body", Tool: "private call title", Options: []dialog.Option{allow, {N: 2, Label: "private reject label", Deny: true, Scope: dialog.ScopeOnce}}}},
 		{name: "acp reject always", class: "terminal", req: dialog.Request{Harness: "acp", Kind: dialog.HistoryKindPermission, Text: "build", Tool: "build", Options: []dialog.Option{allow, {N: 2, Label: "Reject always", Deny: true, Scope: dialog.ScopeAlways}}}},
 		{name: "acp cancel", class: "terminal", req: dialog.Request{Harness: "acp", Kind: dialog.HistoryKindPermission, Text: "build", Tool: "build", Options: []dialog.Option{allow, {N: 2, Label: "Cancel"}}}},
 		{name: "pi prompt id gate", class: "terminal", req: dialog.Request{Harness: "pi", Kind: dialog.HistoryKindPermission, Text: "allow this?", PromptID: "p-0123456789abcdef0123456789abcdef", Options: []dialog.Option{{N: 1, Label: "Allow"}, {N: 2, Label: "Deny", Deny: true}}}},
 		{name: "mail prompt", class: "terminal", req: dialog.Request{Harness: "pi", Text: "continue?", Options: []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No", Deny: true}}}},
-		{name: "ambiguous display labels", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Pick", FreeText: true,
+		{name: "ambiguous display labels", class: "terminal", req: dialog.Request{Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Pick", FreeText: true, QuestionCount: 1,
 			Options: []dialog.Option{{N: 1, Label: "A\nB"}, {N: 2, Label: "A?B"}}}},
 	}
 	for _, row := range rows {

@@ -49,7 +49,7 @@ func TestDialogCardsSkipsUnreadableBinding(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	if err := dialog.Open(goodDir, dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "session-z-good", Kind: dialog.HistoryKindQuestion,
-		Text: "Good question", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, Options: []dialog.Option{{N: 1, Label: "Yes"}}}); err != nil {
+		Text: "Good question", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, QuestionCount: 1, Options: []dialog.Option{{N: 1, Label: "Yes"}}}); err != nil {
 		t.Fatal(err)
 	}
 	model := verifiedDialogSourceModel(base, now)
@@ -73,7 +73,7 @@ func TestDialogCardsBindingIdentityMismatchIsTerminalOnly(t *testing.T) {
 			}
 			now := time.Now().UTC()
 			req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "session-bound", Kind: dialog.HistoryKindQuestion,
-				Text: "Wrong identity", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, Options: []dialog.Option{{N: 1, Label: "Yes"}}}
+				Text: "Wrong identity", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, QuestionCount: 1, Options: []dialog.Option{{N: 1, Label: "Yes"}}}
 			if mismatch == "harness" {
 				req.Harness = "codex"
 				req.Tool = "request_user_input"
@@ -97,6 +97,60 @@ func TestDialogCardsBindingIdentityMismatchIsTerminalOnly(t *testing.T) {
 	}
 }
 
+func TestDialogCardsUsesVerifiedRosterSeat(t *testing.T) {
+	base := t.TempDir()
+	sessionRoot := filepath.Join(base, "sess")
+	if err := os.MkdirAll(sessionRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	if err := binding.WriteNamed(binding.Binding{Name: "alice-native", Root: sessionRoot, Target: "claude:alice", Harness: "claude", NativeSession: "native-alice", BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := dialog.DirFor("alice-native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	open := func(text, prompt string) {
+		t.Helper()
+		if err := dialog.Open(dir, dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "native-alice", Kind: dialog.HistoryKindQuestion,
+			Text: text, PromptID: prompt, OpenedAt: now.Add(-10 * time.Minute), FreeText: true, QuestionCount: 1, Options: []dialog.Option{{N: 1, Label: "Yes"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open("First question", "p-one")
+	model := func() board.Model {
+		m := board.Build(board.Input{Config: board.DefaultConfig(), Now: now, Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+			Status: board.StatusOK, ObservedAt: now,
+			AMQ:    &board.AMQContext{BaseRoot: base, Sessions: []board.SessionInfo{{Name: "sess", Path: sessionRoot}}, Conversations: []board.Conversation{{Session: "sess", Handle: "alice", Provider: "claude", ID: "native-alice", State: "ready"}}},
+			Roster: []board.RosterEntry{{Session: "sess", Handle: "alice", ValidHandle: true, Counted: true, Dialog: &board.RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), PromptID: "p-one"}}},
+		}}}})
+		m.BaseRoot = base
+		return m
+	}
+	first := model()
+	if err := dialogCards(t.Context(), &first, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Inbox.Items) != 1 || first.Inbox.Items[0].Title != "First question" || first.Inbox.Items[0].From != "alice" {
+		t.Fatalf("exact prompt did not replace its roster seat: %+v", first.Inbox.Items)
+	}
+	open("Second question", "p-two")
+	second := model()
+	if err := dialogCards(t.Context(), &second, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Inbox.Items) != 2 {
+		t.Fatalf("second prompt restored the replaced seat card: %+v", second.Inbox.Items)
+	}
+	for _, item := range second.Inbox.Items {
+		if item.ID == "dialog/sess/alice" {
+			t.Fatalf("replaced seat card returned: %+v", second.Inbox.Items)
+		}
+	}
+}
+
 func TestDialogCardsRejectsCleanedPathMembershipFallback(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
@@ -107,7 +161,7 @@ func TestDialogCardsRejectsCleanedPathMembershipFallback(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	if err := dialog.Open(dir, dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion,
-		Text: "Forged question", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, Options: []dialog.Option{{N: 1, Label: "Yes"}}}); err != nil {
+		Text: "Forged question", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, QuestionCount: 1, Options: []dialog.Option{{N: 1, Label: "Yes"}}}); err != nil {
 		t.Fatal(err)
 	}
 	model := verifiedDialogSourceModel(base, now)

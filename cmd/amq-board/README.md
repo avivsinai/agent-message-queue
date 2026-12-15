@@ -336,7 +336,7 @@ Correcting the trailer restores the normal joined card.
 ## Inbox
 
 After `dialog_wait`, supported Claude and Codex single-question dialogs show
-their ordinary options and free-text answer control. Claude, Codex and ACP
+their ordinary options and free-text answer control. Claude and Codex
 permission requests offer Deny only when that option has one-shot scope. One
 shared producer-shape classifier controls both the card and the writer. MCP
 forms, multi-question forms, cancellation, persistent denial, Pi gate prompts,

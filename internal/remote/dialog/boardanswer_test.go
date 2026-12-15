@@ -42,6 +42,9 @@ func openBoardAnswerDialog(t *testing.T, dir string, req dialog.Request) string 
 	}
 	if req.Kind == dialog.HistoryKindQuestion {
 		req.FreeText = true
+		if req.QuestionCount == 0 {
+			req.QuestionCount = 1
+		}
 	}
 	if req.Kind == dialog.HistoryKindPermission && req.Tool == "" {
 		req.Tool = "Bash"

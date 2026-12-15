@@ -34,7 +34,7 @@ func TestOpenDialogsKeepsGoodSiblingWhenOneRequestIsCorrupt(t *testing.T) {
 			dir := t.TempDir()
 			now := time.Now().UTC()
 			badID, goodID := dialog.NewID(), dialog.NewID()
-			openBoardDialog(t, dir, dialog.Request{ID: goodID, Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose one", OpenedAt: now, FreeText: true,
+			openBoardDialog(t, dir, dialog.Request{ID: goodID, Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose one", OpenedAt: now, FreeText: true, QuestionCount: 1,
 				Options: []dialog.Option{{N: 1, Label: "One"}, {N: 2, Label: "Two"}}})
 			switch corruption {
 			case "request":
@@ -71,7 +71,7 @@ func TestOpenDialogsKeepsGoodSiblingWhenOneRequestIsCorrupt(t *testing.T) {
 func TestAttachDialogsProjectsOnlyMinimalCardFacts(t *testing.T) {
 	now := time.Now().UTC()
 	question := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion,
-		Text: "Which database?", OpenedAt: now.Add(-10 * time.Minute), PromptID: "p-0123456789abcdef0123456789abcdef", FreeText: true,
+		Text: "Which database?", OpenedAt: now.Add(-10 * time.Minute), PromptID: "p-0123456789abcdef0123456789abcdef", FreeText: true, QuestionCount: 1,
 		Options: []dialog.Option{{N: 1, Label: "Postgres"}, {N: 2, Label: "SQLite"}}}
 	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{
 		ID: "dialog//agent", Kind: "prompt", Title: "old prompt", dialogPromptID: question.PromptID,
@@ -97,6 +97,23 @@ func TestAttachDialogsProjectsOnlyMinimalCardFacts(t *testing.T) {
 		!strings.Contains(page.String(), `data-dialog-option="2"`) ||
 		!strings.Contains(page.String(), `data-dialog-digest="sha256:private-request-digest"`) {
 		t.Fatalf("question controls or privacy are wrong: %s", page.String())
+	}
+}
+
+func TestAttachDialogsQuestionShowsFullText(t *testing.T) {
+	now := time.Now().UTC()
+	ending := "drop the users table?"
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion,
+		Text: strings.Repeat("a", 340) + ending, OpenedAt: now.Add(-10 * time.Minute), FreeText: true, QuestionCount: 1,
+		Options: []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No"}}}
+	model := Model{GeneratedAt: now, Config: DefaultConfig()}
+	AttachDialogs(&model, []DialogItem{{ID: req.ID, Request: req, Digest: "sha256:private-request-digest"}})
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "fixture", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), ending) {
+		t.Fatalf("page hid the end of the question: %s", page.String())
 	}
 }
 
@@ -159,7 +176,7 @@ func TestAttachDialogsTerminalOnlyRequestKeepsBlockingSeatCard(t *testing.T) {
 
 func TestLiveDialogOverlayDoesNotMutateCachedBase(t *testing.T) {
 	now := time.Now().UTC()
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose", FreeText: true, OpenedAt: now.Add(-10 * time.Minute),
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose", FreeText: true, QuestionCount: 1, OpenedAt: now.Add(-10 * time.Minute),
 		Options: []dialog.Option{{N: 1, Label: "One"}}}
 	open := true
 	base := Model{Generation: 1, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{
@@ -200,12 +217,35 @@ func TestLiveDialogOverlayDoesNotMutateCachedBase(t *testing.T) {
 	}
 }
 
+func TestFoldDialogOverlayRevisionTracksDigestAndNote(t *testing.T) {
+	model := Model{OverlayRevision: "owner", Inbox: Inbox{Items: []OwnerItem{{
+		ID: "agent-dialog/d-0123456789abcdef0123456789abcdef", NoAnswer: "", dialog: &InboxDialog{Digest: "sha256:one"},
+	}}}}
+	FoldDialogOverlayRevision(&model)
+	first := model.OverlayRevision
+	FoldDialogOverlayRevision(&model)
+	if model.OverlayRevision != first {
+		t.Fatalf("identical fold changed revision: %q -> %q", first, model.OverlayRevision)
+	}
+	model.Inbox.Items[0].dialog.Digest = "sha256:two"
+	FoldDialogOverlayRevision(&model)
+	if model.OverlayRevision == first {
+		t.Fatal("digest-only change did not advance revision")
+	}
+	second := model.OverlayRevision
+	model.Inbox.Items[0].NoAnswer = DialogTerminalReason
+	FoldDialogOverlayRevision(&model)
+	if model.OverlayRevision == second {
+		t.Fatal("NoAnswer-only change did not advance revision")
+	}
+}
+
 func TestAttachDialogsKeepsUnmatchedParentPrompt(t *testing.T) {
 	now := time.Now().UTC()
 	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{
 		ID: "dialog/parent/agent", Kind: "prompt", Title: "agent waits on a prompt", Blocking: true, dialogPromptID: "p-parent",
 	}}}}
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Subagent question", FreeText: true,
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Subagent question", FreeText: true, QuestionCount: 1,
 		OpenedAt: now.Add(-10 * time.Minute), PromptID: "p-child", Options: []dialog.Option{{N: 1, Label: "One"}}}
 	AttachDialogs(&model, []DialogItem{{ID: req.ID, SeatSession: "parent", SeatHandle: "agent", Request: req, Digest: "sha256:digest"}})
 	if len(model.Inbox.Items) != 2 {
@@ -223,7 +263,7 @@ func TestAttachDialogsKeepsUnmatchedParentPrompt(t *testing.T) {
 func TestAttachDialogsDedupesOnlyExactScopedPrompt(t *testing.T) {
 	now := time.Now().UTC()
 	question := func(id, prompt string) DialogItem {
-		req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: id, FreeText: true,
+		req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: id, FreeText: true, QuestionCount: 1,
 			OpenedAt: now.Add(-10 * time.Minute), PromptID: prompt, Options: []dialog.Option{{N: 1, Label: "One"}}}
 		return DialogItem{ID: req.ID, SeatSession: "scope", SeatHandle: "agent", Request: req, Digest: "sha256:digest"}
 	}
@@ -275,7 +315,7 @@ func TestAttachDialogsShowsSessionForRepeatedHandles(t *testing.T) {
 	model := Model{GeneratedAt: now, Config: DefaultConfig()}
 	var items []DialogItem
 	for _, session := range []string{"one", "two"} {
-		req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose " + session, FreeText: true,
+		req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose " + session, FreeText: true, QuestionCount: 1,
 			OpenedAt: now.Add(-10 * time.Minute), Options: []dialog.Option{{N: 1, Label: "One"}}}
 		items = append(items, DialogItem{ID: req.ID, SeatSession: session, SeatHandle: "agent", Request: req, Digest: "sha256:digest"})
 	}
@@ -293,7 +333,7 @@ func TestAttachDialogsShowsSessionForRepeatedHandles(t *testing.T) {
 
 func TestAttachDialogsHonorsDialogWait(t *testing.T) {
 	now := time.Now().UTC()
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose", OpenedAt: now.Add(-time.Minute), FreeText: true,
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Choose", OpenedAt: now.Add(-time.Minute), FreeText: true, QuestionCount: 1,
 		Options: []dialog.Option{{N: 1, Label: "One"}}}
 	item := DialogItem{ID: req.ID, SeatHandle: "agent", Request: req, Digest: "sha256:private-request-digest"}
 	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{ID: "dialog//agent", Kind: "prompt", Title: "existing prompt"}}}}

@@ -1,8 +1,10 @@
 package codex
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,8 +196,17 @@ func TestReusedRequestIDAfterOwnAnswerIsShown(t *testing.T) {
 
 func TestBoardClassificationRejectsNativeMultiQuestionAndCancel(t *testing.T) {
 	h := newDialogHarness(t, "cx")
-	h.srv.sendServerRequest(t, "20", methodToolUserInput, `{"threadId":"t1","turnId":"tui-1","itemId":"u2","questions":[{"id":"first","question":"First?"},{"id":"second","question":"Second?"}]}`)
+	params, err := json.Marshal(map[string]any{"threadId": "t1", "turnId": "tui-1", "itemId": "u2", "questions": []any{
+		map[string]any{"id": "first", "question": strings.Repeat("q", 65<<10)}, map[string]any{"id": "second", "question": "Second?"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.srv.sendServerRequest(t, "20", methodToolUserInput, string(params))
 	multi := h.opened("")
+	if strings.Contains(multi.Text, "Reply with one line per question") {
+		t.Fatal("test shape did not exercise the truncated marker")
+	}
 	if dialog.ClassifyBoardRequest(multi) != dialog.BoardAnswerTerminal {
 		t.Fatalf("native multi-question form is board-answerable: %+v", multi)
 	}

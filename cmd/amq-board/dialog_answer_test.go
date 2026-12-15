@@ -40,7 +40,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "http-session", Kind: kind, Text: "Which database?", OpenedAt: now.Add(-10 * time.Minute), FreeText: true,
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "http-session", Kind: kind, Text: "Which database?", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, QuestionCount: 1,
 		Options: []dialog.Option{{N: 1, Label: "Postgres"}, {N: 2, Label: "SQLite"}}}
 	if kind == dialog.HistoryKindPermission {
 		req.Text = "$ private-tool-input"
@@ -89,6 +89,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 			return build(ctx)
 		}, Logf: func(string, ...any) {}}
 	live.Refresh(t.Context(), false)
+	live.ReadRequests()
 	return dialogHTTPFixture{handler: live.Handler("read", actionHost), dir: dir, id: req.ID, item: "agent-dialog/" + req.ID, digest: items[0].Digest}
 }
 
@@ -104,6 +105,17 @@ func (f dialogHTTPFixture) post(t *testing.T, fields map[string]string) *httptes
 	r.Header.Set("X-AMQ-Write-Token", "fixture-write-authority")
 	w := httptest.NewRecorder()
 	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+func (f dialogHTTPFixture) get(t *testing.T, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "http://"+actionHost+path, nil)
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", path, w.Code, w.Body.String())
+	}
 	return w
 }
 
@@ -175,6 +187,37 @@ func TestDialogHTTPFreeTextLimitAndControls(t *testing.T) {
 				requireDialogHTTPNoAnswer(t, f)
 			}
 		})
+	}
+}
+
+func TestDialogOverlayRevisionFollowsBindingAndEmbeddedPage(t *testing.T) {
+	f := newDialogHTTPFixture(t, dialog.HistoryKindQuestion)
+	readRevision := func() (string, string) {
+		t.Helper()
+		var pane struct {
+			OverlayRevision string `json:"overlay_revision"`
+		}
+		if err := json.Unmarshal(f.get(t, "/read/pane.json").Body.Bytes(), &pane); err != nil || pane.OverlayRevision == "" {
+			t.Fatalf("pane overlay = %q, %v", pane.OverlayRevision, err)
+		}
+		page := f.get(t, "/read/").Body.String()
+		if !strings.Contains(page, `"overlay_revision":"`+pane.OverlayRevision+`"`) {
+			t.Fatalf("embedded page lacks dialog overlay %q", pane.OverlayRevision)
+		}
+		return pane.OverlayRevision, page
+	}
+	first, firstPage := readRevision()
+	bound, err := binding.ReadNamed("dialog-http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound.Harness = "codex"
+	if err := binding.WriteNamed(bound); err != nil {
+		t.Fatal(err)
+	}
+	second, secondPage := readRevision()
+	if first == second {
+		t.Fatalf("binding-only dialog change kept overlay revision %q; first terminal=%t second terminal=%t", first, strings.Contains(firstPage, "Agent dialog needs"), strings.Contains(secondPage, "Agent dialog needs"))
 	}
 }
 
