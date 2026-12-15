@@ -108,7 +108,8 @@ jobs:
   # Cross-compilation cannot exercise the bug: os.Root.Rename on Windows is
   # handle-based and lets every concurrent claimer succeed. Scope stays
   # focused on the claim path; the broader suite has known unrelated Windows
-  # failures tracked separately.
+  # failures tracked separately. The job also runs internal/testenv to cover
+  # the private test home on native Windows.
   windows-claim-test:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -119,6 +120,13 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Private test home isolation
+        shell: pwsh
+        run: |
+          $env:TMP = Join-Path $env:RUNNER_TEMP "amq-testenv"
+          $env:TEMP = $env:TMP
+          New-Item -ItemType Directory -Force $env:TMP | Out-Null
+          go test ./internal/testenv -count=1
       # Focused regex, not the full fsq suite. read/monitor/DLQ capture all
       # claim through the same MoveNewToCur primitive proven here.
       - name: Claim primitive and maildir contracts

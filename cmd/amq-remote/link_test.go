@@ -32,6 +32,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // link remove retires the sink and deletes the device key; afterwards the
@@ -291,11 +292,7 @@ func TestLinkKeysAddAcceptsTheTypedKey(t *testing.T) {
 func TestLinkRefusesAnOlderRunningEndpoint(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // link add checks the machine root and AM_ROOT for the name
 	t.Setenv("AM_ROOT", "")
-	root, err := os.MkdirTemp("", "aro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testenv.ShortSocketDir(t, "aro")
 	stateDir := filepath.Join(root, stateDirName)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -336,11 +333,7 @@ func TestLinkStatusNamesAShareWhoseSessionChanged(t *testing.T) {
 	// A unit test of linkShareState, not of the link status row. The root is
 	// short (os.MkdirTemp("")) because the endpoint's unix socket lives under
 	// it and macOS caps socket paths at 104 bytes.
-	root, err := os.MkdirTemp("", "arsc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testenv.ShortSocketDir(t, "arsc")
 	bindDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

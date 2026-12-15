@@ -11,6 +11,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
+func TestRepeatedWatchFallbackUsesCadenceNeutralReason(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	run, _ := watchFixture(t)
+	now := time.Date(2026, 12, 14, 21, 35, 0, 0, time.UTC)
+	s := &eventScheduler{run: run, now: func() time.Time { return now },
+		log: func(format string, args ...any) { _, _ = fmt.Fprintf(&log, format, args...) }}
+	s.failCause("directory watch unavailable")
+	for _, offset := range []time.Duration{0, 5 * time.Second, 10 * time.Second} {
+		s.recordFallback(now.Add(offset), "directory watch failed")
+	}
+	if strings.Contains(log.String(), "each minute") || !strings.Contains(log.String(), "full passes retry until it works again") {
+		t.Fatalf("watch failure claims a cadence: %q", log.String())
+	}
+	results := run.withWatcherHealth(nil)
+	if len(results) != 1 || results[0].Result.Detail != "repeated full passes: directory watch failed" {
+		t.Fatalf("fallback reason = %+v", results)
+	}
+}
+
 // Regression for the observed fallback storm: three fallbacks in one hour
 // become one visible source fact with the log reason, not repeated health rows.
 func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
@@ -23,14 +43,14 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 	for _, offset := range []int{0, 40, 61, 62} {
 		s.recordFallback(now.Add(time.Duration(offset)*time.Minute), "directory watch failed: permission denied")
 	}
-	if strings.Count(log.String(), "full pass runs each minute") != 1 {
+	if strings.Count(log.String(), "repeated full passes") != 1 {
 		t.Fatalf("health transition count = %q", log.String())
 	}
 	results := run.withWatcherHealth(nil)
 	if len(results) != 1 || results[0].Name != "board-watcher" || results[0].Result.Status != board.StatusDegraded {
 		t.Fatalf("watcher source = %+v", results)
 	}
-	if got := results[0].Result.Detail; !strings.Contains(got, "full pass runs each minute: directory watch failed: permission denied") {
+	if got := results[0].Result.Detail; !strings.Contains(got, "repeated full passes: directory watch failed: permission denied") {
 		t.Fatalf("source reason = %q", got)
 	}
 	if !s.nextPass.Equal(now.Add(62 * time.Minute)) {
@@ -41,7 +61,7 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 	if err := board.WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"board-watcher", "full pass runs each minute: directory watch failed: permission denied"} {
+	for _, want := range []string{"board-watcher", "repeated full passes: directory watch failed: permission denied"} {
 		if !strings.Contains(html.String(), want) {
 			t.Errorf("Sources page lacks %q", want)
 		}
@@ -59,7 +79,7 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 	served := published.ProjectFresh(board.DefaultConfig(), now, "test", run.store.Freshness())
 	found := false
 	for _, result := range served.Sources {
-		if result.Name == "board-watcher" && result.Detail == "full pass runs each minute: directory watch failed: permission denied" {
+		if result.Name == "board-watcher" && result.Detail == "repeated full passes: directory watch failed: permission denied" {
 			found = true
 		}
 	}

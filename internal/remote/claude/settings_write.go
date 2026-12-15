@@ -79,7 +79,7 @@ var hookKinds = map[string]hookKind{
 		shape: func(in *HookOptIn) **HookShape { return &in.Prompt }, removed: func(in *HookOptIn) *bool { return &in.PromptRemoved },
 		ownerOnly: true},
 	HookGate: {specs: gateSpecs(), binRe: gateHookBinRe, conditional: func(cmd string) bool {
-		return strings.Contains(cmd, " else "+gateHookMarker+"exec ")
+		return strings.Contains(cmd, " else "+gateHookMarker+"exec ") || strings.Contains(cmd, " claude gate-hook || :; fi")
 	}, entry: gateHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Gate }, removed: func(in *HookOptIn) *bool { return &in.GateRemoved },
 		ownerOnly: true},

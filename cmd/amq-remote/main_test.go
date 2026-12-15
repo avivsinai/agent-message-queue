@@ -32,6 +32,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/remote/sender"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // The amq-remote CLI shipped with no tests at all, while documenting a precise
@@ -100,35 +101,21 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_TEST_HELPER_UP611132") == "1" {
 		os.Exit(m.Run())
 	}
-	home, err := os.MkdirTemp("", "amqr-home")
-	if err == nil {
-		home, err = filepath.EvalSymlinks(home)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	_ = os.Setenv("HOME", home)
 	// No claude on PATH: doctor asks the installed Claude Code for its
 	// version once per process, and the developer's must not decide a test.
 	_ = os.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-	for _, name := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", binding.EnvPath,
-		"AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_ME"} {
-		_ = os.Unsetenv(name)
-	}
-	code := m.Run()
-	_ = os.RemoveAll(home)
-	var leaked []string
-	for _, dir := range append(tempRoots.paths, home) {
-		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-			leaked = append(leaked, dir)
+	testenv.RunWithPrivateHome(m, func() {
+		var leaked []string
+		for _, dir := range tempRoots.paths {
+			if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+				leaked = append(leaked, dir)
+			}
 		}
-	}
-	if len(leaked) > 0 {
-		fmt.Fprintf(os.Stderr, "amq-remote tests left temp directories they made: %s\n", strings.Join(leaked, ", "))
-		code = 1
-	}
-	os.Exit(code)
+		if len(leaked) > 0 {
+			fmt.Fprintf(os.Stderr, "amq-remote tests left temp directories they made: %s\n", strings.Join(leaked, ", "))
+			os.Exit(1)
+		}
+	})
 }
 
 // tempRoots lists every temporary root this test process made, so the
@@ -142,10 +129,7 @@ var tempRoots struct {
 // it), removes it when the test ends, and records it for TestMain.
 func tempRoot(t *testing.T, prefix string) string {
 	t.Helper()
-	root, err := os.MkdirTemp("", prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testenv.ShortSocketDir(t, prefix)
 	tempRoots.Lock()
 	tempRoots.paths = append(tempRoots.paths, root)
 	tempRoots.Unlock()

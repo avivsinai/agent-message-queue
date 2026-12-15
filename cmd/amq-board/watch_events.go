@@ -17,6 +17,7 @@ import (
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
@@ -33,13 +34,14 @@ type watchDirectories struct {
 	Paths                []string
 	Agents               map[string]bool
 	Mailboxes            map[string]bool
+	OwnerInboxes         map[string]bool
 	Requests             string
 }
 
 // WatchDirectories returns only canonical queue directories already named
 // by the publication and the pinned route. It never scans arbitrary roots.
 func WatchDirectories(state board.Snapshot, root boardContext, current string) (watchDirectories, error) {
-	answer := watchDirectories{Agents: map[string]bool{}, Mailboxes: map[string]bool{}, Requests: filepath.Join(current, refreshRequestDir)}
+	answer := watchDirectories{Agents: map[string]bool{}, Mailboxes: map[string]bool{}, OwnerInboxes: map[string]bool{}, Requests: filepath.Join(current, refreshRequestDir)}
 	if state.BaseRoot == "" || root.BaseRoot != state.BaseRoot {
 		return answer, errors.New("watch roots do not match the pinned publication")
 	}
@@ -158,6 +160,10 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			}
 			mailbox := fsq.AgentBase(sessionRoot, seat.Handle)
 			answer.Mailboxes[mailbox] = true
+			if seat.Handle == thread.HumanHandle {
+				answer.OwnerInboxes[fsq.AgentInboxNew(sessionRoot, seat.Handle)] = true
+				answer.OwnerInboxes[fsq.AgentInboxCur(sessionRoot, seat.Handle)] = true
+			}
 			// Presence and a prompt marker are direct children of the mailbox.
 			// Directory watches do not observe those files from their parent.
 			if err := addExisting(mailbox); err != nil {
@@ -236,6 +242,7 @@ type watchTiming struct {
 	lastEventPass time.Time
 	debounceUntil time.Time
 	pending       bool
+	ownerFast     bool
 }
 
 func (t *watchTiming) changed(now time.Time, membership bool) {
@@ -247,8 +254,16 @@ func (t *watchTiming) changed(now time.Time, membership bool) {
 	}
 }
 
+func (t *watchTiming) ownerChanged(now time.Time) {
+	t.changed(now, false)
+	t.ownerFast = true
+}
+
 func (t watchTiming) ready(now time.Time) bool {
-	return t.pending && !now.Before(t.debounceUntil) && now.Sub(t.lastEventPass) >= watchEventGap
+	if !t.pending || now.Before(t.debounceUntil) {
+		return false
+	}
+	return t.ownerFast || now.Sub(t.lastEventPass) >= watchEventGap
 }
 
 func (t watchTiming) next() time.Time {
@@ -256,7 +271,7 @@ func (t watchTiming) next() time.Time {
 		return time.Time{}
 	}
 	at := t.debounceUntil
-	if start := t.lastEventPass.Add(watchEventGap); start.After(at) {
+	if start := t.lastEventPass.Add(watchEventGap); !t.ownerFast && start.After(at) {
 		at = start
 	}
 	return at
@@ -284,6 +299,7 @@ type eventScheduler struct {
 	mailboxFacts map[string]mailboxFacts
 	timing       watchTiming
 	mailboxes    map[string]bool
+	ownerInboxes map[string]bool
 	fallbacks    []watchFallback
 	nextPass     time.Time
 	nextFloor    time.Time
@@ -301,7 +317,7 @@ type watchFallback struct {
 	cause string
 }
 
-// recordFallback turns three minute-scale fallbacks in one hour into one
+// recordFallback turns three fallbacks in one hour into one
 // retained board source fact. The immediate pass publishes that fact rather
 // than waiting for another fallback; a later storm updates the same source.
 func (s *eventScheduler) recordFallback(now time.Time, cause string) {
@@ -315,7 +331,7 @@ func (s *eventScheduler) recordFallback(now time.Time, cause string) {
 		return
 	}
 	s.fallbacks = s.fallbacks[:0]
-	detail := "full pass runs each minute: " + cause
+	detail := "repeated full passes: " + cause
 	s.report("amq-board: %s\n", detail)
 	s.run.setWatcherHealth(board.NamedResult{Name: "board-watcher", Result: board.Result{
 		Status: board.StatusDegraded, ObservedAt: now, Detail: detail,
@@ -334,7 +350,7 @@ func (s *eventScheduler) failCause(cause string) {
 		return
 	}
 	s.lastCause = cause
-	s.report("amq-board: directory watch unavailable; a full pass runs each minute until it works again: %s\n", cause)
+	s.report("amq-board: directory watch unavailable; full passes retry until it works again: %s\n", cause)
 }
 
 func causeOfWatchError(err error) string {
@@ -381,6 +397,10 @@ func readMailboxFacts(path string) (mailboxFacts, error) {
 
 func (s *eventScheduler) changed(path string) {
 	path = filepath.Clean(path)
+	if s.ownerInboxes[path] {
+		s.timing.ownerChanged(s.now())
+		return
+	}
 	if s.mailboxes[path] {
 		facts, err := readMailboxFacts(path)
 		if err == nil {
@@ -422,6 +442,7 @@ func (s *eventScheduler) closeWatch() {
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
 	s.watchPaths, s.mailboxes, s.mailboxFacts = nil, nil, nil
+	s.ownerInboxes = nil
 	s.validated = nil
 }
 
@@ -465,6 +486,7 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		// only the currently open, previously validated watcher and ordinary
 		// event cadence; the next complete source pass reconciles membership.
 		s.mailboxes = s.validated.dirs.Mailboxes
+		s.ownerInboxes = s.validated.dirs.OwnerInboxes
 		return nil
 	}
 	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
@@ -485,11 +507,13 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 			return errors.New("AMQ session membership is incomplete without a validated watch for this root and identity")
 		}
 		s.mailboxes = s.validated.dirs.Mailboxes
+		s.ownerInboxes = s.validated.dirs.OwnerInboxes
 		return nil
 	}
 	if s.watcher != nil && s.validated != nil && sameWatchRoot(s.validated.root, root, state) && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
 		s.lastCause = ""
 		s.mailboxes = dirs.Mailboxes
+		s.ownerInboxes = dirs.OwnerInboxes
 		s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
 		return nil
 	}
@@ -500,6 +524,7 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 	}
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
 	s.watchPaths, s.mailboxes = dirs.Paths, dirs.Mailboxes
+	s.ownerInboxes = dirs.OwnerInboxes
 	s.lastCause = ""
 	s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
 	return nil
@@ -559,6 +584,7 @@ func (s *eventScheduler) reopenValidated() error {
 	s.validated = validated
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
 	s.watchPaths, s.mailboxes = validated.dirs.Paths, validated.dirs.Mailboxes
+	s.ownerInboxes = validated.dirs.OwnerInboxes
 	s.lastCause = ""
 	return nil
 }
@@ -675,6 +701,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.timing.lastEventPass = now
 			}
 			s.timing.pending = false
+			s.timing.ownerFast = false
 			if err == nil {
 				// Capture before source reads: an event arriving during this pass
 				// compares to the old state and requests the next acquisition.
