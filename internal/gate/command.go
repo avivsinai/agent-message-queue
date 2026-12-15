@@ -14,13 +14,26 @@ import (
 )
 
 func classify(policy Policy, facts Facts) (match, error) {
+	if facts.directoryChain == 0 {
+		if DirectoryChainTrusted(facts) {
+			facts.directoryChain = 1
+		} else {
+			facts.directoryChain = -1
+		}
+	}
 	var matches []match
 	if policy.defaultsEnabled() {
 		if command, ok, err := bashCommand(facts); err != nil {
 			return match{}, err
 		} else if ok {
+			directoryChanges := 0
 			for _, words := range splitCommands(command) {
-				matches = append(matches, classifyWords(words, policy, facts)...)
+				matches = append(matches, classifyWords(words, policy, facts, &directoryChanges)...)
+			}
+			if directoryChanges > 0 && mentionsCDPATH(command) && cdpathSensitiveDirectoryChange(command) {
+				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
+			} else if AmbientCDPATHTargetChangesDecision(facts) {
+				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
 			}
 		}
 		if externalWrite(facts.ToolName) {
@@ -84,11 +97,11 @@ func bashCommand(facts Facts) (string, bool, error) {
 	return input.Command, true, nil
 }
 
-func classifyWords(words []string, policy Policy, facts Facts) []match {
-	return classifyWordsAtDepth(words, policy, facts, 0)
+func classifyWords(words []string, policy Policy, facts Facts, directoryChanges *int) []match {
+	return classifyWordsAtDepth(words, policy, facts, 0, directoryChanges)
 }
 
-func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int) []match {
+func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int, directoryChanges *int) []match {
 	if len(words) == 0 {
 		return nil
 	}
@@ -136,7 +149,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				out = append(out, match{action: "branch_delete_outside_worktree", target: "git branch"})
 			}
 			if command.name == "rm" {
-				if outside, err := deletionPaths(command.args, facts); err != nil || outside {
+				if outside, err := deletionPaths(command.args, facts, *directoryChanges > 0); err != nil || outside {
 					out = append(out, match{action: "file_delete_outside_worktree", target: "git rm"})
 				}
 			}
@@ -144,7 +157,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			if parameterExpansion(part[1:]) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
-			if outside, err := deletionPaths(part[1:], facts); err != nil || outside {
+			if outside, err := deletionPaths(part[1:], facts, *directoryChanges > 0); err != nil || outside {
 				out = append(out, match{action: "file_delete_outside_worktree", target: part[0]})
 			}
 		case "curl", "wget":
@@ -171,7 +184,9 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				}
 			}
 		case "cd", "pushd":
-			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsidePath(part[1], facts)) {
+			operand, hasOperand, validOperand := directoryOperand(part)
+			*directoryChanges++
+			if !validOperand || !hasOperand || operand == "-" || strings.HasPrefix(operand, "+") || outsideDirectory(operand, facts) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
 			}
 		case "eval":
@@ -181,7 +196,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 					break
 				}
 			}
-			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
+			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts, directoryChanges)...)
 		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
 			if parameterExpansion(part[1:]) {
 				out = append(out, match{action: "unverified_shell", target: part[0]})
@@ -194,7 +209,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			interpreterFacts.Checkout = CheckoutUnknown
 			var nested []match
 			for _, script := range payloads {
-				nested = append(nested, classifyInline(script, part[0], depth, policy, interpreterFacts)...)
+				nested = append(nested, classifyInline(script, part[0], depth, policy, interpreterFacts, directoryChanges)...)
 			}
 			out = append(out, nested...)
 			if hasCode && len(nested) == 0 {
@@ -253,13 +268,13 @@ const maxInlineNesting = 4
 // classifyInline inspects inline code, never a script file. Code it cannot
 // confidently parse asks; deeper nesting asks instead of recursing without
 // a bound.
-func classifyInline(script, tool string, depth int, policy Policy, facts Facts) []match {
+func classifyInline(script, tool string, depth int, policy Policy, facts Facts, directoryChanges *int) []match {
 	if depth >= maxInlineNesting || strings.Contains(script, opaqueArgument) {
 		return []match{{action: "unverified_shell", target: tool}}
 	}
 	var out []match
 	for _, words := range splitCommands(script) {
-		out = append(out, classifyWordsAtDepth(words, policy, facts, depth+1)...)
+		out = append(out, classifyWordsAtDepth(words, policy, facts, depth+1, directoryChanges)...)
 	}
 	return out
 }
@@ -487,7 +502,7 @@ func commandArgs(words []string) ([]string, bool) {
 	for len(words) > 0 {
 		if assignment(words[0]) {
 			_, value, _ := strings.Cut(words[0], "=")
-			if strings.HasPrefix(words[0], "GIT_") || containsGatedProgram([]string{value}) {
+			if strings.HasPrefix(words[0], "GIT_") || strings.HasPrefix(words[0], "CDPATH=") || containsGatedProgram([]string{value}) {
 				return nil, false
 			}
 			words = words[1:]
@@ -506,7 +521,7 @@ func commandArgs(words []string) ([]string, bool) {
 				words = rewritten
 				continue
 			}
-		case "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
+		case "sudo", "command", "builtin", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
 		case "xargs":
 			return nil, false
 		default:
@@ -1693,12 +1708,9 @@ func deletionOutside(facts Facts) (bool, error) {
 	return false, errors.New("delete tool_input requires path or file_path")
 }
 
-func deletionPaths(paths []string, facts Facts) (bool, error) {
-	for _, value := range paths {
-		if strings.HasPrefix(value, "-") || value == "--" {
-			continue
-		}
-		if outsidePath(value, facts) {
+func deletionPaths(paths []string, facts Facts, afterDirectoryChange bool) (bool, error) {
+	for _, value := range deletionOperands(paths) {
+		if outsidePathAfterDirectoryChange(value, facts, afterDirectoryChange) {
 			return true, nil
 		}
 	}
@@ -1797,21 +1809,353 @@ func containsGatedProgram(words []string) bool {
 	return false
 }
 
-func outsidePath(path string, facts Facts) bool {
-	root := facts.Repository.Worktree
-	if root == "" {
-		root = facts.Cwd
+type PathOperationKind uint8
+
+const (
+	DirectoryChangeOperation PathOperationKind = iota
+	DeletionOperation
+)
+
+type PathOperation struct {
+	Kind    PathOperationKind
+	Operand string
+}
+
+// PathOperations returns ordered directory-change and deletion operands using
+// the same shell parsing as classification. It performs no filesystem I/O.
+func PathOperations(facts Facts) []PathOperation {
+	if deletionCall(facts) {
+		var fields map[string]any
+		if json.Unmarshal(facts.ToolInput, &fields) == nil {
+			for _, key := range []string{"path", "file_path", "target"} {
+				if value, ok := fields[key].(string); ok && value != "" {
+					return []PathOperation{{Kind: DeletionOperation, Operand: value}}
+				}
+			}
+		}
+		return nil
 	}
+	command, ok, err := bashCommand(facts)
+	if err != nil || !ok {
+		return nil
+	}
+	return pathOperations(command, 0)
+}
+
+func PathOperands(facts Facts) (directories, deletions []string) {
+	for _, operation := range PathOperations(facts) {
+		if operation.Kind == DirectoryChangeOperation {
+			directories = append(directories, operation.Operand)
+		} else {
+			deletions = append(deletions, operation.Operand)
+		}
+	}
+	return directories, deletions
+}
+
+func pathOperations(command string, depth int) (operations []PathOperation) {
+	if depth >= maxInlineNesting {
+		return nil
+	}
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			continue
+		}
+		part = append([]string{program(part[0])}, part[1:]...)
+		switch part[0] {
+		case "cd", "pushd":
+			operand, _, _ := directoryOperand(part)
+			// An empty operand preserves a recognized but unresolved
+			// destination for one-time approval accounting.
+			operations = append(operations, PathOperation{Kind: DirectoryChangeOperation, Operand: operand})
+		case "rm", "unlink":
+			for _, operand := range deletionOperands(part[1:]) {
+				operations = append(operations, PathOperation{Kind: DeletionOperation, Operand: operand})
+			}
+		case "git":
+			if command := parseGit(part); command.name == "rm" {
+				for _, operand := range deletionOperands(command.args) {
+					operations = append(operations, PathOperation{Kind: DeletionOperation, Operand: operand})
+				}
+			}
+		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
+			payloads, _ := inlineScripts(part)
+			for _, script := range payloads {
+				operations = append(operations, pathOperations(script, depth+1)...)
+			}
+		}
+	}
+	return operations
+}
+
+func directoryOperand(part []string) (string, bool, bool) {
+	part = withoutRedirections(part)
+	for index := 1; index < len(part); index++ {
+		word := part[index]
+		if word == "--" {
+			if index+1 < len(part) && index+2 == len(part) {
+				return part[index+1], true, true
+			}
+			return "", false, false
+		}
+		if strings.HasPrefix(word, "-") && len(word) > 1 {
+			continue
+		}
+		if index+1 != len(part) {
+			return "", false, false
+		}
+		return word, true, true
+	}
+	return "", false, true
+}
+
+// withoutRedirections drops literal redirections such as >/dev/null and
+// 2> log, which splitCommands marks with opaqueArgument. The same marker also
+// stands for unusual whitespace, so a target with another marker or a ..
+// segment stays and counts as an operand.
+func withoutRedirections(words []string) []string {
+	literal := func(word string) bool {
+		if strings.ContainsAny(word, "\x00\x02\x03\x04(") {
+			return false
+		}
+		for _, segment := range strings.FieldsFunc(word, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if segment == ".." {
+				return false
+			}
+		}
+		return true
+	}
+	out := make([]string, 0, len(words))
+	for index := 0; index < len(words); index++ {
+		operator, target, found := strings.Cut(words[index], opaqueArgument)
+		target = strings.TrimLeft(target, opaqueArgument)
+		if !found || strings.Trim(operator, "0123456789") != "" || !literal(target) {
+			out = append(out, words[index])
+			continue
+		}
+		if target == "" && index+1 < len(words) {
+			if !literal(words[index+1]) {
+				return append(out, words[index:]...)
+			}
+			index++
+		}
+	}
+	return out
+}
+
+func deletionOperands(paths []string) []string {
+	var operands []string
+	options := true
+	for _, value := range paths {
+		if options && value == "--" {
+			options = false
+			continue
+		}
+		if options && strings.HasPrefix(value, "-") {
+			continue
+		}
+		operands = append(operands, value)
+	}
+	return operands
+}
+
+func outsideDirectory(path string, facts Facts) bool {
+	root := facts.Repository.ResolvedWorktree
 	cwd := facts.Cwd
 	if cwd == "" {
-		cwd = root
+		cwd = facts.Repository.Worktree
 	}
 	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
 		return true
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+	key, _, _ := DirectoryResolutionTarget(cwd, path)
+	keys := []string{key}
+	if !DirectoryChainTrusted(facts) {
+		keys = append(keys, key+OriginalCwdKey)
 	}
+	for _, key := range keys {
+		candidates, ok := resolvedCandidates(facts.ResolvedDirectories, key)
+		if !ok {
+			return true
+		}
+		for _, resolved := range candidates {
+			if !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) ||
+				resolvedPathOutside(root, resolved.Logical) || resolvedPathOutside(root, resolved.Physical) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func outsidePath(path string, facts Facts) bool {
+	return outsidePathAfterDirectoryChange(path, facts, false)
+}
+
+func outsidePathAfterDirectoryChange(path string, facts Facts, afterDirectoryChange bool) bool {
+	afterDirectoryChange = afterDirectoryChange && DirectoryChainTrusted(facts)
+	root := facts.Repository.ResolvedWorktree
+	cwd := facts.Cwd
+	if cwd == "" {
+		cwd = facts.Repository.Worktree
+	}
+	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
+		return true
+	}
+	if !afterDirectoryChange || filepath.IsAbs(path) {
+		lexical := path
+		if !filepath.IsAbs(lexical) {
+			lexical = filepath.Join(cwd, lexical)
+		}
+		lexicalRoot := facts.Repository.Worktree
+		if lexicalRoot == "" {
+			lexicalRoot = cwd
+		}
+		if resolvedPathOutside(lexicalRoot, lexical) {
+			return true
+		}
+	}
+	key, _, _, leaf := DeletionResolutionTarget(cwd, path)
+	keys := []string{key}
+	if !DirectoryChainTrusted(facts) {
+		keys = append(keys, key+OriginalCwdKey)
+	}
+	for _, key := range keys {
+		candidates, ok := resolvedCandidates(facts.ResolvedDirectories, key)
+		if !ok {
+			return true
+		}
+		for _, resolved := range candidates {
+			if !filepath.IsAbs(resolved.Logical) || !filepath.IsAbs(resolved.Physical) {
+				return true
+			}
+			logical, physical := resolved.Logical, resolved.Physical
+			if leaf != "" {
+				logical = filepath.Join(logical, leaf)
+				physical = filepath.Join(physical, leaf)
+			}
+			if resolvedPathOutside(root, logical) || resolvedPathOutside(root, physical) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DeletionResolutionTarget returns one lookup key and the logical and physical
+// paths to resolve. A trailing slash or /. makes the operand itself the target;
+// otherwise deletion is controlled by its physical parent.
+func DeletionResolutionTarget(cwd, operand string) (key, logicalPath, physicalPath, leaf string) {
+	cwd, path := filepath.FromSlash(cwd), filepath.FromSlash(operand)
+	if !filepath.IsAbs(path) {
+		path = cwd + string(filepath.Separator) + path
+	}
+	parent := rawParentPath(path)
+	return parent, filepath.Clean(parent), parent, rawLeafPath(path)
+}
+
+func rawLeafPath(path string) string {
+	if strings.HasSuffix(path, "/") || strings.HasSuffix(path, string(filepath.Separator)) || strings.HasSuffix(path, "/.") || strings.HasSuffix(path, string(filepath.Separator)+".") {
+		return ""
+	}
+	index := strings.LastIndex(path, string(filepath.Separator))
+	if index < 0 {
+		return path
+	}
+	return path[index+1:]
+}
+
+// DirectoryResolutionTarget returns a raw absolute key and the logical and
+// physical paths for a directory-change operand.
+func DirectoryResolutionTarget(cwd, operand string) (key, logicalPath, physicalPath string) {
+	cwd, path := filepath.FromSlash(cwd), filepath.FromSlash(operand)
+	if !filepath.IsAbs(path) {
+		path = cwd + string(filepath.Separator) + path
+	}
+	return path, filepath.Clean(path), path
+}
+
+func cdpathSensitiveDirectoryChange(command string) bool {
+	for _, words := range splitCommands(command) {
+		part, known := commandArgs(words)
+		if !known || len(part) == 0 {
+			continue
+		}
+		switch program(part[0]) {
+		case "cd", "pushd":
+			operand, hasOperand, validOperand := directoryOperand(part)
+			if validOperand && hasOperand && !cdpathExemptOperand(operand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cdpathExemptOperand(operand string) bool {
+	operand = filepath.FromSlash(operand)
+	return filepath.IsAbs(operand) || operand == "." || operand == ".." ||
+		strings.HasPrefix(operand, "."+string(filepath.Separator)) ||
+		strings.HasPrefix(operand, ".."+string(filepath.Separator))
+}
+
+// AmbientCDPATHTargetChangesDecision reports a CDPATH-dependent cd followed
+// by another path operation. A read-only command after one cd does not depend
+// on that target. The caller shell's exported environment is unavailable, so
+// both a set and an unset hook CDPATH leave this evidence unverified.
+func AmbientCDPATHTargetChangesDecision(facts Facts) bool {
+	operations := PathOperations(facts)
+	for index, operation := range operations {
+		if operation.Kind == DirectoryChangeOperation && !cdpathExemptOperand(operation.Operand) && index+1 < len(operations) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsCDPATH(command string) bool {
+	for _, words := range splitCommands(command) {
+		for index, word := range words {
+			normalized := strings.ReplaceAll(strings.ToLower(word), "_", "")
+			if strings.Contains(normalized, "cdpath") || strings.Contains(normalized, "cdablevars") {
+				return true
+			}
+			if index > 0 && shortCDABLEVarsFlag(word) {
+				switch program(words[index-1]) {
+				case "set", "setopt", "sh", "bash", "dash", "zsh", "fish", "ksh":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func shortCDABLEVarsFlag(word string) bool {
+	if len(word) < 2 || word[0] != '-' && word[0] != '+' || word[len(word)-1] != 'T' {
+		return false
+	}
+	for index := 1; index < len(word)-1; index++ {
+		if word[index] < 'A' || word[index] > 'Z' && word[index] < 'a' || word[index] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func rawParentPath(path string) string {
+	index := strings.LastIndex(path, string(filepath.Separator))
+	if index < 0 {
+		return "."
+	}
+	if index == 0 {
+		return string(filepath.Separator)
+	}
+	return path[:index]
+}
+
+func resolvedPathOutside(root, path string) bool {
 	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return true

@@ -264,6 +264,9 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string) 
 	if h.Root != filepath.Join(base, name) {
 		return empty, fmt.Errorf("session %s is outside the configured queue for %s", name, h.Project)
 	}
+	if err := guardDeclaredTeamLaunch(base, name); err != nil {
+		return empty, err
+	}
 	id, err := snapshotMailboxDeliveryRoot(h.Root, false, false)
 	if err != nil {
 		return empty, err

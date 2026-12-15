@@ -69,6 +69,12 @@ func TestCustomRuleToolNameMatchesBashCaseInsensitively(t *testing.T) {
 func TestRelativeDeletionUsesActualWorkingDirectory(t *testing.T) {
 	facts := actionFacts("")
 	facts.Cwd = filepath.Join(facts.Repository.Worktree, "nested", "dir")
+	directory := filepath.Clean(filepath.Join(facts.Cwd, ".."))
+	deletionParent := facts.Cwd + string(filepath.Separator) + ".."
+	facts.ResolvedDirectories = map[string]ResolvedDirectory{
+		directory:      {Logical: directory, Physical: directory},
+		deletionParent: {Logical: directory, Physical: directory},
+	}
 	for _, command := range []string{"rm ../docs", "cd .."} {
 		facts.ToolInput, _ = json.Marshal(map[string]string{"command": command})
 		result, err := Decide(Policy{Enabled: true}, facts)
