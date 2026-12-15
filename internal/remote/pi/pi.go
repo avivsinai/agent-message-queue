@@ -1388,6 +1388,24 @@ func LiveSessionFile(root, handle string, now time.Time) string {
 	return live.sessionFile
 }
 
+// ReportedSession checks whether this seat's bridge reported the saved
+// session. Shutdown and stale records count here, never as proof that a
+// replacement is live.
+func ReportedSession(root, handle, sessionID string) bool {
+	if fsq.ValidateHandle(handle) != nil || !harness.ValidPiSessionID(sessionID) {
+		return false
+	}
+	dir := bridgePath(root, handle, piWire)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	data, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, "bridge.liveness"), 64<<10)
+	var rec livenessRecord
+	return err == nil && json.Unmarshal(data, &rec) == nil && rec.Protocol == ProtocolV1 &&
+		rec.PID > 0 && rec.SessionID == sessionID
+}
+
 // LiveSessionReport reads the session and publication time from one heartbeat.
 func LiveSessionReport(root, handle string, now time.Time) harness.PiSessionReport {
 	live := liveBridgeForHandle(root, handle, now)
