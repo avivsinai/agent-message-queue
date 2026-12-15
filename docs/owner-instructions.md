@@ -75,7 +75,8 @@ enabled for another seat and names that seat. Directly duplicated files make
 the binding ambiguous: the probe refuses it and reports the conflicting seats.
 A malformed configuration affects only its own seat and is reported once per
 distinct error. An enabled configuration ignored by an older endpoint becomes
-active after the endpoint upgrades to this behavior.
+a capture candidate after upgrade. If restart changes the attachment instance,
+refresh the exact live binding before capture can resume.
 
 Run the endpoint under its own `remote` handle. Do not set `--me` to a real
 seat such as `lead`: the endpoint imports that handle's command mailbox and
