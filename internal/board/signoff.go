@@ -16,8 +16,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
@@ -107,6 +109,44 @@ func sum256(raw []byte) []byte {
 	return sum[:]
 }
 
+type DialogSignoffBinding struct {
+	Digest, RequestID, ToolCallID, DialogID string
+	OptionLabel, ToolDigest, RouteRootID    string
+	RouteScope                              actiongate.RootScope
+}
+
+// DialogSignoffBinder derives one signed dialog binding from server state.
+type DialogSignoffBinder func(model Model, q AnswerRequest, credentialID string) (DialogSignoffBinding, error)
+
+type dialogSignoffDigestDocument struct {
+	Request      AnswerRequest
+	Binding      DialogSignoffBinding
+	CredentialID string
+}
+
+// DialogAnswerBinding binds the exact gate request, dialog, option and route.
+func DialogAnswerBinding(q AnswerRequest, selected InboxDialog, toolDigest, credentialID string) (DialogSignoffBinding, error) {
+	binding := DialogSignoffBinding{RequestID: selected.ApprovalRequest, ToolCallID: selected.ToolCallID,
+		DialogID: selected.ID, OptionLabel: selected.ApprovalLabel, ToolDigest: toolDigest}
+	if selected.ApprovalRoute != nil {
+		binding.RouteRootID, binding.RouteScope = selected.ApprovalRoute.RootID, selected.ApprovalRoute.Scope
+	}
+	if q.Action != ActionDialogAnswer || q.Text != "" || q.Expect != selected.Digest ||
+		q.Option == "" || q.Option != selected.ApprovalOption || binding.OptionLabel == "" || binding.RequestID == "" || binding.ToolCallID == "" ||
+		binding.RouteRootID == "" || len(toolDigest) != 64 {
+		return DialogSignoffBinding{}, errors.New("dialog approval identity changed; refresh the board")
+	}
+	if decoded, err := hex.DecodeString(toolDigest); err != nil || len(decoded) != 32 || toolDigest != strings.ToLower(toolDigest) {
+		return DialogSignoffBinding{}, errors.New("dialog approval identity changed; refresh the board")
+	}
+	raw, err := json.Marshal(dialogSignoffDigestDocument{Request: q, Binding: binding, CredentialID: credentialID})
+	if err != nil {
+		return DialogSignoffBinding{}, errors.New("dialog approval could not be encoded")
+	}
+	binding.Digest = hex.EncodeToString(sum256(raw))
+	return binding, nil
+}
+
 type signoffEntry struct {
 	digest     string
 	challenge  []byte
@@ -115,6 +155,7 @@ type signoffEntry struct {
 	verifiedAt time.Time
 	key        passkey.Key
 	credential string
+	approval   *passkey.BoardSignoff
 }
 
 type signoffState struct {
@@ -153,6 +194,7 @@ type signoffWire struct {
 	Item          string
 	Option        string
 	Text          string
+	Expect        string
 	Nonce         string
 	CredentialID  string
 	ClientData    string
@@ -187,6 +229,8 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 			wire.Option = value
 		case "text":
 			wire.Text = value
+		case "expect":
+			wire.Expect = value
 		case "nonce":
 			wire.Nonce = value
 		case "credential_id":
@@ -212,7 +256,7 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 }
 
 func (wire signoffWire) request() AnswerRequest {
-	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text}
+	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text, Expect: wire.Expect}
 }
 
 // decodeSignoff applies the ordinary answer route's body and text limits; the
@@ -227,8 +271,19 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return signoffWire{}, invalid
 	}
-	if wire.Action != "answer" && wire.Action != ActionPermlearnWrite || wire.Item == "" || (wire.Option == "") == (wire.Text == "") ||
-		wire.Action == ActionPermlearnWrite && wire.Text != "" {
+	if wire.Item == "" || (wire.Option == "") == (wire.Text == "") {
+		return signoffWire{}, invalid
+	}
+	switch wire.Action {
+	case "answer", ActionPermlearnWrite:
+		if wire.Expect != "" {
+			return signoffWire{}, invalid
+		}
+	case ActionDialogAnswer:
+		if wire.Option == "" || wire.Text != "" || !validDialogRequestDigest(wire.Expect) {
+			return signoffWire{}, invalid
+		}
+	default:
 		return signoffWire{}, invalid
 	}
 	if len(wire.Text) > answerTextMaxBytes {
@@ -289,24 +344,31 @@ func writeSignoffError(w http.ResponseWriter, status int, reason string) {
 	_ = json.NewEncoder(w).Encode(AnswerResult{Reason: reason})
 }
 
-func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (string, error) {
+func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
 	if q.Action == ActionPermlearnWrite {
 		if l.PermlearnDigest == nil {
-			return "", errors.New("permission write signoff is unavailable")
+			return DialogSignoffBinding{}, errors.New("permission write signoff is unavailable")
 		}
-		return l.PermlearnDigest(ctx, q, credentialID)
+		digest, err := l.PermlearnDigest(ctx, q, credentialID)
+		return DialogSignoffBinding{Digest: digest}, err
 	}
 	l.mu.Lock()
-	inbox := l.model.Inbox
+	model := l.model
 	l.mu.Unlock()
-	digest, oneWay, err := OneWayAnswerDigest(q, inbox, credentialID)
+	if q.Action == ActionDialogAnswer {
+		if l.DialogSignoff == nil {
+			return DialogSignoffBinding{}, errors.New("dialog approval state is unavailable; update the board")
+		}
+		return l.DialogSignoff(model, q, credentialID)
+	}
+	digest, oneWay, err := OneWayAnswerDigest(q, model.Inbox, credentialID)
 	if err != nil {
-		return "", err
+		return DialogSignoffBinding{}, err
 	}
 	if !oneWay {
-		return "", errors.New("this answer is not a one-way door")
+		return DialogSignoffBinding{}, errors.New("this answer is not a one-way door")
 	}
-	return digest, nil
+	return DialogSignoffBinding{Digest: digest}, nil
 }
 
 func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, host string) {
@@ -326,7 +388,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
+	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
@@ -345,11 +407,11 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusTooManyRequests, "too many live passkey challenges; finish one or wait for expiry")
 		return
 	}
-	challenge := SignoffChallenge(wire.Item, wire.Option, digest, nonce)
+	challenge := SignoffChallenge(wire.Item, wire.Option, binding.Digest, nonce)
 	if l.signoff.entries == nil {
 		l.signoff.entries = map[string]signoffEntry{}
 	}
-	l.signoff.entries[nonce] = signoffEntry{digest: digest, challenge: challenge, issuedAt: now, key: key, credential: key.CredentialID}
+	l.signoff.entries[nonce] = signoffEntry{digest: binding.Digest, challenge: challenge, issuedAt: now, key: key, credential: key.CredentialID}
 	// Public, non-secret WebAuthn inputs. Assertions and signatures never
 	// enter the journal, model, or challenge response.
 	_ = json.NewEncoder(w).Encode(map[string]string{
@@ -405,7 +467,7 @@ func (l *Live) dropSignoff(nonce string) {
 	l.signoffMu.Unlock()
 }
 
-func (l *Live) markSignoffVerified(nonce string, now time.Time) error {
+func (l *Live) markSignoffVerified(nonce string, now time.Time, approval *passkey.BoardSignoff) error {
 	l.signoffMu.Lock()
 	defer l.signoffMu.Unlock()
 	entry, ok := l.signoff.entries[nonce]
@@ -413,6 +475,7 @@ func (l *Live) markSignoffVerified(nonce string, now time.Time) error {
 		return errors.New("passkey challenge is unknown or already used")
 	}
 	entry.verifiedAt = now
+	entry.approval = approval
 	l.signoff.entries[nonce] = entry
 	return nil
 }
@@ -461,12 +524,12 @@ func (l *Live) handleSignoffVerify(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
+	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
 	}
-	entry, err := l.beginSignoffVerification(wire.Nonce, digest, l.Now())
+	entry, err := l.beginSignoffVerification(wire.Nonce, binding.Digest, l.Now())
 	if err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
@@ -477,12 +540,22 @@ func (l *Live) handleSignoffVerify(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	originOK := func(origin string) bool { return origin == "http://"+host }
-	if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
+	var approval *passkey.BoardSignoff
+	if wire.Action == ActionDialogAnswer {
+		proof, verifyErr := passkey.VerifyBoardSignoff(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature,
+			binding.RequestID, binding.ToolCallID, binding.Digest, binding.Digest, binding.ToolDigest)
+		if verifyErr != nil {
+			l.dropSignoff(wire.Nonce)
+			writeSignoffError(w, http.StatusForbidden, "passkey verification failed; use the terminal or phone answer path")
+			return
+		}
+		approval = &proof
+	} else if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
 		l.dropSignoff(wire.Nonce)
 		writeSignoffError(w, http.StatusForbidden, "passkey verification failed; use the terminal or phone answer path")
 		return
 	}
-	if err := l.markSignoffVerified(wire.Nonce, l.Now()); err != nil {
+	if err := l.markSignoffVerified(wire.Nonce, l.Now(), approval); err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -528,36 +601,47 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	key, refused := l.signoffKey(r.Context())
-	if refused == "" && l.Submit == nil {
+	if refused == "" && wire.Action == ActionDialogAnswer && (l.Dialog == nil || l.DialogSignoff == nil) {
+		refused = "dialog approval state is unavailable; update the board"
+	}
+	if refused == "" && wire.Action != ActionDialogAnswer && l.Submit == nil {
 		refused = "passkey unavailable; use the terminal or phone answer path"
 	}
 	if refused != "" {
 		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
+	binding, err := l.signoffDigest(r.Context(), wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
 	}
-	entry, err := l.completeSignoff(wire.Nonce, digest, l.Now())
+	entry, err := l.completeSignoff(wire.Nonce, binding.Digest, l.Now())
 	if err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	q := wire.request()
-	q.SetSignoffProof(digest, entry.credential)
+	q.SetSignoffProof(binding.Digest, entry.credential)
 	q.SetSignoffDeadline(signoffEntryExpiry(entry))
+	if entry.approval != nil {
+		q.SetBoardApproval(*entry.approval)
+	}
 	q.SetSignoffGuard(func(ctx context.Context) error {
 		if _, refused := l.signoffKey(ctx); refused != "" {
 			return errors.New(refused)
 		}
 		return nil
 	})
-	result := l.Submit(r.Context(), q)
+	var result AnswerResult
+	if wire.Action == ActionDialogAnswer {
+		result = l.Dialog(r.Context(), q)
+	} else {
+		result = l.Submit(r.Context(), q)
+	}
 	if result.ID != "" && !result.Indeterminate && l.Logf != nil {
 		fingerprint, _ := passkey.Fingerprint(entry.key)
-		l.Logf("board signoff receipt=%s item_digest=%s option=%s credential=%s spki=%s at=%s", result.ID, digest, q.Option, entry.credential, fingerprint, l.Now().UTC().Format(time.RFC3339))
+		l.Logf("board signoff receipt=%s item_digest=%s option=%s credential=%s spki=%s at=%s", result.ID, binding.Digest, q.Option, entry.credential, fingerprint, l.Now().UTC().Format(time.RFC3339))
 	}
 	status := http.StatusOK
 	if result.forbidden || result.Outcome == "owner_proof_refused" {

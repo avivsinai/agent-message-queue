@@ -22,14 +22,20 @@ import (
 )
 
 type gateHTTPFixture struct {
-	handler http.Handler
-	store   *actiongate.Store
-	close   func()
-	call    actiongate.Call
-	id      string
-	nonce   string
-	now     time.Time
-	live    *board.Live
+	handler     http.Handler
+	store       *actiongate.Store
+	close       func()
+	call        actiongate.Call
+	id          string
+	nonce       string
+	now         time.Time
+	live        *board.Live
+	dialogDir   string
+	bindingName string
+	dialogID    string
+	route       board.ToolApprovalRoute
+	boardStore  board.Store
+	env         board.Env
 }
 
 var gateHTTPTestBindingID atomic.Int64
@@ -100,7 +106,7 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 		_ = root.Close()
 		t.Fatal(err)
 	}
-	request := dialog.Request{ID: dialog.NewID(), Harness: facts.Harness, Session: facts.Session, Tool: facts.ToolName, Text: "Review exact tool input", OpenedAt: now, Complete: true,
+	request := dialog.Request{ID: dialog.NewID(), Harness: facts.Harness, Session: facts.Session, Tool: facts.ToolName, Text: "Review exact tool input", Kind: dialog.HistoryKindPermission, OpenedAt: now.Add(-20 * time.Minute), Complete: true,
 		ApprovalRequest: auth.RequestID, ToolCallID: call.ToolCallID,
 		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 3, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if external {
@@ -164,7 +170,8 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 		Logf: func(string, ...any) {}}
 	live.Refresh(t.Context(), false)
 	return gateHTTPFixture{handler: live.Handler("read", actionHost), store: store, close: func() { _ = root.Close() }, call: call, id: auth.RequestID,
-		nonce: fmt.Sprintf("A-%08x-%012x", now.Unix()/60, 1234), now: now, live: live}
+		nonce: fmt.Sprintf("A-%08x-%012x", now.Unix()/60, 1234), now: now, live: live,
+		dialogDir: dir, bindingName: bindingName, dialogID: request.ID, route: route, boardStore: boardStore, env: env}
 }
 
 func (f gateHTTPFixture) body(action, tool string) string {
