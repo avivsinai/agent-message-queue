@@ -108,8 +108,9 @@ type PromptRequest struct {
 // true only after a metadata-only probe proves the enabled exact terminal
 // binding and consents to one content frame on the same connection.
 type PromptReply struct {
-	Text    string `json:"text,omitempty"`
-	Capture bool   `json:"capture,omitempty"`
+	Text          string `json:"text,omitempty"`
+	Capture       bool   `json:"capture,omitempty"`
+	CaptureStatus string `json:"capture_status,omitempty"`
 }
 
 // PromptHandler answers a prompt report. serve supplies it; without one the
@@ -629,9 +630,14 @@ func (s *Server) handleCaptureContent(conn net.Conn, probe PromptRequest) {
 		return
 	}
 	if !s.captureConsentedLocked(conn, probe) {
+		writeRecord(conn, Response{Reply: mustJSON(PromptReply{CaptureStatus: "refused"})})
 		return
 	}
-	writeRecord(conn, Response{Reply: mustJSON(s.prompt(*req.Prompt))})
+	reply := s.prompt(*req.Prompt)
+	if reply.CaptureStatus == "" {
+		reply.CaptureStatus = "refused"
+	}
+	writeRecord(conn, Response{Reply: mustJSON(reply)})
 }
 
 // checkPin refuses a pinned request whose target is not attached to the

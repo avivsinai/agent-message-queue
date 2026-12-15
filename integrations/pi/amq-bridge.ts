@@ -8,6 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROTOCOL = "amq:pi-bridge:v1";
 // BRIDGE_REVISION names the implementation rules the adapter relies on
@@ -36,6 +37,7 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // live open-prompt count used to retain long dialog incidents for diagnosis.
 // Revision 13 publishes the exact owner-input capture endpoint in liveness;
 // typed input reaches the agent before its bounded asynchronous observation.
+// The bridge holds words until its fixed sidecar helper proves exact consent.
 export const BRIDGE_REVISION = 13;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
@@ -67,6 +69,7 @@ const DOORBELL_DONE_MAX = 128;
 // without one comes from an adapter that predates the revision fence and is
 // refused, so an old adapter cannot send work through this bridge.
 const MIN_ADAPTER_REVISION = 3;
+const PROMPT_HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), "amq-remote");
 
 const HEARTBEAT_MS = 2000;
 // OWNER_STALE_MS is how long a live liveness record keeps the mailbox for
@@ -725,14 +728,25 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			// and fail-open: no error or timeout changes the event.
 			if (b && event.text && b.sessionId) {
 				try {
-					const child = childProcess.execFile("amq-remote", ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", b.generation], {
+					if (b.ctx.mode !== "tui" || !b.ctx.hasUI) return undefined;
+					const helper = PROMPT_HELPER;
+					const args = ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", b.generation];
+					const probe = childProcess.execFile(helper, [...args, "--probe"], {
 						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
-						stdio: ["pipe", "ignore", "ignore"],
-					}, () => {});
-					child.on("error", () => {});
-					child.stdin?.on("error", () => {});
-					child.stdin?.end(event.text);
-					child.unref();
+						stdio: ["ignore", "pipe", "ignore"],
+					}, (_error, stdout) => {
+						if (_error || stdout.trim() !== "consented") return;
+						const child = childProcess.execFile(helper, [...args, "--send"], {
+							cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
+							stdio: ["pipe", "ignore", "ignore"],
+						}, () => {});
+						child.on("error", () => {});
+						child.stdin?.on("error", () => {});
+						child.stdin?.end(event.text);
+						child.unref();
+					});
+					probe.on("error", () => {});
+					probe.unref();
 				} catch {
 					// Capture is optional; input is never held for it.
 				}
@@ -2240,6 +2254,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		doorbell: b.ready,
 		prompt_state_dir: b.endpointStateDir,
 		prompt_target: `pi:${b.identity.handle}`,
+		has_ui: b.ctx.hasUI,
 		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued

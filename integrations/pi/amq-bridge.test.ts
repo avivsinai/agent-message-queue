@@ -21,22 +21,27 @@ type ActionGateFixture = {
 	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
-const captureFixtures = new Map<string, { calls: { args: string[]; options: Record<string, unknown> }[]; words: string[] }>();
+const captureFixtures = new Map<string, { calls: { args: string[]; options: Record<string, unknown> }[]; words: string[]; consent: boolean }>();
+const captureHelper = path.join(import.meta.dirname, "amq-remote");
 mock.method(childProcess, "execFile", (
 	command: string,
 	args: string[],
 	options: { cwd?: string },
 	callback: (error: Error | null, stdout: string, stderr: string) => void,
 ) => {
-	if (command === "amq-remote" && args[0] === "pi" && args[1] === "prompt-hook") {
+	if (command === captureHelper && args[0] === "pi" && args[1] === "prompt-hook") {
 		const input = captureFixtures.get(args[args.indexOf("--session") + 1] ?? "");
 		if (!input) throw new Error("unexpected owner-input capture endpoint");
 		input.calls.push({ args: [...args], options });
+		if (args.includes("--probe")) {
+			queueMicrotask(() => callback(null, input.consent ? "consented\n" : "refused\n", ""));
+			return { on() { return this; }, unref() {} } as unknown as childProcess.ChildProcess;
+		}
 		return {
 			on() { return this; },
 			stdin: {
 				on() { return this; },
-				end(body: string) { input.words.push(body); queueMicrotask(() => callback(null, "", "")); },
+				end(body: string) { input.words.push(body); queueMicrotask(() => callback(null, "saved\n", "")); },
 			},
 			unref() {},
 		} as unknown as childProcess.ChildProcess;
@@ -664,15 +669,53 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 
 test("typed input is observed asynchronously without changing the event", async () => {
 	const h = harness();
-	captureFixtures.set("pi-session-1", { calls: [], words: [] });
+	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: true });
 	await h.start();
 	try {
 		await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
 		await h.emit("input", { text: "extension text", source: "extension", images: [] });
 		const fixture = captureFixtures.get("pi-session-1");
+		for (let i = 0; i < 20 && fixture?.words.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.deepEqual(fixture?.words, ["owner instruction"]);
+		assert.equal(fixture?.calls.length, 2);
+		assert.ok(fixture?.calls[0]?.args.includes("--probe"));
+		assert.ok(fixture?.calls[1]?.args.includes("--send"));
 		assert.equal(fixture?.calls[0]?.args[0], "pi");
 		assert.equal(fixture?.calls[0]?.options.timeout, 5000);
+		assert.equal(fixture?.calls[0]?.options.stdio?.[0], "ignore");
+	} finally {
+		captureFixtures.delete("pi-session-1");
+		await h.done();
+	}
+});
+
+test("refused capture consent never sends words to the helper", async () => {
+	const h = harness();
+	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: false });
+	await h.start();
+	try {
+		await h.emit("input", { text: "private owner words", source: "interactive", images: [] });
+		const fixture = captureFixtures.get("pi-session-1");
+		for (let i = 0; i < 20 && fixture?.calls.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(fixture?.calls.length, 1);
+		assert.ok(fixture?.calls[0]?.args.includes("--probe"));
+		assert.deepEqual(fixture?.words, []);
+	} finally {
+		captureFixtures.delete("pi-session-1");
+		await h.done();
+	}
+});
+
+test("a non-TUI input surface never invokes the capture helper", async () => {
+	const h = harness();
+	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: true });
+	await h.start();
+	try {
+		h.ctx.mode = "print";
+		h.ctx.hasUI = false;
+		await h.emit("input", { text: "not terminal evidence", source: "interactive", images: [] });
+		assert.deepEqual(captureFixtures.get("pi-session-1")?.calls, []);
+		assert.deepEqual(captureFixtures.get("pi-session-1")?.words, []);
 	} finally {
 		captureFixtures.delete("pi-session-1");
 		await h.done();

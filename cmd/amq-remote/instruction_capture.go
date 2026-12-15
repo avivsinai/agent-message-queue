@@ -15,51 +15,51 @@ import (
 // captureOwnerPrompt observes the same prompt report as grant handoff. It
 // never changes its reply, and it requires the live bound terminal as well as
 // the operator's enabled capture configuration before writing owner evidence.
-func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, stderr io.Writer) func(ipc.PromptRequest) {
+func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, stderr io.Writer) func(ipc.PromptRequest) ipc.PromptReply {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	return func(req ipc.PromptRequest) {
+	return func(req ipc.PromptRequest) ipc.PromptReply {
 		if req.Words == "" || req.StubID != "" {
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		warn := func(err error) { _, _ = fmt.Fprintf(stderr, "owner-input capture %s: %v\n", req.EventID, err) }
 		if req.EventID == "" || req.SourceBodySHA256 == "" {
 			warn(errors.New("refusing incomplete native evidence"))
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		if req.SourceBodySHA256 != instruction.Digest(req.Words) {
 			warn(errors.New("refusing words that differ from the source digest"))
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		at, err := time.Parse(time.RFC3339Nano, req.ObservedAt)
 		if err != nil || at.IsZero() {
 			warn(errors.New("refusing an invalid observation time"))
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		identity, err := fsq.SnapshotDeliveryRoot(root)
 		if err != nil {
 			warn(err)
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
 		if err != nil {
 			warn(err)
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		defer func() { _ = deliveryRoot.Close() }()
 		cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
 		if err != nil {
 			warn(fmt.Errorf("cannot read capture settings: %w", err))
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		if !cfg.Enabled {
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		report := promptReport(req)
 		if !verify(report) {
 			warn(errors.New("refusing an unverified terminal binding"))
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		result, err := instruction.CaptureTerminal(deliveryRoot, instruction.TerminalInput{
 			Harness: requestHarness(req), NativeSession: req.NativeSession, Seat: seat,
@@ -69,7 +69,7 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 		})
 		if err != nil {
 			warn(err)
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		if result.Captured {
 			if result.Reason == "capture_staged" {
@@ -78,13 +78,23 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
 			}
 		}
+		status := "refused"
+		if result.Captured {
+			status = "saved"
+			if result.Reason == "capture_staged" {
+				status = "staged"
+			}
+		} else if result.Reason == "capture_disabled" || result.Reason == "amq_injected_input" || result.Reason == "amq_wake_notice" || result.Reason == "empty_prompt" {
+			status = "refused"
+		}
 		if result.Reason == "amq_injected_input" && instruction.HasInjectedWakeLine(req.Words) {
 			warn(errors.New("skipped amq_injected_input: wake line present"))
-			return
+			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
 		if !result.Captured && result.Reason != "capture_disabled" && result.Reason != "amq_injected_input" && result.Reason != "amq_wake_notice" && result.Reason != "empty_prompt" {
 			warn(fmt.Errorf("capture was not recorded: %s", result.Reason))
 		}
+		return ipc.PromptReply{CaptureStatus: status}
 	}
 }
 

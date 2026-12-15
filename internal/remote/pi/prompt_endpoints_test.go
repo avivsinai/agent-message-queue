@@ -19,6 +19,7 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 	}
 	record := map[string]any{"protocol": piWire.protocol, "live": true, "pid": os.Getpid(),
 		"at": time.Now().UTC().Format(time.RFC3339Nano), "session_generation": generation,
+		"surface": "tui", "has_ui": true,
 		"bridge_revision": 13, "session_id": session, "prompt_state_dir": stateDir, "prompt_target": "pi:lead"}
 	write := func() {
 		data, err := json.Marshal(record)

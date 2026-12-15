@@ -71,6 +71,7 @@ func newPiCaptureFixture(t *testing.T, enabled bool) *piCaptureFixture {
 	}
 	live, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true,
 		"pid": os.Getpid(), "at": time.Now().UTC().Format(time.RFC3339Nano), "session_generation": generation,
+		"surface": "tui", "has_ui": true,
 		"bridge_revision": 13, "session_id": piCaptureSession, "prompt_state_dir": stateDir, "prompt_target": "pi:lead"})
 	if err != nil {
 		t.Fatal(err)
@@ -108,8 +109,12 @@ func newPiCaptureFixture(t *testing.T, enabled bool) *piCaptureFixture {
 func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 	fixture := newPiCaptureFixture(t, true)
 	words := "pi owner typed exact text\nsecond line"
-	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString(words)); code != 0 {
+	var out bytes.Buffer
+	if code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString(words), &out); code != 0 {
 		t.Fatalf("Pi prompt hook code = %d", code)
+	}
+	if out.String() != "saved\n" {
+		t.Fatalf("capture outcome = %q", out.String())
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -137,8 +142,12 @@ func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 
 func TestPiPromptHookWithoutConsentWritesNoEvidence(t *testing.T) {
 	fixture := newPiCaptureFixture(t, false)
-	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString("must not be saved")); code != 0 {
+	var out bytes.Buffer
+	if code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString("must not be saved"), &out); code != 0 {
 		t.Fatalf("Pi prompt hook code = %d", code)
+	}
+	if out.String() != "refused\n" {
+		t.Fatalf("disabled capture outcome = %q", out.String())
 	}
 	entries, err := os.ReadDir(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle))
 	if err != nil && !os.IsNotExist(err) {
@@ -146,5 +155,54 @@ func TestPiPromptHookWithoutConsentWritesNoEvidence(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("disabled capture saved evidence = %#v", entries)
+	}
+}
+
+func TestPiPromptProbeCarriesNoContent(t *testing.T) {
+	fixture := newPiCaptureFixture(t, true)
+	var out bytes.Buffer
+	code := piPromptHook([]string{"--probe", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("words must not leave the bridge"), &out)
+	if code != 0 || out.String() != "consented\n" {
+		t.Fatalf("probe = code %d, %q", code, out.String())
+	}
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("metadata probe saved evidence = %#v", entries)
+	}
+}
+
+func TestPiPromptCaptureRefusesNonTUISurface(t *testing.T) {
+	fixture := newPiCaptureFixture(t, true)
+	livePath := filepath.Join(fixture.rootPath, "agents", "lead", "extensions", "pi-bridge", "bridge.liveness")
+	data, err := os.ReadFile(livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	state["surface"] = "print"
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(livePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("not a terminal"), &out)
+	if code != 0 || out.String() != "refused\n" {
+		t.Fatalf("non-TUI capture = code %d, %q", code, out.String())
+	}
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("non-TUI capture saved evidence = %#v", entries)
 	}
 }

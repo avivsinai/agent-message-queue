@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -13,6 +14,13 @@ import (
 // built into this binary, replacing an older copy.
 func TestPiBridgePathWritesTheBuiltInExtension(t *testing.T) {
 	home := t.TempDir()
+	stable, err := exec.LookPath("amq-remote")
+	if err != nil {
+		t.Skip("amq-remote is not installed")
+	}
+	oldExecutable := serviceExecutable
+	serviceExecutable = func() (string, error) { return stable, nil }
+	t.Cleanup(func() { serviceExecutable = oldExecutable })
 	stale := filepath.Join(home, "pi", "amq-bridge.ts")
 	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
 		t.Fatal(err)
@@ -34,6 +42,10 @@ func TestPiBridgePathWritesTheBuiltInExtension(t *testing.T) {
 	if len(pibridge.Source) == 0 || !bytes.Equal(got, pibridge.Source) {
 		t.Fatalf("file holds %d bytes, want the %d-byte built-in extension", len(got), len(pibridge.Source))
 	}
+	helper, err := os.ReadFile(filepath.Join(home, "pi", "amq-remote"))
+	if err != nil || len(helper) == 0 {
+		t.Fatalf("fixed helper is empty or unreadable: %d bytes, %v", len(helper), err)
+	}
 }
 
 // Review of the pi and images code, the bridge-path symlink note: a symlink
@@ -41,6 +53,13 @@ func TestPiBridgePathWritesTheBuiltInExtension(t *testing.T) {
 // runs a file the link can later redirect.
 func TestPiBridgePathReplacesASymlink(t *testing.T) {
 	home := t.TempDir()
+	stable, err := exec.LookPath("amq-remote")
+	if err != nil {
+		t.Skip("amq-remote is not installed")
+	}
+	oldExecutable := serviceExecutable
+	serviceExecutable = func() (string, error) { return stable, nil }
+	t.Cleanup(func() { serviceExecutable = oldExecutable })
 	target := filepath.Join(home, "elsewhere.ts")
 	if err := os.WriteFile(target, pibridge.Source, 0o600); err != nil {
 		t.Fatal(err)

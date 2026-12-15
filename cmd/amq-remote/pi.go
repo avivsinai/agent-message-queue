@@ -17,14 +17,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook --root ROOT --session ID --target TARGET --generation ID"
+const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook (--probe|--send) --root ROOT --session ID --target TARGET --generation ID"
 
 // piSubcommand hands out the pi extension built into this binary. A pi host
 // loads the file it prints, so the bridge always matches the amq-remote on
 // the machine.
 func piSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "prompt-hook" {
-		return piPromptHook(args[1:], stdin)
+		return piPromptHook(args[1:], stdin, stdout)
 	}
 	if len(args) != 1 || args[0] != "bridge-path" {
 		say(stderr, "%s", piUsage)
@@ -47,7 +47,7 @@ func piSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 // piPromptHook is fail-open: typed pi input has already continued to the
 // agent when this observer runs. Only its routing facts are in argv; words
 // stay on the private stdin pipe.
-func piPromptHook(args []string, stdin io.Reader) int {
+func piPromptHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	defer func() { _ = recover() }()
 	fs := flag.NewFlagSet("pi prompt-hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -55,14 +55,30 @@ func piPromptHook(args []string, stdin io.Reader) int {
 	session := fs.String("session", "", "pi native session")
 	target := fs.String("target", "", "exact originating pi target")
 	generation := fs.String("generation", "", "originating bridge generation")
-	if fs.Parse(args) != nil || *root == "" || *session == "" || *target == "" || *generation == "" || fs.NArg() != 0 {
+	probe := fs.Bool("probe", false, "metadata-only capture consent probe")
+	send := fs.Bool("send", false, "send words after bridge-held consent")
+	if fs.Parse(args) != nil || *root == "" || *session == "" || *target == "" || *generation == "" || fs.NArg() != 0 || *probe == *send {
+		return 0
+	}
+	if *probe {
+		status := ReportPiPrompt(*root, *session, *target, *generation, "", time.Now().Add(promptHookBudget))
+		if status == "consented" {
+			_, _ = io.WriteString(stdout, "consented\n")
+		} else {
+			_, _ = io.WriteString(stdout, "refused\n")
+		}
 		return 0
 	}
 	words, err := io.ReadAll(io.LimitReader(stdin, instruction.MaxPromptBytes+1))
 	if err != nil || len(words) > instruction.MaxPromptBytes {
+		_, _ = io.WriteString(stdout, "refused\n")
 		return 0
 	}
-	ReportPiPrompt(*root, *session, *target, *generation, string(words), time.Now().Add(promptHookBudget))
+	status := ReportPiPrompt(*root, *session, *target, *generation, string(words), time.Now().Add(promptHookBudget))
+	if status == "" {
+		status = "unknown"
+	}
+	_, _ = io.WriteString(stdout, status+"\n")
 	return 0
 }
 
@@ -81,12 +97,46 @@ func writePiBridge(amqHome string) (string, error) {
 	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return "", fmt.Errorf("%s is not a plain directory", dir)
 	}
-	// Only a plain file is kept as it is; a symlink is replaced by one, so
-	// the path pi runs never resolves elsewhere.
-	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-		if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, pibridge.Source) {
-			return path, nil
+	if _, err := fsq.WriteStateFile(amqHome, filepath.Join("pi", "amq-bridge.ts"), pibridge.Source, 0o600); err != nil {
+		return "", err
+	}
+	helper, _, err := stableExecutable()
+	if err != nil {
+		return "", err
+	}
+	if err := writePiHelper(filepath.Join(dir, "amq-remote"), helper); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// writePiHelper pins the extension to the stable amq-remote executable that
+// supplied it. The sidecar is a copy, never a symlink or a PATH lookup.
+func writePiHelper(path, stable string) error {
+	source, err := os.Open(stable)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = source.Close() }()
+	info, err := source.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("stable amq-remote is not a regular file")
+	}
+	if existing, readErr := os.ReadFile(path); readErr == nil {
+		current, readErr := io.ReadAll(source)
+		if readErr != nil {
+			return readErr
+		}
+		if bytes.Equal(existing, current) {
+			return nil
+		}
+		if _, seekErr := source.Seek(0, io.SeekStart); seekErr != nil {
+			return seekErr
 		}
 	}
-	return fsq.WriteStateFile(amqHome, filepath.Join("pi", "amq-bridge.ts"), pibridge.Source, 0o600)
+	_, err = fsq.WriteStateFileStream(filepath.Dir(filepath.Dir(path)), filepath.Join("pi", "amq-remote"), info.Mode().Perm()|0o700, func(w io.Writer) error {
+		_, err := io.Copy(w, source)
+		return err
+	})
+	return err
 }

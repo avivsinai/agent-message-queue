@@ -1027,12 +1027,17 @@ when the live bridge process and generation match, and it never touches
 
 ## Bridge revision 13: owner-input capture endpoint
 
-Revision 13 publishes the exact remote endpoint and target in `bridge.liveness`.
-Interactive input continues to Pi unchanged. The extension asynchronously
-starts `amq-remote pi prompt-hook --root ROOT --session ID --target TARGET --generation GENERATION`,
-with no owner words in argv, environment, or logs, and writes the exact input to the
-helper's private stdin. The helper discovers the live native binding and uses
-the existing metadata-probe, enabled exact-binding consent, same-connection
-content frame, and saved-evidence readback protocol. A disabled or missing
-binding, helper failure, or timeout saves no evidence and does not alter the
-Pi input event. Extension input is not interactive typed input.
+Revision 13 publishes the exact remote endpoint, target, `surface`, and `has_ui`
+in `bridge.liveness`. Interactive input continues to Pi unchanged. Only a live
+TUI with `has_ui=true` is a capture terminal. The extension executes the fixed
+`amq-remote` sidecar installed beside `amq-bridge.ts`; it never resolves the
+helper through `PATH`. It first runs
+`amq-remote pi prompt-hook --probe --root ROOT --session ID --target TARGET --generation GENERATION`
+with no owner words on stdin, argv, environment, or logs. Only an affirmative
+consent reply permits a second `--send` call with the exact words on private
+stdin. The receiver repeats its exact-binding consent check on the content
+connection and returns the committed evidence outcome. Disabled capture or a
+failed pre-submit probe saves no evidence; a transport timeout after content
+submission has an `unknown` outcome, never a claim that evidence was not saved.
+No observer result alters the Pi input event. Extension input is not interactive
+typed input.

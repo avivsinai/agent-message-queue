@@ -40,7 +40,7 @@ func PromptEndpoints(root, sessionID, target, generation string) []PromptEndpoin
 			continue
 		}
 		live := liveBridgeForHandle(root, handle, now)
-		if !live.live || live.sessionID != sessionID || live.gen != generation || !validGeneration(live.gen) ||
+		if !live.live || live.surface != "tui" || !live.hasUI || live.sessionID != sessionID || live.gen != generation || !validGeneration(live.gen) ||
 			live.promptTarget != target || live.promptTarget != "pi:"+handle || live.promptStateDir != filepath.Join(root, "extensions", "remote") {
 			continue
 		}

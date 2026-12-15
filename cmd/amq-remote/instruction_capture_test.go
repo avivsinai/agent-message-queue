@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -272,11 +274,11 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 	done := make(chan struct{})
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		return ipc.PromptReply{Text: "must not be revived"}
-	}, func(req ipc.PromptRequest) {
+	}, func(req ipc.PromptRequest) ipc.PromptReply {
 		defer close(done)
-		capture(req)
+		return capture(req)
 	})
-	if reply := handler(req); reply != (ipc.PromptReply{}) {
+	if reply := handler(req); reply.CaptureStatus != "saved" {
 		t.Fatalf("full capture request ran the grant handler: %#v", reply)
 	}
 	select {
@@ -306,27 +308,24 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 	}
 }
 
-func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
+func TestPromptOwnerCaptureWaitsForCommittedOutcome(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	grantCalled := make(chan struct{}, 1)
-	t.Cleanup(func() { close(release) })
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		grantCalled <- struct{}{}
 		return ipc.PromptReply{Text: "must not be revived"}
-	}, func(ipc.PromptRequest) {
+	}, func(ipc.PromptRequest) ipc.PromptReply {
 		close(started)
 		<-release
+		return ipc.PromptReply{CaptureStatus: "saved"}
 	})
 	reply := make(chan ipc.PromptReply, 1)
 	go func() { reply <- handler(ipc.PromptRequest{Words: "typed owner input"}) }()
 	select {
-	case got := <-reply:
-		if got != (ipc.PromptReply{}) {
-			t.Fatalf("full capture request ran the grant handler: %#v", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("prompt reply waited for owner capture")
+	case <-reply:
+		t.Fatal("prompt reply returned before the capture commit")
+	case <-time.After(20 * time.Millisecond):
 	}
 	select {
 	case <-started:
@@ -338,4 +337,40 @@ func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 		t.Fatal("full capture request invoked the grant handler")
 	default:
 	}
+	close(release)
+	select {
+	case got := <-reply:
+		if got.CaptureStatus != "saved" {
+			t.Fatalf("capture status = %#v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("capture outcome was not returned")
+	}
 }
+
+func TestPromptCapturePostSubmitFailureHasUnknownOutcome(t *testing.T) {
+	old := openPromptCapture
+	t.Cleanup(func() { openPromptCapture = old })
+	openPromptCapture = func(string, ipc.PromptRequest, time.Duration) (promptCaptureChannel, ipc.PromptReply, error) {
+		return captureChannelFunc(func(ipc.PromptRequest, time.Duration) (ipc.PromptReply, error) {
+			return ipc.PromptReply{}, io.ErrUnexpectedEOF
+		}), ipc.PromptReply{Capture: true}, nil
+	}
+	in := claude.PromptHookInput{SessionID: "sess", Words: "owner words", EventID: "event-unknown",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest("owner words")}
+	var stderr bytes.Buffer
+	result := reportPromptEndpointStatus(t.TempDir(), "target", "instance", in, "", io.Discard, &stderr, time.Now().Add(time.Second))
+	if result.captureStatus != "unknown" {
+		t.Fatalf("post-submit outcome = %q", result.captureStatus)
+	}
+	if !strings.Contains(stderr.String(), "outcome unknown") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+type captureChannelFunc func(ipc.PromptRequest, time.Duration) (ipc.PromptReply, error)
+
+func (f captureChannelFunc) Send(req ipc.PromptRequest, within time.Duration) (ipc.PromptReply, error) {
+	return f(req, within)
+}
+func (captureChannelFunc) Close() error { return nil }

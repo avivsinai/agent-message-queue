@@ -52,7 +52,7 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi interactive typed input uses the same opt-in capture channel. The bridge starts a bounded asynchronous helper with only the root, native session, originating target, and bridge generation in argv; exact words travel on its private stdin. The helper discovers the live bridge whose target, generation, native session, and canonical endpoint match the configured terminal. Capture errors and timeouts never change or delay the input delivered to Pi. Extension input is not captured as typed owner input.
+Pi interactive typed input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal. The bridge starts its fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. A metadata-only probe must consent before exact words travel on a second helper's private stdin. The receiver revalidates the exact binding and returns the committed evidence result. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit transport failure has an unknown outcome, not a claim that nothing saved. Extension input is not captured as typed owner input.
 
 A terminal must match its live target, instance, native session, and
 harness-specific report. The hook sends a metadata-only probe and optional
