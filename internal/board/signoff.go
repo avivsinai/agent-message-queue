@@ -504,6 +504,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 	}
 	q := wire.request()
 	q.SetSignoffProof(digest, entry.credential)
+	q.SetSignoffDeadline(signoffEntryExpiry(entry))
 	q.SetSignoffGuard(func(ctx context.Context) error {
 		if _, refused := l.signoffKey(ctx); refused != "" {
 			return errors.New(refused)

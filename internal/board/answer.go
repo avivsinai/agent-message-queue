@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -58,6 +59,7 @@ type AnswerRequest struct {
 	// JSON marshaling cannot set or expose them.
 	signoffDigest     string
 	signoffCredential string
+	signoffDeadline   time.Time
 	signoffGuard      func(context.Context) error
 }
 
@@ -69,6 +71,19 @@ func (q *AnswerRequest) SetSignoffProof(digest, credential string) {
 // SignoffProof returns the server-only proof bindings.
 func (q AnswerRequest) SignoffProof() (digest, credential string) {
 	return q.signoffDigest, q.signoffCredential
+}
+
+// SetSignoffDeadline carries the verified record's expiry into final dispatch.
+func (q *AnswerRequest) SetSignoffDeadline(deadline time.Time) {
+	q.signoffDeadline = deadline
+}
+
+// CheckSignoffDeadline refuses dispatch at or after the verified expiry.
+func (q AnswerRequest) CheckSignoffDeadline(now time.Time) error {
+	if !q.signoffDeadline.IsZero() && !now.Before(q.signoffDeadline) {
+		return errors.New("passkey challenge expired")
+	}
+	return nil
 }
 
 // SetSignoffGuard attaches the server-only final key recheck.

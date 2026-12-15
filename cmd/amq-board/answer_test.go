@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1105,7 +1106,7 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 		t.Fatalf("stale signed answer: %+v", result)
 	}
 	q.SetSignoffProof(digest, credential)
-	q.SetSignoffGuard(func(context.Context) error {
+	checkLocked := func() error {
 		release, acquired, err := lock.TryExclusive(filepath.Join(f.store.Dir, "owner-answer.lock"))
 		if err != nil {
 			return fmt.Errorf("probe owner answer lock: %w", err)
@@ -1114,13 +1115,70 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 			release()
 			return fmt.Errorf("signoff guard ran without the owner answer lock")
 		}
+		return nil
+	}
+	q.SetSignoffGuard(func(context.Context) error {
+		if err := checkLocked(); err != nil {
+			return err
+		}
 		return fmt.Errorf("the registered passkey was revoked; restart the board")
 	})
 	// Maintainer #2549 11:28 UTC: contention on a second handle proves the guard holds the lock.
 	if result := submit(t.Context(), q); !strings.Contains(result.Reason, "passkey was revoked") || len(f.answers(t)) != 0 {
 		t.Fatalf("revocation inside owner lock: %+v", result)
 	}
+	guardCalls := 0
+	q.SetSignoffGuard(func(context.Context) error {
+		if err := checkLocked(); err != nil {
+			return err
+		}
+		guardCalls++
+		if guardCalls == 1 {
+			return nil
+		}
+		return fmt.Errorf("the registered passkey changed during preflight")
+	})
+	// Maintainer #2549 12:07 UTC: replacement after the entry check is caught before delivery.
+	if result := submit(t.Context(), q); guardCalls != 2 || !strings.Contains(result.Reason, "changed during preflight") || len(f.answers(t)) != 0 {
+		t.Fatalf("replacement during preflight: calls=%d result=%+v", guardCalls, result)
+	}
 	q.SetSignoffGuard(nil)
+	initial := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	deadline := initial.Add(time.Minute)
+	q.SetSignoffDeadline(deadline)
+	var clock atomic.Int64
+	clock.Store(initial.UnixNano())
+	expiringEnv := f.env
+	expiringEnv.Now = func() time.Time { return time.Unix(0, clock.Load()) }
+	expiringSubmit := ownerAnswer(t.Context(), f.store, expiringEnv)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- f.store.WithAnswerSnapshot(ctx, func(board.Snapshot) {
+			close(locked)
+			<-release
+		})
+	}()
+	<-locked
+	started := make(chan struct{})
+	submitted := make(chan board.AnswerResult, 1)
+	go func() {
+		close(started)
+		submitted <- expiringSubmit(ctx, q)
+	}()
+	<-started
+	clock.Store(deadline.UnixNano())
+	close(release)
+	if result := <-submitted; !strings.Contains(result.Reason, "passkey challenge expired") || len(f.answers(t)) != 0 {
+		t.Fatalf("expiry while waiting for owner lock: %+v", result)
+	}
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	q.SetSignoffDeadline(time.Time{})
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
 	}

@@ -295,6 +295,16 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if ctx.Err() != nil {
 		return refuse("request ended before dispatch")
 	}
+	if err := q.CheckSignoffGuard(ctx); err != nil {
+		result := refuse(err.Error())
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
+	if err := q.CheckSignoffDeadline(env.Now()); err != nil {
+		result := refuse(err.Error())
+		result.MarkOwnerIdentityRefusal()
+		return result
+	}
 	return deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
 }
 
