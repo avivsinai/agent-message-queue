@@ -25,13 +25,14 @@ func (File) Inject(ctx context.Context, target string, payload string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if info != nil && info.Mode().Perm()&0o111 != 0 {
+		return fmt.Errorf("file adapter target %q must not be an executable", clean)
+	}
 	file, err := os.OpenFile(clean, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	if _, err := file.WriteString(payload + "\n"); err != nil {
-		return err
-	}
-	return file.Chmod(0o600)
+	_, err = file.WriteString(payload + "\n")
+	return err
 }

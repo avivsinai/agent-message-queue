@@ -12,6 +12,36 @@ import (
 	"time"
 )
 
+// The Homebrew target registration resolves the symlink before File.Inject;
+// this is the direct Cellar target that the injector then receives.
+func TestFileAdapterInjectPreservesExecutableTarget(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "bin", "amq")
+	if err := os.Mkdir(filepath.Dir(binary), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("binary\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (File{}).Inject(context.Background(), binary, "wake"); err == nil {
+		t.Fatal("Inject() error = nil, want executable target refusal")
+	}
+	info, err := os.Stat(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("binary mode = %v, want 0755", got)
+	}
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "binary\n"; got != want {
+		t.Fatalf("binary content = %q, want %q", got, want)
+	}
+}
+
 func TestFileAdapterInjectRefusesFIFOWithoutBlocking(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "inbox.fifo")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
