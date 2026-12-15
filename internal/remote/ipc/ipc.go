@@ -285,6 +285,11 @@ type captureConnection struct {
 	generation uint64
 }
 
+type captureBindingState struct {
+	key        captureBindingKey
+	generation uint64
+}
+
 type Server struct {
 	ep             *core.Endpoint
 	listener       net.Listener
@@ -301,8 +306,7 @@ type Server struct {
 	captureConnMu     sync.Mutex
 	captureBinding    func(PromptRequest) bool
 	captureGeneration uint64
-	captureKey        captureBindingKey
-	captureKeySet     bool
+	captureBindings   map[string]captureBindingState
 	captureConns      map[net.Conn]captureConnection
 	selfUpgrade       func() *selfupgrade.Status
 }
@@ -374,15 +378,23 @@ func captureRequestKey(req PromptRequest) captureBindingKey {
 	return captureBindingKey{target: req.TargetID, instance: req.Instance, nativeSession: req.NativeSession}
 }
 
-// updateCaptureBindingLocked closes every connection consented under an older
-// binding before publishing the new generation. The caller holds captureMu.
+// updateCaptureBindingLocked closes older connections of this target only.
+// Another target's consent is independent. The caller holds captureMu.
 func (s *Server) updateCaptureBindingLocked(key captureBindingKey, valid bool) {
-	if valid && s.captureKeySet && key == s.captureKey || !valid && !s.captureKeySet {
+	current, ok := s.captureBindings[key.target]
+	if valid && ok && key == current.key || !valid && !ok {
 		return
 	}
 	s.captureGeneration++
-	s.dropCaptureConnections()
-	s.captureKey, s.captureKeySet = key, valid
+	s.dropCaptureConnectionsForTarget(key.target)
+	if valid {
+		if s.captureBindings == nil {
+			s.captureBindings = map[string]captureBindingState{}
+		}
+		s.captureBindings[key.target] = captureBindingState{key: key, generation: s.captureGeneration}
+	} else {
+		delete(s.captureBindings, key.target)
+	}
 }
 
 func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool {
@@ -398,7 +410,7 @@ func (s *Server) confirmCaptureConnection(conn net.Conn, req PromptRequest) bool
 	if s.captureConns == nil {
 		s.captureConns = map[net.Conn]captureConnection{}
 	}
-	s.captureConns[conn] = captureConnection{key: key, generation: s.captureGeneration}
+	s.captureConns[conn] = captureConnection{key: key, generation: s.captureBindings[key.target].generation}
 	s.captureConnMu.Unlock()
 	return true
 }
@@ -415,7 +427,8 @@ func (s *Server) captureConsentedLocked(conn net.Conn, req PromptRequest) bool {
 	valid := s.captureBinding == nil || s.captureBinding(req)
 	key := captureRequestKey(req)
 	s.updateCaptureBindingLocked(key, valid)
-	if !valid || state.key != key || state.generation != s.captureGeneration || !s.captureKeySet || s.captureKey != key {
+	current, ok := s.captureBindings[key.target]
+	if !valid || state.key != key || !ok || current.key != key || state.generation != current.generation {
 		_ = conn.Close()
 		return false
 	}
@@ -448,6 +461,17 @@ func (s *Server) dropCaptureConnections() {
 	s.captureConnMu.Unlock()
 }
 
+func (s *Server) dropCaptureConnectionsForTarget(target string) {
+	s.captureConnMu.Lock()
+	for conn, state := range s.captureConns {
+		if state.key.target == target {
+			_ = conn.Close()
+			delete(s.captureConns, conn)
+		}
+	}
+	s.captureConnMu.Unlock()
+}
+
 // RevokeCaptureBindings closes consent under the old generation. Endpoint
 // rebind calls it before applying the replacement.
 func (s *Server) RevokeCaptureBindings() {
@@ -456,7 +480,7 @@ func (s *Server) RevokeCaptureBindings() {
 	s.captureMu.Lock()
 	s.captureGeneration++
 	s.dropCaptureConnections()
-	s.captureKeySet = false
+	clear(s.captureBindings)
 	s.captureMu.Unlock()
 }
 

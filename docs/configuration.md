@@ -190,8 +190,9 @@ least one record is scheduled. `amq-chatwatch run` reads subscriptions and confi
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
-For owner-terminal capture, `amq-remote serve` reads the enabled
-seat's `extensions/instructions/capture.json` on each native prompt report.
+For owner-terminal capture, `amq-remote serve` scans at most 512 seat
+entries and reads `extensions/instructions/capture.json` on each native
+prompt report. Exactly one enabled configuration must match the live binding.
 Pi observed TUI input and Claude Code use only the live endpoint's exact
 native binding and prompt handler. Changing `enabled`, the exact native binding,
 or retention limits takes effect on the
@@ -223,7 +224,7 @@ to refresh the granted tool profiles and the default profile.
   needs the baseline a process captures at start; restart it.
   `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start.
 - Identity is the exception. A value bound into a lock, a target, or resume
-  state is fixed for the life of the process: `--me`, `--root`, `--capture-seat`,
+  state is fixed for the life of the process: `--me`, `--root`,
   `--harness`, `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
   `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. Changing it live
   would let a running process disagree with the claim that other processes

@@ -123,6 +123,45 @@ func captureConfigPath(seat string) string {
 	return filepath.Join("agents", seat, "extensions", "instructions", "capture.json")
 }
 
+// CaptureConfigIssue is local to one seat and does not invalidate other seats.
+type CaptureConfigIssue struct {
+	Seat string
+	Err  error
+}
+
+// CaptureConfigs reads current seat configurations in one pinned root snapshot.
+// The scan is bounded so a malformed root cannot make a prompt perform
+// unbounded directory work.
+func CaptureConfigs(root *fsq.DeliveryRoot) ([]CaptureConfig, []CaptureConfigIssue, error) {
+	const maxCaptureSeats = 512
+	entries, err := root.ReadDir("agents")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	if len(entries) > maxCaptureSeats {
+		return nil, nil, fmt.Errorf("capture seat scan exceeds %d entries", maxCaptureSeats)
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	configs := make([]CaptureConfig, 0, len(entries))
+	var issues []CaptureConfigIssue
+	for _, entry := range entries {
+		seat := entry.Name()
+		if !entry.IsDir() || fsq.ValidateHandle(seat) != nil {
+			continue
+		}
+		cfg, err := ReadCaptureConfig(root, seat)
+		if err != nil {
+			issues = append(issues, CaptureConfigIssue{Seat: seat, Err: err})
+			continue
+		}
+		configs = append(configs, cfg)
+	}
+	return configs, issues, nil
+}
+
 // ReadCaptureConfig reloads settings on every call. An absent file is disabled,
 // not enabled with a default seat. A malformed file is never treated as disabled.
 func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, error) {

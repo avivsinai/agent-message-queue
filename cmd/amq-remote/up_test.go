@@ -330,8 +330,6 @@ func TestUpForwardedServeArgsThroughRealEntryPoint(t *testing.T) {
 			"--root", root,
 			"--registry", regPath,
 			"--fake=false",
-			"--capture-seat", "team-lead",
-			"--capture-seat", "lead",
 			"--poll", "2s",
 		}, io.Discard, io.Discard, func(string) spawner { return sp })
 		if code != 0 {
@@ -397,7 +395,7 @@ func TestUpForwardedServeArgsThroughRealEntryPoint(t *testing.T) {
 		t.Fatalf("canonicalize root: %v", err)
 	}
 	got := sp.forwardedArgs()
-	want := []string{"serve", "--root", canonical, "--me", "remote", "--capture-seat=team-lead,lead", "--fake=false", "--poll=2s"}
+	want := []string{"serve", "--root", canonical, "--me", "remote", "--fake=false", "--poll=2s"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("serve args = %v, want %v (canonical root, verbatim values)", got, want)
 	}

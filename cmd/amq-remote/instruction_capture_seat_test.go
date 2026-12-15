@@ -2,9 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,30 +15,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 )
 
-func writeSeatCaptureConfig(t *testing.T, root *fsq.DeliveryRoot, rootPath, seat, nativeSession string) instruction.CaptureConfig {
+func openSeatCaptureRoot(t testing.TB, path string) *fsq.DeliveryRoot {
 	t.Helper()
-	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: seat,
-		RootNamespace: rootPath, Harness: "claude", NativeSession: nativeSession,
-		TargetID: "target-" + seat, Instance: "instance-" + seat,
-		MaxRecords: instruction.DefaultMaxRecords, MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
-	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
-		t.Fatal(err)
-	}
-	return cfg
-}
-
-func captureSeatRequest(cfg instruction.CaptureConfig, eventID, words string) ipc.PromptRequest {
-	return ipc.PromptRequest{Harness: cfg.Harness, TargetID: cfg.TargetID, Instance: cfg.Instance,
-		NativeSession: cfg.NativeSession, Mode: "default", Words: words, EventID: eventID,
-		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
-}
-
-func openCaptureSeatRoot(t *testing.T) (string, *fsq.DeliveryRoot) {
-	t.Helper()
-	path := t.TempDir()
-	if err := fsq.EnsureRootDirs(path); err != nil {
-		t.Fatal(err)
-	}
 	identity, err := fsq.SnapshotDeliveryRoot(path)
 	if err != nil {
 		t.Fatal(err)
@@ -46,158 +25,209 @@ func openCaptureSeatRoot(t *testing.T) (string, *fsq.DeliveryRoot) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = root.Close() })
-	return path, root
+	return root
 }
 
-func TestCaptureUsesConfiguredSeatWhenEndpointIsRemote(t *testing.T) {
-	for _, seat := range []string{"lead", "team-lead"} {
-		t.Run(seat, func(t *testing.T) {
-			path, root := openCaptureSeatRoot(t)
-			cfg := writeSeatCaptureConfig(t, root, path, seat, "session-"+seat)
-			req := captureSeatRequest(cfg, "event-remote-"+seat, "owner words for "+seat)
-			var warnings bytes.Buffer
-			reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, []string{seat}, &warnings)(req)
-			if reply.CaptureStatus != "saved" {
-				t.Fatalf("capture status = %q, warnings = %q", reply.CaptureStatus, warnings.String())
-			}
-			record, err := instruction.Lookup(root, "", req.EventID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if record.Capture == nil || record.Capture.Source.Seat != seat || record.Words != req.Words {
-				t.Fatalf("captured record = %#v", record)
-			}
-		})
-	}
-}
-
-func TestCaptureSelectsAmongAllowedSeats(t *testing.T) {
-	path, root := openCaptureSeatRoot(t)
-	writeSeatCaptureConfig(t, root, path, "lead", "lead-session")
-	team := writeSeatCaptureConfig(t, root, path, "team-lead", "team-session")
-	req := captureSeatRequest(team, "event-two-seats", "team owner words")
-	var warnings bytes.Buffer
-	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, []string{"lead", "team-lead"}, &warnings)(req)
-	if reply.CaptureStatus != "saved" {
-		t.Fatalf("capture status = %q, warnings = %q", reply.CaptureStatus, warnings.String())
-	}
-	record, err := instruction.Lookup(root, "", req.EventID)
-	if err != nil || record.Capture.Source.Seat != "team-lead" {
-		t.Fatalf("two-seat record = %#v, err = %v", record, err)
-	}
-}
-
-func TestCaptureIgnoresUnlistedSeatWithMatchingBinding(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		leadConfigured bool
-	}{{name: "without_lead_config"}, {name: "with_lead_config", leadConfigured: true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			leadConfigured := tc.leadConfigured
-			path, root := openCaptureSeatRoot(t)
-			cfg := writeSeatCaptureConfig(t, root, path, "attacker-seat", "shared-session")
-			if leadConfigured {
-				cfg.Seat = "lead"
-				if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
-					t.Fatal(err)
-				}
-			}
-			req := captureSeatRequest(cfg, "event-unlisted-seat", "owner attribution stays listed")
-			var warnings bytes.Buffer
-			reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, []string{"lead"}, &warnings)(req)
-			record, err := instruction.Lookup(root, "", req.EventID)
-			if !leadConfigured {
-				if reply.CaptureStatus != "refused" || err == nil {
-					t.Fatalf("unlisted seat captured: reply = %#v, record = %#v, err = %v", reply, record, err)
-				}
-				return
-			}
-			if reply.CaptureStatus != "saved" || err != nil || record.Capture.Source.Seat != "lead" {
-				t.Fatalf("listed lead capture was affected: reply = %#v, record = %#v, err = %v", reply, record, err)
-			}
-		})
-	}
-}
-
-func TestCaptureMalformedConfigIsLocalToSeat(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		listed bool
-	}{{name: "unlisted"}, {name: "listed", listed: true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			listed := tc.listed
-			path, root := openCaptureSeatRoot(t)
-			cfg := writeSeatCaptureConfig(t, root, path, "lead", "lead-session")
-			dir := filepath.Join(path, "agents", "team-lead", "extensions", "instructions")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "capture.json"), []byte("not json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			seats := []string{"lead"}
-			if listed {
-				seats = append(seats, "team-lead")
-			}
-			req := captureSeatRequest(cfg, "event-malformed-config", "valid lead capture survives")
-			var warnings bytes.Buffer
-			reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, seats, &warnings)(req)
-			if reply.CaptureStatus != "saved" {
-				t.Fatalf("capture status = %q, warnings = %q", reply.CaptureStatus, warnings.String())
-			}
-			if listed && !bytes.Contains(warnings.Bytes(), []byte("team-lead")) {
-				t.Fatalf("listed malformed seat emitted no seat warning: %q", warnings.String())
-			}
-			if !listed && bytes.Contains(warnings.Bytes(), []byte("capture settings")) {
-				t.Fatalf("unlisted malformed seat was read: %q", warnings.String())
-			}
-		})
-	}
-}
-
-func TestResolveCaptureSeats(t *testing.T) {
-	got, err := resolveCaptureSeats(nil, "user")
-	if err != nil || !reflect.DeepEqual(got, []string{"user"}) {
-		t.Fatalf("default reserved endpoint seat = %v, %v", got, err)
-	}
-	got, err = resolveCaptureSeats(nil, "remote")
-	if err != nil || !reflect.DeepEqual(got, []string{"remote"}) {
-		t.Fatalf("default seats = %v, %v", got, err)
-	}
-	got, err = resolveCaptureSeats([]string{"team-lead", "lead,team-lead"}, "remote")
-	if err != nil || !reflect.DeepEqual(got, []string{"lead", "team-lead"}) {
-		t.Fatalf("expanded seats = %v, %v", got, err)
-	}
-	if _, err := resolveCaptureSeats([]string{"user"}, "remote"); err == nil {
-		t.Fatal("reserved owner handle became a capture candidate")
-	}
-	if _, err := resolveCaptureSeats([]string{""}, "remote"); err == nil {
-		t.Fatal("empty capture seat silently selected the endpoint handle")
-	}
-	if _, err := resolveCaptureSeats([]string{"Lead"}, "remote"); err == nil {
-		t.Fatal("noncanonical explicit capture seat was accepted")
-	}
-}
-
-func TestCaptureRejectsDuplicateSeatBinding(t *testing.T) {
-	path, root := openCaptureSeatRoot(t)
-	lead := writeSeatCaptureConfig(t, root, path, "lead", "shared-session")
-	team := writeSeatCaptureConfig(t, root, path, "team-lead", "shared-session")
-	team.TargetID, team.Instance = lead.TargetID, lead.Instance
-	if err := instruction.WriteCaptureConfig(root, team); err != nil {
+func lookupSeatCapture(t *testing.T, path, seat, eventID string) instruction.Record {
+	t.Helper()
+	root := openSeatCaptureRoot(t, path)
+	defer func() { _ = root.Close() }()
+	record, err := instruction.Lookup(root, "", eventID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	req := captureSeatRequest(lead, "event-duplicate-seat", "must not be attributed")
+	if record.Capture == nil || record.Capture.Source.Seat != seat {
+		t.Fatalf("capture source = %#v, want seat %s", record.Capture, seat)
+	}
+	return record
+}
+
+func writeSeatCaptureConfig(t testing.TB, path, seat, native, target, instance string) {
+	t.Helper()
+	if err := fsq.EnsureAgentDirs(path, seat); err != nil {
+		t.Fatal(err)
+	}
+	root := openSeatCaptureRoot(t, path)
+	defer func() { _ = root.Close() }()
+	if err := instruction.WriteCaptureConfig(root, instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true,
+		Seat: seat, RootNamespace: path, Harness: "claude", NativeSession: native, TargetID: target,
+		Instance: instance, MaxRecords: 16, MaxAgeSeconds: 3600}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setSeatCaptureEnabled(t *testing.T, path, seat string, enabled bool) {
+	t.Helper()
+	root := openSeatCaptureRoot(t, path)
+	defer func() { _ = root.Close() }()
+	cfg, err := instruction.ReadCaptureConfig(root, seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Enabled = enabled
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCaptureSelectsEnabledMatchingSeat(t *testing.T) {
+	path := t.TempDir()
+	writeSeatCaptureConfig(t, path, "lead", "native-lead", "cc-lead", "instance-lead")
+	writeSeatCaptureConfig(t, path, "team-lead", "native-team", "cc-team", "instance-team")
+	capture := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &bytes.Buffer{})
+	for i, tc := range []struct {
+		seat, native, target, instance string
+	}{
+		{seat: "lead", native: "native-lead", target: "cc-lead", instance: "instance-lead"},
+		{seat: "team-lead", native: "native-team", target: "cc-team", instance: "instance-team"},
+	} {
+		words := "owner words for " + tc.seat
+		reply := capture(ipc.PromptRequest{TargetID: tc.target, Instance: tc.instance, NativeSession: tc.native,
+			Mode: "default", Words: words, EventID: fmt.Sprintf("select-seat-%d", i),
+			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)})
+		if reply.CaptureStatus != "saved" {
+			t.Fatalf("capture for %s = %#v", tc.seat, reply)
+		}
+		record := lookupSeatCapture(t, path, tc.seat, fmt.Sprintf("select-seat-%d", i))
+		if record.Words != words || record.Capture.Source.TargetID != tc.target || record.Capture.Source.Instance != tc.instance {
+			t.Fatalf("record for %s = %#v", tc.seat, record)
+		}
+	}
+}
+
+func TestCaptureIgnoresDisabledAndNonmatchingConfigs(t *testing.T) {
+	path := t.TempDir()
+	writeSeatCaptureConfig(t, path, "lead", "native-lead", "cc-lead", "instance-lead")
+	writeSeatCaptureConfig(t, path, "team-lead", "native-team", "cc-team", "instance-team")
+	setSeatCaptureEnabled(t, path, "lead", false)
 	var warnings bytes.Buffer
-	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, []string{"lead", "team-lead"}, &warnings)(req)
+	capture := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &warnings)
+	words := "disabled exact binding must not capture"
+	reply := capture(ipc.PromptRequest{TargetID: "cc-lead", Instance: "instance-lead", NativeSession: "native-lead",
+		Words: words, EventID: "disabled-seat", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)})
 	if reply.CaptureStatus != "refused" {
-		t.Fatalf("duplicate binding capture status = %q", reply.CaptureStatus)
+		t.Fatalf("disabled capture = %#v", reply)
 	}
-	if _, err := instruction.Lookup(root, "", req.EventID); err == nil {
-		t.Fatal("duplicate seat binding produced owner evidence")
+	root := openSeatCaptureRoot(t, path)
+	defer func() { _ = root.Close() }()
+	if _, err := instruction.Lookup(root, "", "disabled-seat"); err == nil {
+		t.Fatal("disabled seat captured evidence")
 	}
-	if !bytes.Contains(warnings.Bytes(), []byte("ambiguous")) {
-		t.Fatalf("duplicate binding warning = %q", warnings.String())
+}
+
+func TestCaptureRejectsDuplicateSeatBindingThroughProbe(t *testing.T) {
+	path := t.TempDir()
+	writeSeatCaptureConfig(t, path, "lead", "native", "cc-lead", "instance")
+	writeSeatCaptureConfig(t, path, "team-lead", "native", "cc-lead", "instance")
+	var warnings bytes.Buffer
+	warningSet := captureWarnings(nil)
+	probe := ownerCaptureBinding(func(core.PromptReport) bool { return true }, path, &warnings, warningSet)
+	capture := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &warnings, warningSet)
+	req := ipc.PromptRequest{TargetID: "cc-lead", Instance: "instance", NativeSession: "native", Words: "duplicate",
+		EventID: "duplicate-seat", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest("duplicate")}
+	for i := 0; i < 2; i++ {
+		if probe(req) {
+			t.Fatal("ambiguous binding probe succeeded")
+		}
+	}
+	if got := strings.Count(warnings.String(), "ambiguous owner capture binding for seats lead and team-lead"); got != 1 {
+		t.Fatalf("probe ambiguity warnings=%d, want one: %s", got, warnings.String())
+	}
+	if reply := capture(req); reply.CaptureStatus != "refused" {
+		t.Fatalf("ambiguous capture = %#v", reply)
+	}
+	if got := strings.Count(warnings.String(), "ambiguous owner capture binding for seats lead and team-lead"); got != 1 {
+		t.Fatalf("ambiguity warnings=%d, want one: %s", got, warnings.String())
+	}
+	root := openSeatCaptureRoot(t, path)
+	defer func() { _ = root.Close() }()
+	for _, seat := range []string{"lead", "team-lead"} {
+		if _, err := instruction.Lookup(root, "", "duplicate-seat"); err == nil {
+			t.Fatalf("ambiguous seat %s captured evidence", seat)
+		}
+	}
+}
+
+func TestCaptureMalformedConfigIsLocalToSeatAndLoggedOnce(t *testing.T) {
+	path := t.TempDir()
+	writeSeatCaptureConfig(t, path, "lead", "native", "cc-lead", "instance")
+	badDir := filepath.Join(path, "agents", "zz-broken", "extensions", "instructions")
+	if err := os.MkdirAll(badDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "capture.json"), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	warningSet := captureWarnings(nil)
+	probe := ownerCaptureBinding(func(core.PromptReport) bool { return true }, path, &warnings, warningSet)
+	capture := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, &warnings, warningSet)
+	words := "good seat survives malformed peer"
+	req := ipc.PromptRequest{TargetID: "cc-lead", Instance: "instance", NativeSession: "native", Words: words,
+		EventID: "malformed-seat", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	for i := 0; i < 2; i++ {
+		if !probe(req) {
+			t.Fatal("malformed peer blocked a valid binding")
+		}
+	}
+	if reply := capture(req); reply.CaptureStatus != "saved" {
+		t.Fatalf("capture = %#v; log=%s", reply, warnings.String())
+	}
+	if got := strings.Count(warnings.String(), "capture settings for zz-broken"); got != 1 {
+		t.Fatalf("malformed warnings=%d, want one: %s", got, warnings.String())
+	}
+}
+
+func TestCaptureNewSeatWorksWithoutRestart(t *testing.T) {
+	path := t.TempDir()
+	writeSeatCaptureConfig(t, path, "lead", "native-lead", "cc-lead", "instance-lead")
+	probe := ownerCaptureBinding(func(core.PromptReport) bool { return true }, path, &bytes.Buffer{})
+	if !probe(ipc.PromptRequest{TargetID: "cc-lead", Instance: "instance-lead", NativeSession: "native-lead"}) {
+		t.Fatal("initial seat was not enabled")
+	}
+	writeSeatCaptureConfig(t, path, "team-lead", "native-team", "cc-team", "instance-team")
+	if !probe(ipc.PromptRequest{TargetID: "cc-team", Instance: "instance-team", NativeSession: "native-team"}) {
+		t.Fatal("new seat configuration required an endpoint restart")
+	}
+}
+
+func TestCaptureSeatScanIsBounded(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 513; i++ {
+		if err := os.Mkdir(filepath.Join(path, "agents", fmt.Sprintf("seat-%03d", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var warnings bytes.Buffer
+	probe := ownerCaptureBinding(func(core.PromptReport) bool { return true }, path, &warnings)
+	if probe(ipc.PromptRequest{TargetID: "cc-lead", Instance: "instance", NativeSession: "native"}) {
+		t.Fatal("oversized scan succeeded")
+	}
+	if !strings.Contains(warnings.String(), "capture seat scan exceeds 512 entries") {
+		t.Fatalf("missing bounded-scan reason: %s", warnings.String())
+	}
+}
+
+func BenchmarkCaptureConfigScan200Seats(b *testing.B) {
+	path := b.TempDir()
+	for i := 0; i < 200; i++ {
+		writeSeatCaptureConfig(b, path, fmt.Sprintf("seat-%03d", i), fmt.Sprintf("native-%03d", i),
+			fmt.Sprintf("target-%03d", i), fmt.Sprintf("instance-%03d", i))
+	}
+	root := openSeatCaptureRoot(b, path)
+	defer func() { _ = root.Close() }()
+	req := ipc.PromptRequest{TargetID: "target-199", Instance: "instance-199", NativeSession: "native-199"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, matched, err := matchCaptureConfig(root, req, nil); err != nil || !matched {
+			b.Fatalf("matched=%v err=%v", matched, err)
+		}
 	}
 }
