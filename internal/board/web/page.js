@@ -1715,7 +1715,8 @@
       var nextModel = nextModelElement && JSON.parse(nextModelElement.textContent);
       if (!nextModel || nextModel.generation !== expected.generation ||
           (nextModel.published_at || nextModel.generated_at) !== (expected.published_at || expected.generated_at) ||
-          (nextModel.confirmed_at || null) !== (expected.confirmed_at || null)) {
+          (nextModel.confirmed_at || null) !== (expected.confirmed_at || null) ||
+          (nextModel.overlay_revision || null) !== (expected.overlay_revision || null)) {
         throw new Error("page generation changed");
       }
       var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));

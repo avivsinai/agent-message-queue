@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -58,7 +59,30 @@ func (s Store) OwnerInstructionStateRevision() (string, error) {
 	if ownerproof.GuardWrite(s.BaseRoot, thread.HumanHandle) != nil {
 		return "", nil
 	}
-	return readOwnerInstructionRevision(s.Dir)
+	revision, err := readOwnerInstructionRevision(s.Dir)
+	if err != nil || revision == "" {
+		return revision, err
+	}
+	path := filepath.Join(s.Dir, ownerInstructionStateFile)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "unavailable", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() > ownerInstructionStateLimit {
+		return "unavailable", nil
+	}
+	version, _, err := fsq.LstatVersion(path, time.Now())
+	if err != nil {
+		return "", err
+	}
+	identity, err := json.Marshal(version.Fields())
+	if err != nil {
+		return "", err
+	}
+	return revision + " " + string(identity), nil
 }
 
 // publishOwnerInstructions writes the owner state for state.Generation. Only
