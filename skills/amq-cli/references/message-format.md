@@ -242,7 +242,10 @@ Send it with `amq send --to user --kind question --subject "..." --body @file
 `effect: "deny"`. The board uses this typed effect, not the visible label,
 to decide whether hiding the page may flush a held answer. An allow hold
 flushes once with `keepalive`; a deny, missing, or unknown effect cancels
-without a POST. One-way-door holds always cancel.
+without a POST. One-way-door holds always cancel. Readers without `effect`
+support refuse it as an unknown option field; upgrade older boards, remote
+agents, and CLIs before publishing typed options to them
+([#2550](https://github.com/avivsinai/agent-message-queue/pull/2550)).
 
 `send` and `reply` refuse, as a usage error that
 names the field, a decision that is not an object with 2 to 6 options, an option that is

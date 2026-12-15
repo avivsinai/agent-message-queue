@@ -42,7 +42,7 @@
   function requireReselect(row, text) {
     clearArmed(row);
     row.dataset.reselectRequired = "true";
-    status(row, text);
+    if (!row.dataset.delivery) { status(row, text); }
   }
   function armedOption(row) {
     var n = Number(row.dataset.armedOption);

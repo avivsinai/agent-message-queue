@@ -1509,6 +1509,7 @@
     function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     var answerRows = new Map();
+    var answerDeliveries = new Map();
     function deliveryState(row) {
       var state = row.dataset.delivery;
       if (["sending", "sent", "unconfirmed"].indexOf(state) < 0) { return null; }
@@ -1537,13 +1538,17 @@
         check.hidden = false;
       }
     }
+    function rememberDelivery(row) {
+      var delivery = deliveryState(row);
+      if (delivery) { answerDeliveries.set(row.dataset.question, delivery); }
+      else { answerDeliveries.delete(row.dataset.question); }
+    }
     captureAnswerDeliveries = function (cards) {
-      var states = new Map();
       cards.forEach(function (row) {
         var delivery = deliveryState(row);
-        if (delivery) { states.set(row.dataset.question, delivery); }
+        if (delivery) { answerDeliveries.set(row.dataset.question, delivery); }
       });
-      return states;
+      return answerDeliveries;
     };
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
@@ -1658,6 +1663,7 @@
         button.textContent = "Sending…";
         button.setAttribute("aria-busy", "true");
         result(target, "Sending…", "", false);
+        rememberDelivery(target);
         function uncertain(command) {
           target = currentRow();
           target.dataset.delivery = "unconfirmed";
@@ -1666,6 +1672,7 @@
           check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
           check.hidden = false;
           result(target, "Delivery unconfirmed. Check the thread:", "", true);
+          rememberDelivery(target);
         }
         try {
           var request = {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)};
@@ -1679,10 +1686,16 @@
             var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
             var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
             result(target, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
+            rememberDelivery(target);
           } else if (response.status >= 400 && response.status < 500 && reply.reason) {
-            delete target.dataset.delivery;
-            disable(target, false);
-            result(target, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
+            var recorded = answerDeliveries.get(questionID);
+            if (recorded && recorded.state === "sent") { restoreDelivery(target, recorded); }
+            else {
+              delete target.dataset.delivery;
+              disable(target, false);
+              result(target, "Not sent: " + reply.reason + ".", "Details has the command to send it yourself.", true);
+              answerDeliveries.delete(questionID);
+            }
           } else { uncertain(reply.check_thread); }
         } catch (_) { uncertain(); }
         finally { button.textContent = label; button.removeAttribute("aria-busy"); }

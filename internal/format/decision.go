@@ -524,6 +524,11 @@ func ValidateDecisionForWrite(context map[string]any) error {
 		return err
 	}
 	for i, option := range decision.Options {
+		switch option.Effect {
+		case "", DecisionEffectAllow, DecisionEffectDeny:
+		default:
+			return fmt.Errorf("%s.options[%d].effect: want allow or deny, got %q", decisionContextPath, i, option.Effect)
+		}
 		if strings.ContainsFunc(option.Summary, IsControl) {
 			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)
 		}

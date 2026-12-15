@@ -84,6 +84,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let now = 0, nextTimer = 1, timers = [], keydown, focusin, pagehide, activeElement, answerClick;
+let deferAnswers = false, deferredResponse;
 let row, optionButtons, controls, result, note, own;
 const sends = [], clicks = [], dispatched = [];
 function tick(ms) {
@@ -121,13 +122,13 @@ function makeRow(door) {
       if (selector === ".own-words textarea") return ownText;
       return null;
     },
-    querySelectorAll(selector){return selector === "[data-option]" ? optionButtons : [];},
+    querySelectorAll(selector){return selector.includes("[data-option]") ? optionButtons : [];},
     closest(selector){return selector === "[data-question]" ? this : null;}};
   inbox.row = row; inbox.rows = [row];
   optionButtons = ["Allow deploy", "Deny deploy"].map(function(label){
     return {dataset:{option:label, effect:label === "Deny deploy" ? "deny" : "allow"}, textContent:label, disabled:false,
       classList:{toggle(name, on){this[name] = on;}}, setAttribute(){}, removeAttribute(){},
-      hasAttribute(name){return name === "data-option" || (name === "data-deny" && label === "Deny deploy");},
+      hasAttribute(name){return name === "data-option" || (name === "data-deny" && this.dataset.option.split(" ")[0] === "Deny");},
       closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-option]")) return this; return null;},
       click(){answerClick({target:this});}};
   });
@@ -159,7 +160,9 @@ const context = {document, window, Map, WeakMap, Number, console, Event:function
     const sent = {label:payload.option, keepalive:request.keepalive === true};
     if (payload.text !== undefined) sent.text = payload.text;
     sends.push(sent);
-    return Promise.resolve({ok:true, status:200, json(){return Promise.resolve({id:"reply-1", recipient:"agent"});}});
+    const response = () => ({ok:true, status:200, json(){return Promise.resolve({id:"reply-1", recipient:"agent"});}});
+    if (deferAnswers) return new Promise(resolve => {deferredResponse = () => resolve(response());});
+    return Promise.resolve(response());
   }};
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
@@ -230,7 +233,7 @@ assert.ok(text(controls).includes("Keep blocked"), "typed effect changed the vis
 pagehide(); tick(15000);
 assert.strictEqual(sends.length, 4, "pagehide sent a typed denial with a non-Deny label");
 newRow("");
-optionButtons[0].dataset.effect = "unknown";
+optionButtons[0].dataset.effect = "";
 key("1"); key("Enter"); pagehide(); tick(15000);
 assert.strictEqual(sends.length, 4, "pagehide flushed an unknown effect");
 
@@ -361,6 +364,13 @@ assert.strictEqual(sends.length, beforeUnarmed + 1, "unarmed reselection did not
 assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "unarmed reselection sent the wrong option");
 
 newRow("");
+row.dataset.delivery = "unconfirmed";
+result.textContent = "Delivery unconfirmed. Check the thread:";
+window.amqInboxKeys.requireReselect(row, "Focus moved. Pick 1-9 first.");
+assert.strictEqual(result.textContent, "Delivery unconfirmed. Check the thread:", "reselection overwrote the delivery receipt");
+assert.strictEqual(row.dataset.reselectRequired, "true", "delivery row lost reselection");
+
+newRow("");
 key("Enter");
 const beforeStale = sends.length;
 context.confirmedAt = Date.now() - 61000;
@@ -376,7 +386,45 @@ assert.strictEqual(editableDigit.defaultPrevented, undefined, "editable digit wa
 assert.strictEqual(row.dataset.armedOption, undefined, "editable digit armed an option");
 key("Enter", editable); tick(15000);
 assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyboard answer");
-console.log("Inbox keyboard answer flow passed");
+
+(async function(){
+  context.confirmedAt = Date.now();
+  deferAnswers = true;
+  newRow("");
+  key("1"); key("Enter"); tick(15000);
+  const oldRow = row;
+  const inFlight = context.captureAnswerDeliveries([oldRow]);
+  makeRow("");
+  const liveRow = row;
+  context.restoreReplacedInbox(-1, new Map(), inFlight);
+  assert.strictEqual(liveRow.dataset.delivery, "sending", "replacement did not restore sending");
+  deferredResponse();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(liveRow.dataset.delivery, "sent", "completion did not reach the replacement row");
+  assert.ok(result.textContent.startsWith("Sent to agent: Allow deploy."), "replacement lost the Sent receipt");
+  assert.strictEqual(oldRow.dataset.delivery, "sending", "detached row received the live completion");
+
+  newRow("");
+  row.dataset.question = "q-2";
+  key("1"); key("Enter"); tick(15000);
+  const removedRow = row;
+  const removedState = context.captureAnswerDeliveries([removedRow]);
+  inbox.rows = [];
+  context.restoreReplacedInbox(-1, new Map(), removedState);
+  deferredResponse();
+  await new Promise(resolve => setImmediate(resolve));
+  makeRow("");
+  row.dataset.question = "q-2";
+  const returnedRow = row;
+  context.restoreReplacedInbox(-1, new Map(), context.captureAnswerDeliveries([]));
+  assert.strictEqual(returnedRow.dataset.delivery, "sent", "returned row lost the persistent Sent state");
+  assert.ok(result.textContent.startsWith("Sent to agent: Allow deploy."), "returned row lost the Sent receipt");
+  assert.ok(optionButtons.every(button => button.disabled), "returned row was re-enabled");
+  const posts = sends.length;
+  optionButtons[0].click(); tick(15000);
+  assert.strictEqual(sends.length, posts, "returned row sent a second POST");
+  console.log("Inbox keyboard answer flow passed");
+})().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
 	cmd := exec.Command(node, "-")
