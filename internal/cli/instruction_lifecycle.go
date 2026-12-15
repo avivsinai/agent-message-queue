@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -37,7 +38,7 @@ func actorInstructionFlags(common *commonFlags) error {
 }
 
 func validateOrdinaryMessageContext(context map[string]any) error {
-	for _, key := range []string{instruction.CaptureContext, instruction.LifecycleContext} {
+	for _, key := range []string{instruction.CaptureContext, instruction.LifecycleContext, picture.ContextKey} {
 		if format.HasContextKeyFold(context, key) {
 			return UsageError("context.%s is reserved for amq instruction", key)
 		}

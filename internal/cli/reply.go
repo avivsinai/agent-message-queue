@@ -40,6 +40,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	transferToFlag := fs.String("transfer-to", "", "New reviewer handle; required with --verdict transferred")
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
+	var pictureFlags multiStringFlag
+	fs.Var(&pictureFlags, "picture", "Attach a local PNG, JPEG or WebP to an owner question (repeatable)")
 	waitForFlag := fs.String("wait-for", "", "Wait for receipt stage after reply (e.g., drained)")
 	waitTimeoutFlag := fs.Duration("wait-timeout", 120*time.Second, "Timeout for --wait-for")
 	followUpFlag := fs.Duration("follow-up", 0, followUpHelp)
@@ -525,6 +527,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			"original_box": originalBox,
 		},
 	}
+	pictures, err := preparePictures(m, originalMsg.Header.Kind, body, pictureFlags)
+	if err != nil {
+		return err
+	}
+	m.pictures = pictures
 	if deliver != nil {
 		return deliver(m)
 	}

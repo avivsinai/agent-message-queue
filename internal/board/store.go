@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -2800,10 +2801,10 @@ func CheckDecisionUsable(m Message) string {
 	return why
 }
 
-// MessageFromEntry preserves the complete exported source facts. Root/session
-// scope belongs to acquisition; the content itself remains immutable.
+// MessageFromEntry preserves exported source facts except picture references
+// and digests. Owner-only picture evidence is read separately from the queue.
 func MessageFromEntry(base, root, session string, entry thread.Entry, hash string) Message {
-	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: entry.Body, Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Notify: entry.Notify, Context: entry.Context, ContextError: entry.ContextError, EvidenceHash: hash}
+	return Message{Namespace: base, Copies: []MessageCopy{{Root: root, Session: session}}, Key: base + "#" + entry.ID, Root: root, Session: session, ID: entry.ID, Thread: entry.Thread, From: entry.From, To: entry.To, Subject: entry.Subject, Kind: entry.Kind, Body: picture.RedactBody(entry.Body), Created: entry.Created, Priority: entry.Priority, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Notify: entry.Notify, Context: picture.PublicContext(entry.Context), ContextError: entry.ContextError, EvidenceHash: hash}
 }
 
 type MessageDerived struct {
@@ -2864,7 +2865,7 @@ func messageFromEvidence(base string, m Message, e thread.Entry, derive bool) Me
 	expected := MessageFromEntry(base, m.Root, m.Session, e, m.EvidenceHash)
 	expected.Copies = m.Copies
 	if derive {
-		expected.Derived = derivedFromEntry(e)
+		expected.Derived = derivedFromEntry(thread.Entry{Subject: e.Subject, Body: expected.Body, Refs: e.Refs})
 	}
 	return expected
 }
@@ -2909,7 +2910,7 @@ func (s Store) verifyEntry(message Message, entry thread.Entry, key string) (Mes
 	if len(metadata.Refs) == 0 && len(expectedMetadata.Refs) == 0 {
 		metadata.Refs, expectedMetadata.Refs = nil, nil
 	}
-	if !reflect.DeepEqual(metadata, expectedMetadata) || (message.Body != "" && message.Body != entry.Body) {
+	if !reflect.DeepEqual(metadata, expectedMetadata) || (message.Body != "" && message.Body != expected.Body) {
 		return Message{}, fmt.Errorf("message evidence does not match snapshot: %s", key)
 	}
 	// Share the verified strings with the acquisition while it is being published.

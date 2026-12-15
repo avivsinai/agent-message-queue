@@ -74,6 +74,8 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	kindFlag := fs.String("kind", "", "Message kind: "+format.ValidKindsList())
 	labelsFlag := fs.String("labels", "", "Comma-separated labels/tags")
 	contextFlag := fs.String("context", "", "JSON context object or @file.json")
+	var pictureFlags multiStringFlag
+	fs.Var(&pictureFlags, "picture", "Attach a local PNG, JPEG or WebP to an owner question (repeatable)")
 
 	// Cross-session flag
 	sessionFlag := fs.String("session", "", "Target session (delivers to a different session's inbox)")
@@ -677,6 +679,11 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		jsonExtra:                  map[string]any{"source_root": sourceRoot},
 		propagateOutboxReportError: true,
 	}
+	pictures, err := preparePictures(m, "", body, pictureFlags)
+	if err != nil {
+		return err
+	}
+	m.pictures = pictures
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}

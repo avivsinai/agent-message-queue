@@ -192,8 +192,8 @@ func AgentBase(root, agent string) string {
 	return filepath.Join(AgentsRoot(root), agent)
 }
 
-// AgentRemoteFiles holds the files an agent fetched for a remote prompt,
-// such as the images an owner sent in Buzz. They are history: amq cleanup
+// AgentRemoteFiles holds pictures an agent fetched for a remote prompt or
+// attached to an owner question. They are history: amq cleanup
 // removes them by age and size like read mail.
 func AgentRemoteFiles(root, agent string) string {
 	return filepath.Join(AgentBase(root, agent), "remote-files")

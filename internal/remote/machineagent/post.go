@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/relay"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
@@ -78,7 +79,7 @@ const frameBudget = relay.DefaultMaxOutbound - 1024
 // the session reply paths call it (mailbox final and status replies, late
 // replies and their resend); the machine agent's own texts stay as written.
 func buzzText(text string) string {
-	text = mirror.Unmention(text)
+	text = picture.RedactBody(mirror.Unmention(text))
 	fits := func(text string) bool {
 		encoded, _ := json.Marshal(text)
 		return len(encoded) <= frameBudget

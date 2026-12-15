@@ -353,6 +353,8 @@ Options:
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
         Notification intent: wake or passive (default wake)
+  -picture value
+        Attach a local PNG, JPEG or WebP to an owner question (repeatable)
   -priority string
         Message priority: urgent, normal, low (default when --kind is set: low for status, normal otherwise)
   -project string
@@ -818,6 +820,8 @@ Options:
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
   -notify string
         Notification intent: wake or passive (default wake)
+  -picture value
+        Attach a local PNG, JPEG or WebP to an owner question (repeatable)
   -priority string
         Message priority: urgent, normal, low
   -reminder-notify string

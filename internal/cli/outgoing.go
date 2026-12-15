@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -41,6 +42,7 @@ type outgoingMessage struct {
 	labels     []string
 	context    map[string]any
 	body       string
+	pictures   []picture.Picture
 
 	// sourceSession is the sender's session, empty at a base root. It decides
 	// whether reply_to names handle@session or the bare handle.
@@ -216,6 +218,9 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 
 func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	var out outgoingOutcome
+	if err := authorizeOutgoingBody(m, m.body); err != nil {
+		return out, err
+	}
 	send := func() error {
 		var err error
 		out, err = sendOutgoing(m)
@@ -263,8 +268,7 @@ func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 // delivery verifies the source base first. Its error means not delivered,
 // or delivered with indeterminate durability; a silent message returns
 // after the outbox copy, with no clocks.
-func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
-	var o outgoingOutcome
+func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 	if m.admission == nil {
 		return o, errors.New("sendOutgoing: admission handle is required")
 	}
@@ -286,6 +290,38 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	if m.outID != nil {
 		*m.outID = id
 	}
+	body := m.body
+	context := m.context
+	var storedPictures []picture.Ref
+	keepPictures := false
+	defer func() {
+		if len(storedPictures) > 0 && !keepPictures {
+			if err := picture.Rollback(m.sourceFS, storedPictures); err != nil {
+				resultErr = joinOutcomeErr(resultErr, err)
+			}
+		}
+	}()
+	if len(m.pictures) > 0 {
+		refs, err := picture.Store(m.sourceFS, m.me, id, m.pictures)
+		if err != nil {
+			return o, UsageError("%v", err)
+		}
+		storedPictures = refs
+		context = maps.Clone(context)
+		if context == nil {
+			context = map[string]any{}
+		}
+		context[picture.ContextKey] = refs
+		if body != "" {
+			if !strings.HasSuffix(body, "\n") {
+				body += "\n"
+			}
+			body += "\n"
+		}
+		body += picture.BodyLines(refs)
+		// A crash before the message commit can leave unreferenced files;
+		// ordinary history retention removes them later.
+	}
 	msg := format.Message{
 		Header: format.Header{
 			Schema:       format.CurrentSchema,
@@ -300,12 +336,12 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 			Priority:     priority,
 			Kind:         m.kind,
 			Labels:       m.labels,
-			Context:      m.context,
+			Context:      context,
 			ReplyTo:      replyRouteFor(m.me, m.sourceSession, m.targetProject, m.targetSession),
 			ReplyProject: routedProject,
 			FromProject:  routedProject,
 		},
-		Body: m.body,
+		Body: body,
 	}
 	if m.followUp > 0 && !m.silent {
 		msg.Header.ReplyBy = now.Add(m.followUp).UTC().Format(time.RFC3339)
@@ -395,6 +431,7 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
 	}
+	keepPictures = o.OutboxErr == nil
 	if m.silent {
 		return o, nil
 	}

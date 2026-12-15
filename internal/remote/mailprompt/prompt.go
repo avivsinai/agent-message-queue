@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -43,6 +44,9 @@ type Prompt struct {
 // mailbox is an error NotDeliveredReason recognizes; any other error leaves
 // the outcome unknown. A committed write whose sync failed is delivered.
 func Publish(root *fsq.DeliveryRoot, id string, created time.Time, p Prompt) error {
+	if err := picture.Authorize(root, p.To, p.Body, picture.ContextCount(p.Context)); err != nil {
+		return &notDeliveredError{reason: err.Error()}
+	}
 	// The handle answers p.From with `amq reply`, which cannot create a
 	// missing mailbox in a root without config.json, so the sender ensures
 	// its own. This runs before the redelivery check: a prompt delivered

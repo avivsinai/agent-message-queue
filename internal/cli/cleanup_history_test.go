@@ -32,7 +32,7 @@ func TestCleanupHistoryKeepsPinnedAndStandingOrders(t *testing.T) {
 				id, labels, refs, body string
 			}{
 				{"2026-01-01T00-00-00.000Z_pid1_pin", "pinned", "", "keep\n"},
-				{"2026-02-01T00-00-00.000Z_pid1_add", "standing-order", "2026-01-01T00-00-00.000Z_pid1_pin", "[image: note.png]\n"},
+				{"2026-02-01T00-00-00.000Z_pid1_add", "standing-order", "2026-01-01T00-00-00.000Z_pid1_pin", "[image: agents/claude/remote-files/note.png]\n"},
 				{"2026-03-01T00-00-00.000Z_pid1_withdraw", "", "2026-02-01T00-00-00.000Z_pid1_add", "withdrawn without a label\n"},
 				{"2026-04-01T00-00-00.000Z_pid1_withdraw_labeled", "standing-order-withdrawn", "", "withdrawn\n"},
 				{"2026-05-01T00-00-00.000Z_pid1_ordinary", "pinned-old", "", "ordinary\n"},
@@ -257,7 +257,7 @@ func TestCleanupHistoryKeepsUnresolvedBridgedObligation(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	msg.Body = "[image: " + filepath.Join(fsq.AgentRemoteFiles(s1, "beta"), "evidence.png") + "]\n"
+	msg.Body = "[image: agents/beta/remote-files/evidence.png]\n"
 	data, err := msg.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -352,9 +352,8 @@ func TestCleanupHistoryKeepsRepliesToOpenObligations(t *testing.T) {
 func TestCleanupHistoryKeepsCorruptDeadLetterReceiptAndReferencedRemoteFile(t *testing.T) {
 	rootPath := newCleanupMailboxRoot(t, "claude")
 	base := fsq.AgentBase(rootPath, "claude")
-	image := filepath.Join(base, "remote-files", strings.Repeat("f", 64)+".png")
 	files := map[string]string{
-		"inbox/new/2026-01-04T00-00-00.000Z_pid1_d.md":                   "---json\n{\"schema\":1}\n---\nsee\n\n[image: " + image + "]\n",
+		"inbox/new/2026-01-04T00-00-00.000Z_pid1_d.md":                   "---json\n{\"schema\":1}\n---\nsee\n\n[image: agents/claude/remote-files/" + strings.Repeat("f", 64) + ".png]\n",
 		"inbox/cur/2026-01-01T00-00-00.000Z_pid1_a.md":                   "not a message",
 		"receipts/2026-01-02T00-00-00.000Z_pid1_b__claude__dlq.json":     "dlq receipt",
 		"receipts/2026-01-03T00-00-00.000Z_pid1_c__claude__drained.json": "drained",
