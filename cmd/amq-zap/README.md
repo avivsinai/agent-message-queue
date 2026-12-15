@@ -143,7 +143,7 @@ environment (`GIT_ALLOW_PROTOCOL=ssh:https`). The broker must serve
 HTTPS; plain HTTP is not permitted. A broker refusal (403, timeout)
 stops the tracker check with `TRACKER_UNAVAILABLE`.
 
-The same broker serves both the push and pull paths. In each direction
+Each host uses its own broker for both push and pull. In each direction
 the receiving host probes the tracker before any work moves: B on push,
 A on pull. A broker refusal on either path stops the transfer with
 `TRACKER_UNAVAILABLE`; the slot gates and journal are unchanged.
@@ -343,6 +343,107 @@ only. It does not prove a remote workspace, remote mailbox or worker
 availability. This command does not probe the peer, create a transaction,
 export data, reserve a seat or close the queue. It has no retry, timeout or
 remote-dial options.
+
+## Run one seat on another host
+
+Use this recipe to offload one worker while A's queue and other seats stay
+active. It is not a seat transfer. Do not copy a mailbox, peer pin or slot,
+and do not use `amq-zap push` or `pull`. The worker on B is a new seat in B's
+own queue. The worktree moves separately, and `amq-bridge` carries only the
+mail allowed by the two host pins.
+
+The example uses seat `builder` on A, new seat `worker` on B, worktree
+`trees/app`, and the `demo` slot and host IDs from the setup above. B must
+already have its own AMQ queue with a `worker` mailbox and a checkout of the
+project. Create its worktree parent but leave `trees/app` absent. Run owner
+commands in owner terminals, not inside a managed seat.
+
+1. Ask A's local seat to stop writing code and to supply its current task,
+   decisions, relevant message IDs and next step in a handoff. Wait for it to
+   stop. Old unread mail in that local mailbox stays on A, so include what the
+   new worker needs in the handoff.
+2. On A, check the one seat and explicit worktree:
+
+   ```sh
+   amq-zap seat preview demo --seat builder --to hostb/worker \
+     --worktree trees/app --json
+   ```
+
+   The preview is local and read-only. It does not export or reserve anything,
+   change a gate, contact B or bind mailboxes. Check its worktree head and
+   `queue_open`; `peer_pinned` does not prove that B's worker or workspace
+   exists.
+3. Export only that worktree. Name `--worktree` explicitly every time; never
+   rely on an implicit selection for this operation.
+
+   ```sh
+   amq-zap worktree export --repo . --worktree trees/app \
+     outbound.tar --json
+   ```
+
+   Copy `outbound.tar` to B with ordinary file transfer. On B, read the
+   exported worktree ID from the JSON manifest, then import at a new,
+   repository-relative path:
+
+   ```sh
+   amq-zap worktree import --repo /path/to/checkout \
+     --at WORKTREE_ID=trees/app outbound.tar --json
+   ```
+
+   Import refuses an existing destination with `DEST_EXISTS`; it never
+   overwrites the original path. The report and `git status` must show the
+   expected HEAD, staged state and working files before the worker starts.
+4. Pair the hosts once with restricted inbound allow lists. On A,
+   `--allow-in` must contain only the lead that receives B's replies, and
+   `--remote-allow-in` only B's new worker. This one operation writes the
+   matching pins on both hosts. Compare each reported fingerprint with
+   `amq-bridge peer line --root "$root" --fingerprint` on the other host
+   before typing `y`.
+
+   ```sh
+   amq-bridge peer pair --root "$root" --dial hostb \
+     --allow-in lead --remote-allow-in worker \
+     --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+     ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$b_ssh"
+   ```
+
+   Pairing does not save the transport command. On A, configure it explicitly:
+
+   ```sh
+   amq-bridge dial set --root "$root" --peer hostb \
+     --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+     ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$b_ssh"
+   ```
+5. B's owner explicitly starts the new `worker` seat in
+   `/path/to/checkout/trees/app`, bound to B's own queue root. Do not start a
+   copy of A's old seat or assume that preview or import started a harness.
+   A then sends the handoff through the pinned bridge and runs an exchange:
+
+   ```sh
+   amq send --root "$root" --me lead --to hostb/worker \
+     --thread work/TASK --kind todo --body @handoff.md
+   amq-bridge sync --root "$root" --peer hostb --dial
+   ```
+
+   B drains `worker`, works in the imported tree, and replies to the delivered
+   message. The qualified sender and preserved thread route the reply through
+   the reverse pin. Run `amq-bridge sync --root "$b_root" --peer hosta --dial`
+   on B to exchange it. Both sides can continue on the same thread while A's
+   other seats use A's queue normally. Receipt waits and follow-up clocks are
+   local; use explicit exchanges rather than cross-host `--wait-for` or
+   `--follow-up`.
+6. Prefer a normal Git return. The worker commits and pushes the branch; A
+   fetches it in its linked worktree and merges or fast-forwards with Git.
+   For uncommitted work, export the explicit tree on B and copy the artifact
+   to A. Stop using A's old checkout and remove that worktree with Git so its
+   checked-out branch does not conflict with the import. Then import B's
+   artifact at a **new path** and review and merge its state with Git. Never
+   import over A's original worktree.
+7. If B is lost, A still owns its original queue and can continue from the
+   last commit available in its own repository or Git remote. Uncommitted
+   work that exists only on B is lost. Recreate a worker elsewhere from the
+   last available commit; do not treat a preview, export or peer pin as a
+   backup of later work.
 
 On macOS and Linux, a current AMQ Remote login service can keep running
 on a separate queue. The [process scan](../../internal/zapprocess/writers.go)
