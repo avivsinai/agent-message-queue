@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -523,6 +524,12 @@ func TestFailedOnSwitchFencesItsDecision(t *testing.T) {
 	if got := ModeOf(dir); got != ModeOff {
 		t.Fatalf("failed on switch exposed %s; want off", got)
 	}
+	// CI run 49465777412: Linux observed the protective off mtime just before
+	// the decision whose timestamp write failed. Preserve that boundary.
+	fence := decided.Add(-time.Nanosecond)
+	if err := os.Chtimes(filepath.Join(dir, offFile), fence, fence); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(filepath.Join(dir, switchedFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -532,6 +539,57 @@ func TestFailedOnSwitchFencesItsDecision(t *testing.T) {
 	}
 	if applied || ModeOf(dir) != ModeOff {
 		t.Fatal("the decision whose timestamp write failed enabled on after repair")
+	}
+}
+
+func TestStampedOffFencesAnOlderSwitchRecord(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	decided := time.Now()
+	if err := SetMode("alpha", ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := decided.UTC().MarshalText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := decided.Add(-time.Minute).UTC().MarshalText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), stamp, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := SwitchMode("alpha", ModeOn, decided)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied || ModeOf(dir) != ModeOff {
+		t.Fatal("the stamped off decision lost to an older switch record")
+	}
+}
+
+func TestWhitespaceOffRecordFailsClosed(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	if err := SetMode("alpha", ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), []byte(" "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := SwitchMode("alpha", ModeOn, time.Now().Add(time.Second))
+	if err == nil || applied || ModeOf(dir) != ModeOff {
+		t.Fatalf("corrupt off record: applied=%v err=%v mode=%s; want refused off", applied, err, ModeOf(dir))
 	}
 }
 
