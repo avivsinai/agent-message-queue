@@ -1620,6 +1620,9 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
 	lifecycleGained := HasInstructionLifecycleMessages(a.Messages) && !held.HasInstructionLifecycle(ctx)
 	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
+		// Instruction rows are outside the facts digest, so a quiet pass
+		// still refreshes the owner state of the held generation.
+		s.publishOwnerInstructions(&Snapshot{Generation: held.Generation, Input: Input{Results: a.Input.Results}})
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}

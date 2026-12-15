@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"log"
 	"path/filepath"
@@ -27,7 +28,14 @@ type ownerInstructionState struct {
 	Roots        []string           `json:"roots,omitempty"`
 }
 
+// publishOwnerInstructions writes the owner state for state.Generation. Only an
+// owner-proof writer can read instructions, so only it writes them; a
+// non-owner pass leaves the owner state alone, and a new generation it
+// publishes no longer matches that state.
 func (s Store) publishOwnerInstructions(state *Snapshot) {
+	if ownerproof.GuardWrite(s.BaseRoot, thread.HumanHandle) != nil {
+		return
+	}
 	for _, named := range state.Input.Results {
 		if named.Name != "amq" {
 			continue
@@ -45,6 +53,10 @@ func (s Store) publishOwnerInstructions(state *Snapshot) {
 		data, err := json.Marshal(doc)
 		if err != nil || len(data) > ownerInstructionStateLimit {
 			log.Printf("amq-board: owner instruction state unavailable")
+			return
+		}
+		current, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, ownerInstructionStateFile), ownerInstructionStateLimit)
+		if err == nil && bytes.Equal(current, data) {
 			return
 		}
 		if _, err := s.writeFile(ownerInstructionStateFile, data, 0o600); err != nil {

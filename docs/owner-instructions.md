@@ -60,6 +60,7 @@ Useful JSON fields are:
 | `lifecycle.promotion_id` | The explicit promotion action, when present. |
 | `lifecycle.promoted_by` | The actual promoting actor. |
 | `lifecycle.assignee` | The agent that may record its own done/deviated result. |
+| `lifecycle.assignee_session` | The canonical session recorded at promotion; empty selects the base session. |
 | `lifecycle.resolution_id` | The current done/deviated/supersede action. |
 | `lifecycle.actor` | The actual actor of that current resolution. |
 | `lifecycle.reason` | The exact deviation reason. |
@@ -201,10 +202,11 @@ Instruction rows are owner-only. They stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
 no instruction rows in static HTML or JSON. A missing, corrupt, or mismatched
-sidecar is not-read evidence. Floor alerts name the instruction and elapsed
-time but never its words; details stay in the authenticated owner view.
-Progress resets only for the assignee in the instruction record's canonical
-session root.
+sidecar is not-read evidence. The sidecar uses the same local OS-user trust
+model as the queue files; another process running as that user can forge it.
+Floor alerts name the instruction and elapsed time but never its words;
+details stay in the authenticated owner view. Progress resets only for the
+assignee in the canonical session and root recorded at promotion.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

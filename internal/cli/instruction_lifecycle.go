@@ -213,9 +213,13 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	if err != nil {
 		return err
 	}
+	assigneeSession := ""
+	if operation == instruction.ActionPromote {
+		assigneeSession = session
+	}
 	action := instruction.Action{Schema: instruction.LifecycleSchema, Operation: operation,
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected,
-		InstructionSHA256: digest, State: state, Kind: kind, Assignee: assignee, SuccessorID: successor,
+		InstructionSHA256: digest, State: state, Kind: kind, Assignee: assignee, AssigneeSession: assigneeSession, SuccessorID: successor,
 		MessageID: actionID, Created: now, Reason: reason}
 	record, lifecycle, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {

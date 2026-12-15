@@ -8,6 +8,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -45,10 +46,7 @@ func ownerInstructionFlags(common *commonFlags) error {
 		return UsageError("this instruction operation must run as the reserved %q mailbox", thread.HumanHandle)
 	}
 	common.Me = me
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
-	}
-	return guardOwnerProofWrite(resolveRoot(common.Root), me)
+	return guardReservedOwnerHandle(me)
 }
 
 func runInstruction(args []string) error {
@@ -146,6 +144,11 @@ func runInstructionList(args []string) error {
 	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
+	}
+	// The board runs this read with its route pins, where AM_ME may be empty.
+	// The owner boundary is the agent-session marker, as in the board reader.
+	if sessionguard.InAgentSession() {
+		return ContextMismatchError("instruction list requires an owner terminal outside an agent session")
 	}
 	_, deliveryRoot, err := openInstructionRoot(common, "instruction list", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {

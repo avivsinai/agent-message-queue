@@ -108,3 +108,59 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 		t.Fatalf("failed source retained stale instructions: %#v", failedModel.Instructions)
 	}
 }
+
+func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
+	clearInstructionOwnerEnvironment(t)
+	store, projectID := acquisitionTestStore(t)
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	pass := func(read bool, held Snapshot) Snapshot {
+		t.Helper()
+		amq := Result{Status: StatusOK}
+		if read {
+			amq.InstructionsRead = true
+			amq.Instructions = []OwnerInstruction{{ID: "quiet-order", Type: "instruction", State: "open", Created: now.Format(time.RFC3339Nano), Words: "Quiet owner wording."}}
+		}
+		state, err := store.PublishPass(t.Context(), Acquisition{ProjectID: projectID, Input: Input{Now: now, Config: DefaultConfig(),
+			Results: []NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	rows := func() (bool, int) {
+		t.Helper()
+		view, err := store.ReadView(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := view.Project(DefaultConfig(), now, "test")
+		return m.InstructionsRead, len(m.Instructions)
+	}
+	first := pass(true, Snapshot{})
+	if read, n := rows(); !read || n != 1 {
+		t.Fatalf("owner rows after publish = %v %d", read, n)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	if quiet := pass(false, first); quiet.Generation != first.Generation {
+		t.Fatalf("non-owner pass published %d after %d", quiet.Generation, first.Generation)
+	}
+	t.Setenv("CLAUDECODE", "")
+	if err := os.Unsetenv("CLAUDECODE"); err != nil {
+		t.Fatal(err)
+	}
+	if read, n := rows(); !read || n != 1 {
+		t.Fatalf("non-owner quiet pass changed owner rows = %v %d", read, n)
+	}
+	failed := pass(false, first)
+	if failed.Generation != first.Generation {
+		t.Fatalf("instruction-only change published %d after %d", failed.Generation, first.Generation)
+	}
+	if read, n := rows(); read || n != 0 {
+		t.Fatalf("failed read kept stale rows = %v %d", read, n)
+	}
+	pass(true, failed)
+	if read, n := rows(); !read || n != 1 {
+		t.Fatalf("owner read after a failed read = %v %d", read, n)
+	}
+}

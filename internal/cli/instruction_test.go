@@ -343,3 +343,47 @@ func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {
 		t.Fatalf("lookup moved the message: %v", err)
 	}
 }
+
+func TestInstructionListAcceptsBoardRoutePins(t *testing.T) {
+	for _, name := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		setOptionalEnv(t, name, "", false)
+	}
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInstructionCLICapture(t, root, "board-pinned-open", "board pinned order\n", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if _, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"promote", "--me", "user", "--root", root, input.EventID, "--json"})
+	}); stderr != "" {
+		t.Fatalf("owner promote stderr = %q", stderr)
+	}
+	// amq-board pins every amq child: AM_ME is present but empty for an
+	// unpinned owner terminal, and the managed root pins are set.
+	setOptionalEnv(t, envMe, "", true)
+	for _, name := range []string{"AM_ROOT", "AM_BASE_ROOT"} {
+		t.Setenv(name, root)
+	}
+	for _, name := range []string{"AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "board-pinned-id")
+	}
+	list := func() (string, error) {
+		var err error
+		stdout, _ := captureOutput(t, func() error {
+			err = runInstruction([]string{"list", "--root", root, "--ignore-session-pin", "--me", "user", "--state", "open", "--json"})
+			return nil
+		})
+		return stdout, err
+	}
+	stdout, err := list()
+	var projections []instruction.Projection
+	if err != nil || json.Unmarshal([]byte(stdout), &projections) != nil || len(projections) != 1 {
+		t.Fatalf("board-pinned owner list = %q, %v", stdout, err)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	if stdout, err := list(); err == nil || strings.Contains(stdout, "board pinned order") {
+		t.Fatalf("agent-session list = %q, %v", stdout, err)
+	}
+}

@@ -126,6 +126,22 @@ func writeActionHistory(t *testing.T, root *fsq.DeliveryRoot, action Action) {
 	}
 }
 
+func TestPromotionRecordsAssigneeSession(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "bind progress to the assignee session\n")
+	promotion := newTestAction(ActionPromote, "lead", input.EventID)
+	promotion.Kind = TypeInstruction
+	promotion.Assignee = "coder"
+	promotion.AssigneeSession = "feat"
+	_, current, err := Apply(fixture.root, promotion)
+	if err != nil || current.AssigneeSession != "feat" {
+		t.Fatalf("promotion = %#v, %v", current, err)
+	}
+	projections, err := ProjectOpen(fixture.root)
+	if err != nil || len(projections) != 1 || projections[0].Lifecycle.AssigneeSession != "feat" {
+		t.Fatalf("projections = %#v, %v", projections, err)
+	}
+}
+
 func TestProjectOpenKeepsPromotedRecordAfterConflict(t *testing.T) {
 	root, input, _, _ := promotedFixture(t, "lead", "coder")
 	stale := newTestAction(ActionResolve, "coder", input.EventID)
