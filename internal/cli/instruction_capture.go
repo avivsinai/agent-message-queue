@@ -2,7 +2,9 @@ package cli
 
 import (
 	"flag"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -15,7 +17,7 @@ func runInstructionConfigure(args []string) error {
 	enable := fs.Bool("enable", false, "Enable capture on this exact terminal binding")
 	disable := fs.Bool("disable", false, "Disable capture on this seat without changing its other settings")
 	seat := fs.String("seat", "", "Owner-facing lead handle (required; never inferred from role or name)")
-	harness := fs.String("harness", "", "Native harness: claude")
+	harness := fs.String("harness", "", fmt.Sprintf("Native harness: %s", strings.Join(instruction.SupportedCaptureHarnesses(), ", ")))
 	nativeSession := fs.String("native-session", "", "Exact native session identity")
 	target := fs.String("target-id", "", "Exact bound attachment target")
 	instance := fs.String("instance", "", "Exact bound attachment instance")

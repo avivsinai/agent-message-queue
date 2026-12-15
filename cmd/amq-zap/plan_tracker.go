@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -16,12 +17,15 @@ import (
 )
 
 // The authenticated peer may select a configured name, never an address.
-func trackerReachable(dir string) func(context.Context, string) bool {
-	return func(ctx context.Context, name string) bool {
-		if fsq.ValidateHandle(name) != nil {
-			return false
+func trackerReachable(dir string) func(context.Context, string) error {
+	return func(ctx context.Context, name string) error {
+		if name == "" {
+			return nil
 		}
-		return checkTracker(ctx, dir, name, true) == nil
+		if fsq.ValidateHandle(name) != nil {
+			return fmt.Errorf("TRACKER_UNAVAILABLE: invalid configured tracker name")
+		}
+		return checkTracker(ctx, dir, name, true)
 	}
 }
 
@@ -53,6 +57,9 @@ func checkTracker(ctx context.Context, dir, remote string, verifyRemote bool) er
 		}
 	}
 	raw, err := cmd.Output()
+	if err != nil && trackerSchemaMismatch(err) {
+		return fmt.Errorf("TRACKER_SCHEMA_MISMATCH: upgrade bd on the host with the incompatible tracker")
+	}
 	if remote == "" {
 		var rows []json.RawMessage
 		if err != nil || json.Unmarshal(raw, &rows) != nil || rows == nil {
@@ -76,6 +83,26 @@ func checkTracker(ctx context.Context, dir, remote string, verifyRemote bool) er
 		}
 	}
 	return fmt.Errorf("TRACKER_UNAVAILABLE: configure the declared tracker remote")
+}
+
+// bd 1.4 emits this JSON shape when its schema is older than the store's.
+// Do not infer compatibility from human-readable diagnostics or error codes.
+func trackerSchemaMismatch(err error) bool {
+	var exitErr *exec.ExitError
+	// Output retains at most 32 KiB from each end; longer reports are truncated.
+	if !errors.As(err, &exitErr) || len(exitErr.Stderr) > 64<<10 {
+		return false
+	}
+	var diagnostic struct {
+		SchemaVersion int `json:"schema_version"`
+		SchemaSkew    *struct {
+			Current  *int64 `json:"current_version"`
+			Required *int64 `json:"required_version"`
+		} `json:"schema_skew"`
+	}
+	return json.Unmarshal(exitErr.Stderr, &diagnostic) == nil && diagnostic.SchemaVersion == 1 && diagnostic.SchemaSkew != nil &&
+		diagnostic.SchemaSkew.Current != nil && diagnostic.SchemaSkew.Required != nil &&
+		*diagnostic.SchemaSkew.Current > *diagnostic.SchemaSkew.Required
 }
 
 // The peer names a remote, never a URL. Only the local tracker supplies

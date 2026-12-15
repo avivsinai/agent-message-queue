@@ -120,6 +120,11 @@ and check the receiving host's [noninteractive Git access](../../internal/worksp
 Use `git+ssh://`, `ssh://` or `https://` with no password, query or
 fragment. A successful probe alone cannot prove both databases agree.
 
+`TRACKER_SCHEMA_MISMATCH` means that host's `bd` is older than the local
+tracker schema. Upgrade `bd` on the named source or destination host. A
+probe and a pull refusal name that host. Other tracker configuration,
+command and Git transport failures remain `TRACKER_UNAVAILABLE`.
+
 ### Pin the hosts
 
 From the main checkout on **each** host, set the local paths and IDs.
