@@ -236,9 +236,6 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 	window := decidedWindow(s.Input.Config)
 	var historyErr error
 	s.HistoryRange(func(meta Message) bool {
-		if overlay, ok := s.Messages[meta.Key]; ok {
-			meta = overlay
-		}
 		if meta.Kind != format.KindDecision || meta.From == reservedHuman {
 			return true
 		}

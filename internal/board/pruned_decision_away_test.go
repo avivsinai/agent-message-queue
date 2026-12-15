@@ -76,32 +76,6 @@ func TestPrunedDecisionAndSurvivingReplyKeepAwayPeriod(t *testing.T) {
 	if held[store.BaseRoot+"#"+decisionID] || held[store.BaseRoot+"#"+replyID] {
 		t.Fatalf("indexed history held an expired decision without away: %v", held)
 	}
-	base := map[string]Message{}
-	for key, message := range state.Messages {
-		base[key] = message
-	}
-	overlayDecision := base[store.BaseRoot+"#"+decisionID]
-	overlayDecision.Context = map[string]any{"decision": map[string]any{
-		"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
-		"decided": "A", "door": "two-way",
-	}}
-	overlaid := indexed
-	overlaid.Messages = map[string]Message{overlayDecision.Key: overlayDecision}
-	if err := overlaid.retainAwayPeriods(ctx, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	if len(overlaid.AwayPeriods) != 1 {
-		t.Fatalf("overlaid decision lost its away period before indexed pruning: %+v", overlaid.AwayPeriods)
-	}
-	overlaidHistory := newMockWatchHistory(base, nil)
-	changed, err := overlaid.pruneWithHistory(ctx, metadataOnlyHistory{overlaidHistory}, 1<<30, func(Message) int { return 2 })
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = changed
-	if overlaidHistory.dropped[overlayDecision.Key] || overlaidHistory.dropped[store.BaseRoot+"#"+replyID] {
-		t.Fatalf("indexed prune dropped the overlaid decision or its reply: %v", overlaidHistory.dropped)
-	}
 	if _, ok := state.Messages[store.BaseRoot+"#"+decisionID]; !ok {
 		t.Fatal("decision was pruned while its away-paused overrule window was live")
 	}

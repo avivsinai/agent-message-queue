@@ -2225,9 +2225,6 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	pausedDecisions := map[string]bool{}
 	pausedThreads := map[string]bool{}
 	p.HistoryRange(func(m Message) bool {
-		if overlay, ok := s.Messages[m.Key]; ok {
-			m = overlay
-		}
 		if m.Kind != format.KindDecision || m.From == reservedHuman {
 			return true
 		}
