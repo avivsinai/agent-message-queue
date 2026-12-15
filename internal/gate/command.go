@@ -867,8 +867,8 @@ func forge(words []string) []match {
 	}
 	target := strings.Join(words[:min(3, len(words))], " ")
 	unit, noun := words[0], words[1]
-	if unit == "gh" {
-		// gh accepts inherited repository flags before the command group.
+	if unit == "gh" || unit == "glab" {
+		// Both forge CLIs accept inherited repository flags before the command group.
 		lead := 1
 		for lead < len(words) && (words[lead] == "-R" || words[lead] == "--repo" ||
 			strings.HasPrefix(words[lead], "-R") || strings.HasPrefix(words[lead], "--repo=")) {
@@ -877,8 +877,13 @@ func forge(words []string) []match {
 			}
 			lead++
 		}
-		if lead > 1 && lead < len(words) && words[lead] == "pr" {
-			if out := forge(slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])); slices.ContainsFunc(out, func(item match) bool { return item.pullRequest != nil }) {
+		group := "pr"
+		if unit == "glab" {
+			group = "mr"
+		}
+		if lead > 1 && lead < len(words) && words[lead] == group {
+			out := forge(slices.Concat([]string{unit, group}, words[1:lead], words[lead+1:]))
+			if slices.ContainsFunc(out, func(item match) bool { return item.pullRequest != nil || item.action == "mr_merge" }) {
 				return out
 			}
 			return []match{{action: "repository_routing_change", target: target}}
@@ -943,11 +948,23 @@ repoFlags:
 		}
 		return []match{{action: "pr_" + verb, target: target}}
 	}
-	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen") {
+	if unit == "glab" && noun == "mr" && verb == "update" {
+		if forgeHelp(words[verbIndex+1:]) {
+			return nil
+		}
+		return []match{{action: "mr_edit", target: target}}
+	}
+	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen" || verb == "delete" || verb == "revoke" || verb == "unapprove") {
 		return []match{{action: "mr_" + verb, target: target}}
 	}
 	if noun == "pr" && verb == "review" {
 		return forgeReview(words[verbIndex+1:], target)
+	}
+	if unit == "glab" && noun == "mr" && (verb == "note" || verb == "comment") {
+		if forgeHelp(words[verbIndex+1:]) {
+			return nil
+		}
+		return []match{{action: "external_message", target: target}}
 	}
 	if noun == "pr" && verb == "comment" || noun == "issue" && verb == "comment" {
 		return []match{{action: "external_message", target: target}}
@@ -981,12 +998,16 @@ func knownForgeVerb(unit, noun, verb string) bool {
 	}
 	if unit == "glab" && noun == "mr" {
 		switch verb {
-		case "approve", "checkout", "close", "comment", "create", "diff", "edit", "list", "lock",
-			"merge", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
+		case "approve", "checkout", "close", "comment", "create", "delete", "diff", "edit", "list", "lock",
+			"merge", "rebase", "reopen", "review", "revoke", "show", "status", "todo", "unapprove", "unlock", "update", "view":
 			return true
 		}
 	}
 	return false
+}
+
+func forgeHelp(args []string) bool {
+	return len(args) == 1 && (args[0] == "-h" || args[0] == "--help")
 }
 
 func forgeReview(args []string, target string) []match {
@@ -1658,18 +1679,48 @@ func normalizeConfigPath(path string) string {
 }
 
 func gitConfigPath(path string) bool {
-	gitMetadata := strings.HasPrefix(path, ".git/") || strings.Contains(path, "/.git/")
-	if path == ".git/config" || strings.HasSuffix(path, "/.git/config") ||
-		path == ".git/config.worktree" || strings.HasSuffix(path, "/.git/config.worktree") ||
-		(path == "config.worktree" || strings.HasSuffix(path, "/config.worktree")) && gitMetadata {
+	parts := strings.Split(path, "/")
+	for index, part := range parts {
+		if part != ".git" || index+1 >= len(parts) {
+			continue
+		}
+		rest := parts[index+1:]
+		if rest[len(rest)-1] == "config.worktree" {
+			return true
+		}
+		switch rest[0] {
+		case "config":
+			if len(rest) == 1 {
+				return true
+			}
+		case "hooks":
+			if len(rest) > 1 {
+				return true
+			}
+		case "modules":
+			if gitModuleConfigPath(rest[1:]) {
+				return true
+			}
+		case "worktrees":
+			if len(rest) > 1 && (rest[len(rest)-1] == "config" || rest[len(rest)-1] == "config.worktree") {
+				return true
+			}
+		}
+	}
+	return parts[len(parts)-1] == ".gitconfig" ||
+		len(parts) >= 3 && parts[len(parts)-3] == ".config" && parts[len(parts)-2] == "git" && parts[len(parts)-1] == "config"
+}
+
+func gitModuleConfigPath(parts []string) bool {
+	if len(parts) >= 2 && parts[len(parts)-1] == "config" {
 		return true
 	}
-	linked := strings.HasPrefix(path, ".git/worktrees/") || strings.Contains(path, "/.git/worktrees/")
-	if linked && (path == "config" || strings.HasSuffix(path, "/config")) {
-		return true
+	for index, part := range parts {
+		if index > 0 && part == "hooks" && index+1 < len(parts) {
+			return true
+		}
 	}
-	return path == ".gitconfig" || strings.HasSuffix(path, "/.gitconfig") ||
-		path == ".config/git/config" || strings.HasSuffix(path, "/.config/git/config")
+	return false
 }
 
 func agentConfigPath(path string) bool {
@@ -1683,6 +1734,8 @@ func agentConfigPath(path string) bool {
 		return strings.HasPrefix(name, "settings") && strings.HasSuffix(name, ".json")
 	case ".codex":
 		return name == "config.toml"
+	case "rules":
+		return len(parts) >= 3 && parts[len(parts)-3] == ".codex" && strings.HasSuffix(name, ".rules")
 	}
 	return false
 }

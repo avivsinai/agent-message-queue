@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
+import childProcess, { execFile as realExecFile } from "node:child_process";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -28,12 +28,78 @@ type ActionGateFixture = {
 	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
+type CaptureFixture = {
+	calls: { args: string[]; options: Record<string, unknown> }[];
+	words: string[];
+	consent: boolean;
+	result?: string;
+	error?: Error;
+	kills: number;
+	ready?: () => void;
+	delayReady?: boolean;
+	readyDelivered?: () => void;
+	fragmentReady?: boolean;
+	readyPrefix?: () => void;
+	finishReady?: () => void;
+};
+const captureFixtures = new Map<string, CaptureFixture>();
+const captureHelper = path.join(import.meta.dirname, "amq-remote");
 mock.method(childProcess, "execFile", (
 	command: string,
 	args: string[],
 	options: { cwd?: string },
 	callback: (error: Error | null, stdout: string, stderr: string) => void,
 ) => {
+	if (command === captureHelper && args[0] === "pi" && args[1] === "prompt-hook") {
+		const input = captureFixtures.get(args[args.indexOf("--session") + 1] ?? "");
+		if (!input) throw new Error("unexpected owner-input capture endpoint");
+		input.calls.push({ args: [...args], options });
+		const listeners = new Map<string, (chunk: Buffer) => void>();
+		const emit = (line: string) => listeners.get("data")?.(Buffer.from(`${line}\n`));
+		const emitChunk = (chunk: string) => listeners.get("data")?.(Buffer.from(chunk));
+		const finish = (error: Error | null = null) => callback(error, error ? "" : input.consent ? `ready\n${input.result ?? "saved"}\n` : "refused\n", "");
+		const child = {
+			on() { return this; },
+			kill() { input.kills += 1; },
+			stdin: {
+				on() { return this; },
+				end(body: string) {
+					input.words.push(body);
+					queueMicrotask(() => {
+						if (!input.error) {
+							const result = input.result ?? "saved";
+							emitChunk(result.slice(0, 2));
+							queueMicrotask(() => { emitChunk(result.slice(2) + "\n"); finish(input.error); });
+						} else finish(input.error);
+					});
+				},
+			},
+			stdout: { on(name: string, listener: (chunk: Buffer) => void) { listeners.set(name, listener); return this; } },
+			unref() {},
+		} as unknown as childProcess.ChildProcess;
+		let signaled = false;
+		const signalReady = () => {
+			if (signaled) return;
+			signaled = true;
+			if (!input.consent) return void queueMicrotask(() => {
+				emitChunk("ref");
+				queueMicrotask(() => { emitChunk("used\n"); finish(); });
+			});
+			if (input.fragmentReady) {
+				emitChunk("re");
+				input.readyPrefix?.();
+				input.finishReady = () => queueMicrotask(() => emitChunk("ady\n"));
+				return;
+			}
+			emit("ready");
+		};
+		input.ready = () => queueMicrotask(() => {
+			signalReady();
+			input.readyDelivered?.();
+		});
+		queueMicrotask(() => { if (input.consent && !input.delayReady) signalReady(); });
+		return child;
+	}
 	assert.equal(command, "amq");
 	assert.deepEqual(args.slice(0, 4), ["--no-update-check", "gate", "check", "--json"]);
 	const fixture = actionGateFixtures.get(options.cwd ?? "") ?? { calls: [], reply: { decision: "allow" } };
@@ -80,6 +146,7 @@ function normalize(text: string): string {
 			if ("at" in rec) rec.at = "2000-01-01T00:00:00.000Z";
 			if ("delivered_at" in rec) rec.delivered_at = "2000-01-01T00:00:00.000Z";
 			if ("session_generation" in rec) rec.session_generation = "golden-generation";
+			if ("prompt_state_dir" in rec) rec.prompt_state_dir = "/amq/extensions/remote";
 			return `${JSON.stringify(rec)}\n`;
 		})
 		.join("");
@@ -649,6 +716,181 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 		for (const rel of [`receipts/${REF}.json`, "bridge.liveness", `events/${REF}.jsonl`, `events/${ORPHAN}.jsonl`]) {
 			assert.equal(produced(rel), golden(rel), rel);
 		}
+	} finally {
+		await h.done();
+	}
+});
+
+test("observed TUI input is observed asynchronously without changing the event", async () => {
+	const h = harness();
+	const fixture: CaptureFixture = { calls: [], words: [], kills: 0, consent: true, fragmentReady: true };
+	const prefix = new Promise<void>((resolve) => { fixture.readyPrefix = resolve; });
+	captureFixtures.set("pi-session-1", fixture);
+	await h.start();
+	try {
+		await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
+		await h.emit("input", { text: "extension text", source: "extension", images: [] });
+		await prefix;
+		assert.deepEqual(fixture.words, [], "the readiness prefix releases no words");
+		assert.equal(fixture.calls.length, 1);
+		fixture.finishReady?.();
+		await h.waitFor(() => fixture.words.length === 1);
+		assert.deepEqual(fixture?.words, ["owner instruction"]);
+		assert.equal(fixture?.calls.length, 1);
+		assert.equal(fixture?.calls[0]?.args.includes("--probe"), false);
+		assert.equal(fixture?.calls[0]?.args.includes("--send"), false);
+		assert.equal(fixture?.calls[0]?.args[0], "pi");
+		assert.equal(fixture?.calls[0]?.options.timeout, 5000);
+		assert.equal(fixture?.calls[0]?.options.stdio?.[0], "pipe");
+	} finally {
+		captureFixtures.delete("pi-session-1");
+		await h.done();
+	}
+});
+
+test("post-submit capture failures report unknown inside the observer", async () => {
+	const h = harness();
+	await h.start();
+	for (const testCase of [
+		{ name: "send-child failure", result: "", error: new Error("child lost") },
+		{ name: "empty send result", result: "" },
+		{ name: "unknown send result", result: "unknown" },
+		{ name: "throwing notification", result: "unknown", throwingNotice: true },
+	]) {
+		const fixture: CaptureFixture = { calls: [], words: [], kills: 0, consent: true, result: testCase.result, error: testCase.error };
+		captureFixtures.set("pi-session-1", fixture);
+		const notify = testCase.throwingNotice ? mock.method(h.ctx.ui, "notify", () => { throw new Error("UI closed"); }) : undefined;
+		const result = await h.emit("input", { text: "private owner words", source: "interactive", images: [] });
+		assert.equal(result, undefined, testCase.name);
+		await h.waitFor(() => fixture.words.length === 1);
+		assert.equal(fixture.calls.length, 1, testCase.name);
+		await h.waitFor(() => h.notices.some((message) => message.includes("owner-input capture outcome unknown")) || testCase.throwingNotice);
+		if (!testCase.throwingNotice) {
+			assert.equal(h.notices.filter((message) => message.includes("owner-input capture outcome unknown")).length, 1, testCase.name);
+			h.notices.length = 0;
+		}
+		assert.ok(!h.notices.some((message) => message.includes("private owner words")), testCase.name);
+		notify?.mock.restore();
+	}
+	captureFixtures.delete("pi-session-1");
+	await h.done();
+});
+
+test("teardown before delayed consent writes no words to the helper", async () => {
+	const h = harness();
+	const fixture: CaptureFixture = { calls: [], words: [], kills: 0, consent: true, delayReady: true };
+	captureFixtures.set("pi-session-1", fixture);
+	// Hold the readiness signal until after the exact bridge generation ends.
+	await h.start();
+	try {
+		await h.emit("input", { text: "private words after shutdown", source: "interactive", images: [] });
+		await h.waitFor(() => fixture.calls.length === 1);
+		assert.equal(fixture.calls.length, 1);
+		await h.done();
+		let delivered!: () => void;
+		const readyDelivered = new Promise<void>((resolve) => { delivered = resolve; });
+		fixture.readyDelivered = delivered;
+		fixture.ready?.();
+		await readyDelivered;
+		assert.deepEqual(fixture.words, []);
+		assert.ok(fixture.kills >= 1);
+	} finally {
+		captureFixtures.delete("pi-session-1");
+	}
+});
+
+test("refused capture consent never sends words to the helper", async () => {
+	const h = harness();
+	captureFixtures.set("pi-session-1", { calls: [], words: [], kills: 0, consent: false });
+	await h.start();
+	try {
+		await h.emit("input", { text: "private owner words", source: "interactive", images: [] });
+		const fixture = captureFixtures.get("pi-session-1");
+		for (let i = 0; i < 20 && fixture?.calls.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(fixture?.calls.length, 1);
+		assert.equal(fixture?.calls[0]?.args.includes("--probe"), false);
+		assert.deepEqual(fixture?.words, []);
+	} finally {
+		captureFixtures.delete("pi-session-1");
+		await h.done();
+	}
+});
+
+for (const mode of ["saved", "refused"] as const) {
+	test(`a real helper transcript reports ${mode} without an unknown notice`, async (t) => {
+		// Node's real callback carries the complete transcript, including ready.
+		const h = harness();
+		const dir = path.join(h.dir, "capture-transcript");
+		await h.start();
+		fs.mkdirSync(dir, { mode: 0o700 });
+		const helper = path.join(dir, "helper.cjs");
+		fs.writeFileSync(helper, mode === "refused"
+			? `process.stdout.write("ref");
+setImmediate(() => process.stdout.write("used\\n"));`
+			: `let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdout.write("re");
+setImmediate(() => {
+  process.stdout.write("ady\\n");
+  process.stdin.on("end", () => {
+    if (input !== "owner instruction") process.exitCode = 2;
+    process.stdout.write("sa");
+    setImmediate(() => process.stdout.write("ved\\n"));
+  });
+});`);
+		let calls = 0;
+		let finish: () => void = () => {};
+		const completion = new Promise<void>((resolve) => { finish = resolve; });
+		t.mock.method(childProcess, "execFile", (
+			_command: string,
+			_args: string[],
+			options: childProcess.ExecFileOptionsWithBufferEncoding,
+			callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void,
+		) => {
+			calls += 1;
+			const child = realExecFile(process.execPath, [helper], options, (error, stdout, stderr) => {
+				callback(error, stdout, stderr);
+				finish();
+			});
+			return child;
+		});
+		try {
+			await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
+			await completion;
+			assert.equal(calls, 1, "the expected real helper invocation arrived");
+			assert.deepEqual(h.notices, []);
+		} finally {
+			await h.done();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+test("a non-TUI input surface never invokes the capture helper", async () => {
+	const h = harness();
+	captureFixtures.set("pi-session-1", { calls: [], words: [], kills: 0, consent: true });
+	await h.start();
+	try {
+		h.ctx.mode = "print";
+		h.ctx.hasUI = false;
+		await h.emit("input", { text: "not terminal evidence", source: "interactive", images: [] });
+		assert.deepEqual(captureFixtures.get("pi-session-1")?.calls, []);
+		assert.deepEqual(captureFixtures.get("pi-session-1")?.words, []);
+	} finally {
+		captureFixtures.delete("pi-session-1");
+		await h.done();
+	}
+});
+
+test("an owner-input observer error leaves input unchanged", async (t) => {
+	const h = harness();
+	await h.start();
+	t.mock.method(childProcess, "execFile", () => { throw new Error("helper unavailable"); });
+	try {
+		const result = await h.emit("input", { text: "still delivered", source: "interactive", images: [] });
+		assert.equal(result, undefined);
+		assert.equal(h.sent.length, 0);
 	} finally {
 		await h.done();
 	}
@@ -1245,7 +1487,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 12);
+		assert.equal(live.bridge_revision, 13);
 		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
@@ -3095,7 +3337,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 12);
+		assert.equal(live.bridge_revision, 13);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";

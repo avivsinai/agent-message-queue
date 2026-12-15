@@ -395,24 +395,32 @@ ownership, just as for any other permission configuration.
 
 `Edit` and `Write` calls that target recognized Git or agent configuration
 paths ask. Git paths include `.git/config`, `.git/config.worktree`,
-configurations under `.git/worktrees`, `.gitconfig`, and `.config/git/config`.
-Agent paths are `.claude/settings*.json` and `.codex/config.toml` directly in
-those directories. Absolute, project-relative, and Windows path forms are
+configurations under `.git/worktrees` and `.git/modules`, hooks under
+`.git/hooks` and `.git/modules/**/hooks`, `.gitconfig`, and
+`.config/git/config`. Agent paths are `.claude/settings*.json`,
+`.codex/config.toml`, and `.codex/rules/*.rules` directly in those
+directories. Absolute, project-relative, and Windows path forms are
 covered. A relative file name resolves lexically against the supplied working
 directory without filesystem reads. Missing or ambiguous targets or working
 directories are denied. Only `Edit` and `Write`
 tool calls are covered: shell writes such as `sed -i`, redirection, `tee`,
 `cp`, `mv`, and `ln -s` are out of scope. The path check does not resolve
 symlinks and is not a general filesystem sandbox; other filesystem
-indirection remains subject to harness and OS permissions.
+indirection remains subject to harness and OS permissions. Hook directories
+selected through `core.hooksPath`, such as `.husky/`, are ordinary project
+files and are not covered; the `.git/config` that sets that option is covered.
 
 ## Default rules
 
 Program matching uses the normalized executable name, including full and
 relative paths. Matching `gh` and `glab` pull/merge-request merges, approvals, closes,
 reopens, and write-method API calls ask. `gh pr ready` and `gh pr edit` ask.
+Any `glab mr update` other than a sole `-h` or `--help` asks as an edit, and `glab mr delete` asks.
 A non-approve `gh pr review` with `--body` or `--body-file` asks; the same
-review without a body keeps ordinary handling. API data flags (`-f`, `-F`,
+review without a body keeps ordinary handling. `glab mr note` and its
+`comment` alias ask as external messages. Only a sole `-h` or `--help` is
+read-only; listing forms also ask because installed glab versions differ.
+API data flags (`-f`, `-F`,
 `--field`, `--raw-field`, `--input`) imply POST without an explicit method.
 GET, HEAD, and OPTIONS keep ordinary harness handling; other, missing, or
 conflicting explicit methods ask. `gh alias set` and `gh alias import`, and

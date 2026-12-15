@@ -52,10 +52,10 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
+Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
-A Claude terminal must match its live target, instance, native session, and
-`UserPromptSubmit` report. The hook sends a metadata-only probe and optional
+A terminal must match its live target, instance, native session, and
+harness-specific report. The hook sends a metadata-only probe and optional
 content on one connection. It transmits prompt words, an event ID, or a
 digest only after consent on that channel. The endpoint binds consent to the
 target, instance, native session, and a generation. Attachment replacement
@@ -360,10 +360,16 @@ is modified. Only candidate records get the fail-closed lifecycle projection.
 Instruction rows are owner-only. They stay out of the shared board snapshot
 and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
-no instruction rows in static HTML or JSON. Shared history `derived.summary`
+no instruction rows in static HTML or JSON. An independent mode-0600 revision
+marks every quiet owner-state update. Live-view caching reloads when that
+revision changes, even at one snapshot generation and freshness stamp. An
+unchanged owner result keeps its revision. A pending revision precedes the
+sidecar write and the matching revision follows it, so readers cannot cache a
+new revision with old content. A failed write removes the revision and leaves
+older rows ineligible. Shared history `derived.summary`
 can retain capture words on main and in this version; that existing storage
-limit is unchanged. A missing, corrupt, or mismatched sidecar is not-read
-evidence. The sidecar uses the same local OS-user trust
+limit is unchanged. A missing, corrupt, or mismatched sidecar or revision is
+not-read evidence. The sidecar uses the same local OS-user trust
 model as the queue files; another process running as that user can forge it.
 Floor alerts name the instruction and elapsed time but never its words;
 details stay in the authenticated owner view. Progress resets only for the

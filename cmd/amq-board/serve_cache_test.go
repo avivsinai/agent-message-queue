@@ -196,6 +196,104 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	}
 }
 
+func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
+	for _, name := range []string{"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_SESSION",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	pass := func(read bool, held board.Snapshot) board.Snapshot {
+		t.Helper()
+		amq := board.Result{Status: board.StatusOK}
+		if read {
+			amq.InstructionsRead = true
+			amq.Instructions = []board.OwnerInstruction{{ID: "quiet-live-order", Root: base, Type: "instruction", State: "open",
+				Created: now.Format(time.RFC3339Nano), Words: "Quiet live owner wording."}}
+		}
+		state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig(),
+			Results: []board.NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}}}, held, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	cache := &serveSnapshot{store: &store, now: clock}
+	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: clock, Ctx: t.Context(),
+		Logf: func(string, ...any) {}, Build: serveBuilder(cache, clock, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
+	l.ReadRequests()
+	h := l.Handler("token", "host")
+	assertRows := func(wantRead bool, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
+		var model board.Model
+		if err := json.Unmarshal(w.Body.Bytes(), &model); err != nil {
+			t.Fatal(err)
+		}
+		if model.InstructionsRead != wantRead || len(model.Instructions) != want {
+			t.Fatalf("cached owner instructions = read %v rows %d, want %v %d", model.InstructionsRead, len(model.Instructions), wantRead, want)
+		}
+	}
+	first := pass(true, initial)
+	l.Refresh(t.Context(), false)
+	assertRows(true, 1)
+	failed := pass(false, first)
+	if failed.Generation != first.Generation {
+		t.Fatalf("quiet owner update advanced generation %d to %d", first.Generation, failed.Generation)
+	}
+	assertRows(false, 0)
+	populated := pass(true, failed)
+	assertRows(true, 1)
+
+	// This is the exact disk state a failed sidecar write leaves: a fresh
+	// revision over the old populated document. Both ready and attach must
+	// reject it instead of serving or resurrecting the old owner words.
+	if err := os.WriteFile(filepath.Join(store.Dir, "owner-instructions-revision.json"), []byte("ffeeddccbbaa99887766554433221100\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+
+	// A failed sidecar write keeps the rows unavailable without stopping the
+	// quiet pass, so the board's freshness stamp still advances.
+	sidecar := filepath.Join(store.Dir, "owner-instructions.json")
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sidecar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	pass(true, populated)
+	if stamped := store.Freshness().At; !stamped.Equal(now) {
+		t.Fatalf("quiet pass with a failed owner-state write stamped %v, want %v", stamped, now)
+	}
+	assertRows(false, 0)
+}
+
 func hasDegradedBoardSource(m board.Model) bool {
 	for _, s := range m.Sources {
 		if s.Name == "board-state" && s.Status == board.StatusDegraded {

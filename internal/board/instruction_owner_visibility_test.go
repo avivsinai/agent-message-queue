@@ -119,7 +119,7 @@ func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
 		amq := Result{Status: StatusOK}
 		if read {
 			amq.InstructionsRead = true
-			amq.Instructions = []OwnerInstruction{{ID: "quiet-order", Type: "instruction", State: "open", Created: now.Format(time.RFC3339Nano), Words: "Quiet owner wording."}}
+			amq.Instructions = []OwnerInstruction{{ID: "quiet-order", Root: store.BaseRoot, Type: "instruction", State: "open", Created: now.Format(time.RFC3339Nano), Words: "Quiet owner wording."}}
 		}
 		state, err := store.PublishPass(t.Context(), Acquisition{ProjectID: projectID, Input: Input{Now: now, Config: DefaultConfig(),
 			Results: []NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: Result{Status: StatusOK}}}}}, held, clock)
@@ -141,6 +141,19 @@ func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
 	if read, n := rows(); !read || n != 1 {
 		t.Fatalf("owner rows after publish = %v %d", read, n)
 	}
+	revision := func() string {
+		t.Helper()
+		value, err := store.OwnerInstructionStateRevision()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	beforeIdle := revision()
+	first = pass(true, first)
+	if afterIdle := revision(); afterIdle != beforeIdle {
+		t.Fatalf("identical quiet pass changed owner revision %q to %q", beforeIdle, afterIdle)
+	}
 	t.Setenv("CLAUDECODE", "1")
 	if quiet := pass(false, first); quiet.Generation != first.Generation {
 		t.Fatalf("non-owner pass published %d after %d", quiet.Generation, first.Generation)
@@ -153,6 +166,11 @@ func TestInstructionOwnerQuietPassRefreshesOwnerState(t *testing.T) {
 		t.Fatalf("non-owner quiet pass changed owner rows = %v %d", read, n)
 	}
 	failed := pass(false, first)
+	beforeIdle = revision()
+	failed = pass(false, failed)
+	if afterIdle := revision(); afterIdle != beforeIdle {
+		t.Fatalf("identical unreadable pass changed owner revision %q to %q", beforeIdle, afterIdle)
+	}
 	if failed.Generation != first.Generation {
 		t.Fatalf("instruction-only change published %d after %d", failed.Generation, first.Generation)
 	}

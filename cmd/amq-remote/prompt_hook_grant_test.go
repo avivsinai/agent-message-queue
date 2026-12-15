@@ -13,11 +13,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
@@ -338,4 +340,33 @@ func promptHookEndpoint(t *testing.T, handler ipc.PromptHandler) string {
 		t.Fatal(err)
 	}
 	return home
+}
+
+func TestPromptCapturePreservesGrantStubUntilTextIsEmitted(t *testing.T) {
+	old := openPromptCapture
+	t.Cleanup(func() { openPromptCapture = old })
+	var probes []string
+	openPromptCapture = func(stateDir string, req ipc.PromptRequest, within time.Duration) (promptCaptureChannel, ipc.PromptReply, error) {
+		probes = append(probes, req.StubID)
+		if stateDir == "first" {
+			return captureChannelFunc(func(ipc.PromptRequest, time.Duration) (ipc.PromptReply, error) {
+				return ipc.PromptReply{CaptureStatus: "saved"}, nil
+			}), ipc.PromptReply{Capture: true}, nil
+		}
+		return nil, ipc.PromptReply{Text: "grant context"}, nil
+	}
+	words := "capture while another endpoint supplies grant context"
+	in := claude.PromptHookInput{SessionID: "sess", Words: words, StubID: "grant-id", EventID: "event-stub",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
+	var stdout, stderr bytes.Buffer
+	for _, endpoint := range []string{"first", "second"} {
+		result := reportPromptEndpointStatus(endpoint, "target", "instance", in, in.StubID, &stdout, &stderr, time.Now().Add(time.Second))
+		in.StubID = result.stub
+	}
+	if got, want := probes, []string{"grant-id", "grant-id"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("probe stub sequence = %q, want %q", got, want)
+	}
+	if stdout.Len() == 0 || !strings.Contains(stdout.String(), "grant context") {
+		t.Fatalf("later grant output = %q", stdout.String())
+	}
 }
