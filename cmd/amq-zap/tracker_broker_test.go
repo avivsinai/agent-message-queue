@@ -86,6 +86,8 @@ func trackerFixture(t *testing.T, scratch, brokerURL, caPath string) string {
 	workspace := filepath.Join(scratch, "workspace")
 	mustOK(t, os.MkdirAll(workspace, 0o700))
 	mustOK(t, os.Mkdir(filepath.Join(workspace, ".beads"), 0o700))
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return workspace
 }
@@ -113,7 +115,7 @@ func TestTrackerBrokerProbeSucceeds(t *testing.T) {
 }
 
 // TestTrackerBroker403RefusesProbe proves a 403 from the broker stops the
-// tracker check with TRACKER_UNAVAILABLE and no state change.
+// tracker check with TRACKER_UNAVAILABLE.
 func TestTrackerBroker403RefusesProbe(t *testing.T) {
 	scratch, err := filepath.EvalSymlinks(t.TempDir())
 	mustOK(t, err)

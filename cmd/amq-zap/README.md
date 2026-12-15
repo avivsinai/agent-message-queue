@@ -141,7 +141,7 @@ are needed.
 The zap tracker probe uses `git ls-remote` with the host's scrubbed
 environment (`GIT_ALLOW_PROTOCOL=ssh:https`). The broker must serve
 HTTPS; plain HTTP is not permitted. A broker refusal (403, timeout)
-stops the move with `TRACKER_UNAVAILABLE` before any state changes.
+stops the tracker check with `TRACKER_UNAVAILABLE`.
 
 ### Pin the hosts
 
