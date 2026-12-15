@@ -132,9 +132,18 @@ func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessa
 	})
 }
 
+func canonicalEvidenceRootPath(root *fsq.DeliveryRoot) (string, error) {
+	path, err := filepath.EvalSymlinks(root.Base())
+	if err != nil {
+		return "", fmt.Errorf("resolve owner evidence root %s: %w; re-run against the current root", root.Base(), err)
+	}
+	return path, nil
+}
+
 func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver func() error) error {
 	type evidenceRoot struct {
 		root *fsq.DeliveryRoot
+		path string
 		refs []string
 	}
 	var roots []evidenceRoot
@@ -151,7 +160,14 @@ func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver
 		}
 		roots[index].refs = append(roots[index].refs, message.refs...)
 	}
-	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.root.Base(), b.root.Base()) })
+	for i := range roots {
+		path, err := canonicalEvidenceRootPath(roots[i].root)
+		if err != nil {
+			return err
+		}
+		roots[i].path = path
+	}
+	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
 	var deliverAt func(int) error
 	deliverAt = func(index int) error {
 		if index == len(roots) {
@@ -167,6 +183,7 @@ func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver
 func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 	type evidenceRoot struct {
 		root   *fsq.DeliveryRoot
+		path   string
 		refs   []string
 		source bool
 	}
@@ -189,16 +206,14 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 	if m.deliveryFS != nil && slices.Contains(m.recipients, thread.HumanHandle) {
 		add(m.deliveryFS, m.refs, false)
 	}
-	canonicalPath := func(root *fsq.DeliveryRoot) string {
-		path, err := filepath.EvalSymlinks(root.Base())
+	for i := range roots {
+		path, err := canonicalEvidenceRootPath(roots[i].root)
 		if err != nil {
-			return root.Base()
+			return err
 		}
-		return path
+		roots[i].path = path
 	}
-	slices.SortFunc(roots, func(a, b evidenceRoot) int {
-		return strings.Compare(canonicalPath(a.root), canonicalPath(b.root))
-	})
+	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
 	var lockAt func(int) error
 	lockAt = func(index int) error {
 		if index == len(roots) {
