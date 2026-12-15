@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/fsnotify/fsnotify"
@@ -609,6 +610,6 @@ func deliverBridgeEvent(cfg BridgeConfig, event BridgeEvent) error {
 	if err := sessionguard.VerifyEnvPinOn(deliveryRoot); err != nil {
 		return err
 	}
-	_, err = fsq.DeliverToInboxes(deliveryRoot, msg.Header.To, filename, data)
+	_, err = instruction.DeliverToInboxes(deliveryRoot, msg.Header.To, filename, data)
 	return err
 }

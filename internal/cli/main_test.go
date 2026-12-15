@@ -32,6 +32,9 @@ var cliTestBuildEnv []string
 // the override; the home-isolation regression test compares against it.
 var testRealHome string
 
+// testRealTempDir is the system temp directory before TestMain isolates TMPDIR.
+var testRealTempDir string
+
 // cliTestPackageDir is this package's source directory, resolved from the
 // test source file itself rather than from cwd. TestMain moves the process cwd
 // to the secure temp root, so tests that need the repository (building
@@ -57,6 +60,7 @@ func cliTestRepoRoot() (string, error) {
 // baseline.
 func TestMain(m *testing.M) {
 	cliTestBuildEnv = os.Environ()
+	testRealTempDir = os.TempDir()
 	// A host's legacy TIOCSTI sysctl must not decide which injection path a
 	// wake test exercises; tests that need it stub it themselves.
 	readTIOCSTILegacySysctl = func() ([]byte, error) {
@@ -145,7 +149,7 @@ func runTestHelperProcess(m *testing.M) {
 // would look like a refused cross-tree send (#144).
 func clearRoutingEnv() {
 	testenv.ClearSessionRouting()
-	for _, k := range []string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, k := range append([]string{envWakeOwner, "AMQ_WAKE_PRIVATE_STOP_FD"}, sessionguard.AgentSessionMarkers()...) {
 		_ = os.Unsetenv(k)
 	}
 }

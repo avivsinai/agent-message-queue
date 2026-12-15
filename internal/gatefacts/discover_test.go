@@ -3,10 +3,12 @@ package gatefacts
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
@@ -36,6 +38,143 @@ func TestDiscoverReadsRepositoryFactsWithoutNetwork(t *testing.T) {
 	again, err := Discover(ctx, dir)
 	if err != nil || !reflect.DeepEqual(facts, again) {
 		t.Fatalf("environment changed repository facts: before=%+v after=%+v err=%v", facts, again, err)
+	}
+}
+
+func TestResolveDirectoriesHonorsContext(t *testing.T) {
+	root := t.TempDir()
+	input, _ := json.Marshal(map[string]string{"command": "cd missing && git status"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	facts := ResolveDirectories(ctx, gate.Facts{Cwd: root, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: gate.Repository{Worktree: root}})
+	if facts.DirectoryResolutionComplete {
+		t.Fatal("canceled directory resolution is complete")
+	}
+	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Ask {
+		t.Fatalf("canceled directory resolution = %+v, %v; want ask", result, err)
+	}
+}
+
+func TestDiscoverForCallResolvesDirectoryFacts(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]string{"command": "cd ./sub && rm -f ../x"})
+	facts, err := DiscoverForCall(context.Background(), gate.Policy{Enabled: true}, gate.Facts{
+		Cwd: root, ToolName: "Bash", ToolInput: input, OwnerChannel: "terminal",
+	}, QueueScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !facts.DirectoryResolutionComplete || facts.Repository.ResolvedWorktree == "" {
+		t.Fatalf("DiscoverForCall returned incomplete directory facts: %+v", facts)
+	}
+	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Allow {
+		t.Fatalf("resolved inside cd and deletion = %+v, %v; want allow", result, err)
+	}
+}
+
+type directoryDeadlineContext struct {
+	context.Context
+	done     chan struct{}
+	once     sync.Once
+	calls    int
+	expireAt int
+}
+
+func (c *directoryDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *directoryDeadlineContext) Err() error {
+	c.calls++
+	if c.expireAt > 0 && c.calls >= c.expireAt {
+		c.once.Do(func() { close(c.done) })
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestDiscoverForCallDropsLateDirectoryEvidence(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]string{"command": "cd sub && git status"})
+	newContext := func(expireAt int) *directoryDeadlineContext {
+		return &directoryDeadlineContext{Context: context.Background(), done: make(chan struct{}), expireAt: expireAt}
+	}
+	control := newContext(0)
+	facts, err := DiscoverForCall(control, gate.Policy{Enabled: true}, gate.Facts{
+		Cwd: root, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input,
+	}, QueueScope{})
+	if err != nil || !facts.DirectoryResolutionComplete {
+		t.Fatalf("control directory discovery = %+v, %v", facts, err)
+	}
+	result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Allow {
+		t.Fatalf("control directory decision = %+v, %v", result, err)
+	}
+	t.Logf("control context calls=%d", control.calls)
+	late := newContext(control.calls)
+	facts, err = DiscoverForCall(late, gate.Policy{Enabled: true}, gate.Facts{
+		Cwd: root, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input,
+	}, QueueScope{})
+	if err != nil || facts.DirectoryResolutionComplete || len(facts.ResolvedDirectories) != 0 {
+		t.Fatalf("late directory discovery = %+v, %v; control calls=%d", facts, err, control.calls)
+	}
+	result, err = gate.Decide(gate.Policy{Enabled: true}, facts)
+	if err != nil || result.Decision != gate.Ask {
+		t.Fatalf("late directory decision = %+v, %v", result, err)
+	}
+}
+
+func TestPlainSymlinkedFolderKeepsMainDeletionBehavior(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	physical := filepath.Join(base, "gx", "plain")
+	if err := os.MkdirAll(physical, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(base, "gxlink", "plain")
+	if err := os.Symlink(filepath.Join(base, "gx"), filepath.Join(base, "gxlink")); err != nil {
+		t.Skipf("directory symlink is unavailable: %v", err)
+	}
+	repository := gate.Repository{Worktree: linked, ResolvedWorktree: physical}
+	for _, command := range []string{"rm -f x", "rm -rf build"} {
+		t.Run(command, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": command})
+			facts := ResolveDirectories(context.Background(), gate.Facts{Cwd: linked, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: repository})
+			result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+			if err != nil || result.Decision != gate.Allow {
+				t.Fatalf("plain symlinked folder %q = %+v, %v; want main allow", command, result, err)
+			}
+		})
+	}
+}
+
+func TestIncompleteDirectoryEvidenceKeepsOwnerPrompt(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, command, decision string
+	}{
+		{name: "literal future directory allows", command: "mkdir -p build && cd build && make", decision: gate.Allow},
+		{name: "operand cap asks", command: "rm -f" + strings.Repeat(" x", 65), decision: gate.Ask},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": test.command})
+			facts := ResolveDirectories(context.Background(), gate.Facts{Cwd: root, OwnerChannel: "terminal", ToolName: "Bash", ToolInput: input, Repository: gate.Repository{Worktree: root, ResolvedWorktree: root}})
+			result, err := gate.Decide(gate.Policy{Enabled: true}, facts)
+			if err != nil || result.Decision != test.decision {
+				t.Fatalf("decision = %+v, %v; want %s", result, err, test.decision)
+			}
+		})
 	}
 }
 

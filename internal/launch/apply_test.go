@@ -155,6 +155,130 @@ func TestApplyRestartsAfterBaseCreationBeforeSessionPublication(t *testing.T) {
 	}
 }
 
+func TestApplyRefusesReservationCreatedWithMissingBase(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "project")
+	configuredRoot := filepath.Join(root, "configured")
+	for _, path := range []string{project, configuredRoot} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configBytes, err := json.Marshal(map[string]string{"root": configuredRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), append(configBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profileRoot := filepath.Join(configuredRoot, "profile-a")
+	sessionRoot := filepath.Join(profileRoot, "collab")
+	request := ApplyRequest{Prepare: PrepareRequest{
+		Target:   PrepareTarget{ProjectRoot: project, BaseRoot: profileRoot, SessionRoot: sessionRoot, Session: "collab"},
+		Launcher: LauncherCommands, IntentDigest: "sha256:" + string(bytes.Repeat([]byte{'f'}, 64)),
+		Participants: []PrepareParticipant{{Handle: "operator", Runnable: false}},
+	}}
+	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		Backends: map[string]Backend{LauncherCommands: &prepareTestBackend{}},
+		AdapterFor: func(provider, executable string) HarnessAdapter {
+			return prepareTestAdapter{provider: provider}
+		},
+		HostIdentity: "host:test",
+	}}
+	prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SubjectDigest = prepared.SubjectDigest
+	afterApplyBaseRootCreatedForTest = func() error {
+		identity, err := fsq.SnapshotDeliveryRoot(profileRoot)
+		if err != nil {
+			return err
+		}
+		base, err := fsq.OpenDeliveryRoot(profileRoot, identity)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = base.Close() }()
+		return WriteDeclaredReservation(base, "collab")
+	}
+	t.Cleanup(func() { afterApplyBaseRootCreatedForTest = nil })
+	result, err := Apply(context.Background(), request, dependencies)
+	afterApplyBaseRootCreatedForTest = nil
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "session_declared" || result.Disposition != MutationNotApplied {
+		t.Fatalf("missing-base reservation Apply = %#v", result)
+	}
+	if _, err := os.Stat(sessionRoot); !os.IsNotExist(err) {
+		t.Fatalf("reserved session was published: %v", err)
+	}
+}
+
+func TestApplyMapsLateDeclaredReservation(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	base := filepath.Join(root, "mail")
+	sessionRoot := filepath.Join(base, "collab")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(sessionRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(sessionRoot, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	request := ApplyRequest{Prepare: PrepareRequest{
+		Target:   PrepareTarget{ProjectRoot: project, SessionRoot: sessionRoot, Session: "collab"},
+		Launcher: LauncherCommands, IntentDigest: "sha256:" + string(bytes.Repeat([]byte{'a'}, 64)),
+		Participants: []PrepareParticipant{{Handle: "operator", Runnable: false}},
+	}}
+	dependencies := ApplyDependencies{PrepareDependencies: PrepareDependencies{
+		Backends: map[string]Backend{LauncherCommands: &prepareTestBackend{}},
+		AdapterFor: func(provider, executable string) HarnessAdapter {
+			return prepareTestAdapter{provider: provider}
+		},
+		HostIdentity: "host:test",
+	}}
+	prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SubjectDigest = prepared.SubjectDigest
+	beforeAcquireExistingApplyLeaseForTest = func() error {
+		identity, err := fsq.SnapshotDeliveryRoot(base)
+		if err != nil {
+			return err
+		}
+		baseRoot, err := fsq.OpenDeliveryRoot(base, identity)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = baseRoot.Close() }()
+		return WriteDeclaredReservation(baseRoot, "collab")
+	}
+	t.Cleanup(func() { beforeAcquireExistingApplyLeaseForTest = nil })
+	result, err := Apply(context.Background(), request, dependencies)
+	beforeAcquireExistingApplyLeaseForTest = nil
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "session collab is reserved by a declared team; launch into a new session"
+	if result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "session_declared" || result.FailureDetail != want || result.Disposition != MutationNotApplied {
+		t.Fatalf("late reservation Apply = %#v", result)
+	}
+	for _, name := range []string{"binding.json", "journal.json", "lease.json"} {
+		if _, err := os.Stat(filepath.Join(sessionRoot, "meta", "launch", name)); !os.IsNotExist(err) {
+			t.Fatalf("late reservation published %s: %v", name, err)
+		}
+	}
+}
+
 type applyUnsupportedNoCreateBackend struct{ reconcileBackend }
 
 func (backend *applyUnsupportedNoCreateBackend) Detect() DetectResult {

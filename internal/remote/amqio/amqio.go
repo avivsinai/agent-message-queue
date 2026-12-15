@@ -20,6 +20,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
@@ -1322,7 +1323,7 @@ func refusalCode(r *protocol.Refusal) protocol.Code {
 // re-delivery after consumption can never be idempotent. Persistent failure
 // is reported through Warn and still counts as delivered.
 func (c *Carrier) finalizeDelivery(dest *fsq.DeliveryRoot, to, id string, data []byte) error {
-	_, err := fsq.DeliverToInboxes(dest, []string{to}, id+".md", data)
+	_, err := instruction.DeliverToInboxes(dest, []string{to}, id+".md", data)
 	var committed *fsq.CommittedDurabilityError
 	if err == nil || !errors.As(err, &committed) {
 		return err

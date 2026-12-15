@@ -295,7 +295,7 @@ func settleRexIntent(r ReconcileRequest, j LaunchJournal, result ReconcileResult
 }
 
 func clearPublishedRexIntent(r ReconcileRequest, j LaunchJournal) (returned error) {
-	lease, err := AcquireLease(r.Root, j.LaunchNonce)
+	lease, err := acquireLeaseWithPreflight(r.Root, j.LaunchNonce, r.Preflight)
 	if err != nil {
 		return err
 	}
@@ -676,7 +676,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	if err != nil {
 		return refuse("cannot allocate recovery generation", err)
 	}
-	lease, err := AcquireLease(r.Root, nonce)
+	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight)
 	if err != nil {
 		return refuse("launch lease unavailable", err)
 	}

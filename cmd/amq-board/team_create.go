@@ -527,6 +527,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = err.Error()
 		return result
 	}
+	if err := team.CheckLaunchAllowed(store.BaseRoot, request.Name); err != nil {
+		result.Reason = declaredLaunchBrowserRefusal(request.Name)
+		return result
+	}
 	exists, err := teamSessionExists(ctx, pinned, store.BaseRoot, request.Name)
 	if err != nil {
 		result.Reason = err.Error()

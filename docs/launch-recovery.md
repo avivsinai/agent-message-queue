@@ -76,7 +76,44 @@ replays only the remaining deltas, so it cannot duplicate an added window or
 write to a replacement session. The journal also records the seats the join
 kept, and a replay leaves those seats untouched.
 
-On the next launch, AMQ holds the session lease and follows these rules:
+On the next launch, AMQ holds the session lease and follows these rules.
+`ReconcileRequest`, `ApplyDependencies`, and `SeatReplaceRequest` accept a
+caller-owned `Preflight` function. It runs immediately after session lease
+acquisition and before handle locks, roster changes, binding mutation, or
+backend creation. Public Go callers use `launchapi.ApplyWithPreflight` for the
+same boundary. Team declaration holds the same lease while checking recovery
+state and writing its record, so a declaration and a launch cannot both commit.
+No process-global policy callback is used. Declaration refuses an unresolved
+journal or an open executable launch ticket and preserves all recovery evidence.
+Its refusal names an applicable `amq cleanup --launch-journal` or
+`amq cleanup --launch-execution --dry-run` command when that command supports
+the saved state. Other execution state requires declaration in a new session
+because no cleanup command removes it.
+
+Declared teams reference `meta/launch/declared.json` from their team record.
+The launch layer owns this versioned, mode-0600, at-most-4-KiB fact and writes
+it atomically under the session lease. Every `AcquireLease` caller validates
+it before any caller preflight, including public `launchapi.Apply`; declaration
+uses the named declaration-only lease because it owns the write. A missing fact
+keeps pre-change teams launchable without changing normal launch output. A
+present unreadable, invalid, or wrong-version fact fails closed with the
+re-declaration remedy. A valid fact refuses launch into both open and closed
+declared sessions. If a record write fails after the fact is published,
+re-running `amq team declare` repairs the orphan fact by writing the record.
+Declaration also writes a base-root name reservation under the shared session
+creation lock before publishing the record. The reservation survives child
+removal. Both Apply creation paths validate it under that lock and return
+`action_required/session_declared` without publishing a replacement child.
+The existing-child Apply path validates the same reservation before launch.
+Ordinary `AcquireLease` also validates it under the launch interlock, so direct
+reconcile and seat operations keep the fence without a surviving child fact.
+Lease acquisition and the shared preflight resolve the canonical child name,
+so a symlink alias cannot select another reservation name. Lease acquisition
+also compares the child's physical identity with the pinned root. The shared
+team launch preflight checks the same reservation for dry-run,
+resume, and board creation paths. Direct `launchapi.Prepare` checks it in the
+launch package and returns `session_declared` without provider execution or
+filesystem mutation.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

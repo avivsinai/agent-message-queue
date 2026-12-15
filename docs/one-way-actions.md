@@ -241,10 +241,16 @@ pre-tool hook alone: a call without its completion result cannot reuse its
 approval safely.
 
 The installed hooks set `onFailure: block`. Their ten-second harness timeout
-contains a three-second local Git discovery budget. A crash, timeout, or
-nonzero exit cannot silently permit the call. If the installed executable is
-missing, a selected queue root or a present native policy file produces an
-`ask` through the normal terminal flow; otherwise the guard stays quiet. This
+contains a cooperative three-second local Git and directory-evidence discovery
+deadline. Discovery drops resolved directory evidence that arrives after that
+deadline, leaving an incomplete observation and an ordinary owner prompt. Pure
+command parsing and classification are bounded by `maxGateInput` and
+`maxGateHookInput` (1 MiB), `maxInlineNesting` (4), `maxOpaqueCommands` (64),
+and `maxResolvedDirectories` (64), not by that wall-clock deadline. The
+`amq gate check` CLI uses a separate five-second discovery context. A crash,
+timeout, or nonzero exit cannot silently permit the call. If the installed
+executable is missing, a selected queue root or a present native policy file
+produces an `ask` through the normal terminal flow; otherwise the guard stays quiet. This
 native fallback tests file presence, not the policy's `enabled` value. A
 missing completion executable reports an error and cannot settle approval
 state. Repair the installation rather than treating either fallback as gate
@@ -263,8 +269,19 @@ destination. Policy or repository changes while the owner decides deny a stale
 request. A changed call requires a new request. Only an exact allow-once owner
 choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
-policy within the TTL can reuse its failed approval. A verified late owner
-denial closes an idle approved request instead of leaving retries open.
+policy within the TTL can reuse its failed approval only with complete,
+verified directory evidence. An incomplete observation grants one execution;
+a failed result expires it, and a fresh call asks even when no completion
+arrives. Stable completion identity precedes fingerprint selection. Changed
+facts while the original one-time record is pending, approved, or denied, and
+any replay of an expired or spent identity, deny against the original record.
+Complete-evidence approvals keep fingerprint selection, so changed facts ask as
+a new request. Identical failed completion replay
+is idempotent and leaves the record expired. Terminal native failure also
+expires it. Current call evidence protects records saved before the one-time
+marker existed. A recognized directory change with an unresolved destination
+is always incomplete evidence. A verified late owner denial closes an idle
+approved request instead of leaving retries open.
 Every non-external initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
 ID, session, harness, tool, and a SHA-256 digest of the complete published
@@ -406,6 +423,20 @@ branch deletion, and deletion outside the working tree ask too. Forced
 worktree removal asks. `git clean` with `-d`, `-x`, or `-X` asks unless a
 dry-run flag is present; force is not required. Recognized
 Slack/Discord/webhook and external-message tools ask.
+
+Directory changes and deletions resolve both bash's logical path and the
+filesystem's physical path. A relative deletion after a resolved `cd` in a
+top-level `&&` chain uses that directory; other forms also check the original
+directory. A `cd` operand that does not start with `/`, `./`, or `../` asks
+when a later path operation depends on its target, because the caller shell's
+exported CDPATH is unavailable. A set or unset CDPATH in the hook process
+proves nothing about that shell. A command that does not operate on a path
+after one `cd` keeps its ordinary outcome. For a missing tail, the walk keeps
+raw dot and dot-dot components until it finds the deepest existing ancestor.
+It resolves that ancestor's symlinks, then applies the missing tail to the real
+ancestor. `..` after a missing part is trusted only when the call contains only
+directory changes and checked deletions. A dangling link still refuses. Windows
+junctions and bind mounts are not resolved.
 
 An ordinary origin push to the current non-default, non-protected branch is
 allowed only after local Git discovery verifies origin, its effective push

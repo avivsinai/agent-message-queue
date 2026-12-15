@@ -13,8 +13,9 @@ syntax comes from the [generated CLI reference](cli.md).
   notification setup.
 - [Configuration](configuration.md) — where configuration lives, per-key
   precedence, and the hot-reload contract.
-- [Owner instruction evidence](owner-instructions.md) — inspect immutable owner
-  messages, native provenance, and linked lifecycle without moving mail.
+- [Owner instruction evidence](owner-instructions.md) — configure native
+  terminal capture, inspect immutable message provenance and lifecycle, and
+  apply retention without changing instruction permission.
 - [Session routing](session-routing.md) — identities, roots, cross-session
   access, and worktree isolation.
 - [Wake operations](wake-operations.md) — inspect, repair, recover, and
