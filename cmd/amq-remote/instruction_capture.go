@@ -15,32 +15,67 @@ import (
 
 type captureWarningSet struct {
 	mu   sync.Mutex
-	seen map[string]bool
+	last map[string]string
 }
 
 func captureWarnings(optional []*captureWarningSet) *captureWarningSet {
 	if len(optional) != 0 && optional[0] != nil {
 		return optional[0]
 	}
-	return &captureWarningSet{seen: map[string]bool{}}
+	return &captureWarningSet{last: map[string]string{}}
 }
 
-func (s *captureWarningSet) emit(stderr io.Writer, key, format string, args ...any) {
+func (s *captureWarningSet) emit(stderr io.Writer, key, message, format string, args ...any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.seen[key] {
+	if s.last[key] == message {
 		return
 	}
-	s.seen[key] = true
+	s.last[key] = message
 	_, _ = fmt.Fprintf(stderr, format, args...)
+}
+
+func (s *captureWarningSet) clear(key string) {
+	s.mu.Lock()
+	delete(s.last, key)
+	s.mu.Unlock()
+}
+
+func (s *captureWarningSet) retainSettings(active map[string]bool) {
+	s.mu.Lock()
+	for key := range s.last {
+		if len(key) > len("settings:") && key[:len("settings:")] == "settings:" && !active[key[len("settings:"):]] {
+			delete(s.last, key)
+		}
+	}
+	s.mu.Unlock()
+}
+
+func captureMatchWarningKey(req ipc.PromptRequest) string {
+	return "match:" + req.TargetID + "\x00" + req.Instance + "\x00" + req.NativeSession
 }
 
 // matchCaptureConfig selects one enabled candidate by the exact native binding.
 // A malformed candidate is local to that seat; other candidates remain usable.
-func matchCaptureConfig(root *fsq.DeliveryRoot, req ipc.PromptRequest, warn func(string, error)) (instruction.CaptureConfig, bool, error) {
+func matchCaptureConfig(root *fsq.DeliveryRoot, req ipc.PromptRequest, warn func(string, error), optionalRetain ...func(map[string]bool)) (instruction.CaptureConfig, bool, error) {
 	configs, issues, err := instruction.CaptureConfigs(root)
 	if err != nil {
 		return instruction.CaptureConfig{}, false, err
+	}
+	active := map[string]bool{}
+	for _, cfg := range configs {
+		active[cfg.Seat] = true
+	}
+	for _, issue := range issues {
+		active[issue.Seat] = true
+	}
+	if len(optionalRetain) != 0 && optionalRetain[0] != nil {
+		optionalRetain[0](active)
+	}
+	for _, cfg := range configs {
+		if warn != nil {
+			warn(cfg.Seat, nil)
+		}
 	}
 	for _, issue := range issues {
 		if warn != nil {
@@ -100,12 +135,17 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 		}
 		defer func() { _ = deliveryRoot.Close() }()
 		cfg, matched, err := matchCaptureConfig(deliveryRoot, req, func(seat string, err error) {
-			warnings.emit(stderr, "settings:"+seat+":"+err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
-		})
+			if err == nil {
+				warnings.clear("settings:" + seat)
+				return
+			}
+			warnings.emit(stderr, "settings:"+seat, err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
+		}, warnings.retainSettings)
 		if err != nil {
-			warnings.emit(stderr, "match:"+err.Error(), "owner-input capture %s: %v\n", req.EventID, err)
+			warnings.emit(stderr, captureMatchWarningKey(req), err.Error(), "owner-input capture %s: %v\n", req.EventID, err)
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
+		warnings.clear(captureMatchWarningKey(req))
 		if !matched {
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
@@ -186,12 +226,17 @@ func ownerCaptureBinding(verify func(core.PromptReport) bool, root string, stder
 		}
 		defer func() { _ = deliveryRoot.Close() }()
 		_, matched, err := matchCaptureConfig(deliveryRoot, req, func(seat string, err error) {
-			warnings.emit(stderr, "settings:"+seat+":"+err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
-		})
+			if err == nil {
+				warnings.clear("settings:" + seat)
+				return
+			}
+			warnings.emit(stderr, "settings:"+seat, err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
+		}, warnings.retainSettings)
 		if err != nil {
-			warnings.emit(stderr, "match:"+err.Error(), "owner-input capture probe: %v\n", err)
+			warnings.emit(stderr, captureMatchWarningKey(req), err.Error(), "owner-input capture probe: %v\n", err)
 			return false
 		}
+		warnings.clear(captureMatchWarningKey(req))
 		return matched && verify(promptReport(req))
 	}
 }

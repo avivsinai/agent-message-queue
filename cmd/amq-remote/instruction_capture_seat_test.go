@@ -169,6 +169,7 @@ func TestCaptureRejectsDuplicateSeatBindingThroughProbe(t *testing.T) {
 	}
 }
 
+// #2585 review F3: a recovered malformed seat must report a later recurrence.
 func TestCaptureMalformedConfigIsLocalToSeatAndLoggedOnce(t *testing.T) {
 	path := t.TempDir()
 	writeSeatCaptureConfig(t, path, "lead", "native", "cc-lead", "instance")
@@ -176,7 +177,8 @@ func TestCaptureMalformedConfigIsLocalToSeatAndLoggedOnce(t *testing.T) {
 	if err := os.MkdirAll(badDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(badDir, "capture.json"), []byte("not json"), 0o600); err != nil {
+	badPath := filepath.Join(badDir, "capture.json")
+	if err := os.WriteFile(badPath, []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var warnings bytes.Buffer
@@ -197,6 +199,23 @@ func TestCaptureMalformedConfigIsLocalToSeatAndLoggedOnce(t *testing.T) {
 	}
 	if got := strings.Count(warnings.String(), "capture settings for zz-broken"); got != 1 {
 		t.Fatalf("malformed warnings=%d, want one: %s", got, warnings.String())
+	}
+	if err := os.Remove(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if !probe(req) {
+		t.Fatal("valid binding failed after the malformed peer recovered")
+	}
+	if err := os.WriteFile(badPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if !probe(req) {
+			t.Fatal("malformed peer recurrence blocked a valid binding")
+		}
+	}
+	if got := strings.Count(warnings.String(), "capture settings for zz-broken"); got != 2 {
+		t.Fatalf("malformed warnings after recovery=%d, want two: %s", got, warnings.String())
 	}
 }
 

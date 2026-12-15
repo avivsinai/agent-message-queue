@@ -73,6 +73,7 @@ func TestInstructionConfigureAcceptsExactPiCapture(t *testing.T) {
 	}
 }
 
+// #2585 review F10: disable-then-move must remain available to the owner.
 func TestInstructionConfigureRefusesDuplicateSeatBinding(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
@@ -97,6 +98,15 @@ func TestInstructionConfigureRefusesDuplicateSeatBinding(t *testing.T) {
 	args = append([]string{"--seat", "lead"}, binding...)
 	if _, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) }); err != nil {
 		t.Fatalf("same-seat idempotent configure: %v", err)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstructionConfigure([]string{"--root", root, "--seat", "lead", "--disable", "--json"})
+	}); err != nil {
+		t.Fatalf("disable before move: %v", err)
+	}
+	args = append([]string{"--seat", "team-lead"}, binding...)
+	if _, _, err := captureEnvOutput(t, func() error { return runInstructionConfigure(args) }); err != nil {
+		t.Fatalf("move disabled terminal to another seat: %v", err)
 	}
 }
 

@@ -130,8 +130,7 @@ type CaptureConfigIssue struct {
 }
 
 // CaptureConfigs reads current seat configurations in one pinned root snapshot.
-// The scan is bounded so a malformed root cannot make a prompt perform
-// unbounded directory work.
+// After the directory read, more than 512 entries fails closed for every seat.
 func CaptureConfigs(root *fsq.DeliveryRoot) ([]CaptureConfig, []CaptureConfigIssue, error) {
 	const maxCaptureSeats = 512
 	entries, err := root.ReadDir("agents")
