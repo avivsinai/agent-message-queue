@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -49,13 +50,6 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 	if got := attachment.PromptInstance(); got != generation {
 		t.Fatalf("PromptInstance = %q", got)
 	}
-	store, err := requests.Open(filepath.Join(t.TempDir(), "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ep := core.New(core.Config{Store: store})
-	ep.Register(attachment)
-	t.Cleanup(func() { _ = ep.Close() })
 	otherDir := bridgePath(root, "other", piWire)
 	if err := os.MkdirAll(otherDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -98,8 +92,38 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 			}
 		})
 	}
-	if ep.NativePromptLocatorValid(core.PromptReport{TargetID: "pi:lead", Instance: generation,
-		Prompt: core.Prompt{NativeSession: session, Mode: "interactive"}}) {
+
+	controlRoot := t.TempDir()
+	controlDir := bridgePath(controlRoot, "lead", piWire)
+	if err := os.MkdirAll(controlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlData := bytes.Replace(data, []byte(stateDir), []byte(filepath.Join(controlRoot, "extensions", "remote")), 1)
+	if err := os.WriteFile(filepath.Join(controlDir, "bridge.liveness"), controlData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	controlAttachment, err := New("pi:lead", "lead", bridgeDir{dir: controlDir, root: controlRoot, names: piWire})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := requests.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := core.New(core.Config{Store: store})
+	ep.Register(controlAttachment)
+	t.Cleanup(func() { _ = ep.Close() })
+	request := core.PromptReport{TargetID: "pi:lead", Instance: generation,
+		Prompt: core.Prompt{NativeSession: session, Mode: "interactive"}}
+	if !ep.NativePromptLocatorValid(request) {
+		t.Fatal("locator rejected the valid baseline control")
+	}
+	request.Prompt.NativeSession = "other-session"
+	if ep.NativePromptLocatorValid(request) {
 		t.Fatal("locator accepted a request for an old native session")
 	}
 }

@@ -110,7 +110,7 @@ posts no option-less copy of a pi prompt beside it.
 
 ## Owner terminal evidence
 
-After the owner enables capture for this exact Pi terminal with `amq instruction configure`, interactive typed input is observed through the existing owner-instruction evidence channel. The bridge holds words until its fixed sidecar helper proves consent with a metadata-only probe; the helper is never resolved through `PATH`. Capture is asynchronous and fail-open for Pi input: disabled capture, a missing TUI binding, helper errors, and timeouts leave the input unchanged. Pre-submit refusal saves no evidence; a post-submit timeout has an unknown evidence outcome. Extension input and injected wake text are not typed owner input.
+After the owner enables capture for this exact Pi terminal with `amq instruction configure`, observed TUI input is observed through the existing owner-instruction evidence channel. The bridge holds words until its fixed sidecar helper proves consent with a metadata-only probe; the helper is never resolved through `PATH`. The send helper also consents its exact-binding connection before reading stdin. Capture is asynchronous and fail-open for Pi input: disabled capture, a missing TUI binding, helper errors, and timeouts leave the input unchanged. Pre-submit refusal saves no evidence; a post-submit timeout has an unknown evidence outcome. Extension input and injected wake text are not observed TUI input.
 
 ## Doorbell guard
 

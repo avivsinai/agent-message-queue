@@ -61,28 +61,45 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 			warn(errors.New("refusing an unverified terminal binding"))
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
-		result, err := instruction.CaptureTerminal(deliveryRoot, instruction.TerminalInput{
+		input := instruction.TerminalInput{
 			Harness: requestHarness(req), NativeSession: req.NativeSession, Seat: seat,
 			TargetID: req.TargetID, Instance: req.Instance, EventID: req.EventID,
 			Interactive: true, Words: req.Words, ObservedAt: at,
 			SourceBodySHA256: req.SourceBodySHA256,
-		})
-		if err != nil {
-			warn(err)
-			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
-		if result.Captured {
-			if result.Reason == "capture_staged" {
-				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: staged evidence %s\n", req.EventID, result.ID)
-			} else {
-				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
+		result, err := instruction.CaptureTerminal(deliveryRoot, input)
+		if err == nil && result.Captured && result.Reason == "capture_staged" {
+			// The lifecycle lock ingests staged evidence before it releases.
+			// Wait once within its bounded acquisition, then verify committed
+			// readback. Staging alone is never a saved outcome.
+			err = instruction.WithOwnerEvidenceLock(deliveryRoot, func() error { return nil })
+			if err == nil {
+				var record instruction.Record
+				record, err = instruction.Lookup(deliveryRoot, "", input.EventID)
+				if err == nil {
+					if record.Words != input.Words || !record.Verify().OwnerVerified {
+						err = errors.New("committed capture readback differs from the submitted evidence")
+					} else {
+						result = instruction.CaptureResult{Captured: true, ID: record.ID}
+					}
+				}
 			}
 		}
-		status := "refused"
+		if err != nil {
+			warn(err)
+			if result.Captured && result.Reason == "capture_staged" {
+				_, _ = fmt.Fprintf(stderr, "owner-input capture %s: staged evidence %s\n", req.EventID, result.ID)
+			}
+			return ipc.PromptReply{CaptureStatus: "unknown"}
+		}
+		if result.Captured {
+			_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
+		}
+		status := "unknown"
 		if result.Captured {
 			status = "saved"
 			if result.Reason == "capture_staged" {
-				status = "staged"
+				status = "unknown"
 			}
 		} else if result.Reason == "capture_disabled" || result.Reason == "amq_injected_input" || result.Reason == "amq_wake_notice" || result.Reason == "empty_prompt" {
 			status = "refused"

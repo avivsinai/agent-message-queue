@@ -607,8 +607,13 @@ func promptHandler(ep *core.Endpoint) ipc.PromptHandler {
 func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr io.Writer) ipc.PromptHandler {
 	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seat, stderr)
 	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, seat)
-	handler := withOwnerCapture(promptHandler(ep), capture)
+	handler := withOwnerCapture(promptHandler(ep), func(req ipc.PromptRequest) { capture(req) })
 	return func(req ipc.PromptRequest) ipc.PromptReply {
+		// Pi owns the consented channel and waits for its definite capture
+		// outcome. Claude retains asynchronous observation and its grant reply.
+		if req.Words != "" && req.StubID == "" && req.Harness == "pi" {
+			return capture(req)
+		}
 		reply := handler(req)
 		if req.CaptureProbe && bound(req) {
 			reply.Capture = true
@@ -622,12 +627,15 @@ func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr 
 // never runs the grant handler a second time: a probe-to-send ForgetPrompt
 // must not revive a dropped report. Capture revalidates its binding before
 // writing.
-func withOwnerCapture(handler ipc.PromptHandler, capture func(ipc.PromptRequest) ipc.PromptReply) ipc.PromptHandler {
+func withOwnerCapture(handler ipc.PromptHandler, capture func(ipc.PromptRequest)) ipc.PromptHandler {
 	return func(r ipc.PromptRequest) ipc.PromptReply {
 		if r.Words == "" || r.StubID != "" {
 			return handler(r)
 		}
-		return capture(r)
+		// SHORTCUT: one goroutine per full capture request. Use a bounded
+		// worker queue if an automated source can burst beyond that rate.
+		go capture(r)
+		return ipc.PromptReply{}
 	}
 }
 

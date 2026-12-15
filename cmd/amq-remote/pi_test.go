@@ -39,6 +39,10 @@ func TestPiBridgePathWritesTheBuiltInExtension(t *testing.T) {
 	if err != nil || string(helper) != "private helper fixture" {
 		t.Fatalf("fixed helper = %q, %v", helper, err)
 	}
+	info, err := os.Stat(filepath.Join(home, "pi", "amq-remote"))
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("helper mode = %v, %v", info.Mode(), err)
+	}
 }
 
 // Review of the pi and images code, the bridge-path symlink note: a symlink
@@ -85,11 +89,11 @@ func privateHelper(t *testing.T) {
 	t.Cleanup(func() { serviceExecutable = oldExecutable })
 }
 
-func TestPiHelperReplacesAnEqualContentSymlink(t *testing.T) {
+func TestPiHelperReplacesAnEqualContentSymlinkWithExactOwnerMode(t *testing.T) {
 	home := t.TempDir()
 	stable := filepath.Join(home, "stable-amq-remote")
 	const content = "private helper fixture"
-	if err := os.WriteFile(stable, []byte(content), 0o700); err != nil {
+	if err := os.WriteFile(stable, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(home, "pi"), 0o700); err != nil {
@@ -103,7 +107,7 @@ func TestPiHelperReplacesAnEqualContentSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o700 {
 		t.Fatalf("helper mode = %v, %v", info.Mode(), err)
 	}
 }

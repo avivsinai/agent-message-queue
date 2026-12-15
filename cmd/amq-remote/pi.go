@@ -43,7 +43,7 @@ func piSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	return 0
 }
 
-// piPromptHook is fail-open: typed pi input has already continued to the
+// piPromptHook is fail-open: observed TUI input has already continued to the
 // agent when this observer runs. Only its routing facts are in argv; words
 // stay on the private stdin pipe.
 func piPromptHook(args []string, stdin io.Reader, stdout io.Writer) int {
@@ -68,12 +68,21 @@ func piPromptHook(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	words, err := io.ReadAll(io.LimitReader(stdin, instruction.MaxPromptBytes+1))
-	if err != nil || len(words) > instruction.MaxPromptBytes {
+	deadline := time.Now().Add(promptHookBudget)
+	capture, err := OpenPiPromptCapture(*root, *session, *target, *generation, deadline)
+	if err != nil {
 		_, _ = io.WriteString(stdout, "refused\n")
 		return 0
 	}
-	status := ReportPiPrompt(*root, *session, *target, *generation, string(words), time.Now().Add(promptHookBudget))
+	// The helper's own exact-binding consent is established before the first
+	// stdin read. A refusal or rebind teardown never consumes owner words.
+	words, err := io.ReadAll(io.LimitReader(stdin, instruction.MaxPromptBytes+1))
+	if err != nil || len(words) > instruction.MaxPromptBytes {
+		_ = capture.Close()
+		_, _ = io.WriteString(stdout, "refused\n")
+		return 0
+	}
+	status := SendPiPrompt(*root, *session, *target, *generation, string(words), capture, deadline)
 	if status == "" {
 		status = "unknown"
 	}
@@ -121,7 +130,7 @@ func writePiHelper(path, stable string) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("stable amq-remote is not a regular file")
 	}
-	_, err = fsq.WriteStateFileStream(filepath.Dir(filepath.Dir(path)), filepath.Join("pi", "amq-remote"), info.Mode().Perm()|0o700, func(w io.Writer) error {
+	_, err = fsq.WriteStateFileStream(filepath.Dir(filepath.Dir(path)), filepath.Join("pi", "amq-remote"), 0o700, func(w io.Writer) error {
 		_, err := io.Copy(w, source)
 		return err
 	})

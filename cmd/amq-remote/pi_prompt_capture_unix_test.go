@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,6 +117,11 @@ func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 	if out.String() != "saved\n" {
 		t.Fatalf("capture outcome = %q", out.String())
 	}
+	assertPiCaptureSaved(t, fixture, words)
+}
+
+func assertPiCaptureSaved(t *testing.T, fixture *piCaptureFixture, words string) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		entries, err := os.ReadDir(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle))
@@ -158,6 +164,52 @@ func TestPiPromptHookWithoutConsentWritesNoEvidence(t *testing.T) {
 	}
 }
 
+func TestPiPromptHookWaitsForEvidenceLockEndToEnd(t *testing.T) {
+	fixture := newPiCaptureFixture(t, true)
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- instruction.WithOwnerEvidenceLock(fixture.root, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-locked:
+	case <-time.After(time.Second):
+		t.Fatal("evidence lock was not acquired")
+	}
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, strings.NewReader("owner words survive a busy lifecycle commit"), &out)
+	}()
+	// The original lock regression waits beyond its former 750 ms bound and
+	// below the two-second lifecycle bound.
+	time.Sleep(1200 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatalf("capture ended while the evidence lock was held: %q; log = %q", out.String(), fixture.logs.String())
+	default:
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("capture did not finish after the evidence lock was released")
+	}
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "saved\n" {
+		t.Fatalf("capture outcome = %q; log = %q", out.String(), fixture.logs.String())
+	}
+	assertPiCaptureSaved(t, fixture, "owner words survive a busy lifecycle commit")
+}
+
 func TestPiPromptProbeCarriesNoContent(t *testing.T) {
 	fixture := newPiCaptureFixture(t, true)
 	var out bytes.Buffer
@@ -171,6 +223,25 @@ func TestPiPromptProbeCarriesNoContent(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("metadata probe saved evidence = %#v", entries)
+	}
+}
+
+type unreadOnRead struct{ reads int }
+
+func (r *unreadOnRead) Read([]byte) (int, error) {
+	r.reads++
+	return 0, io.EOF
+}
+
+func TestPiPromptRefusalDoesNotReadSendStdin(t *testing.T) {
+	fixture := newPiCaptureFixture(t, false)
+	input := &unreadOnRead{}
+	var out bytes.Buffer
+	if code := piPromptHook([]string{"--send", "--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, input, &out); code != 0 {
+		t.Fatalf("refused send code = %d", code)
+	}
+	if out.String() != "refused\n" || input.reads != 0 {
+		t.Fatalf("refused send = %q, stdin reads = %d", out.String(), input.reads)
 	}
 }
 

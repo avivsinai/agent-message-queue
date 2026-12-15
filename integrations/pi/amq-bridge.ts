@@ -36,7 +36,7 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // Revision 12 adds process- and generation-bound prompt provenance and the
 // live open-prompt count used to retain long dialog incidents for diagnosis.
 // Revision 13 publishes the exact owner-input capture endpoint in liveness;
-// typed input reaches the agent before its bounded asynchronous observation.
+// Observed TUI input reaches the agent before its bounded asynchronous observation.
 // The bridge holds words until its fixed sidecar helper proves exact consent.
 export const BRIDGE_REVISION = 13;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
@@ -752,7 +752,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 								stdio: ["pipe", "pipe", "ignore"],
 							}, (error, stdout) => {
 								try {
-									if (error || !["saved", "staged", "refused"].includes(stdout.trim())) unknown();
+									if (error || !["saved", "refused"].includes(stdout.trim())) unknown();
 								} catch {
 									unknown();
 								}

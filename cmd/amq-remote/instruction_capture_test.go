@@ -214,7 +214,7 @@ func TestOwnerPromptCaptureLogsStagedEvidenceAsStaged(t *testing.T) {
 	}
 }
 
-func TestOwnerPromptCaptureStagesWhenEvidenceLockIsBusy(t *testing.T) {
+func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 	path := t.TempDir()
 	if err := fsq.EnsureRootDirs(path); err != nil {
 		t.Fatal(err)
@@ -271,43 +271,56 @@ func TestOwnerPromptCaptureStagesWhenEvidenceLockIsBusy(t *testing.T) {
 		close(verified)
 		return true
 	}, path, cfg.Seat, &warnings)
+	done := make(chan struct{})
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		return ipc.PromptReply{Text: "must not be revived"}
-	}, capture)
-	if reply := handler(req); reply.CaptureStatus != "staged" {
-		t.Fatalf("capture while the evidence lock is held = %#v, want staged", reply)
+	}, func(req ipc.PromptRequest) {
+		defer close(done)
+		capture(req)
+	})
+	if reply := handler(req); reply != (ipc.PromptReply{}) {
+		t.Fatalf("full capture request ran the grant handler: %#v", reply)
 	}
 	select {
 	case <-verified:
 	case <-time.After(time.Second):
 		t.Fatal("capture did not verify its terminal")
 	}
-	// A staged outcome is definite: the caller does not wait for the lifecycle
-	// lock. The owner-evidence retry path retains the words for a later commit.
+	// Stay above the legacy 750 ms wait and below the two-second capture bound.
+	// The verifier signal proves that capture started before this interval.
+	select {
+	case <-done:
+		t.Fatalf("capture ended while the evidence lock was held: %q", warnings.String())
+	case <-time.After(1200 * time.Millisecond):
+	}
 	unlock()
 	if err := <-lockDone; err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("capture did not finish after the lock was released")
+	}
+	record, err := instruction.Lookup(root, "", req.EventID)
+	if err != nil || record.Words != words || !record.Verify().OwnerVerified {
+		t.Fatalf("delayed capture = %#v, verification = %#v, %v; warnings = %q", record, record.Verify(), err, warnings.String())
+	}
 }
 
-func TestPromptOwnerCaptureWaitsForCommittedOutcome(t *testing.T) {
+func TestPromptOwnerCaptureDoesNotReviveClaudeGrant(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	grantCalled := make(chan struct{}, 1)
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		grantCalled <- struct{}{}
 		return ipc.PromptReply{Text: "must not be revived"}
-	}, func(ipc.PromptRequest) ipc.PromptReply {
+	}, func(ipc.PromptRequest) {
 		close(started)
 		<-release
-		return ipc.PromptReply{CaptureStatus: "saved"}
 	})
-	reply := make(chan ipc.PromptReply, 1)
-	go func() { reply <- handler(ipc.PromptRequest{Words: "typed owner input"}) }()
-	select {
-	case <-reply:
-		t.Fatal("prompt reply returned before the capture commit")
-	case <-time.After(20 * time.Millisecond):
+	if got := handler(ipc.PromptRequest{Words: "observed owner input"}); got != (ipc.PromptReply{}) {
+		t.Fatalf("Claude prompt reply changed: %#v", got)
 	}
 	select {
 	case <-started:
@@ -320,13 +333,37 @@ func TestPromptOwnerCaptureWaitsForCommittedOutcome(t *testing.T) {
 	default:
 	}
 	close(release)
-	select {
-	case got := <-reply:
-		if got.CaptureStatus != "saved" {
-			t.Fatalf("capture status = %#v", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("capture outcome was not returned")
+}
+
+func TestOwnerPromptCaptureWriteFailureIsUnknown(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-write", TargetID: "cc-write",
+		Instance: "inst-write", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	words := "submitted capture whose evidence write fails"
+	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, cfg.Seat, io.Discard)(ipc.PromptRequest{
+		TargetID: cfg.TargetID, Instance: cfg.Instance, NativeSession: cfg.NativeSession,
+		Words: words, EventID: "invalid/evidence-path", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words),
+	})
+	if reply.CaptureStatus != "unknown" {
+		t.Fatalf("post-submit capture error = %#v", reply)
 	}
 }
 

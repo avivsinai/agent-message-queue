@@ -669,7 +669,7 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 	}
 });
 
-test("typed input is observed asynchronously without changing the event", async () => {
+test("observed TUI input is observed asynchronously without changing the event", async () => {
 	const h = harness();
 	captureFixtures.set("pi-session-1", { calls: [], words: [], consent: true });
 	await h.start();

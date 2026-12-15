@@ -1035,9 +1035,11 @@ helper through `PATH`. It first runs
 `amq-remote pi prompt-hook --probe --root ROOT --session ID --target TARGET --generation GENERATION`
 with no owner words on stdin, argv, environment, or logs. Only an affirmative
 consent reply permits a second `--send` call with the exact words on private
-stdin. The receiver repeats its exact-binding consent check on the content
+stdin. That helper opens and consents its own exact-binding connection before
+reading stdin; refusal, rebinding, or teardown exits without consuming the
+words. The receiver repeats its exact-binding consent check on the content
 connection and returns the committed evidence outcome. Disabled capture or a
 failed pre-submit probe saves no evidence; a transport timeout after content
 submission has an `unknown` outcome, never a claim that evidence was not saved.
-No observer result alters the Pi input event. Extension input is not interactive
-typed input.
+No observer result alters the Pi input event. Extension input is not observed
+TUI input.
