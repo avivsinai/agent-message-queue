@@ -204,7 +204,7 @@ func (s *Store) prepare(call Call, now time.Time, external ExternalApprovalVerif
 		}
 		var identityReplay *Request
 		for _, r := range state.Requests {
-			activeChanged := r.Status == Approved && r.Fingerprint != fp
+			activeChanged := r.Fingerprint != fp && (r.Status == Pending || r.Status == Approved || r.Status == Denied)
 			closed := r.Status == Expired || r.Status == Spent
 			if !activeChanged && !closed || r.ToolDigest != toolDigest || r.Actor != call.Actor ||
 				r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness ||

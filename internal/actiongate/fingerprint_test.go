@@ -269,6 +269,81 @@ func TestChangedFactsCannotReallocateActiveOneTimeIdentity(t *testing.T) {
 	}
 }
 
+func TestChangedFactsCannotReallocatePendingOrDeniedOneTimeIdentity(t *testing.T) {
+	for _, status := range []Status{Pending, Denied} {
+		for _, change := range []string{"branch", "worktree", "policy"} {
+			t.Run(strings.ToLower(string(status))+" "+change, func(t *testing.T) {
+				policy, seat, facts := fingerprintFixture()
+				facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+				facts.ToolInput = json.RawMessage(`{"command":"cd missing && rm -f ../x"}`)
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				facts = gatefacts.ResolveDirectories(ctx, facts)
+				call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-live-one-time", PermissionMode: "default"}
+				call.Match, _ = gate.Decide(policy, facts)
+				s := newTestStore(t)
+				first, err := s.Prepare(call, testTime)
+				if err != nil || first.Decision != gate.Ask {
+					t.Fatalf("first request = %+v, %v", first, err)
+				}
+				if status == Denied {
+					dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+					request, _ := s.View(first.RequestID, testTime)
+					resolveDialog(t, dir, request.DialogID, dialog.ByBuzz, false, testTime.Add(2*time.Second))
+					if decision, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second)); err != nil || decision.Decision != gate.Deny {
+						t.Fatalf("owner denial = %+v, %v", decision, err)
+					}
+				}
+				changed := call
+				switch change {
+				case "branch":
+					changed.Facts.Repository.CurrentBranch = "different-branch"
+				case "worktree":
+					changed.Facts.Repository.ResolvedWorktree = "/workspace/seat-moved"
+				case "policy":
+					changed.Policy = gate.Policy{Enabled: true, ProtectedBranches: []string{"release"}}
+				}
+				changed.Match, _ = gate.Decide(changed.Policy, changed.Facts)
+				got, err := s.Prepare(changed, testTime.Add(4*time.Second))
+				if err != nil || got.Decision != gate.Deny || got.RequestID != first.RequestID || requestCountAt(t, s, testTime.Add(4*time.Second)) != 1 {
+					t.Fatalf("changed %s = %+v, %v; want denial on original", change, got, err)
+				}
+				original, err := s.View(first.RequestID, testTime.Add(4*time.Second))
+				if err != nil || original.Status != status {
+					t.Fatalf("original status = %s, %v; want %s", original.Status, err, status)
+				}
+				fresh := changed
+				fresh.ToolCallID = "tool-live-one-time-fresh"
+				if got, err := s.Prepare(fresh, testTime.Add(5*time.Second)); err != nil || got.Decision != gate.Ask || got.RequestID == first.RequestID {
+					t.Fatalf("fresh call with changed %s = %+v, %v", change, got, err)
+				}
+			})
+		}
+	}
+	t.Run("complete evidence keeps fingerprint selection", func(t *testing.T) {
+		policy, seat, facts := fingerprintFixture()
+		facts.Repository.ResolvedWorktree = facts.Repository.Worktree
+		facts.ToolInput = json.RawMessage(`{"command":"rm -rf build/*"}`)
+		key := "/workspace/seat/subdir/build"
+		facts.ResolvedDirectories = map[string]gate.ResolvedDirectory{key: {Logical: key, Physical: key}}
+		facts.DirectoryResolutionComplete = true
+		call := Call{Actor: seat, Policy: policy, Facts: facts, ToolCallID: "tool-complete-changed", PermissionMode: "default"}
+		call.Match, _ = gate.Decide(policy, facts)
+		s := newTestStore(t)
+		first, err := s.Prepare(call, testTime)
+		if err != nil || first.Decision != gate.Ask {
+			t.Fatalf("first request = %+v, %v", first, err)
+		}
+		approve(t, s, call, first.RequestID, dialog.ByBuzz)
+		changed := call
+		changed.Facts.Repository.CurrentBranch = "different-branch"
+		got, err := s.Prepare(changed, testTime.Add(4*time.Second))
+		if err != nil || got.Decision != gate.Ask || got.RequestID == first.RequestID || requestCountAt(t, s, testTime.Add(4*time.Second)) != 2 {
+			t.Fatalf("complete evidence with changed facts = %+v, %v; want new request", got, err)
+		}
+	})
+}
+
 func TestOneTimeReplayAfterSuccessStaysBound(t *testing.T) {
 	for _, test := range []struct {
 		name          string
