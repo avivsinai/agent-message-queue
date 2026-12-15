@@ -147,9 +147,6 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	if *sf.poll <= 0 {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *sf.poll)
 	}
-	if _, err := resolveCaptureSeats(*sf.captureSeats, *me); err != nil {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
-	}
 	if *sf.discover {
 		// Discovery never supervises: it returns before the registry dir,
 		// the lifetime lock and phantom reclaim, so it works while another
