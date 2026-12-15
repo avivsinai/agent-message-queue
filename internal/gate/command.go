@@ -954,7 +954,7 @@ repoFlags:
 		}
 		return []match{{action: "mr_edit", target: target}}
 	}
-	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen" || verb == "delete") {
+	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen" || verb == "delete" || verb == "revoke" || verb == "unapprove") {
 		return []match{{action: "mr_" + verb, target: target}}
 	}
 	if noun == "pr" && verb == "review" {
@@ -999,7 +999,7 @@ func knownForgeVerb(unit, noun, verb string) bool {
 	if unit == "glab" && noun == "mr" {
 		switch verb {
 		case "approve", "checkout", "close", "comment", "create", "delete", "diff", "edit", "list", "lock",
-			"merge", "rebase", "reopen", "review", "show", "status", "todo", "unapprove", "unlock", "update", "view":
+			"merge", "rebase", "reopen", "review", "revoke", "show", "status", "todo", "unapprove", "unlock", "update", "view":
 			return true
 		}
 	}

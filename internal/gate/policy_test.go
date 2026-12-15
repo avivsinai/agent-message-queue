@@ -324,6 +324,9 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"glab mr comment list 42", "external_message"},
 		{"glab mr note list 42 --help", "external_message"},
 		{"glab mr delete 42", "mr_delete"},
+		// #2525 maintainer review (2026-12-15 08:06 UTC): revoke and its unapprove alias mutate approval state.
+		{"glab mr revoke 42", "mr_revoke"},
+		{"glab mr unapprove 42", "mr_unapprove"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))

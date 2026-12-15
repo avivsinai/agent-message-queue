@@ -131,6 +131,8 @@ func TestGateCheckAsksForAddedDefaultRules(t *testing.T) {
 		{"glab update", "Bash", map[string]string{"command": "glab mr update 11 --ready"}, "mr_edit"},
 		{"glab comment", "Bash", map[string]string{"command": "glab mr comment 11 -m 'note'"}, "external_message"},
 		{"glab delete", "Bash", map[string]string{"command": "glab mr delete 11"}, "mr_delete"},
+		{"glab revoke", "Bash", map[string]string{"command": "glab mr revoke 11"}, "mr_revoke"},
+		{"glab unapprove", "Bash", map[string]string{"command": "glab mr unapprove 11"}, "mr_unapprove"},
 		{"forced worktree removal", "Bash", map[string]string{"command": "git worktree remove --force ../old-seat"}, "worktree_remove_force"},
 		{"recursive clean", "Bash", map[string]string{"command": "git clean -fd -- 'build dir'"}, "clean_destructive"},
 		{"Claude settings", "Edit", map[string]string{"file_path": ".claude/settings.local.json"}, "agent_config_change"},
