@@ -85,11 +85,11 @@ func (f *signoffFixture) issue(t *testing.T, option string) signoffIssued {
 	if response.Code != http.StatusOK {
 		t.Fatalf("challenge HTTP %d: %s", response.Code, response.Body.String())
 	}
-	var issued signoffIssued
-	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+	var fields map[string]string
+	if err := json.NewDecoder(response.Body).Decode(&fields); err != nil {
 		t.Fatal(err)
 	}
-	return issued
+	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"]}
 }
 
 func signoffAssertion(private ed25519.PrivateKey, challenge []byte, origin, rpid string, flags byte) (clientData, authData, signature string) {

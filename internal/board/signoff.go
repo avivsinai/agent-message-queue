@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -124,6 +126,66 @@ type signoffWire struct {
 	ClientData    string
 	Authenticator string
 	Signature     string
+}
+
+func (wire signoffWire) MarshalJSON() ([]byte, error) {
+	fields := map[string]string{"action": wire.Action, "item": wire.Item, "option": wire.Option}
+	for key, value := range map[string]string{"nonce": wire.Nonce, "credential_id": wire.CredentialID,
+		"client_data_json": wire.ClientData, "authenticator_data": wire.Authenticator, "signature": wire.Signature} {
+		if value != "" {
+			fields[key] = value
+		}
+	}
+	return json.Marshal(fields)
+}
+
+func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	opening, err := decoder.Token()
+	if err != nil || opening != json.Delim('{') {
+		return errors.New("signoff answer must be an object")
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || seen[key] {
+			return errors.New("signoff answer has a duplicate or invalid field")
+		}
+		seen[key] = true
+		var value string
+		if err := decoder.Decode(&value); err != nil {
+			return errors.New("signoff answer fields must be strings")
+		}
+		switch key {
+		case "action":
+			wire.Action = value
+		case "item":
+			wire.Item = value
+		case "option":
+			wire.Option = value
+		case "nonce":
+			wire.Nonce = value
+		case "credential_id":
+			wire.CredentialID = value
+		case "client_data_json":
+			wire.ClientData = value
+		case "authenticator_data":
+			wire.Authenticator = value
+		case "signature":
+			wire.Signature = value
+		default:
+			return fmt.Errorf("unknown signoff field %q", key)
+		}
+	}
+	closing, err := decoder.Token()
+	if err != nil || closing != json.Delim('}') {
+		return errors.New("signoff answer is not closed")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("signoff answer has trailing data")
+	}
+	return nil
 }
 
 func (wire signoffWire) request() AnswerRequest {
