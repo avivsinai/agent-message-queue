@@ -81,6 +81,24 @@ func TestDeclaredFactLeaseCompatibilityAndValidation(t *testing.T) {
 	}
 }
 
+func TestDeclaredReservationMapsSeatRefusal(t *testing.T) {
+	_, root := openTestRoot(t)
+	if err := WriteDeclaredReservation(root, "collab"); err != nil {
+		t.Fatal(err)
+	}
+	err := CheckDeclaredReservation(root, "collab")
+	if !errors.Is(err, ErrDeclaredReservation) {
+		t.Fatalf("reservation error type = %v", err)
+	}
+	want := "session collab is reserved by a declared team; launch into a new session"
+	if reason := seatLeaseErrorReason(err); reason != "session_declared" {
+		t.Fatalf("seat reason = %q", reason)
+	}
+	if remedy := seatLeaseErrorRemedy(err); remedy != want {
+		t.Fatalf("seat remedy = %q", remedy)
+	}
+}
+
 func TestCheckDeclarationRecoveryRefusesUnresolvedJournal(t *testing.T) {
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
 	request := reconcileFixture(t, backend)

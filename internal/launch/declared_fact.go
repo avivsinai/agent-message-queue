@@ -28,6 +28,39 @@ type declaredFact struct {
 	Team    string `json:"team"`
 }
 
+// ErrDeclaredReservation identifies a declared-name refusal at a launch boundary.
+var ErrDeclaredReservation = errors.New("declared team name reservation")
+
+type declaredReservationError struct {
+	session string
+	message string
+	cause   error
+}
+
+func (err *declaredReservationError) Error() string {
+	if err.message != "" {
+		return err.message
+	}
+	return fmt.Sprintf("session %s has a declared team name reservation; launch into a new session", err.session)
+}
+
+func (err *declaredReservationError) Unwrap() error { return err.cause }
+func (err *declaredReservationError) Is(target error) bool {
+	return target == ErrDeclaredReservation
+}
+
+func declaredReservationPublicMessage(err error) (string, bool) {
+	var reservation *declaredReservationError
+	if !errors.As(err, &reservation) {
+		return "", false
+	}
+	return declaredReservationPublicText(reservation.session), true
+}
+
+func declaredReservationPublicText(session string) string {
+	return fmt.Sprintf("session %s is reserved by a declared team; launch into a new session", session)
+}
+
 // WriteDeclaredFact publishes the launch-owned declaration marker atomically
 // under the session launch lease. Team records refer to DeclaredFactPath.
 func WriteDeclaredFact(root *fsq.DeliveryRoot, lease *Lease, team string) error {
@@ -98,12 +131,12 @@ func CheckDeclaredReservation(root *fsq.DeliveryRoot, session string) error {
 	}
 	present, err := readDeclaration(root, DeclaredReservationPath(session), session)
 	if err != nil {
-		return fmt.Errorf("session %s: declared reservation state cannot be read; fix permissions of %s: %v", session, filepath.Join(root.Base(), bindingDirectory), err)
+		return &declaredReservationError{session: session, cause: err, message: fmt.Sprintf("session %s: declared reservation state cannot be read; fix permissions of %s: %v", session, filepath.Join(root.Base(), bindingDirectory), err)}
 	}
 	if !present {
 		return nil
 	}
-	return fmt.Errorf("session %s has a declared team name reservation; launch into a new session", session)
+	return &declaredReservationError{session: session}
 }
 
 func checkDeclaredReservationForSession(root *fsq.DeliveryRoot) error {

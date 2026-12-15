@@ -506,10 +506,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if lease == nil {
 		lease, err = AcquireLease(request.Root, nonce)
 		if err != nil {
-			markPlannedAgents(&result, planned, 6, "launch_lease_unavailable")
+			reason, message := "launch_lease_unavailable", err.Error()
+			if declaredMessage, declared := declaredReservationPublicMessage(err); declared {
+				reason, message = "session_declared", declaredMessage
+			}
+			markPlannedAgents(&result, planned, 6, reason)
 			result.AggregateCode = 6
 			result.Outcome = OutcomeActionRequired
-			result.Reason = err.Error()
+			result.Reason = message
 			return result, nil
 		}
 		defer func() {

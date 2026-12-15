@@ -356,7 +356,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 	// Acquire session lease and sorted handle locks across all bound handles.
 	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	leaseReleased := false
@@ -837,7 +837,7 @@ func publishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghost
 
 	publish, err := acquireExecutionLease(req.Root, op.SeatNonce)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1424,7 +1424,7 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 	op := journal.SeatOp
 	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1484,7 +1484,7 @@ func enterGhosttySettlingAbsentFromMutated(req SeatReplaceRequest, ghosttyBacken
 	op := journal.SeatOp
 	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1690,7 +1690,7 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 
 	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -2064,7 +2064,7 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 
 	lease, err := AcquireLease(req.Root, targetRev)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -2446,7 +2446,7 @@ func rollbackRemoveGhosttyIntentUnderLease(req SeatRemoveRequest, ghosttyBackend
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -2500,7 +2500,7 @@ func finalizeRemoveGhosttySeatUnderLease(req SeatRemoveRequest, ghosttyBackend *
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {

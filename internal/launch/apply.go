@@ -75,6 +75,7 @@ type ApplyResult struct {
 }
 
 var beforeApplySessionPublishForTest func()
+var beforeAcquireExistingApplyLeaseForTest func() error
 var beforeApplyAuthorizeApplyForTest func()
 var beforeApplyReconcileForTest func()
 var openPrepareTargetForApply = openPrepareTarget
@@ -156,8 +157,18 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 			nonce = binding.LaunchNonce
 		}
 	}
+	if beforeAcquireExistingApplyLeaseForTest != nil {
+		if err := beforeAcquireExistingApplyLeaseForTest(); err != nil {
+			return ApplyResult{}, err
+		}
+	}
 	lease, err := acquireExistingApplyLease(state, nonce)
 	if err != nil {
+		if message, declared := declaredReservationPublicMessage(err); declared {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "session_declared")
+			result.FailureDetail = message
+			return result, nil
+		}
 		current, prepareErr := Prepare(ctx, request.Prepare, dependencies.PrepareDependencies)
 		if prepareErr != nil {
 			return ApplyResult{}, prepareErr

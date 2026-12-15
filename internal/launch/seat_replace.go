@@ -248,11 +248,21 @@ func siblingHandlesSorted(binding BindingRecord, target string) []string {
 }
 
 func seatLeaseErrorReason(err error) string {
+	if errors.Is(err, ErrDeclaredReservation) {
+		return "session_declared"
+	}
 	var preflight *leasePreflightError
 	if errors.As(err, &preflight) {
 		return "preflight_refused"
 	}
 	return "lease_unavailable"
+}
+
+func seatLeaseErrorRemedy(err error) string {
+	if message, declared := declaredReservationPublicMessage(err); declared {
+		return message
+	}
+	return err.Error()
 }
 
 // ReplaceSeat executes Slice 1 of `amq launch seat replace` for an exited
@@ -713,7 +723,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	// Apply phase: acquire lease for seatNonce + lock all bound handles in sorted order.
 	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	leaseReleased := false
@@ -929,7 +939,7 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 	// Re-acquire publish lease and sorted handle locks.
 	publish, err := acquireExecutionLease(req.Root, seatNonce)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1104,7 +1114,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 		}
 		lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight)
 		if err != nil {
-			r.refuse(seatLeaseErrorReason(err), err.Error())
+			r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 			return r
 		}
 		defer func() { _ = lease.Release() }()
@@ -1276,7 +1286,7 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 
 	lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1609,7 +1619,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 
 	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse(seatLeaseErrorReason(err), err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
