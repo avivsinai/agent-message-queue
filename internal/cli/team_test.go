@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
@@ -154,6 +155,54 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 				t.Fatalf("%s modified the launched record: %v", test.name, err)
 			}
 		})
+	}
+}
+
+func TestTeamOpenReopensDeclaredAndPreservesReservation(t *testing.T) {
+	base, declaration := teamCLIFixture(t, "alpha", team.OriginDeclared)
+	t.Setenv(envRoot, base)
+	if err := runTeamClose([]string{"alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	reservationPath := filepath.Join(base, launch.DeclaredReservationPath("alpha"))
+	reservation, err := os.ReadFile(reservationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locks, err := filepath.Glob(filepath.Join(base, "meta", "launch", "create-*.lock"))
+	if err != nil || len(locks) != 1 {
+		t.Fatalf("creation locks = %v, %v", locks, err)
+	}
+	lockBytes, err := os.ReadFile(locks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := captureStdout(t, func() error { return runTeam([]string{"open", "--json", "alpha"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatal(err)
+	}
+	for field, want := range map[string]any{
+		"schema": "amq/team-record/v1", "action": "opened", "session": "alpha", "origin": team.OriginDeclared, "state": "open", "created_utc": declaration.CreatedUTC, "closed_utc": "",
+	} {
+		if result[field] != want {
+			t.Errorf("open result[%s] = %v, want %v", field, result[field], want)
+		}
+	}
+	stored, err := team.ReadRecord(base, "alpha")
+	if err != nil || stored.State != "open" || stored.ClosedUTC != "" {
+		t.Fatalf("opened record = %+v, %v", stored, err)
+	}
+	afterReservation, err := os.ReadFile(reservationPath)
+	if err != nil || !bytes.Equal(reservation, afterReservation) {
+		t.Fatalf("declared open changed the reservation: %v", err)
+	}
+	afterLock, err := os.ReadFile(locks[0])
+	if err != nil || !bytes.Equal(lockBytes, afterLock) {
+		t.Fatalf("declared open changed the creation lock: %v", err)
 	}
 }
 

@@ -48,7 +48,9 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq team declare](#amq-team-declare)
+- [amq team list](#amq-team-list)
 - [amq team close](#amq-team-close)
+- [amq team open](#amq-team-open)
 - [amq instruction list](#amq-instruction-list)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
@@ -312,7 +314,9 @@ amq team - Record existing and managed teams
 
 Subcommands:
   declare  Declare an existing fleet's seats and models
+  list     List valid and skipped team records
   close    Close a declared team record without touching agents
+  open     Open a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -1595,6 +1599,26 @@ Options:
         Working-directory fallback as HANDLE=PATH
 ```
 
+## amq team list
+
+```text
+$ amq team list --help
+Usage:
+  amq team list [--json]
+
+List valid and skipped team records without reading mail.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
 ## amq team close
 
 ```text
@@ -1605,6 +1629,28 @@ Usage:
 Close a declared team record without touching harnesses or launch state.
 Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
 A launched record must use amq launch close --session <session>.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq team open
+
+```text
+$ amq team open --help
+Usage:
+  amq team open [options] <session>
+
+Open a declared team record without touching harnesses or launch state.
+Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
+A launched record must use amq session resume <session>.
 
 Options:
   -json
