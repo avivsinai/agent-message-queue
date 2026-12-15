@@ -334,11 +334,16 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	}
 }
 
-func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
+func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no change time, so it never caches headers")
 	}
 	root, _, action, _ := promotedFixture(t, "lead", "coder")
+	noiseCount, swapDelay := 1500, 15
+	if reread {
+		noiseCount, swapDelay = 50, 3
+	}
 	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
 	other := inbox + ".other"
 	name := action.MessageID + ".md"
@@ -356,7 +361,7 @@ func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Noise in both directories keeps each scan long enough to race.
-	for i := range 1500 {
+	for i := range noiseCount {
 		noise := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: fmt.Sprintf("noise-%04d", i), From: "lead",
 			To: []string{thread.HumanHandle}, Thread: "noise", Kind: format.KindStatus, Created: "2026-01-02T00:00:00Z"}, Body: "n\n"}
 		data, err := noise.Marshal()
@@ -376,7 +381,7 @@ func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := filepath.Join(string(fsq.MailboxInboxNew), name)
-	for round := range 6 {
+	for round := range rounds {
 		// A new change time makes the promotion a cache miss; it settles before the scan.
 		if err := os.Chtimes(promotion, real.ModTime(), real.ModTime()); err != nil {
 			t.Fatal(err)
@@ -384,14 +389,14 @@ func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
 		time.Sleep(1100 * time.Millisecond)
 		// Unsettled noise is read on every scan; the promotion is settled.
 		now := time.Now()
-		for i := range 1500 {
+		for i := range noiseCount {
 			if err := os.Chtimes(filepath.Join(inbox, fmt.Sprintf("noise-%04d.md", i)), now, now); err != nil {
 				t.Fatal(err)
 			}
 		}
 		done := make(chan error, 1)
 		go func() {
-			time.Sleep(time.Duration(round+1) * 15 * time.Millisecond)
+			time.Sleep(time.Duration((round+1)*swapDelay) * time.Millisecond)
 			done <- swapDirectories(inbox, other)
 		}()
 		_, _ = ProjectOpen(root)
@@ -414,59 +419,22 @@ func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
 				t.Fatalf("round %d cached the other directory's header under the promotion's version", round)
 			}
 		}
-	}
-}
-
-func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no change time, so it never caches headers")
-	}
-	root, _, action, _ := promotedFixture(t, "lead", "coder")
-	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
-	name := action.MessageID + ".md"
-	if err := os.Mkdir(inbox+".decoy", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(inbox)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if entry.Name() != name {
-			if err := os.Link(filepath.Join(inbox, entry.Name()), filepath.Join(inbox+".decoy", entry.Name())); err != nil {
-				t.Fatal(err)
+		if reread {
+			if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
+				t.Fatalf("restored directory projections = %#v, %v", projections, err)
 			}
 		}
 	}
-	decoy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: action.MessageID, From: thread.HumanHandle,
-		To: []string{thread.HumanHandle}, Thread: "legacy", Kind: format.KindTodo, Created: "2026-01-02T00:00:00Z"}, Body: "decoy\n"}
-	data, err := decoy.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(inbox+".decoy", name), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	swap := func(away, in string) {
-		t.Helper()
-		if err := os.Rename(inbox, inbox+away); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(inbox+in, inbox); err != nil {
-			t.Fatal(err)
-		}
-	}
-	swap(".real", ".decoy")
-	time.Sleep(1100 * time.Millisecond)
-	if projections, err := ProjectOpen(root); err != nil || len(projections) != 0 {
-		t.Fatalf("decoy directory projections = %#v, %v", projections, err)
-	}
-	// The decoy directory still exists, so a handle kept from the first
-	// scan would still name the decoy and its cached header.
-	swap(".decoy", ".real")
-	if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
-		t.Fatalf("restored directory projections = %#v, %v", projections, err)
-	}
+}
+
+func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
+	checkProjectOpenDirectorySwap(t, 6, false)
+}
+
+func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
+	// One exchange must leave no derived row that can satisfy the restored
+	// mailbox read. Removing only the directory-handle fix fails this assertion.
+	checkProjectOpenDirectorySwap(t, 1, true)
 }
 
 func TestProjectOpenLookupErrorFails(t *testing.T) {

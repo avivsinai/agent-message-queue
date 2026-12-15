@@ -12,7 +12,7 @@ func actionFacts(command string) Facts {
 		Session: "session-a", Harness: "claude", Cwd: "/workspace/seat", OwnerChannel: "terminal",
 		ToolName: "Bash", ToolInput: input, Seats: SeatsAbsent,
 		Repository: Repository{
-			Worktree: "/workspace/seat", CurrentBranch: "feature",
+			Worktree: "/workspace/seat", ResolvedWorktree: "/workspace/seat", CurrentBranch: "feature",
 			Remotes:         map[string]string{"origin": "git@example.test:seat/project.git"},
 			PushRemotes:     map[string][]string{"origin": {"git@example.test:seat/project.git"}},
 			DefaultBranches: map[string]string{"origin": "main"},
@@ -249,6 +249,11 @@ func TestDecisionAllowsOrdinaryAndOwnedWork(t *testing.T) {
 		"rm -rf build", "git branch -D feature",
 	} {
 		facts := actionFacts(command)
+		if command == "rm -rf build" {
+			facts.ResolvedDirectories = map[string]ResolvedDirectory{
+				"/workspace/seat": {Logical: "/workspace/seat", Physical: "/workspace/seat"},
+			}
+		}
 		result, err := Decide(Policy{Enabled: true}, facts)
 		if err != nil || result.Decision != Allow {
 			t.Errorf("%q = %+v, %v; want allow", command, result, err)

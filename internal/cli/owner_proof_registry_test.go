@@ -40,6 +40,8 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"permissions reset",
 			"reply",
 			"send",
+			"team close",
+			"team declare",
 			"thread settle",
 		}},
 		{ownerProof: false, paths: []string{
@@ -117,6 +119,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"swarm leave",
 			"swarm list",
 			"swarm tasks",
+			"team",
 			"thread",
 			"thread list",
 			"thread open",

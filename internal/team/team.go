@@ -15,13 +15,17 @@ import (
 	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 const (
 	SchemaVersion  = 1
+	OriginLaunched = "launched"
+	OriginDeclared = "declared"
 	maxNameBytes   = 40
 	maxRecordBytes = 256 << 10
 	layerDir       = "extensions/amq-team"
@@ -33,6 +37,8 @@ var (
 	ErrRecordExists = errors.New("team record already exists")
 	// ErrRecordUnreadable separates corrupt record content from other filesystem errors.
 	ErrRecordUnreadable = errors.New("team record is unreadable")
+	// ErrLaunchBindingExists prevents declarations from replacing managed launch state.
+	ErrLaunchBindingExists = errors.New("managed launch state exists")
 )
 
 // Seat stores the declared handle, program, model and working directory.
@@ -45,18 +51,38 @@ type Seat struct {
 }
 
 // Record identifies a team's committed queue session and declared seats.
-// An open record binds to the launch subject. Closed records keep their seats.
+// Launched open records bind to the launch subject. Declared open records
+// have no launch subject and admit the handles of existing, unmanaged fleets.
 type Record struct {
-	Schema        int    `json:"schema"`
-	Name          string `json:"name"`
-	Repo          string `json:"repo"`
-	Session       string `json:"session"`
-	State         string `json:"state"`
-	SubjectDigest string `json:"subject_digest,omitempty"`
-	Lead          Seat   `json:"lead"`
-	Coders        []Seat `json:"coders"`
-	CreatedUTC    string `json:"created_utc"`
-	ClosedUTC     string `json:"closed_utc,omitempty"`
+	Schema          int    `json:"schema"`
+	Name            string `json:"name"`
+	Repo            string `json:"repo"`
+	Session         string `json:"session"`
+	State           string `json:"state"`
+	Origin          string `json:"origin,omitempty"`
+	SubjectDigest   string `json:"subject_digest,omitempty"`
+	DeclarationFact string `json:"declaration_fact,omitempty"`
+	Lead            Seat   `json:"lead"`
+	Coders          []Seat `json:"coders"`
+	CreatedUTC      string `json:"created_utc"`
+	ClosedUTC       string `json:"closed_utc,omitempty"`
+}
+
+// seats is the single seat iteration order. Every seat class belongs here so
+// identity validation and model history cannot omit a class.
+func (record Record) seats() []Seat {
+	seats := make([]Seat, 0, len(record.Coders)+1)
+	seats = append(seats, record.Lead)
+	return append(seats, record.Coders...)
+}
+
+func (record *Record) setSeat(index int, seat Seat) {
+	switch {
+	case index == 0:
+		record.Lead = seat
+	case index <= len(record.Coders):
+		record.Coders[index-1] = seat
+	}
 }
 
 // SkippedRecord identifies a file that List could not validate.
@@ -175,6 +201,7 @@ func decodeRecord(data []byte) (Record, error) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return record, errors.New("trailing JSON")
 	}
+	record.Origin = record.origin()
 	record.initModelHistory()
 	if err := record.validate(); err != nil {
 		return record, err
@@ -182,7 +209,25 @@ func decodeRecord(data []byte) (Record, error) {
 	return record, record.validateCurrentModels()
 }
 
+// origin defaults only in-process legacy records. A read never repairs a file.
+func (record Record) origin() string {
+	if record.Origin == "" {
+		return OriginLaunched
+	}
+	return record.Origin
+}
+
 func (record Record) validate() error {
+	origin := record.origin()
+	if origin != OriginLaunched && origin != OriginDeclared {
+		return fmt.Errorf("invalid team origin %q", record.Origin)
+	}
+	if origin == OriginLaunched && record.DeclarationFact != "" {
+		return errors.New("launched team must not have a declaration fact")
+	}
+	if origin == OriginDeclared && record.DeclarationFact != "" && record.DeclarationFact != launch.DeclaredFactPath {
+		return errors.New("invalid declaration fact path")
+	}
 	if record.Schema != SchemaVersion {
 		return fmt.Errorf("unsupported schema %d", record.Schema)
 	}
@@ -201,8 +246,11 @@ func (record Record) validate() error {
 	if err != nil {
 		return fmt.Errorf("invalid team creation time: %w", err)
 	}
-	if record.State == "open" && record.SubjectDigest == "" {
-		return errors.New("open team lacks its launch subject")
+	if record.State == "open" && origin == OriginLaunched && record.SubjectDigest == "" {
+		return errors.New("open launched team lacks its launch subject")
+	}
+	if record.State == "open" && origin == OriginDeclared && record.SubjectDigest != "" {
+		return errors.New("open declared team must not have a launch subject")
 	}
 	if record.SubjectDigest != "" {
 		if err := launchapi.ValidateDigest(record.SubjectDigest); err != nil {
@@ -227,12 +275,23 @@ func (record Record) validate() error {
 	if !cleanAbsolute(record.Repo) {
 		return errors.New("repo must be a clean absolute path")
 	}
-	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
-		want := fmt.Sprintf("%s-%d", record.Name, i)
-		if i == 0 {
-			want = record.Name + "-lead"
+	declaredHandles := map[string]struct{}{}
+	for i, seat := range record.seats() {
+		var validHandle bool
+		if origin == OriginDeclared {
+			validHandle = fsq.ValidateHandle(seat.Handle) == nil && seat.Handle != thread.HumanHandle
+			if _, exists := declaredHandles[seat.Handle]; exists {
+				return fmt.Errorf("duplicate declared seat handle %q", seat.Handle)
+			}
+			declaredHandles[seat.Handle] = struct{}{}
+		} else {
+			want := fmt.Sprintf("%s-%d", record.Name, i)
+			if i == 0 {
+				want = record.Name + "-lead"
+			}
+			validHandle = seat.Handle == want
 		}
-		if seat.Handle != want || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) ||
+		if !validHandle || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) ||
 			!cleanAbsolute(seat.Worktree) {
 			return fmt.Errorf("invalid seat %d", i)
 		}
@@ -251,7 +310,7 @@ func (record Record) validate() error {
 // validateCurrentModels applies to immutable stored records and final writes,
 // not to an incoming record whose model change still needs its history append.
 func (record Record) validateCurrentModels() error {
-	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+	for i, seat := range record.seats() {
 		if len(seat.Models) > 0 && seat.Models[len(seat.Models)-1].Model != seat.Model {
 			return fmt.Errorf("model history for seat %d does not end at the current model", i)
 		}
@@ -380,6 +439,9 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
 func writeRecord(root *fsq.DeliveryRoot, record Record) error {
+	if record.Origin == OriginDeclared && record.DeclarationFact == "" {
+		record.DeclarationFact = launch.DeclaredFactPath
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
@@ -393,51 +455,113 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 	}
 	defer func() { _ = layer.Close() }()
 	defer func() { _ = teams.Close() }()
-	return withRecordsLock(teams, func() error {
-		write := func(value Record, manifest bool) error {
+	writeRecords := func() (returnErr error) {
+		marshal := func(value Record) ([]byte, error) {
 			if err := value.validate(); err != nil {
-				return fmt.Errorf("invalid team record: %w", err)
+				return nil, fmt.Errorf("invalid team record: %w", err)
 			}
 			if err := value.validateCurrentModels(); err != nil {
-				return fmt.Errorf("invalid team record: %w", err)
+				return nil, fmt.Errorf("invalid team record: %w", err)
 			}
 			data, err := json.MarshalIndent(value, "", "  ")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if len(data)+1 > maxRecordBytes {
-				return errors.New("team record exceeds 256 KiB")
+				return nil, errors.New("team record exceeds 256 KiB")
 			}
-			if manifest {
-				if err := writeManifest(layer); err != nil {
-					return err
+			return data, nil
+		}
+		stored, readErr := readRecord(teams, record.Name+".json")
+		if readErr == nil && stored.Origin != record.Origin {
+			// SHORTCUT: launch never adopts a declared team. Add an explicit
+			// adopt transition (handle map + history carry-over) only when a
+			// real fleet needs it.
+			return fmt.Errorf("%w: team record origin is immutable", ErrRecordExists)
+		}
+		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+			return fmt.Errorf("read team record %s: %w", record.Name, readErr)
+		}
+		// An identical replay writes no record but still republishes both
+		// launch blockers below, so it repairs a missing fact or reservation.
+		var finalData []byte
+		var err error
+		manifest := false
+		switch {
+		case readErr == nil && stored.Origin == OriginDeclared && record.State == "closed":
+			if !recordsEqual(stored, record) {
+				if stored.State != "open" {
+					return fmt.Errorf("%w: closed declaration is preserved", ErrRecordExists)
+				}
+				reopened := record
+				reopened.State, reopened.ClosedUTC = "open", ""
+				if !recordsEqual(stored, reopened) {
+					return fmt.Errorf("%w: close changes only declaration lifecycle", ErrRecordExists)
+				}
+				finalData, err = marshal(record)
+			}
+		case readErr == nil:
+			var updated Record
+			updated, err = mergeModelChanges(stored, record, modelHistoryClock())
+			if err == nil && !recordsEqual(stored, updated) {
+				finalData, err = marshal(updated)
+			}
+		default:
+			for _, seat := range record.seats() {
+				if len(seat.Models) > 0 {
+					return errors.New("invalid team record: model history is owned by internal/team")
 				}
 			}
-			_, err = teams.WriteFileAtomic(".", value.Name+".json", append(data, '\n'), 0o600)
+			record.initModelHistory()
+			manifest = true
+			finalData, err = marshal(record)
+		}
+		if err != nil {
 			return err
 		}
-		stored, err := readRecord(teams, record.Name+".json")
-		if err == nil {
-			updated, err := mergeModelChanges(stored, record, modelHistoryClock())
+		if record.Origin == OriginDeclared {
+			var locked *declaredSessionLease
+			var err error
+			if record.State == "open" {
+				locked, err = lockDeclaredLaunch(root, record.Session)
+			} else {
+				locked, err = acquireDeclaredSessionLease(root, record.Session)
+				if errors.Is(err, fs.ErrNotExist) {
+					locked, err = nil, nil
+				}
+			}
 			if err != nil {
 				return err
 			}
-			if recordsEqual(stored, updated) {
-				return nil
+			if locked != nil {
+				defer func() { returnErr = errors.Join(returnErr, locked.close()) }()
 			}
-			return write(updated, false)
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("read team record %s: %w", record.Name, err)
-		}
-		for _, seat := range append([]Seat{record.Lead}, record.Coders...) {
-			if len(seat.Models) > 0 {
-				return errors.New("invalid team record: model history is owned by internal/team")
+			if err := launch.WriteDeclaredReservation(root, record.Session); err != nil {
+				return err
+			}
+			if locked != nil {
+				if err := launch.WriteDeclaredFact(locked.root, locked.lease, record.Session); err != nil {
+					return err
+				}
 			}
 		}
-		record.initModelHistory()
-		return write(record, true)
-	})
+		if finalData == nil {
+			return nil
+		}
+		if manifest {
+			if err := writeManifest(layer); err != nil {
+				return err
+			}
+		}
+		_, err = teams.WriteFileAtomic(".", record.Name+".json", append(finalData, '\n'), 0o600)
+		return err
+	}
+	if record.Origin == OriginDeclared {
+		return launch.WithSessionCreationLock(root, record.Session, func() error {
+			return withRecordsLock(teams, writeRecords)
+		})
+	}
+	return withRecordsLock(teams, writeRecords)
 }
 
 func recordsEqual(a, b Record) bool {

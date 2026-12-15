@@ -543,6 +543,11 @@ func Prepare(ctx context.Context, request PrepareRequest, dependencies PrepareDe
 		return PrepareResult{}, err
 	}
 	defer state.close()
+	if state.baseRoot != nil {
+		if err := CheckDeclaredReservation(state.baseRoot, state.target.Session); err != nil {
+			return prepareBaseRootRefusal(request, subjectSchema, "session_declared")
+		}
+	}
 	return prepareAtTarget(ctx, request, dependencies, state, subjectSchema)
 }
 

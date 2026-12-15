@@ -261,6 +261,11 @@ func TestWatchRestartReadsOwnerInstructionsWithoutNewMessages(t *testing.T) {
 	}
 	run.held, run.history, run.lifecycleGen = initial, source.WatchHistory{}, 0
 	for pass := range 2 {
+		// The assertion below must come from this pass's mailbox read. A sidecar
+		// left by the pre-restart pass would otherwise supply the row by itself.
+		if err := os.Remove(filepath.Join(run.store.Dir, "owner-instructions.json")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 		if _, err := run.pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}

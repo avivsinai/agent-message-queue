@@ -42,6 +42,20 @@ type ResourceIdentitySet struct {
 	Resources []ResourceIdentity `json:"resources"`
 }
 
+// Closable reports whether amq launch close can act on this binding. Close
+// refuses the commands backend and a binding without agent resources.
+func (b BindingRecord) Closable() bool {
+	if b.Backend == LauncherCommands {
+		return false
+	}
+	for _, resource := range b.Resources.Resources {
+		if resource.Agent != "" {
+			return true
+		}
+	}
+	return false
+}
+
 type ResourceIdentity struct {
 	OpaqueID string `json:"opaque_id"`
 	Agent    string `json:"agent,omitempty"`
