@@ -229,7 +229,7 @@ func runPermissionsShow(args []string) error {
 			if record.Question == nil {
 				return fmt.Errorf("auto-mode decision has no question settings path")
 			}
-			status, err := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, record.Decision.AutoAllowRule)
+			status, err := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, autoAllowRecordIdentity(record), record.Decision.AutoAllowRule)
 			if err != nil {
 				return fmt.Errorf("verify auto-mode rule: %w", err)
 			}
@@ -312,6 +312,13 @@ func runPermissionsForget(args []string) error {
 	return err
 }
 
+func autoAllowRecordIdentity(record permlearn.PatternState) *permlearn.AutoAllowFileIdentity {
+	if record.Decision != nil && record.Decision.SettingsIdentity != nil {
+		return record.Decision.SettingsIdentity
+	}
+	return record.Question.SettingsIdentity
+}
+
 func permissionsForget(store *permlearn.Store, key permlearn.PatternKey) (permlearn.AutoAllowForgetReason, error) {
 	reason := permlearn.AutoAllowForgetNone
 	record, err := store.Show(key)
@@ -335,7 +342,7 @@ func permissionsForget(store *permlearn.Store, key permlearn.PatternKey) (permle
 	}
 	defer func() { _ = registry.Close() }()
 	reference := store.SettingsRuleReferenceForStore(key)
-	removed, err := claude.CommitAutoAllowForgetAt(record.Question.SettingsPath, record.Question.SettingsVia, decision.AutoAllowRule, func() (bool, error) {
+	removed, err := claude.CommitAutoAllowForgetAt(record.Question.SettingsPath, record.Question.SettingsVia, autoAllowRecordIdentity(record), decision.AutoAllowRule, func() (bool, error) {
 		current, err := store.Show(key)
 		if err != nil {
 			return false, err

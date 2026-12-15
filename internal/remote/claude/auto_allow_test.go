@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
 const testAutoAllowRule = "Running Bash with exactly `go test` in the example project is allowed: the owner approved this exact action."
@@ -27,7 +29,7 @@ func ensureAutoAllowForTest(t *testing.T, path, rule string, before func(bool) e
 	if err != nil {
 		return false, err
 	}
-	return EnsureAutoAllowAt(final, via, rule, before)
+	return EnsureAutoAllowAt(final, via, nil, rule, before)
 }
 
 func verifyAutoAllowForTest(t *testing.T, path, rule string) (AutoAllowStatus, error) {
@@ -36,7 +38,7 @@ func verifyAutoAllowForTest(t *testing.T, path, rule string) (AutoAllowStatus, e
 	if err != nil {
 		return AutoAllowStatus{}, err
 	}
-	return VerifyAutoAllowAt(final, via, rule)
+	return VerifyAutoAllowAt(final, via, nil, rule)
 }
 
 func removeAutoAllowForTest(t *testing.T, path, rule string) (bool, error) {
@@ -45,7 +47,7 @@ func removeAutoAllowForTest(t *testing.T, path, rule string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return CommitAutoAllowForgetAt(final, via, rule, func() (bool, error) { return true, nil }, nil)
+	return CommitAutoAllowForgetAt(final, via, nil, rule, func() (bool, error) { return true, nil }, nil)
 }
 
 func TestAutoModeSettingsPathRefusesRelativeConfig(t *testing.T) {
@@ -140,10 +142,10 @@ func TestConsentedSettingsTargetMustRemainFixed(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	if _, err := EnsureAutoAllowAt(final, via, testAutoAllowRule, func(bool) error { called = true; return nil }); err == nil || called {
+	if _, err := EnsureAutoAllowAt(final, via, nil, testAutoAllowRule, func(bool) error { called = true; return nil }); err == nil || called {
 		t.Fatalf("moved-link apply = %v, callback = %t", err, called)
 	}
-	if _, err := CommitAutoAllowForgetAt(final, via, testAutoAllowRule, func() (bool, error) { called = true; return true, nil }, nil); err == nil || called {
+	if _, err := CommitAutoAllowForgetAt(final, via, nil, testAutoAllowRule, func() (bool, error) { called = true; return true, nil }, nil); err == nil || called {
 		t.Fatalf("moved-link forget = %v, callback = %t", err, called)
 	}
 	for _, path := range []string{first, second} {
@@ -178,9 +180,9 @@ func TestConsentedSettingsDirectoryLinkMustRemainFixed(t *testing.T) {
 			}
 			called := false
 			if operation == "apply" {
-				_, err = EnsureAutoAllowAt(final, via, testAutoAllowRule, func(bool) error { called = true; return nil })
+				_, err = EnsureAutoAllowAt(final, via, nil, testAutoAllowRule, func(bool) error { called = true; return nil })
 			} else {
-				_, err = CommitAutoAllowForgetAt(final, via, testAutoAllowRule, func() (bool, error) { called = true; return true, nil }, nil)
+				_, err = CommitAutoAllowForgetAt(final, via, nil, testAutoAllowRule, func() (bool, error) { called = true; return true, nil }, nil)
 			}
 			if err == nil || called {
 				t.Fatalf("moved directory link %s = %v, callback = %t, via = %q", operation, err, called, via)
@@ -192,6 +194,46 @@ func TestConsentedSettingsDirectoryLinkMustRemainFixed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConsentedFileIdentityMustRemainFixed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := permlearn.AutoAllowSettingsIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(dir, "replacement.json")
+	if err := os.WriteFile(replacement, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureAutoAllowAt(path, "", &identity, "Bash(make test)", nil); err == nil {
+		t.Fatal("a replacement settings file inherited the original consent")
+	}
+
+	owned := filepath.Join(dir, "owned", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(owned), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(owned, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ownedIdentity, err := permlearn.AutoAllowSettingsIdentity(owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureAutoAllowAt(owned, "", &ownedIdentity, "Bash(make test)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyAutoAllowAt(owned, "", &ownedIdentity, "Bash(make test)"); err != nil {
+		t.Fatalf("AMQ's atomic replacement did not refresh the identity: %v", err)
 	}
 }
 

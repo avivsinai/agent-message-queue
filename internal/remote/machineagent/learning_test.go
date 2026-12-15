@@ -185,7 +185,7 @@ func TestLearningWriteConsentWritesExactShownRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := claude.VerifyAutoAllowAt(claude.SettingsPath(home), "", decision.AutoAllowRule)
+	status, err := claude.VerifyAutoAllowAt(claude.SettingsPath(home), "", nil, decision.AutoAllowRule)
 	if err != nil || !status.Present {
 		t.Fatalf("verified auto-mode rule = %+v, %v", status, err)
 	}

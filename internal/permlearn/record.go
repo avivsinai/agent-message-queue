@@ -69,8 +69,9 @@ type Question struct {
 	// SettingsPath is the verified final target visible to the owner. SettingsVia
 	// records the original settings.json link when it differs. Apply and forget
 	// resolve that link again and refuse any target change.
-	SettingsPath string `json:"settings_path,omitempty"`
-	SettingsVia  string `json:"settings_via,omitempty"`
+	SettingsPath     string                 `json:"settings_path,omitempty"`
+	SettingsVia      string                 `json:"settings_via,omitempty"`
+	SettingsIdentity *AutoAllowFileIdentity `json:"settings_identity,omitempty"`
 }
 
 func questionOpen(record recordedPattern) bool {
@@ -265,11 +266,11 @@ func validateRecordedState(state recordedState) error {
 				return fmt.Errorf("invalid permission learning question")
 			}
 			if record.Question.SettingsPath != "" && !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) ||
-				record.Question.AutoAllowRule == "" && (record.Question.SettingsPath != "" || record.Question.SettingsVia != "") {
+				record.Question.AutoAllowRule == "" && (record.Question.SettingsPath != "" || record.Question.SettingsVia != "" || record.Question.SettingsIdentity != nil) {
 				return fmt.Errorf("invalid auto-mode settings path")
 			}
 			if record.Question.AutoAllowRule != "" &&
-				(!ValidAutoAllowRule(record.Question.AutoAllowRule) || !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) || len(Offered(Class(record.Event))) == 1) {
+				(!ValidAutoAllowRule(record.Question.AutoAllowRule) || !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) || record.Question.SettingsIdentity == nil || len(Offered(Class(record.Event))) == 1) {
 				return fmt.Errorf("invalid auto-mode question rule")
 			}
 		} else if record.Published {
@@ -290,10 +291,11 @@ func validateRecordedState(state recordedState) error {
 			}
 			decision := record.Decision
 			if decision.AutoAllowRule != "" && (decision.Kind != KindWrite || decision.Proof.OptionLabel != WriteDecisionLabel() || record.Question == nil ||
-				decision.AutoAllowRule != record.Question.AutoAllowRule || !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia)) {
+				decision.AutoAllowRule != record.Question.AutoAllowRule || !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) ||
+				decision.Applied && decision.SettingsIdentity == nil) {
 				return fmt.Errorf("auto-mode decision does not match its question")
 			}
-			if decision.AutoAllowRule == "" && (decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.AutoAllowForgotten) ||
+			if decision.AutoAllowRule == "" && (decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.AutoAllowForgotten || decision.SettingsIdentity != nil) ||
 				decision.Applied && decision.RuleWritePending || decision.AutoAllowForgotten && (decision.Applied || decision.RuleWritePending) {
 				return fmt.Errorf("invalid auto-mode application state")
 			}

@@ -28,9 +28,28 @@ func permissionAutoAllowFixture(t *testing.T, added bool, verified ...bool) (str
 	if err != nil {
 		t.Fatal(err)
 	}
+	settingsPath := claude.SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := []byte("{}")
+	if applied {
+		settings, err = json.Marshal(map[string]any{"autoMode": map[string]any{"allow": []string{rule}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(settingsPath, settings, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	question := &permlearn.Question{ID: "2026-12-13T12-00-00.000Z_pid1_abcd1234", Thread: "permlearn/test", From: "native",
 		Digest: strings.Repeat("a", 64), Created: permissionTestTime(), PublishedAt: permissionTestTime(), AutoAllowRule: rule,
-		SettingsPath: claude.SettingsPath(home)}
+		SettingsPath: settingsPath}
+	identity, err := permlearn.AutoAllowSettingsIdentity(question.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question.SettingsIdentity = &identity
 	permissionRecordEvent(t, home, event)
 	store := permissionOpenStore(t, home)
 	state, err := store.Show(permlearn.Key(event))
@@ -44,7 +63,7 @@ func permissionAutoAllowFixture(t *testing.T, added bool, verified ...bool) (str
 	defer func() { _ = root.Close() }()
 	state.Question, state.Published, state.Status = question, true, permlearn.Decided
 	state.Decision = &permlearn.Decision{Key: state.Key, Kind: permlearn.KindWrite, At: permissionTestTime().Add(time.Second),
-		AutoAllowRule: rule, RuleAdded: added, Applied: applied, Proof: permlearn.OwnerProof{
+		AutoAllowRule: rule, RuleAdded: added, Applied: applied, SettingsIdentity: &identity, Proof: permlearn.OwnerProof{
 			Channel: "buzz", QuestionID: question.ID, QuestionDigest: question.Digest, OptionLabel: permlearn.WriteDecisionLabel(),
 			AnswerMessageID: "2026-12-13T12-01-00.000Z_pid2_abcd1235", EventID: strings.Repeat("b", 64),
 		}}
@@ -229,19 +248,19 @@ func TestPermissionsForgetAfterOwnerEditDoesNotClaimRemoval(t *testing.T) {
 	}
 }
 
-func TestPermissionsForgetMissingConfigDirectory(t *testing.T) {
+func TestPermissionsForgetMissingConfigDirectoryFailsClosed(t *testing.T) {
 	home, record, _ := permissionAutoAllowFixture(t, true)
 	if err := os.RemoveAll(filepath.Dir(claude.SettingsPath(home))); err != nil {
 		t.Fatal(err)
 	}
 	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
-	if err != nil || strings.Contains(out, "Removed") || !strings.Contains(out, "not present") {
+	if err == nil || out != "" {
 		t.Fatalf("missing-directory forget = %q, %v", out, err)
 	}
 	store := permissionOpenStore(t, home)
 	after, err := store.Show(record.Key)
-	if err != nil || !after.Decision.AutoAllowForgotten {
-		t.Fatalf("missing-directory tombstone = %+v, %v", after.Decision, err)
+	if err != nil || after.Decision.AutoAllowForgotten {
+		t.Fatalf("uncertain missing-directory state = %+v, %v", after.Decision, err)
 	}
 }
 
@@ -323,7 +342,7 @@ func TestPermissionsForgetSharedRuleRemovesOnlyLastReference(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Removed") {
 		t.Fatalf("last shared forget = %q, %v", out, err)
 	}
-	status, err := claude.VerifyAutoAllowAt(settings, "", rule)
+	status, err := claude.VerifyAutoAllowAt(settings, "", nil, rule)
 	if err != nil || status.Present {
 		t.Fatalf("shared rule after last forget = %+v, %v", status, err)
 	}
@@ -373,7 +392,7 @@ func TestPermissionsConcurrentSharedForget(t *testing.T) {
 				defer wg.Done()
 				store := permissionOpenStore(t, home)
 				reference := store.SettingsRuleReferenceForStore(key)
-				removed[n], errs[n] = claude.CommitAutoAllowForgetAt(path, "", rule, func() (bool, error) {
+				removed[n], errs[n] = claude.CommitAutoAllowForgetAt(path, "", nil, rule, func() (bool, error) {
 					remove, _, err := registry.SettingsRuleForgetAction(path, rule, reference)
 					return remove, err
 				}, func() error {
@@ -382,10 +401,11 @@ func TestPermissionsConcurrentSharedForget(t *testing.T) {
 					}
 					return store.ForgetAutoAllow(key, rule)
 				})
+
 			}(n, key)
 		}
 		wg.Wait()
-		status, err := claude.VerifyAutoAllowAt(path, "", rule)
+		status, err := claude.VerifyAutoAllowAt(path, "", nil, rule)
 		a, _ := permissionOpenStore(t, home).Show(first.Key)
 		b, _ := permissionOpenStore(t, home).Show(second.Key)
 		if errs[0] != nil || errs[1] != nil || err != nil || status.Present || removed[0] == removed[1] ||
@@ -431,7 +451,7 @@ func TestPermissionsSharedRuleAliasedPath(t *testing.T) {
 	if err != nil || !strings.Contains(out, "kept for another project") {
 		t.Fatalf("aliased shared forget = %q, %v", out, err)
 	}
-	if status, _ := claude.VerifyAutoAllowAt(first.Question.SettingsPath, "", rule); !status.Present {
+	if status, _ := claude.VerifyAutoAllowAt(first.Question.SettingsPath, "", nil, rule); !status.Present {
 		t.Fatal("rule used through an aliased settings path was removed")
 	}
 }
@@ -559,6 +579,12 @@ func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
 	}
 	question := state["records"].(map[string]any)[string(second.Key)].(map[string]any)["question"].(map[string]any)
 	question["settings_path"] = shared
+	sharedIdentity, err := permlearn.AutoAllowSettingsIdentity(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question["settings_identity"] = sharedIdentity
+	state["records"].(map[string]any)[string(second.Key)].(map[string]any)["decision"].(map[string]any)["settings_identity"] = sharedIdentity
 	data, err = json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
@@ -590,7 +616,7 @@ func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Rule kept for another project") {
 		t.Fatalf("shared reset = %q, %v", out, err)
 	}
-	status, err := claude.VerifyAutoAllowAt(shared, "", rule)
+	status, err := claude.VerifyAutoAllowAt(shared, "", nil, rule)
 	if err != nil || !status.Present {
 		t.Fatalf("shared reset removed rule: %+v, %v", status, err)
 	}
@@ -599,7 +625,7 @@ func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Removed auto-mode rule") {
 		t.Fatalf("last shared forget = %q, %v", out, err)
 	}
-	status, err = claude.VerifyAutoAllowAt(shared, "", rule)
+	status, err = claude.VerifyAutoAllowAt(shared, "", nil, rule)
 	if err != nil || status.Present {
 		t.Fatalf("last shared forget retained rule: %+v, %v", status, err)
 	}
@@ -614,7 +640,7 @@ func TestPermissionsSharedSettingsAcrossHomes(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
 	settings := filepath.Join(config, "settings.json")
 	rule := "Running Bash with exactly `go test` in project `/work/project` is allowed: the owner approved this exact action."
-	if _, err := claude.EnsureAutoAllowAt(settings, "", rule, nil); err != nil {
+	if _, err := claude.EnsureAutoAllowAt(settings, "", nil, rule, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, home := range []string{homeOne, homeTwo} {
@@ -646,16 +672,17 @@ func TestPermissionsSharedSettingsAcrossHomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	forget := func(registry *permlearn.SettingsRuleRegistry, reference string) (bool, error) {
-		return claude.CommitAutoAllowForgetAt(settings, "", rule, func() (bool, error) {
+		return claude.CommitAutoAllowForgetAt(settings, "", nil, rule, func() (bool, error) {
 			remove, _, err := registry.SettingsRuleForgetAction(settings, rule, reference)
 			return remove, err
 		}, func() error { return registry.CommitSettingsRuleForget(settings, rule, reference) })
+
 	}
 	removed, err := forget(first, firstRef)
 	if err != nil || removed {
 		t.Fatalf("first cross-HOME forget = %t, %v", removed, err)
 	}
-	status, err := claude.VerifyAutoAllowAt(settings, "", rule)
+	status, err := claude.VerifyAutoAllowAt(settings, "", nil, rule)
 	if err != nil || !status.Present {
 		t.Fatalf("first forget removed shared rule: %+v, %v", status, err)
 	}
@@ -663,7 +690,7 @@ func TestPermissionsSharedSettingsAcrossHomes(t *testing.T) {
 	if err != nil || !removed {
 		t.Fatalf("last cross-HOME forget = %t, %v", removed, err)
 	}
-	status, err = claude.VerifyAutoAllowAt(settings, "", rule)
+	status, err = claude.VerifyAutoAllowAt(settings, "", nil, rule)
 	if err != nil || status.Present {
 		t.Fatalf("last forget retained rule: %+v, %v", status, err)
 	}

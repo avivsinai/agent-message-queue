@@ -102,11 +102,14 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			}
 			if bindRule {
 				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && ValidAutoAllowQuestionSettings(settingsPath, settingsVia) {
-					record.Question.AutoAllowRule = rule
-					record.Question.SettingsPath = filepath.Clean(settingsPath)
-					record.Question.SettingsVia = filepath.Clean(settingsVia)
-					if settingsVia == "" {
-						record.Question.SettingsVia = ""
+					if identity, identityErr := AutoAllowSettingsIdentity(settingsPath); identityErr == nil {
+						record.Question.AutoAllowRule = rule
+						record.Question.SettingsPath = filepath.Clean(settingsPath)
+						record.Question.SettingsVia = filepath.Clean(settingsVia)
+						if settingsVia == "" {
+							record.Question.SettingsVia = ""
+						}
+						record.Question.SettingsIdentity = &identity
 					}
 				}
 			}
@@ -130,6 +133,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 				record.Question.AutoAllowRule = ""
 				record.Question.SettingsPath = ""
 				record.Question.SettingsVia = ""
+				record.Question.SettingsIdentity = nil
 				candidate, err = questionMessage(record, Class(event))
 				if err != nil {
 					return false, err
@@ -204,6 +208,13 @@ func learningQuestionPhoneLen(data []byte) (int, error) {
 	return size, nil
 }
 
+func settingsIdentityText(question *Question) string {
+	if question != nil && question.SettingsIdentity != nil {
+		return "\nSettings file identity: " + question.SettingsIdentity.Digest()
+	}
+	return ""
+}
+
 func settingsViaText(question *Question) string {
 	if question != nil && question.SettingsVia != "" {
 		return "\nvia " + question.SettingsVia
@@ -215,6 +226,9 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	question := record.Question
 	if question == nil {
 		return nil, fmt.Errorf("permission learning question is missing")
+	}
+	if question.AutoAllowRule != "" && question.SettingsIdentity == nil {
+		return nil, fmt.Errorf("permission learning settings identity is missing")
 	}
 	options := make([]format.DecisionOption, 0, 3)
 	if len(Offered(class)) > 1 {
@@ -235,7 +249,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	if question.AutoAllowRule != "" {
 		body += "\nProposed auto-mode rule: " + question.AutoAllowRule +
 			"\nUser settings file: " + question.SettingsPath +
-			settingsViaText(question) +
+			settingsViaText(question) + settingsIdentityText(question) +
 			"\n\nOnly the explicit Remember and write option writes this exact rule. It is user-wide, persistent classifier prose, " +
 			"not an enforced project boundary. Ordinary permissions and managed denies still apply. The current permission result does not change.\n"
 	}

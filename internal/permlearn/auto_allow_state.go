@@ -13,14 +13,15 @@ import (
 
 // AutoAllowState is the durable settings-write state for one verified answer.
 type AutoAllowState struct {
-	Key          PatternKey
-	Rule         string
-	SettingsPath string
-	SettingsVia  string
-	Added        bool
-	Pending      bool
-	Verified     bool
-	Forgotten    bool
+	Key              PatternKey
+	Rule             string
+	SettingsPath     string
+	SettingsVia      string
+	SettingsIdentity *AutoAllowFileIdentity
+	Added            bool
+	Pending          bool
+	Verified         bool
+	Forgotten        bool
 }
 
 // AutoAllowForQuestion returns the rule bound to a recorded allow answer. An
@@ -44,7 +45,7 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 		if err := verifyDeliveredAutoAllowQuestion(root, record); err != nil {
 			return AutoAllowState{}, err
 		}
-		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, SettingsPath: record.Question.SettingsPath, SettingsVia: record.Question.SettingsVia, Added: decision.RuleAdded,
+		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, SettingsPath: record.Question.SettingsPath, SettingsVia: record.Question.SettingsVia, SettingsIdentity: record.Question.SettingsIdentity, Added: decision.RuleAdded,
 			Pending: decision.RuleWritePending, Verified: decision.Applied, Forgotten: decision.AutoAllowForgotten}, nil
 	}
 	return AutoAllowState{}, fs.ErrNotExist
@@ -63,7 +64,8 @@ func verifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record recordedPat
 		digest := sha256.Sum256(data)
 		if hex.EncodeToString(digest[:]) != record.Question.Digest ||
 			!strings.Contains(string(data), "User settings file: "+record.Question.SettingsPath+"\n") ||
-			record.Question.SettingsVia != "" && !strings.Contains(string(data), "via "+record.Question.SettingsVia+"\n") {
+			record.Question.SettingsVia != "" && !strings.Contains(string(data), "via "+record.Question.SettingsVia+"\n") ||
+			record.Question.SettingsIdentity == nil || !strings.Contains(string(data), "Settings file identity: "+record.Question.SettingsIdentity.Digest()+"\n") {
 			return ErrInvalidDecision
 		}
 		return nil
@@ -100,7 +102,7 @@ func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error {
 
 // FinishAutoAllow marks a rule applied only after the caller verified that the
 // written settings contain its exact text.
-func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool) error {
+func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool, identity *AutoAllowFileIdentity) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
 		if decision.AutoAllowForgotten {
 			return ErrDecisionExists
@@ -110,6 +112,7 @@ func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added 
 		}
 		decision.Applied = true
 		decision.RuleAdded = decision.RuleAdded || added
+		decision.SettingsIdentity = identity
 		decision.RuleWritePending = false
 		return nil
 	})

@@ -1,14 +1,22 @@
 package permlearn
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
@@ -65,6 +73,44 @@ func ValidAutoAllowQuestionSettings(path, via string) bool {
 		return ValidAutoAllowSettingsPath(via) && ValidAutoAllowFinalSettingsPath(path)
 	}
 	return ValidAutoAllowSettingsPath(path)
+}
+
+// AutoAllowFileIdentity pins an existing final file by device and inode.
+// An absent identity permits AMQ to create that exact file after consent.
+type AutoAllowFileIdentity struct {
+	Exists bool   `json:"exists"`
+	Device uint64 `json:"device,omitempty"`
+	Inode  uint64 `json:"inode,omitempty"`
+}
+
+// AutoAllowSettingsIdentity reads the final target's physical identity.
+func AutoAllowSettingsIdentity(path string) (AutoAllowFileIdentity, error) {
+	version, _, err := fsq.StatVersion(path, time.Now())
+	if err != nil {
+		return AutoAllowFileIdentity{}, err
+	}
+	_, statErr := os.Stat(path)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return AutoAllowFileIdentity{}, statErr
+	}
+	fields := version.Fields()
+	if fields.Exists != exists {
+		return AutoAllowFileIdentity{}, fmt.Errorf("settings file identity is unavailable on this platform")
+	}
+	identity := AutoAllowFileIdentity{Exists: exists}
+	if exists {
+		identity.Device, identity.Inode = *fields.Device, *fields.Inode
+	}
+	return identity, nil
+}
+
+// Digest binds the physical identity into the delivered question without
+// exposing platform-specific metadata on the phone.
+func (i AutoAllowFileIdentity) Digest() string {
+	data, _ := json.Marshal(i)
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 // ValidAutoAllowRule reports whether rule is bounded single-line prose.

@@ -47,12 +47,15 @@ The [settings documentation](https://code.claude.com/docs/en/settings#find-or-cr
 states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. The
 Claude hook resolves the full final settings target and records it in the
 visible question. When the original `settings.json` is a link, the question
-also shows `via <link>`. Apply and forget resolve that link again under the
-final target's lock and refuse a moved or broken target without changing
-settings or the registry. Apply, show, forget, and reset use only the stored
-identity, not the login service or terminal environment. Apply re-verifies
-the delivered question bytes, committed digest, and visible identity before
-writing. A relative
+also shows `via <link>`. The question binds a digest of an existing file's
+device/inode identity. Apply and forget resolve the whole link route again
+under the final target's lock and refuse a moved link or replaced file
+without changing settings or the registry. AMQ's own atomic write records
+the new applied identity for later forget. An absent file at consent permits
+AMQ to create that exact path. Apply, show, forget, and reset use only the
+stored identity, not the login service or terminal environment. Apply
+re-verifies the delivered question bytes, committed digest, and visible
+identity before writing. A relative
 `CLAUDE_CONFIG_DIR` produces a remembered-only question. AMQ never writes
 project, local, or managed settings.
 

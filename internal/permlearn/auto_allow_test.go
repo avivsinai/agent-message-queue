@@ -82,7 +82,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	if err := BeginAutoAllow(root, record.Key, rule); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishAutoAllow(root, record.Key, rule, true); err != nil {
+	if err := FinishAutoAllow(root, record.Key, rule, true, record.Question.SettingsIdentity); err != nil {
 		t.Fatal(err)
 	}
 	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("b", 64), WriteDecisionLabel(), record.Question.Digest, answerAt); err != nil {
@@ -102,7 +102,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	if err := BeginAutoAllow(root, record.Key, rule); err == nil {
 		t.Fatal("a delayed answer retry reopened a forgotten rule")
 	}
-	if err := FinishAutoAllow(root, record.Key, rule, true); err == nil {
+	if err := FinishAutoAllow(root, record.Key, rule, true, record.Question.SettingsIdentity); err == nil {
 		t.Fatal("a delayed verification marked a forgotten rule applied")
 	}
 }
@@ -126,6 +126,8 @@ func TestLegacyRecordNeverAcquiresRule(t *testing.T) {
 		record := state.Records[string(Key(event))]
 		record.Question.AutoAllowRule = ""
 		record.Question.SettingsPath = ""
+		record.Question.SettingsVia = ""
+		record.Question.SettingsIdentity = nil
 		state.Records[string(Key(event))] = record
 		return true, nil
 	}); err != nil {
