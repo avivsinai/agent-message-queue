@@ -264,6 +264,15 @@ not checked. The board reads the decision by the read rule and shows a
 message whose decision breaks it as a plain question. An older summary with a
 control character stays readable; its phone post uses the plain-question form.
 
+When the queue's `meta/config.json` sets
+`owner_questions.require_guidance` to true, an owner-directed question also
+needs a decision, at least one non-empty pro and con for every option, a
+`recommended` option, and a non-empty `why`. `send` and `reply` refuse a
+question that lacks these before writing it. The default is off, questions
+to other recipients are unchanged, and the reader still accepts decisions
+without this guidance. Priority keeps its normal default and the existing
+`--priority` flag.
+
 A record (a message with `decided`) may carry `undo`: one line saying how
 the decision is reversed, which the board prints as `To undo: <undo>`. A
 question may not carry `undo`, and a record may not carry `if_later`.
