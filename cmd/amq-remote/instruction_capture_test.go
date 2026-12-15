@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -306,11 +308,10 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 	}
 }
 
-func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
+func TestPromptOwnerCaptureDoesNotReviveClaudeGrant(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	grantCalled := make(chan struct{}, 1)
-	t.Cleanup(func() { close(release) })
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		grantCalled <- struct{}{}
 		return ipc.PromptReply{Text: "must not be revived"}
@@ -318,15 +319,8 @@ func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 		close(started)
 		<-release
 	})
-	reply := make(chan ipc.PromptReply, 1)
-	go func() { reply <- handler(ipc.PromptRequest{Words: "typed owner input"}) }()
-	select {
-	case got := <-reply:
-		if got != (ipc.PromptReply{}) {
-			t.Fatalf("full capture request ran the grant handler: %#v", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("prompt reply waited for owner capture")
+	if got := handler(ipc.PromptRequest{Words: "observed owner input"}); got != (ipc.PromptReply{}) {
+		t.Fatalf("Claude prompt reply changed: %#v", got)
 	}
 	select {
 	case <-started:
@@ -338,4 +332,64 @@ func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 		t.Fatal("full capture request invoked the grant handler")
 	default:
 	}
+	close(release)
 }
+
+func TestOwnerPromptCaptureWriteFailureIsUnknown(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-write", TargetID: "cc-write",
+		Instance: "inst-write", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	words := "submitted capture whose evidence write fails"
+	reply := captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, cfg.Seat, io.Discard)(ipc.PromptRequest{
+		TargetID: cfg.TargetID, Instance: cfg.Instance, NativeSession: cfg.NativeSession,
+		Words: words, EventID: "invalid/evidence-path", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words),
+	})
+	if reply.CaptureStatus != "unknown" {
+		t.Fatalf("post-submit capture error = %#v", reply)
+	}
+}
+
+func TestPromptCapturePostSubmitFailureHasUnknownOutcome(t *testing.T) {
+	old := openPromptCapture
+	t.Cleanup(func() { openPromptCapture = old })
+	openPromptCapture = func(string, ipc.PromptRequest, time.Duration) (promptCaptureChannel, ipc.PromptReply, error) {
+		return captureChannelFunc(func(ipc.PromptRequest, time.Duration) (ipc.PromptReply, error) {
+			return ipc.PromptReply{}, io.ErrUnexpectedEOF
+		}), ipc.PromptReply{Capture: true}, nil
+	}
+	in := claude.PromptHookInput{SessionID: "sess", Words: "owner words", EventID: "event-unknown",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest("owner words")}
+	var stderr bytes.Buffer
+	result := reportPromptEndpointStatus(t.TempDir(), "target", "instance", in, "", io.Discard, &stderr, time.Now().Add(time.Second))
+	if result.captureStatus != "unknown" {
+		t.Fatalf("post-submit outcome = %q", result.captureStatus)
+	}
+	if !strings.Contains(stderr.String(), "outcome unknown") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+type captureChannelFunc func(ipc.PromptRequest, time.Duration) (ipc.PromptReply, error)
+
+func (f captureChannelFunc) Send(req ipc.PromptRequest, within time.Duration) (ipc.PromptReply, error) {
+	return f(req, within)
+}
+func (captureChannelFunc) Close() error { return nil }
