@@ -11,7 +11,7 @@ import (
 func TestPrunedDecisionAndSurvivingReplyKeepAwayPeriod(t *testing.T) {
 	store, project := acquisitionTestStore(t)
 	ctx := t.Context()
-	created := time.Now().UTC().Add(-12 * time.Hour)
+	created := time.Now().UTC().Add(-36 * time.Hour)
 	id := func(at time.Time, name string) string { return at.Format("2006-01-02T15-04-05.000Z") + "_pid1_" + name }
 	decisionID := id(created, "decision")
 	replyID := id(created.Add(time.Minute), "reply")
@@ -49,6 +49,32 @@ func TestPrunedDecisionAndSurvivingReplyKeepAwayPeriod(t *testing.T) {
 	state, err := store.ReadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	indexed := state
+	indexed.Messages = nil
+	history := newMockWatchHistory(state.Messages, nil)
+	held, err := indexed.heldMessagesWithHistory(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{decisionID, replyID} {
+		if !held[store.BaseRoot+"#"+id] {
+			t.Fatalf("indexed history did not hold %s: %v", id, held)
+		}
+	}
+	for _, id := range []string{oldReplyID, oldStatusID} {
+		if held[store.BaseRoot+"#"+id] {
+			t.Fatalf("indexed history held unrelated message %s", id)
+		}
+	}
+	withoutAway := indexed
+	withoutAway.AwayPeriods = nil
+	held, err = withoutAway.heldMessagesWithHistory(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held[store.BaseRoot+"#"+decisionID] || held[store.BaseRoot+"#"+replyID] {
+		t.Fatalf("indexed history held an expired decision without away: %v", held)
 	}
 	if _, ok := state.Messages[store.BaseRoot+"#"+decisionID]; !ok {
 		t.Fatal("decision was pruned while its away-paused overrule window was live")
