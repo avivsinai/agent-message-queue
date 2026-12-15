@@ -74,7 +74,8 @@ form.dataset.draft = context.ownerSignature(form);
   if (!output.textContent.includes("Update the published board")) throw new Error("a changed stale draft did not request an update");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("stale identical owner-send retry: %v\n%s", err, out)
 	}
