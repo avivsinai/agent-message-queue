@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -102,9 +100,7 @@ func trackerSchemaMismatch(err error) bool {
 			Required *int64 `json:"required_version"`
 		} `json:"schema_skew"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(exitErr.Stderr))
-	return dec.Decode(&diagnostic) == nil && dec.Decode(&struct{}{}) == io.EOF &&
-		diagnostic.SchemaVersion == 1 && diagnostic.SchemaSkew != nil &&
+	return json.Unmarshal(exitErr.Stderr, &diagnostic) == nil && diagnostic.SchemaVersion == 1 && diagnostic.SchemaSkew != nil &&
 		diagnostic.SchemaSkew.Current != nil && diagnostic.SchemaSkew.Required != nil &&
 		*diagnostic.SchemaSkew.Current > *diagnostic.SchemaSkew.Required
 }
