@@ -41,6 +41,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"send",
 			"team close",
 			"team declare",
+			"team open",
 			"thread settle",
 		}},
 		{ownerProof: false, paths: []string{
@@ -81,6 +82,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"integration",
 			"instruction",
 			"instruction answer",
+			"instruction list",
 			"instruction show",
 			"launch",
 			"list",
@@ -118,6 +120,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"swarm list",
 			"swarm tasks",
 			"team",
+			"team list",
 			"thread",
 			"thread list",
 			"thread open",

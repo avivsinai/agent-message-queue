@@ -48,7 +48,10 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq team declare](#amq-team-declare)
+- [amq team list](#amq-team-list)
 - [amq team close](#amq-team-close)
+- [amq team open](#amq-team-open)
+- [amq instruction list](#amq-instruction-list)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
 - [amq instruction answer](#amq-instruction-answer)
@@ -311,7 +314,9 @@ amq team - Record existing and managed teams
 
 Subcommands:
   declare  Declare an existing fleet's seats and models
+  list     List valid and skipped team records
   close    Close a declared team record without touching agents
+  open     Open a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -473,6 +478,7 @@ $ amq instruction --help
 amq instruction - Project exact owner words and channel provenance without granting execution permission
 
 Subcommands:
+  list       List all owner records and their lifecycle as JSON
   show       Show one immutable owner record and its lifecycle as JSON
   configure  Configure capture on an exact owner terminal
   answer     Verify an original owner answer delivered to this seat
@@ -806,7 +812,7 @@ Owner replies require an unpinned owner terminal outside an agent session, inclu
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
-paths; a missing message exits 3.
+paths; a missing message exits 3 and names the searched root and handle.
 Use --wait-for drained to block until the recipient ingests the reply,
 mirroring amq send --wait-for.
 
@@ -1593,6 +1599,26 @@ Options:
         Working-directory fallback as HANDLE=PATH
 ```
 
+## amq team list
+
+```text
+$ amq team list --help
+Usage:
+  amq team list [--json]
+
+List valid and skipped team records without reading mail.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
 ## amq team close
 
 ```text
@@ -1611,6 +1637,56 @@ Options:
         Agent handle (or AM_ME)
   -root string
         Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq team open
+
+```text
+$ amq team open --help
+Usage:
+  amq team open [options] <session>
+
+Open a declared team record without touching harnesses or launch state.
+Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
+A launched record must use amq session resume <session>.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction list
+
+```text
+$ amq instruction list --help
+Usage:
+  amq instruction list [--state open] --json [options]
+
+List owner records and their lifecycle. --state open selects explicitly promoted open records.
+Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.
+The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
+
+Options:
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -state string
+        Set to open for explicitly promoted open records
   -strict
         Error on unknown handles (default: send and reply warn)
 ```

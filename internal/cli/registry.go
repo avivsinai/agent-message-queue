@@ -33,7 +33,9 @@ func init() {
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			Children: []CommandInfo{
 				{Name: "declare", Summary: "Declare an existing fleet's seats and models"},
+				{Name: "list", Summary: "List valid and skipped team records"},
 				{Name: "close", Summary: "Close a declared team record without touching agents"},
+				{Name: "open", Summary: "Open a declared team record without touching agents"},
 			},
 		},
 		{Name: "send", Summary: "Send a message", Handler: runSend},
@@ -45,6 +47,7 @@ func init() {
 			Examples:    []string{"amq instruction show <message-id> --json --verify-owner"},
 			Handler:     runInstruction,
 			Children: []CommandInfo{
+				{Name: "list", Summary: "List all owner records and their lifecycle as JSON"},
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
 				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},

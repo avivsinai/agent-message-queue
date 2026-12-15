@@ -578,6 +578,10 @@ launch leaves the pane in place and prints the bridge installation instructions.
 A shutdown report counts for this check. The replacement must still confirm
 the conversation through its own live bridge.
 Other adapters refuse with `runtime conversation evidence unavailable for <adapter>`.
+For an exited Codex seat, the refusal also prints
+`amq launch seat replace --root <session-root> --handle <seat>` in the terminal
+and in the JSON `remedy` field. Run it from the project directory outside the
+target session to start a fresh conversation in that seat.
 Recovery stops at the first refusal, keeping
 earlier completed seats as `recovered` (code `0`), marking the refused seat
 `action_required` (code `6`), and marking exited seats not yet attempted

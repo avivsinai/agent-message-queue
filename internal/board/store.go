@@ -544,6 +544,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 			held.evidence = newMessageSource(ctx, s)
 			held.evidence.publicKeys = publicKeys
 		}
+		s.attachOwnerInstructions(&held)
 		return held, nil
 	}
 	doc, err := raw.document(content, false)
@@ -817,6 +818,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 		return state, err
 	}
 	state.publication = publicationIdentity{content: doc.content, generation: state.Generation, directory: s.Dir}
+	s.attachOwnerInstructions(&state)
 	return state, readContextError(ctx, "validating the published snapshot")
 }
 
@@ -1127,6 +1129,9 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 }
 
 func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh *passFreshness) error {
+	// Owner state is optional for a new generation. Its generation check
+	// already keeps older rows off this publication.
+	_ = s.publishOwnerInstructions(state)
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}
@@ -1640,7 +1645,13 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
 	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
+	lifecycleGained := HasInstructionLifecycleMessages(a.Messages) && !held.HasInstructionLifecycle(ctx)
+	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
+		// Instruction rows are outside the facts digest, so a quiet pass
+		// still refreshes the owner state of the held generation.
+		// A failed owner-state write leaves the rows unavailable; it must not
+		// stop the freshness stamp below.
+		_ = s.publishOwnerInstructions(&Snapshot{Generation: held.Generation, Input: Input{Results: a.Input.Results}})
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
@@ -2581,6 +2592,16 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 					}
 				}
 			}
+		}
+	}
+	if len(m.Instructions) > 0 {
+		progressIndex := newNoticeRequestIndex(s)
+		for i := range m.Instructions {
+			progressAt := instructionProgressAt(progressIndex, m.Instructions[i])
+			if !progressAt.IsZero() {
+				m.Instructions[i].ProgressAt = progressAt.UTC().Format(time.RFC3339Nano)
+			}
+			m.Instructions[i].Overdue = ownerInstructionIsOverdue(m.Instructions[i], now)
 		}
 	}
 	if !checkOnly {

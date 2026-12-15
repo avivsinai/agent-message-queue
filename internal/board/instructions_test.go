@@ -1,0 +1,236 @@
+package board
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func TestInstructionLifecycleEvidenceSurvivesPrune(t *testing.T) {
+	s := Snapshot{Messages: map[string]Message{
+		"action": {Key: "action", Thread: "owner-instructions", Kind: "event", Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote"}}},
+		"plain":  {Key: "plain"},
+	}}
+	held := s.heldMessages()
+	action := s.Messages["action"]
+	reduced := newReductionMessage(action).message(action)
+	if !s.HasInstructionLifecycle(t.Context()) || !held["action"] || held["plain"] || !hasInstructionLifecycle(reduced) {
+		t.Fatalf("lifecycle evidence was not retained: held=%v, reduced=%#v", held, reduced.Context)
+	}
+}
+
+func TestWatchStateKeepsInstructionLifecycle(t *testing.T) {
+	ctx := t.Context()
+	store, _ := acquisitionTestStore(t)
+	base, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := thread.Entry{ID: "promote-1", Thread: "owner-instructions", From: "lead", To: []string{"user"}, Kind: "event",
+		Refs: []string{"capture-1"}, Context: map[string]any{"instruction_lifecycle": map[string]any{"operation": "promote", "assignee": "coder", "schema": float64(1)}}}
+	blob, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := evidenceDigest(blob)
+	msg := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, hash)
+	if _, err := store.saveEvidence(ctx, [][]byte{blob}, nil); err != nil {
+		t.Fatal(err)
+	}
+	base.Messages[msg.Key] = msg
+	base.Observations = map[string]MessageObservation{msg.Key: {FirstSeen: time.Unix(10, 0).UTC()}}
+	raw, err := snapshotBytes(&base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	full, err := store.ReadPublication(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch, err := store.ReadWatchState(ctx, Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldWatch, err := watch.heldMessagesWithHistory(ctx, watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !full.HasInstructionLifecycle(ctx) || !watch.HasInstructionLifecycle(ctx) || !heldWatch[msg.Key] {
+		t.Fatalf("lifecycle evidence lost: full=%v watch=%v held=%v", full.HasInstructionLifecycle(ctx), watch.HasInstructionLifecycle(ctx), heldWatch[msg.Key])
+	}
+}
+
+func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	const hostile = "REASON\r\x1b[2J\x1b[31mFORGED \u202eevil<script>"
+	m := Build(Input{Now: now, Config: DefaultConfig(), Results: []NamedResult{{Name: "amq", Result: Result{
+		Status: StatusOK, InstructionsRead: true,
+		Instructions: []OwnerInstruction{
+			{ID: "open-1", Type: "instruction", State: "open", Created: now.Add(-25 * time.Hour).Format(time.RFC3339), PromotionID: "promote-open-1", CurrentID: "promote-open-1", PromotedAt: now.Add(-25 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: "Review the release evidence."},
+			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
+			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
+			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
+		},
+	}}}})
+	if len(m.Instructions) != 4 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+		t.Fatalf("built instructions = %#v", m.Instructions)
+	}
+	var view *ViewSpec
+	for i := range boardViews {
+		if boardViews[i].ID == "instructions" {
+			view = &boardViews[i]
+			break
+		}
+	}
+	if view == nil {
+		t.Fatal("owner instructions view is not registered")
+	}
+	fields, err := json.Marshal(view.fields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	view.text(&text, m)
+	page := buildPage(m, "")
+	var html strings.Builder
+	if err := writePage(&html, m, page, viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
+		for _, want := range []string{"Review the release evidence.", "Use the safe option.", "open", "done"} {
+			if !strings.Contains(output, want) {
+				t.Errorf("%s does not contain %q", name, want)
+			}
+		}
+	}
+	if !strings.Contains(text.String(), "overdue") || !strings.Contains(html.String(), "Overdue") {
+		t.Fatal("overdue is not shown in text and HTML")
+	}
+	if !strings.Contains(html.String(), "Evidence is attached.") {
+		t.Fatal("resolution reason is not shown in HTML")
+	}
+	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
+		if strings.ContainsAny(output, "\r\x1b") || strings.Contains(output, "\u202e") {
+			t.Errorf("%s contains a raw control or bidi rune", name)
+		}
+		if strings.Contains(output, "\nFAKE-ROW") {
+			t.Errorf("%s contains a forged instruction row", name)
+		}
+	}
+	if strings.Contains(html.String(), "evil<script>") {
+		t.Fatal("HTML contains an unescaped hostile script element")
+	}
+	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
+		t.Fatal("standing order shows an overdue clock line")
+	}
+}
+
+func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
+	m := Model{GeneratedAt: time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC), Instructions: []OwnerInstruction{}}
+	var view *ViewSpec
+	for i := range boardViews {
+		if boardViews[i].ID == "instructions" {
+			view = &boardViews[i]
+			break
+		}
+	}
+	if view == nil {
+		t.Fatal("owner instructions view is not registered")
+	}
+	fields, err := json.Marshal(view.fields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fields), `"instructions_read":false`) {
+		t.Fatalf("fields = %s, want instructions_read false", fields)
+	}
+	var text strings.Builder
+	view.text(&text, m)
+	var html strings.Builder
+	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{*view}, pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
+		if !strings.Contains(output, "Owner instructions not read") {
+			t.Errorf("%s does not report the optional read failure", name)
+		}
+	}
+	m.InstructionsRead = true
+	text.Reset()
+	view.text(&text, m)
+	if strings.Contains(text.String(), "not read") {
+		t.Fatalf("successful empty read says not read: %q", text.String())
+	}
+}
+
+func instructionOverdueForTest(t *testing.T, m Model, now time.Time) []Problem {
+	t.Helper()
+	problems, err := Check(m, DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overdue []Problem
+	for _, problem := range problems {
+		if problem.Kind == ProblemInstructionOverdue {
+			overdue = append(overdue, problem)
+		}
+	}
+	return overdue
+}
+
+func TestCheckFlagsOnlyPromotedInstructionsOverdue(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	promoted := func(id string, at time.Time) OwnerInstruction {
+		return OwnerInstruction{ID: id, Type: "instruction", State: "open", Created: at.Format(time.RFC3339),
+			PromotionID: "promote-" + id, CurrentID: "promote-" + id, PromotedAt: at.Format(time.RFC3339), Assignee: "worker-a"}
+	}
+	old := promoted("open-old", now.Add(-24*time.Hour))
+	old.Words = "Review the release evidence."
+	m := Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true, Instructions: []OwnerInstruction{
+		old,
+		promoted("open-new", now.Add(-24*time.Hour+time.Second)),
+		{ID: "done-old", Type: "instruction", State: "done", PromotionID: "done-promotion", PromotedAt: now.Add(-72 * time.Hour).Format(time.RFC3339)},
+		{ID: "conflicted-old", Type: "instruction", State: "open", ErrorCode: "conflict", PromotionID: "conflict-promotion", PromotedAt: now.Add(-72 * time.Hour).Format(time.RFC3339)},
+		{ID: "bad-time", Type: "instruction", State: "open", PromotionID: "bad-promotion", PromotedAt: "not-a-time"},
+		{ID: "legacy-open", Type: "instruction", State: "open", Created: now.Add(-72 * time.Hour).Format(time.RFC3339)},
+		{ID: "standing-old", Type: "standing_order", State: "open", PromotionID: "standing-promotion", PromotedAt: now.Add(-30 * time.Hour).Format(time.RFC3339)},
+		{ID: "recent-promotion", Type: "instruction", State: "open", Created: now.Add(-30 * time.Hour).Format(time.RFC3339), PromotionID: "recent-promotion", PromotedAt: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	}}
+	overdue := instructionOverdueForTest(t, m, now)
+	if len(overdue) != 1 {
+		t.Fatalf("overdue problems = %#v", overdue)
+	}
+	problem := overdue[0]
+	if problem.Request != "open-old" || problem.Handle != "worker-a" || strings.Contains(problem.Text, "Review the release evidence.") {
+		t.Fatalf("problem = %#v", problem)
+	}
+	encoded, err := json.Marshal(problem)
+	if err != nil || strings.Contains(string(encoded), "Review the release evidence.") {
+		t.Fatalf("problem JSON exposes owner words: %s, %v", encoded, err)
+	}
+}
+
+func TestInstructionOverdueUsesReferencedRequestAssigneeProgress(t *testing.T) {
+	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
+	instruction := func(id string) OwnerInstruction {
+		return OwnerInstruction{ID: id, Type: "instruction", State: "open", Created: now.Add(-30 * time.Hour).Format(time.RFC3339),
+			PromotionID: "promote-" + id, CurrentID: "promote-" + id, PromotedAt: now.Add(-30 * time.Hour).Format(time.RFC3339), Assignee: "worker-a", Words: id}
+	}
+	progressReset := instruction("progress-reset")
+	progressReset.ProgressAt = now.Add(-10 * time.Hour).Format(time.RFC3339)
+	m := Model{Generation: 1, PublishedAt: now, GeneratedAt: now, InstructionsRead: true,
+		Instructions: []OwnerInstruction{progressReset, instruction("other-seat"), instruction("without-ref")},
+	}
+	overdue := instructionOverdueForTest(t, m, now)
+	if len(overdue) != 2 || overdue[0].Request != "other-seat" || overdue[1].Request != "without-ref" {
+		t.Fatalf("overdue problems = %#v, want other-seat and without-ref only", overdue)
+	}
+}
