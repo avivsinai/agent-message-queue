@@ -200,13 +200,13 @@ func TestRecoverRefusesForeignGenerationRestoredLater(t *testing.T) {
 // same per-record project pin, and a refusal must not touch the backup pair.
 func TestRecoverRefusesForeignGenerationInPredecessor(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
-	prepareRecoveryCompaction(t, store, 3)
+	prepareRecoveryCompaction(t, store, 4)
 	journal := "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"project_id\"],\"v\":\"project-other\"},{\"p\":[\"facts_digest\"],\"v\":\"foreign\"}]}\n{\"generation\":3,\"ops\":[{\"p\":[\"generation\"],\"v\":3},{\"p\":[\"project_id\"],\"v\":\"" + projectID + "\"}]}\n"
 	writeRecoveryJournal(journal)(t, store)
 	if err := os.WriteFile(filepath.Join(store.Dir, backupJournalName), []byte(journal), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	marker := []byte("new base pending: generation 3\n")
+	marker := []byte("new base pending: generation 4\n")
 	markerPath := filepath.Join(store.Dir, "write-pending")
 	if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
 		t.Fatal(err)
