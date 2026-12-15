@@ -20,9 +20,10 @@ const looseQuestionMarkerTTL = 24 * time.Hour
 var (
 	looseQuestionFence     = regexp.MustCompile("(?s)```.*?```")
 	looseQuestionParagraph = regexp.MustCompile(`\n\s*\n`)
+	looseQuestionSentence  = regexp.MustCompile(`[.!?:][*_\)"'\]]*\s+`)
 	looseQuestionListItem  = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
 	looseQuestionAsk       = regexp.MustCompile(`(?i)^(?:(?:should|shall|can|could|may)\s+(?:i|we)\b|do\s+you\s+(?:want|prefer|approve|agree|mind)\b|would\s+you\s+(?:like|prefer|rather)\b|want\s+me\s+to\b|can\s+you\s+confirm\b|(?:is\s+it\s+)?ok(?:ay)?\s+(?:to|if)\b|are\s+you\s+ok(?:ay)?\s+with\b|any\s+objections?\b)`)
-	looseQuestionCourtesy  = regexp.MustCompile(`(?i)^(?:anything\s+else|is\s+there\s+anything\s+else|what\s+else|any\s+(?:other\s+|more\s+)?questions?|let\s+me\s+know\s+if\s+you\s+need\s+anything|hope\s+this\s+helps|does\s+(?:this|that|it)\s+make\s+sense)\b`)
+	looseQuestionCourtesy  = regexp.MustCompile(`(?i)\b(?:anything\s+else|is\s+there\s+anything\s+else|what\s+else|any\s+(?:other\s+|more\s+)?questions?|let\s+me\s+know\s+if\s+you\s+need\s+anything|hope\s+this\s+helps|does\s+(?:this|that|it)\s+make\s+sense)\b`)
 )
 
 type looseQuestionStopState struct {
@@ -49,7 +50,7 @@ func looseOwnerQuestionEnabled(root string) bool {
 }
 
 func looseOwnerQuestionMessage(text string) bool {
-	text = looseQuestionFence.ReplaceAllString(text, "")
+	text = looseQuestionFence.ReplaceAllString(strings.TrimSpace(text), "")
 	if index := strings.Index(text, "```"); index >= 0 {
 		text = text[:index]
 	}
@@ -61,6 +62,9 @@ func looseOwnerQuestionMessage(text string) bool {
 	lines := strings.Split(paragraph, "\n")
 	line := looseQuestionListItem.ReplaceAllString(lines[len(lines)-1], "")
 	line = strings.Trim(line, " \t\r\n*_`\"'")
+	if parts := looseQuestionSentence.Split(line, -1); len(parts) > 1 {
+		line = parts[len(parts)-1]
+	}
 	if looseQuestionCourtesy.MatchString(line) {
 		return false
 	}
@@ -104,7 +108,7 @@ func looseQuestionSentSince(root, me string, since time.Time) bool {
 		if err != nil {
 			continue
 		}
-		if !since.IsZero() && !created.After(since) {
+		if !created.After(since) {
 			break
 		}
 		if header.Kind != format.KindQuestion {
@@ -121,7 +125,7 @@ func looseQuestionSentSince(root, me string, since time.Time) bool {
 
 // looseOwnerQuestionStop returns one block per stop chain. Its separate
 // marker is advisory and older AMQ versions never read it.
-func looseOwnerQuestionStop(root, me, session, agent, message string) map[string]string {
+func looseOwnerQuestionStop(root, me, session, agent, message string, active bool) map[string]string {
 	now := time.Now().UTC()
 	pruneLooseQuestionMarkers(root, me, now)
 	marker := looseQuestionMarkerPath(root, me, session, agent)
@@ -129,12 +133,12 @@ func looseOwnerQuestionStop(root, me, session, agent, message string) map[string
 	if _, ok := readCoopHookRecord(marker, &old); !ok {
 		old = looseQuestionStopState{Schema: 1}
 	}
-	previousStop, _ := time.Parse(time.RFC3339Nano, old.LastStop)
-	next := looseQuestionStopState{Schema: 1, LastStop: now.Format(time.RFC3339Nano)}
-	block := looseOwnerQuestionMessage(message) && !old.Nudged && !looseQuestionSentSince(root, me, previousStop)
-	if block {
-		next.Nudged = true
+	previousStop, err := time.Parse(time.RFC3339Nano, old.LastStop)
+	if err != nil {
+		previousStop = now.Add(-looseQuestionMarkerTTL)
 	}
+	block := !active && looseOwnerQuestionMessage(message) && !old.Nudged && !looseQuestionSentSince(root, me, previousStop)
+	next := looseQuestionStopState{Schema: 1, LastStop: now.Format(time.RFC3339Nano), Nudged: block}
 	if err := writeCoopHookState(marker, next); err != nil || !block {
 		return nil
 	}

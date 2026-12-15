@@ -119,8 +119,8 @@ func writeCoopStop(stdin io.Reader, w io.Writer) error {
 		}
 		return nil
 	}
-	if looseOwnerQuestionEnabled(root) {
-		if out := looseOwnerQuestionStop(root, me, in.SessionID, in.AgentID, in.LastAssistantMessage); out != nil {
+	if in.AgentID == "" && looseOwnerQuestionEnabled(root) {
+		if out := looseOwnerQuestionStop(root, me, in.SessionID, in.AgentID, in.LastAssistantMessage, in.StopHookActive); out != nil {
 			return writeCoopHookJSON(w, out)
 		}
 	}

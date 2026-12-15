@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func looseQuestionStopRoot(t *testing.T, enabled bool) string {
@@ -15,7 +18,7 @@ func looseQuestionStopRoot(t *testing.T, enabled bool) string {
 	clearSendMailboxTestEnv(t)
 	base := filepath.Join(t.TempDir(), ".agent-mail")
 	root := filepath.Join(base, "collab")
-	if err := runInit([]string{"--root", root, "--agents", "claude"}); err != nil {
+	if err := runInit([]string{"--root", root, "--agents", "claude,codex"}); err != nil {
 		t.Fatal(err)
 	}
 	if enabled {
@@ -80,6 +83,9 @@ func TestCoopStopLooseOwnerQuestionBlocksOnce(t *testing.T) {
 	if second := callLooseQuestionStop(t, "Should I merge?", "session-a", true); second != "" {
 		t.Fatalf("second stop = %q; want no loop", second)
 	}
+	if again := callLooseQuestionStop(t, "Should I merge?", "session-a", true); again != "" {
+		t.Fatalf("third stop in the same chain = %q; want no second block", again)
+	}
 	markers := looseQuestionMarkers(t, root)
 	if len(markers) != 1 {
 		t.Fatalf("markers after second stop = %v; want one state file", markers)
@@ -104,18 +110,25 @@ func TestCoopStopLooseOwnerQuestionIsOptIn(t *testing.T) {
 }
 
 func TestCoopStopLooseOwnerQuestionKeepsFalsePositivesLow(t *testing.T) {
-	tests := []struct{ name, message string }{
+	tests := []struct {
+		name, message string
+		block         bool
+	}{
 		{name: "statement", message: "The merge is complete."},
 		{name: "courtesy", message: "Anything else?"},
+		{name: "courtesy offer", message: "Can I help with anything else?"},
 		{name: "not owner directed", message: "Is the sky blue?"},
 		{name: "question is not final", message: "Should I merge?\n\nCI is green."},
 		{name: "code", message: "```text\nShould I merge?\n```"},
+		{name: "final sentence", message: "CI is green. Should I merge?", block: true},
+		{name: "question label", message: "Question: should I merge?", block: true},
+		{name: "trailing blank line", message: "Should I merge?\n\n", block: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			looseQuestionStopRoot(t, true)
-			if got := callLooseQuestionStop(t, tc.message, "session-a", false); got != "" {
-				t.Fatalf("stop = %q; want no block", got)
+			if got := callLooseQuestionStop(t, tc.message, "session-a", false); strings.Contains(got, `"decision":"block"`) != tc.block {
+				t.Fatalf("stop = %q; want block=%t", got, tc.block)
 			}
 		})
 	}
@@ -133,6 +146,53 @@ func TestCoopStopLooseOwnerQuestionPassesAfterRealAMQSend(t *testing.T) {
 	}
 	if got := callLooseQuestionStop(t, "Should I merge?", "session-a", false); !strings.Contains(got, `"decision":"block"`) {
 		t.Fatalf("next stop without a new send = %q; want block", got)
+	}
+}
+
+func TestCoopStopLooseOwnerQuestionCountsOnlyQuestionsToUser(t *testing.T) {
+	for _, tc := range []struct{ to, kind string }{{"user", "status"}, {"codex", "question"}} {
+		t.Run(tc.to+"/"+tc.kind, func(t *testing.T) {
+			root := looseQuestionStopRoot(t, true)
+			if _, err := captureStdout(t, func() error {
+				return runSend([]string{"--root", root, "--me", "claude", "--to", tc.to, "--kind", tc.kind, "--body", "Should I merge?"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := callLooseQuestionStop(t, "Should I merge?", "session-a", false); !strings.Contains(got, `"decision":"block"`) {
+				t.Fatalf("stop after %s to %s = %q; want block", tc.kind, tc.to, got)
+			}
+		})
+	}
+}
+
+func TestCoopStopLooseOwnerQuestionFirstStopIgnoresOldQuestions(t *testing.T) {
+	root := looseQuestionStopRoot(t, true)
+	created := time.Now().Add(-72 * time.Hour)
+	id, err := format.NewMessageID(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := format.Message{Header: format.Header{Schema: 1, ID: id, From: "claude", To: []string{"user"}, Thread: "p2p/claude__user", Created: created.UTC().Format(time.RFC3339Nano), Kind: format.KindQuestion}, Body: "Old?"}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, "claude"), id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := callLooseQuestionStop(t, "Should I merge?", "session-a", false); !strings.Contains(got, `"decision":"block"`) {
+		t.Fatalf("first stop with a 3-day-old question = %q; want block", got)
+	}
+}
+
+func TestCoopStopLooseOwnerQuestionSkipsSubagentStop(t *testing.T) {
+	looseQuestionStopRoot(t, true)
+	input := `{"agent_id":"task-1","session_id":"session-a","last_assistant_message":"Should I proceed?"}`
+	var out bytes.Buffer
+	if err := writeCoopStop(strings.NewReader(input), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "" {
+		t.Fatalf("subagent stop = %q; want no block", out.String())
 	}
 }
 
