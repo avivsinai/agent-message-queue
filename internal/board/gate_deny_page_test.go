@@ -36,7 +36,7 @@ const row = {dataset:{toolApproval:requestID},
   querySelectorAll(){return [];}};
 const button = {dataset:{gateAction:"gate.deny"}, disabled:false, textContent:"Deny this tool call",
   setAttribute(){}, removeAttribute(){}, closest(s){return s === "[data-gate-action]" ? this : s === "[data-tool-approval]" ? row : null;}};
-const inbox = {dataset:{writeToken:"t"}};
+const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}};
 const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn);}, querySelectorAll(){return [row];}};
 let failed = true;
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
