@@ -137,7 +137,8 @@ structured identity controls how source records are grouped.
 - Owner instructions lists open, explicitly promoted records, not unclassified
   captures or plain legacy owner mail. Each row shows exact words, lifecycle,
   assignee and age. A live owner can resolve a current open row Done or send
-  its exact words to the assignee again with the instruction ref. Drop exposes
+  its exact words to the assignee again with the instruction ref. The message
+  format appends a final newline when the captured words lack one. Drop exposes
   the same reader-first withdrawn resolution as the CLI; its writer stays off
   until deployed readers support it, and refuses before any write. The overdue clock starts at promotion and resets
   only to newer assignee progress on a request referencing the order; the row says when no

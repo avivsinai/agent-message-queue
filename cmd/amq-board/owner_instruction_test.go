@@ -33,7 +33,7 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
 	root := fixture.store.BaseRoot
 	const id = "capture-owner-actions-e2e"
-	words := "Implement the owner request and report the result.\n"
+	words := "Implement the owner request and report the result."
 	created := time.Now().UTC()
 	proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created.Format(time.RFC3339Nano),
 		BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal,
@@ -43,7 +43,7 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
 		Created: created.Format(time.RFC3339Nano), Kind: format.KindEvent,
 		Context: map[string]any{instruction.CaptureContext: proof}}, Body: words}
-	data, err := message.Marshal()
+	data, err := message.MarshalPreserveBody()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,13 +113,13 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := format.ParseMessage(raw)
-			if err == nil && slices.Contains(got.Header.Refs, id) && got.Body == words && got.Header.From == thread.HumanHandle {
+			if err == nil && slices.Contains(got.Header.Refs, id) && got.Body == words+"\n" && got.Header.From == thread.HumanHandle {
 				foundAgain = true
 			}
 		}
 	}
 	if !foundAgain {
-		t.Fatal("ask again did not deliver the exact referenced owner words")
+		t.Fatal("ask again did not deliver the referenced owner words with the message-format newline")
 	}
 
 	done := board.AnswerRequest{Action: board.ActionInstructionDone, ActionID: ownerSendTestID("A-202020202020"), Item: id, Expect: promoted.CurrentID}

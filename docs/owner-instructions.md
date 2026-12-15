@@ -301,7 +301,9 @@ the instruction ID:
 amq send --me user --to <assignee> --kind todo --refs <event-id> --body @words.txt --json
 ```
 
-The instruction stays open and its current ID does not change.
+The instruction stays open and its current ID does not change. The message
+format appends a final newline when the captured words do not end with one;
+no other text is added.
 
 For the board's overdue clock, dispatch the order with a direct reference:
 
