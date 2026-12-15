@@ -164,6 +164,78 @@ func TestRecoverInterruptedPublications(t *testing.T) {
 	}
 }
 
+// Regression for the zf79 review: replay collapses records before the
+// snapshot is validated, so a foreign intermediate generation whose project
+// ID gen 3 restores would pass a final-state check and expose foreign facts.
+func TestRecoverRefusesForeignGenerationRestoredLater(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"project_id\"],\"v\":\"project-other\"},{\"p\":[\"facts_digest\"],\"v\":\"foreign\"}]}\n{\"generation\":3,\"ops\":[{\"p\":[\"generation\"],\"v\":3},{\"p\":[\"project_id\"],\"v\":\""+projectID+"\"}]}\n")(t, store)
+	marker := []byte("journal append pending\n")
+	markerPath := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journalBefore, err := os.ReadFile(filepath.Join(store.Dir, journalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotBefore, err := os.ReadFile(filepath.Join(store.Dir, "snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.RecoverPublication(context.Background(), true)
+	var refusal *RecoveryRefusal
+	if !errors.As(err, &refusal) || refusal.Reason != "publication_identity" {
+		t.Fatalf("refusal = %v, want publication_identity", err)
+	}
+	markerAfter, markerErr := os.ReadFile(markerPath)
+	journalAfter, journalErr := os.ReadFile(filepath.Join(store.Dir, journalName))
+	snapshotAfter, snapshotErr := os.ReadFile(filepath.Join(store.Dir, "snapshot.json"))
+	if markerErr != nil || journalErr != nil || snapshotErr != nil || !bytes.Equal(markerAfter, marker) || !bytes.Equal(journalAfter, journalBefore) || !bytes.Equal(snapshotAfter, snapshotBefore) {
+		t.Fatal("refusal changed the retained publication")
+	}
+}
+
+// Regression for the zf79 review: the predecessor replay must enforce the
+// same per-record project pin, and a refusal must not touch the backup pair.
+func TestRecoverRefusesForeignGenerationInPredecessor(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	prepareRecoveryCompaction(t, store, 4)
+	journal := "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"project_id\"],\"v\":\"project-other\"},{\"p\":[\"facts_digest\"],\"v\":\"foreign\"}]}\n{\"generation\":3,\"ops\":[{\"p\":[\"generation\"],\"v\":3},{\"p\":[\"project_id\"],\"v\":\"" + projectID + "\"}]}\n"
+	writeRecoveryJournal(journal)(t, store)
+	if err := os.WriteFile(filepath.Join(store.Dir, backupJournalName), []byte(journal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := []byte("new base pending: generation 4\n")
+	markerPath := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAll := func() map[string][]byte {
+		files := map[string][]byte{}
+		for _, name := range []string{"write-pending", journalName, "snapshot.json", "snapshot.backup.json", backupJournalName} {
+			raw, err := os.ReadFile(filepath.Join(store.Dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[name] = raw
+		}
+		return files
+	}
+	before := readAll()
+	_, err := store.RecoverPublication(context.Background(), true)
+	var refusal *RecoveryRefusal
+	if !errors.As(err, &refusal) || refusal.Reason != "publication_identity" {
+		t.Fatalf("refusal = %v, want publication_identity", err)
+	}
+	after := readAll()
+	for name, raw := range before {
+		if !bytes.Equal(after[name], raw) {
+			t.Fatalf("refusal changed %s", name)
+		}
+	}
+}
+
 func TestInterruptedPublicationNamesRecoveryCommand(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	if err := os.WriteFile(filepath.Join(store.Dir, "write-pending"), []byte("pending\n"), 0o600); err != nil {
@@ -230,25 +302,32 @@ func TestRecoveryRefusalsKeepTheInterruptedPublicationUnchanged(t *testing.T) {
 
 func TestRecoverRefusesUnprovenObsoleteJournals(t *testing.T) {
 	for _, test := range []struct {
-		name           string
-		journal        string
-		matchingBackup bool
-		maskBackupHost bool
-		wantReason     string
+		name            string
+		journal         string
+		matchingBackup  bool
+		maskBackupField string
+		maskBackupValue any
+		wantReason      string
 	}{
 		{name: "invalid operation", journal: "{\"generation\":2,\"ops\":[{\"p\":[],\"v\":{}}]}\n", matchingBackup: true},
 		{name: "unrelated valid chain", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n"},
 		// Regression for the #2552 review: a foreign backup base whose host_id
 		// a journal op restores must still fail the base identity check.
-		{name: "journal masks foreign backup host", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"host_id\"],\"v\":\"host-test\"}]}\n", matchingBackup: true, maskBackupHost: true, wantReason: "publication_identity"},
+		{name: "journal masks foreign backup host", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"host_id\"],\"v\":\"host-test\"}]}\n", matchingBackup: true, maskBackupField: "host_id", maskBackupValue: "foreign-host", wantReason: "publication_identity"},
+		// Regression for zf79: a same-root same-host backup from another
+		// project must refuse even though the replay is otherwise valid.
+		{name: "predecessor backup from another project", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n", matchingBackup: true, maskBackupField: "project_id", maskBackupValue: "project-other", wantReason: "publication_identity"},
+		// Regression for zf79: a journal that changes the project ID out from
+		// under a valid primary base must refuse on the replayed state.
+		{name: "replayed project ID change", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"project_id\"],\"v\":\"project-other\"}]}\n", matchingBackup: true, wantReason: "publication_identity"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store, _ := acquisitionTestStore(t)
 			prepareRecoveryCompaction(t, store, 3)
 			writeRecoveryJournal(test.journal)(t, store)
-			if test.maskBackupHost {
+			if test.maskBackupField != "" {
 				// The retained journal still matches the backup byte for byte;
-				// the replayed state looks local because gen 2 sets host_id
+				// the replayed state looks local when a gen 2 op sets the field
 				// back, so only the base header check catches the foreign base.
 				// Rewrite the backup directly: keepBackup's rename is a no-op
 				// when the backup already links the same base.
@@ -261,7 +340,7 @@ func TestRecoverRefusesUnprovenObsoleteJournals(t *testing.T) {
 				if err := json.Unmarshal(raw, &snapshot); err != nil {
 					t.Fatal(err)
 				}
-				snapshot["host_id"] = "foreign-host"
+				snapshot[test.maskBackupField] = test.maskBackupValue
 				raw, err = json.Marshal(snapshot)
 				if err != nil {
 					t.Fatal(err)
