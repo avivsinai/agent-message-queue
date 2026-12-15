@@ -473,6 +473,9 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	defer s.forgetCaptureConnection(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	req, n, err := readRecordLimit[Request](conn, max(LinkRecordBytes, PromptRecordBytes))
+	if err == nil && req.Link != nil && n > LinkRecordBytes {
+		err = fmt.Errorf("record exceeds %d bytes", LinkRecordBytes)
+	}
 	if err == nil && req.Link == nil && (req.Prompt == nil || req.Prompt.Words == "") && n > MaxRecordBytes {
 		err = fmt.Errorf("record exceeds %d bytes", MaxRecordBytes)
 	}
