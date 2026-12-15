@@ -214,7 +214,7 @@ func TestOwnerPromptCaptureLogsStagedEvidenceAsStaged(t *testing.T) {
 	}
 }
 
-func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
+func TestOwnerPromptCaptureStagesWhenEvidenceLockIsBusy(t *testing.T) {
 	path := t.TempDir()
 	if err := fsq.EnsureRootDirs(path); err != nil {
 		t.Fatal(err)
@@ -271,40 +271,22 @@ func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
 		close(verified)
 		return true
 	}, path, cfg.Seat, &warnings)
-	done := make(chan struct{})
 	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
 		return ipc.PromptReply{Text: "must not be revived"}
-	}, func(req ipc.PromptRequest) ipc.PromptReply {
-		defer close(done)
-		return capture(req)
-	})
-	if reply := handler(req); reply.CaptureStatus != "saved" {
-		t.Fatalf("full capture request ran the grant handler: %#v", reply)
+	}, capture)
+	if reply := handler(req); reply.CaptureStatus != "staged" {
+		t.Fatalf("capture while the evidence lock is held = %#v, want staged", reply)
 	}
 	select {
 	case <-verified:
 	case <-time.After(time.Second):
 		t.Fatal("capture did not verify its terminal")
 	}
-	// Stay above the legacy 750 ms wait and below the two-second capture bound.
-	// The verifier signal proves that capture started before this interval.
-	select {
-	case <-done:
-		t.Fatalf("capture ended while the evidence lock was held: %q", warnings.String())
-	case <-time.After(1200 * time.Millisecond):
-	}
+	// A staged outcome is definite: the caller does not wait for the lifecycle
+	// lock. The owner-evidence retry path retains the words for a later commit.
 	unlock()
 	if err := <-lockDone; err != nil {
 		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("capture did not finish after the lock was released")
-	}
-	record, err := instruction.Lookup(root, "", req.EventID)
-	if err != nil || record.Words != words || !record.Verify().OwnerVerified {
-		t.Fatalf("delayed capture = %#v, verification = %#v, %v; warnings = %q", record, record.Verify(), err, warnings.String())
 	}
 }
 

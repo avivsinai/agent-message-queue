@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/core"
+	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 )
 
 func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
@@ -30,6 +33,10 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	baseline := make(map[string]any, len(record))
+	for key, value := range record {
+		baseline[key] = value
+	}
 	write()
 	endpoints := PromptEndpoints(root, session, "pi:lead", generation)
 	if len(endpoints) != 1 || endpoints[0] != (PromptEndpoint{StateDir: stateDir, Target: "pi:lead", Instance: generation}) {
@@ -42,6 +49,13 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 	if got := attachment.PromptInstance(); got != generation {
 		t.Fatalf("PromptInstance = %q", got)
 	}
+	store, err := requests.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := core.New(core.Config{Store: store})
+	ep.Register(attachment)
+	t.Cleanup(func() { _ = ep.Close() })
 	otherDir := bridgePath(root, "other", piWire)
 	if err := os.MkdirAll(otherDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -73,9 +87,8 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 		"missing endpoint":   func() { delete(record, "prompt_state_dir") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			original := record
-			record = make(map[string]any, len(original))
-			for key, value := range original {
+			record = make(map[string]any, len(baseline))
+			for key, value := range baseline {
 				record[key] = value
 			}
 			change()
@@ -83,9 +96,10 @@ func TestPromptEndpointsRequireTheExactLiveNativeBinding(t *testing.T) {
 			if got := PromptEndpoints(root, session, "pi:lead", generation); len(got) != 0 {
 				t.Fatalf("discovery = %#v", got)
 			}
-			if got := attachment.PromptInstance(); got != "" {
-				t.Fatalf("PromptInstance = %q", got)
-			}
 		})
+	}
+	if ep.NativePromptLocatorValid(core.PromptReport{TargetID: "pi:lead", Instance: generation,
+		Prompt: core.Prompt{NativeSession: session, Mode: "interactive"}}) {
+		t.Fatal("locator accepted a request for an old native session")
 	}
 }

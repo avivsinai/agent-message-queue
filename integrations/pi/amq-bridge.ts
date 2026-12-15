@@ -735,15 +735,35 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
 						stdio: ["ignore", "pipe", "ignore"],
 					}, (_error, stdout) => {
-						if (_error || stdout.trim() !== "consented") return;
-						const child = childProcess.execFile(helper, [...args, "--send"], {
-							cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
-							stdio: ["pipe", "ignore", "ignore"],
-						}, () => {});
-						child.on("error", () => {});
-						child.stdin?.on("error", () => {});
-						child.stdin?.end(event.text);
-						child.unref();
+						let reported = false;
+						const unknown = () => {
+							if (reported) return;
+							reported = true;
+							try {
+								notify(b.ctx, "amq-bridge: owner-input capture outcome unknown; verify its evidence before treating it as recorded.");
+							} catch {
+								// Observation never changes input or escapes an async callback.
+							}
+						};
+						try {
+							if (_error || stdout.trim() !== "consented") return;
+							const child = childProcess.execFile(helper, [...args, "--send"], {
+								cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
+								stdio: ["pipe", "pipe", "ignore"],
+							}, (error, stdout) => {
+								try {
+									if (error || !["saved", "staged", "refused"].includes(stdout.trim())) unknown();
+								} catch {
+									unknown();
+								}
+							});
+							child.on("error", unknown);
+							child.stdin?.on("error", unknown);
+							child.stdin?.end(event.text);
+							child.unref();
+						} catch {
+							unknown();
+						}
 					});
 					probe.on("error", () => {});
 					probe.unref();

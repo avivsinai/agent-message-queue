@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -121,18 +120,6 @@ func writePiHelper(path, stable string) error {
 	info, err := source.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("stable amq-remote is not a regular file")
-	}
-	if existing, readErr := os.ReadFile(path); readErr == nil {
-		current, readErr := io.ReadAll(source)
-		if readErr != nil {
-			return readErr
-		}
-		if bytes.Equal(existing, current) {
-			return nil
-		}
-		if _, seekErr := source.Seek(0, io.SeekStart); seekErr != nil {
-			return seekErr
-		}
 	}
 	_, err = fsq.WriteStateFileStream(filepath.Dir(filepath.Dir(path)), filepath.Join("pi", "amq-remote"), info.Mode().Perm()|0o700, func(w io.Writer) error {
 		_, err := io.Copy(w, source)

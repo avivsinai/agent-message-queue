@@ -21,7 +21,8 @@ type ActionGateFixture = {
 	defer?: Promise<void>;
 };
 const actionGateFixtures = new Map<string, ActionGateFixture>();
-const captureFixtures = new Map<string, { calls: { args: string[]; options: Record<string, unknown> }[]; words: string[]; consent: boolean }>();
+type CaptureFixture = { calls: { args: string[]; options: Record<string, unknown> }[]; words: string[]; consent: boolean; result?: string; error?: Error; complete?: (error: Error | null, stdout: string, stderr: string) => void };
+const captureFixtures = new Map<string, CaptureFixture>();
 const captureHelper = path.join(import.meta.dirname, "amq-remote");
 mock.method(childProcess, "execFile", (
 	command: string,
@@ -33,6 +34,7 @@ mock.method(childProcess, "execFile", (
 		const input = captureFixtures.get(args[args.indexOf("--session") + 1] ?? "");
 		if (!input) throw new Error("unexpected owner-input capture endpoint");
 		input.calls.push({ args: [...args], options });
+		input.complete = callback;
 		if (args.includes("--probe")) {
 			queueMicrotask(() => callback(null, input.consent ? "consented\n" : "refused\n", ""));
 			return { on() { return this; }, unref() {} } as unknown as childProcess.ChildProcess;
@@ -41,7 +43,7 @@ mock.method(childProcess, "execFile", (
 			on() { return this; },
 			stdin: {
 				on() { return this; },
-				end(body: string) { input.words.push(body); queueMicrotask(() => callback(null, "saved\n", "")); },
+				end(body: string) { input.words.push(body); queueMicrotask(() => callback(input.error ?? null, input.error ? "" : `${input.result ?? "saved"}\n`, "")); },
 			},
 			unref() {},
 		} as unknown as childProcess.ChildProcess;
@@ -687,6 +689,36 @@ test("typed input is observed asynchronously without changing the event", async 
 		captureFixtures.delete("pi-session-1");
 		await h.done();
 	}
+});
+
+test("post-submit capture failures report unknown inside the observer", async () => {
+	const h = harness();
+	await h.start();
+	for (const testCase of [
+		{ name: "send-child failure", result: "", error: new Error("child lost") },
+		{ name: "empty send result", result: "" },
+		{ name: "unknown send result", result: "unknown" },
+		{ name: "throwing notification", result: "unknown", throwingNotice: true },
+	]) {
+		const fixture: CaptureFixture = { calls: [], words: [], consent: true, result: testCase.result, error: testCase.error };
+		captureFixtures.set("pi-session-1", fixture);
+		const notify = testCase.throwingNotice ? mock.method(h.ctx.ui, "notify", () => { throw new Error("UI closed"); }) : undefined;
+		const result = await h.emit("input", { text: "private owner words", source: "interactive", images: [] });
+		assert.equal(result, undefined, testCase.name);
+		await h.waitFor(() => fixture.calls.length === 2);
+		assert.equal(fixture.calls.length, 2, testCase.name);
+		const complete = fixture.complete!;
+		assert.doesNotThrow(() => complete(testCase.error ?? null, testCase.error ? "" : `${testCase.result}\n`, ""), testCase.name);
+		assert.equal(fixture.calls.length, 2, testCase.name);
+		if (!testCase.throwingNotice) {
+			assert.equal(h.notices.filter((message) => message.includes("owner-input capture outcome unknown")).length, 1, testCase.name);
+			h.notices.length = 0;
+		}
+		assert.ok(!h.notices.some((message) => message.includes("private owner words")), testCase.name);
+		notify?.mock.restore();
+	}
+	captureFixtures.delete("pi-session-1");
+	await h.done();
 });
 
 test("refused capture consent never sends words to the helper", async () => {
