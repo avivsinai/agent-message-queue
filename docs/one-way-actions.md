@@ -371,6 +371,13 @@ directly.
 ## Policy fields
 
 - `enabled`: enable the installed adapter.
+- `require_subagent_model`: defaults to `false`. When `true`, Claude `Agent`
+  and `Task` calls must name a non-empty `model`. A call without one is denied
+  with an instruction to add the field; it does not open an owner approval.
+  A `subagent_type` of `fork` inherits the parent model and needs no `model`.
+  The gate sees every tool call, so it refuses the call before the subagent
+  starts. The refusal goes only to the gate decision log, not approval or
+  permission-learning state.
 - `approval_ttl_seconds`: approval reuse window, default `3600`. Zero also
   selects the default. It does not stop a running tool.
 - `use_default_rules`: defaults to `true`. Set it to `false` only to replace
