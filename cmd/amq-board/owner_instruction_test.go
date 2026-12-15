@@ -30,7 +30,7 @@ func TestOwnerInstructionAgainRefusesOwnerAssignee(t *testing.T) {
 
 // The owner buttons reuse real resolve/send writes, while gated Drop creates no journal or lifecycle record.
 func TestOwnerInstructionActionsRealCLI(t *testing.T) {
-	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	fixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "")
 	root := fixture.store.BaseRoot
 	const id = "capture-owner-actions-e2e"
 	words := "Implement the owner request and report the result."
