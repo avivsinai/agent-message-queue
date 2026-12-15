@@ -87,7 +87,7 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	now := time.Now().UTC()
-	event := permlearn.Event{Project: "project", ProjectID: strings.Repeat("1", 64), Tool: "rg", Part: "rg --count", Shape: "rg --count",
+	event := permlearn.Event{Project: "project", ProjectRoot: "/work/project", ProjectID: strings.Repeat("1", 64), Tool: "rg", Part: "rg --count", Shape: "rg --count",
 		Denied: true, Risk: permlearn.RiskOther, Reason: "other:rg", At: now}
 	if _, err := permlearn.RecordEvent(root, event); err != nil {
 		t.Fatal(err)

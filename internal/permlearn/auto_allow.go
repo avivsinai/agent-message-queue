@@ -14,14 +14,12 @@ const (
 	maxAutoAllowRuleBytes  = 1024
 )
 
-var (
-	autoAllowToolName    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	autoAllowProjectName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
-)
+var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // AutoAllowRule returns the exact prose shown in the owner question and, after
 // a verified allow answer, inserted into autoMode.allow. Part is the stored,
-// structurally masked command shape; raw tool input is never reconstructed.
+// structurally masked command shape and ProjectRoot is the canonical full path;
+// raw tool input is never reconstructed.
 func AutoAllowRule(event Event) (string, error) {
 	shape := event.Part
 	if shape == "" {
@@ -32,12 +30,14 @@ func AutoAllowRule(event Event) (string, error) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	tool := autoAllowText(event.Tool)
-	project := autoAllowText(event.Project)
-	if !autoAllowToolName.MatchString(tool) || !autoAllowProjectName.MatchString(project) || !utf8.ValidString(shape+tool+project) {
+	projectRoot := event.ProjectRoot
+	if !autoAllowToolName.MatchString(tool) || !filepath.IsAbs(projectRoot) || filepath.Clean(projectRoot) != projectRoot ||
+		strings.IndexFunc(projectRoot, unicode.IsControl) >= 0 || !utf8.ValidString(shape+tool+projectRoot) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	shape = strings.ReplaceAll(shape, "`", "\\`")
-	return "Running " + tool + " with exactly `" + shape + "` in the " + project + " project" +
+	projectRoot = strings.ReplaceAll(projectRoot, "`", "\\`")
+	return "Running " + tool + " with exactly `" + shape + "` in project `" + projectRoot + "`" +
 		" is allowed: the owner approved this exact action.", nil
 }
 
@@ -58,7 +58,8 @@ func canonicalAutoAllowSettingsPath(path string) string {
 
 // ValidAutoAllowRule reports whether rule is bounded single-line prose.
 func ValidAutoAllowRule(rule string) bool {
-	return rule != "" && len(rule) <= maxAutoAllowRuleBytes && utf8.ValidString(rule) && autoAllowText(rule) == rule
+	return rule != "" && len(rule) <= maxAutoAllowRuleBytes && utf8.ValidString(rule) &&
+		strings.TrimSpace(rule) == rule && strings.IndexFunc(rule, unicode.IsControl) < 0
 }
 
 func autoAllowText(text string) string {

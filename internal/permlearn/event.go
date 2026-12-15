@@ -17,16 +17,17 @@ import (
 // bounded and redacted. Risk and Part are computed during Parse, so no raw tool
 // input is retained and a stored Event keeps its original classification.
 type Event struct {
-	At        time.Time `json:"at"`
-	Harness   string    `json:"harness"`
-	Project   string    `json:"project"`
-	ProjectID string    `json:"project_id"`
-	Tool      string    `json:"tool"`
-	Shape     string    `json:"shape"`
-	Reason    string    `json:"reason,omitempty"`
-	Denied    bool      `json:"denied"`
-	Risk      RiskClass `json:"risk"`
-	Part      string    `json:"part"`
+	At          time.Time `json:"at"`
+	Harness     string    `json:"harness"`
+	Project     string    `json:"project"`
+	ProjectRoot string    `json:"project_root,omitempty"`
+	ProjectID   string    `json:"project_id"`
+	Tool        string    `json:"tool"`
+	Shape       string    `json:"shape"`
+	Reason      string    `json:"reason,omitempty"`
+	Denied      bool      `json:"denied"`
+	Risk        RiskClass `json:"risk"`
+	Part        string    `json:"part"`
 }
 
 // Parse converts one Claude hook payload into an Event. now is explicit so
@@ -102,7 +103,7 @@ func nonBashShape(tool string) string {
 }
 
 // ParseAtRoot parses an event with the repository root discovered by the
-// caller. The root is canonicalized for identity and never stored.
+// caller. The canonical root is stored for an owner-visible full-path rule.
 func ParseAtRoot(data []byte, now time.Time, root string) (Event, error) {
 	canonical, err := canonicalProjectRoot(root)
 	if err != nil {
@@ -117,6 +118,7 @@ func ParseAtRoot(data []byte, now time.Time, root string) (Event, error) {
 		labelRoot = filepath.Dir(labelRoot)
 	}
 	event.Project = sanitize(filepath.Base(filepath.Clean(labelRoot)), fieldLimit, false)
+	event.ProjectRoot = filepath.Clean(labelRoot)
 	event.ProjectID = projectDigest(canonical)
 	return event, nil
 }

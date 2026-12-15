@@ -3,7 +3,8 @@
 Permission learning groups permission prompts and automatic denials into
 sanitized patterns. A pattern key contains an opaque digest of the canonical
 repository root, the riskiest command part, and the risk class. The redacted
-project label is display metadata, not identity. Prompt and denial are sources
+project label is display metadata, not identity. The canonical full project
+root is stored separately for the owner-visible rule. Prompt and denial are sources
 on the same record, not separate keys. The same command in another project has
 a different key because its settings can differ.
 
@@ -47,14 +48,14 @@ project, local, or managed settings.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the stored structurally masked command part,
-and the redacted project label. It does not reconstruct raw tool input.
+and the canonical full project path. It does not reconstruct raw tool input.
 Controls and newlines become spaces, backticks are escaped, wildcards and
 shapes over 200 bytes are refused. Tool names must match
-`^[A-Za-z0-9_-]{1,64}$`; project labels must match
-`^[A-Za-z0-9._-]{1,80}$` and cannot be masked. Unsafe names produce a
-remembered-only question. The signed question digest binds the exact rule
-text. The rule names the folder name, not its full path: two folders with the
-same name and tool pattern share one rule. Symlink aliases of the same
+`^[A-Za-z0-9_-]{1,64}$`; the project path must be clean and absolute. Unsafe
+names produce a remembered-only question. The signed question digest binds
+the exact rule text. Approving in one full path does not approve another
+repository with the same folder name. The user settings file and the learning
+record therefore contain that local path. Symlink aliases of the same
 settings file count as one shared destination.
 
 The owner-side machine agent holds the existing settings lock, preserves every
@@ -146,7 +147,7 @@ idempotent and conflicting decisions are refused.
 `amq permissions forget <key>` removes only the exact rule that AMQ added and
 whose text is unchanged. It leaves `$defaults`, lookalike rules, and every
 other setting in place. If the same rule existed before AMQ's answer or an
-unforgotten decision for another same-named project uses it, forget leaves it
+unforgotten decision for the same full-path rule uses it, forget leaves it
 and says why. The last forget can remove an AMQ-added shared rule. A missing
 or owner-edited exact rule produces no removal claim. After successful
 removal or retention, the stored decision has `applied=false`.
@@ -185,9 +186,9 @@ lives under `~/.amq/extensions/permlearn/state.json`. Commands with `AM_ROOT`
 open that authenticated queue root and verify its session pin. Writes use zap
 admission, a bounded lock, and atomic replacement.
 
-Records contain pattern metadata, verified owner proof, and the bounded prose
-rule shown in the question. The rule uses the masked structural Part, not
-Shape or raw arguments. Records do not contain Shape, Reason, raw arguments,
+Records contain pattern metadata, verified owner proof, the canonical project
+path, and the bounded prose rule shown in the question. The rule uses the
+masked structural Part, not Shape or raw arguments. Records do not contain Shape, Reason, raw arguments,
 signed event bodies, owner keys, or credential secrets.
 
 The store holds at most 1,000 records and 4 MiB. At capacity, the oldest
