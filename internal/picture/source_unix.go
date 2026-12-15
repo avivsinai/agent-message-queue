@@ -77,10 +77,10 @@ func readSource(sourceRoot, source string) ([]byte, error) {
 	return data, nil
 }
 
-func dimensions(_ string, data []byte) (int, int, error) {
+func dimensions(_ string, data []byte) (int, int, int64, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return 0, 0, refuse("decode", 1)
+		return 0, 0, 0, refuse("decode", 1)
 	}
-	return cfg.Width, cfg.Height, nil
+	return cfg.Width, cfg.Height, decodedPictureBytes(cfg), nil
 }

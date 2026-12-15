@@ -19,6 +19,7 @@ const (
 	MaxMessageBytes = 24 << 20
 	MaxCount        = 6
 	MaxPixels       = 40_000_000
+	MaxDecodedBytes = 32 << 20
 	ContextKey      = "pictures"
 )
 
@@ -89,7 +90,7 @@ func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 		if !matchingExtension(source, ext) {
 			return nil, refuse("extension", len(paths))
 		}
-		width, height, err := dimensions(mime, data)
+		width, height, decodedBytes, err := dimensions(mime, data)
 		if err != nil {
 			return nil, err
 		}
@@ -99,7 +100,10 @@ func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 		if int64(width)*int64(height) > MaxPixels {
 			return nil, refuse("pixels", len(paths))
 		}
-		if err := validateFullImage(mime, data); err != nil {
+		if decodedBytes > MaxDecodedBytes {
+			return nil, refuse("decoded_size", len(paths))
+		}
+		if err := validateFullImage(mime, data, decodedBytes); err != nil {
 			return nil, err
 		}
 		sum := sha256.Sum256(data)

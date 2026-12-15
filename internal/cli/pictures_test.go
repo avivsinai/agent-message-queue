@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -28,7 +29,12 @@ func pictureTestBytes(t *testing.T, kind string, width, height int) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out.Bytes()
+	data := out.Bytes()
+	if kind == "jpeg" && len(data) > 6 && data[2] == 0xff && data[3] == 0xe0 {
+		size := int(binary.BigEndian.Uint16(data[4:6]))
+		data = append(append([]byte(nil), data[:2]...), data[2+size:]...)
+	}
+	return data
 }
 
 func pictureTestSource(t *testing.T, dir, name string, data []byte) string {

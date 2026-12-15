@@ -2,15 +2,36 @@ package picture
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"image"
+	"image/color"
 	"io"
 )
 
-func validateFullImage(mime string, data []byte) error {
+func decodedPictureBytes(config image.Config) int64 {
+	bytesPerPixel := 8
+	switch config.ColorModel {
+	case color.GrayModel, color.AlphaModel:
+		bytesPerPixel = 1
+	case color.Gray16Model, color.Alpha16Model:
+		bytesPerPixel = 2
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel, color.YCbCrModel:
+		bytesPerPixel = 4
+	case color.RGBA64Model, color.NRGBA64Model:
+		bytesPerPixel = 8
+	default:
+		if _, ok := config.ColorModel.(color.Palette); ok {
+			bytesPerPixel = 1
+		}
+	}
+	return int64(config.Width) * int64(config.Height) * int64(bytesPerPixel)
+}
+
+func validateFullImage(mime string, data []byte, decodedBytes int64) error {
 	switch mime {
 	case "image/png":
-		if err := validatePNGChunks(data); err != nil {
+		if err := validatePNGChunks(data, decodedBytes); err != nil {
 			return err
 		}
 	case "image/jpeg":
@@ -18,7 +39,7 @@ func validateFullImage(mime string, data []byte) error {
 			return err
 		}
 	}
-	// Configuration and the pixel cap have already passed. Keep the reader
+	// Configuration and both size caps have already passed. Keep the reader
 	// bounded as a second guard against expansion beyond the source limit.
 	if _, _, err := image.Decode(io.LimitReader(bytes.NewReader(data), MaxFileBytes)); err != nil {
 		return refuse("decode", 1)
@@ -26,10 +47,11 @@ func validateFullImage(mime string, data []byte) error {
 	return nil
 }
 
-func validatePNGChunks(data []byte) error {
+func validatePNGChunks(data []byte, decodedBytes int64) error {
 	if len(data) < 8 || !bytes.Equal(data[:8], []byte{137, 80, 78, 71, 13, 10, 26, 10}) {
 		return refuse("decode", 1)
 	}
+	var idat bytes.Buffer
 	for offset := 8; offset < len(data); {
 		if len(data)-offset < 12 {
 			return refuse("decode", 1)
@@ -39,6 +61,7 @@ func validatePNGChunks(data []byte) error {
 			return refuse("decode", 1)
 		}
 		kind := string(data[offset+4 : offset+8])
+		payload := data[offset+8 : offset+8+int(size)]
 		switch kind {
 		case "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "sBIT", "pHYs":
 		case "tEXt", "zTXt", "iTXt", "eXIf", "iCCP":
@@ -49,6 +72,9 @@ func validatePNGChunks(data []byte) error {
 			}
 			return refuse("decode", 1)
 		}
+		if kind == "IDAT" {
+			_, _ = idat.Write(payload)
+		}
 		offset += 12 + int(size)
 		if kind == "IEND" {
 			if size != 0 {
@@ -57,20 +83,36 @@ func validatePNGChunks(data []byte) error {
 			if offset != len(data) {
 				return refuse("trailing", 1)
 			}
-			return nil
+			return validatePNGZlib(idat.Bytes(), decodedBytes)
 		}
 	}
 	return refuse("decode", 1)
+}
+
+func validatePNGZlib(data []byte, decodedBytes int64) error {
+	reader := bytes.NewReader(data)
+	inflater, err := zlib.NewReader(reader)
+	if err != nil {
+		return refuse("decode", 1)
+	}
+	// Rows carry one filter byte per row. MaxPixels bounds that overhead too.
+	limit := decodedBytes + MaxPixels
+	written, readErr := io.Copy(io.Discard, io.LimitReader(inflater, limit+1))
+	closeErr := inflater.Close()
+	if readErr != nil || closeErr != nil || written > limit {
+		return refuse("decode", 1)
+	}
+	if reader.Len() != 0 {
+		return refuse("trailing", 1)
+	}
+	return nil
 }
 
 func validateJPEGEnvelope(data []byte) error {
 	if len(data) < 4 || !bytes.Equal(data[:2], []byte{0xff, 0xd8}) {
 		return refuse("decode", 1)
 	}
-	if !bytes.Equal(data[len(data)-2:], []byte{0xff, 0xd9}) {
-		return refuse("trailing", 1)
-	}
-	for offset := 2; offset < len(data)-2; {
+	for offset := 2; offset < len(data); {
 		if data[offset] != 0xff {
 			return refuse("decode", 1)
 		}
@@ -82,16 +124,13 @@ func validateJPEGEnvelope(data []byte) error {
 		}
 		marker := data[offset]
 		offset++
-		if marker == 0xda {
-			return nil
-		}
 		if marker == 0xd9 {
 			if offset != len(data) {
 				return refuse("trailing", 1)
 			}
 			return nil
 		}
-		if marker == 0x01 || marker >= 0xd0 && marker <= 0xd7 {
+		if marker == 0xd8 || marker == 0x01 || marker >= 0xd0 && marker <= 0xd7 {
 			continue
 		}
 		if len(data)-offset < 2 {
@@ -101,10 +140,32 @@ func validateJPEGEnvelope(data []byte) error {
 		if size < 2 || size > len(data)-offset {
 			return refuse("decode", 1)
 		}
-		if marker == 0xfe || marker >= 0xe0 && marker <= 0xef && marker != 0xe0 && marker != 0xee {
+		offset += size
+		if marker == 0xda {
+			for offset < len(data) {
+				if data[offset] != 0xff {
+					offset++
+					continue
+				}
+				if offset+1 >= len(data) {
+					return refuse("decode", 1)
+				}
+				next := data[offset+1]
+				switch {
+				case next == 0x00 || next >= 0xd0 && next <= 0xd7:
+					offset += 2
+				case next == 0xff:
+					offset++
+				default:
+					goto scanDone
+				}
+			}
+		scanDone:
+			continue
+		}
+		if marker == 0xfe || marker >= 0xe0 && marker <= 0xef {
 			return refuse("metadata", 1)
 		}
-		offset += size
 	}
 	return refuse("decode", 1)
 }

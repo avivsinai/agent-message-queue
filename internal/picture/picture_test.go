@@ -4,7 +4,10 @@ package picture
 
 import (
 	"bytes"
+	"compress/zlib"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -32,7 +35,36 @@ func imageBytes(t *testing.T, format string, width, height int) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out.Bytes()
+	data := out.Bytes()
+	if format == "jpeg" && len(data) > 6 && data[2] == 0xff && data[3] == 0xe0 {
+		size := int(binary.BigEndian.Uint16(data[4:6]))
+		data = append(append([]byte(nil), data[:2]...), data[2+size:]...)
+	}
+	return data
+}
+
+func pngChunk(kind string, payload []byte) []byte {
+	data := make([]byte, 12+len(payload))
+	binary.BigEndian.PutUint32(data[:4], uint32(len(payload)))
+	copy(data[4:8], kind)
+	copy(data[8:], payload)
+	binary.BigEndian.PutUint32(data[len(data)-4:], crc32.ChecksumIEEE(data[4:len(data)-4]))
+	return data
+}
+
+func insertPNGChunk(data, chunk []byte) []byte {
+	offset := len(data) - 12
+	return append(append(append([]byte(nil), data[:offset]...), chunk...), data[offset:]...)
+}
+
+func webPHeader(kind string) []byte {
+	data := make([]byte, 30)
+	copy(data[:4], "RIFF")
+	binary.LittleEndian.PutUint32(data[4:8], uint32(len(data)-8))
+	copy(data[8:12], "WEBP")
+	copy(data[12:16], kind)
+	binary.LittleEndian.PutUint32(data[16:20], 10)
+	return data
 }
 
 func writeSource(t *testing.T, dir, name string, data []byte) string {
@@ -87,6 +119,32 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 	}
 }
 
+func TestValidateFullJPEG(t *testing.T) {
+	valid := imageBytes(t, "jpeg", 2, 3)
+	comAfterScan := append(append([]byte(nil), valid[:len(valid)-2]...), []byte{0xff, 0xfe, 0x00, 0x03, 0x00}...)
+	comAfterScan = append(comAfterScan, valid[len(valid)-2:]...)
+	trailing := append(append([]byte(nil), valid...), 1, 0xff, 0xd9)
+	truncatedScan := append(append([]byte(nil), valid[:len(valid)-3]...), valid[len(valid)-2:]...)
+	for _, tc := range []struct {
+		name, code string
+		data       []byte
+	}{
+		{"COM after scan", "metadata", comAfterScan},
+		{"trailing ending in EOI", "trailing", trailing},
+		{"two joined files", "trailing", append(append([]byte(nil), valid...), valid...)},
+		{"scan cut before EOI", "decode", truncatedScan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeSource(t, dir, "input.jpg", tc.data)
+			_, err := Validate(dir, []string{path})
+			if err == nil || refusalCode(t, err) != tc.code {
+				t.Fatalf("error = %v, want %s", err, tc.code)
+			}
+		})
+	}
+}
+
 func TestValidateRejectsIncompletePNG(t *testing.T) {
 	valid := imageBytes(t, "png", 2, 3)
 	for _, tc := range []struct {
@@ -95,6 +153,11 @@ func TestValidateRejectsIncompletePNG(t *testing.T) {
 	}{
 		{"truncated", "decode", valid[:len(valid)-1]},
 		{"trailing", "trailing", append(append([]byte(nil), valid...), 0)},
+		{"metadata", "metadata", insertPNGChunk(valid, pngChunk("tEXt", []byte("key\x00value")))},
+		{"data after zlib stream", "trailing", insertPNGChunk(valid, pngChunk("IDAT", []byte{0}))},
+		{"WebP VP8", "type", webPHeader("VP8 ")},
+		{"WebP VP8L", "type", webPHeader("VP8L")},
+		{"WebP VP8X", "type", webPHeader("VP8X")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -104,6 +167,26 @@ func TestValidateRejectsIncompletePNG(t *testing.T) {
 				t.Fatalf("error = %v, want %s", err, tc.code)
 			}
 		})
+	}
+}
+
+func TestValidateRefusesDecodedSizeBeforeDecode(t *testing.T) {
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[:4], 6300)
+	binary.BigEndian.PutUint32(ihdr[4:8], 6300)
+	ihdr[8], ihdr[9] = 16, 6
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	_, _ = writer.Write([]byte{0})
+	_ = writer.Close()
+	data := append([]byte{137, 80, 78, 71, 13, 10, 26, 10}, pngChunk("IHDR", ihdr)...)
+	data = append(data, pngChunk("IDAT", compressed.Bytes())...)
+	data = append(data, pngChunk("IEND", nil)...)
+	dir := t.TempDir()
+	path := writeSource(t, dir, "large.png", data)
+	_, err := Validate(dir, []string{path})
+	if err == nil || refusalCode(t, err) != "decoded_size" {
+		t.Fatalf("error = %v, want decoded_size", err)
 	}
 }
 

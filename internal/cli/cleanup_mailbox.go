@@ -243,7 +243,7 @@ func cleanupMailbox(rootPath, handle string, jsonOutput, dryRun, yes bool) error
 	defer admission.Release()
 	err = root.WithMailboxRemovalLock(func() error { return c.run(survey) })
 	if errors.Is(err, fsq.ErrLockBusy) {
-		return c.refuse(mailboxRefusalBusy, "another cleanup --mailbox is running on %s; try again", c.report.Root)
+		return c.refuse(mailboxRefusalBusy, "a picture send or another cleanup holds the mailbox lock on %s; try again", c.report.Root)
 	}
 	return err
 }

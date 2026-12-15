@@ -18,7 +18,7 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	const path = "agents/alice/remote-files/id_0_" + digest + ".png"
 	entry := thread.Entry{
 		ID: "id", From: "alice", To: []string{"user"}, Kind: format.KindQuestion,
-		Created: time.Now().UTC().Format(time.RFC3339Nano), Body: "Choose the layout for agent-message-queue-abcd\n[image: " + path + "]",
+		Created: time.Now().UTC().Format(time.RFC3339Nano), Body: "Choose the layout for agent-message-queue-abcd.\n\n[image: " + path + "]",
 		Context: map[string]any{
 			"task_ref": "t-one",
 			"pictures": []any{map[string]any{"ref": path, "sha256": digest}},

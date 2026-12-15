@@ -381,6 +381,96 @@ func TestCleanupHistoryKeepsCorruptDeadLetterReceiptAndReferencedRemoteFile(t *t
 	}
 }
 
+func TestCleanupHistoryDeletesOnlyConfirmedEligibleFiles(t *testing.T) {
+	root := newCleanupMailboxRoot(t, "alice")
+	delivery := openDeliveryRootForCLITest(t, root)
+	if err := delivery.EnsureAgentDirs(reservedHumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "confirmed.png")
+	if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(image, []byte("picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldID := "2020-01-01T00-00-00.000Z_pid1_old"
+	unread := filepath.Join(fsq.AgentInboxNew(root, "alice"), oldID+".md")
+	if err := os.WriteFile(unread, []byte(validHistoryMessage), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(fsq.AgentFollowUps(root, "alice"), "old.bad")
+	if err := os.MkdirAll(filepath.Dir(bad), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, path := range []string{image, bad} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stdoutR, stdoutW, _ := os.Pipe()
+	stdinR, stdinW, _ := os.Pipe()
+	oldStdout, oldStdin := os.Stdout, os.Stdin
+	os.Stdout, os.Stdin = stdoutW, stdinR
+	defer func() {
+		os.Stdout, os.Stdin = oldStdout, oldStdin
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+	}()
+	done := make(chan error, 1)
+	go func() { done <- runCleanup([]string{"--history-older-than", "1h", "--root", root}) }()
+	prompt := make(chan string, 1)
+	go func() {
+		var text strings.Builder
+		buf := make([]byte, 1)
+		for !strings.Contains(text.String(), "Delete 2") {
+			n, err := stdoutR.Read(buf)
+			if err != nil {
+				return
+			}
+			text.Write(buf[:n])
+		}
+		prompt <- text.String()
+	}()
+	select {
+	case <-prompt:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup confirmation did not arrive")
+	}
+	moved := filepath.Join(fsq.AgentInboxCur(root, "alice"), oldID+".md")
+	if err := os.Rename(unread, moved); err != nil {
+		t.Fatal(err)
+	}
+	writeCleanupPictureQuestion(t, root, reservedHumanHandle, "during-cleanup", image)
+	if _, err := stdinW.WriteString("y\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not finish")
+	}
+	if _, err := os.Stat(image); err != nil {
+		t.Fatalf("picture named during confirmation missing: %v", err)
+	}
+	if _, err := os.Stat(moved); err != nil {
+		t.Fatalf("unconfirmed read message removed: %v", err)
+	}
+	if _, err := os.Stat(bad); !os.IsNotExist(err) {
+		t.Fatalf("confirmed quarantined follow-up kept: %v", err)
+	}
+}
+
 func TestCleanupHistoryKeepsRetryableDLQPicture(t *testing.T) {
 	root := newCleanupMailboxRoot(t, "alice")
 	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "retry.png")

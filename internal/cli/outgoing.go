@@ -288,7 +288,7 @@ func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 		return o, err
 	}
 	if len(m.pictures)+picture.ContextCount(m.context)+len(picture.References(m.body)) > 0 {
-		err := m.sourceFS.WithMailboxRemovalLock(func() error {
+		err := m.sourceFS.WithPicturePublicationLock(func() error {
 			o, resultErr = sendOutgoingLocked(m)
 			return resultErr
 		})

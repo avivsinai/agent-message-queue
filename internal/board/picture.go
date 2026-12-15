@@ -2,6 +2,7 @@ package board
 
 import (
 	"maps"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -18,18 +19,23 @@ func (s Snapshot) publicPictureView() Snapshot {
 		if message.Body == "" && message.Derived != nil && picture.ContextCount(message.Context) > 0 && s.evidence != nil {
 			message.Body = s.verifiedMessage(key).Body
 		}
-		body := picture.RedactBody(message.Body)
-		context := picture.PublicContext(message.Context)
-		derivedDirty := message.Derived != nil && picture.RedactText(message.Derived.Summary) != message.Derived.Summary
-		if body == message.Body && len(context) == len(message.Context) && !derivedDirty {
+		originalBody, originalDerived, originalContextLen := message.Body, message.Derived, len(message.Context)
+		message.Body = picture.RedactBody(message.Body)
+		message.Context = picture.PublicContext(message.Context)
+		derived := publicPictureDerived(message)
+		unchanged := message.Body == originalBody && len(message.Context) == originalContextLen
+		if originalDerived == nil || derived == nil {
+			unchanged = unchanged && originalDerived == nil && derived == nil
+		} else {
+			unchanged = unchanged && originalDerived.Summary == derived.Summary
+		}
+		if unchanged {
 			continue
 		}
 		if messages == nil {
 			messages = maps.Clone(s.Messages)
 		}
-		message.Body = body
-		message.Context = context
-		message.Derived = publicPictureDerived(message)
+		message.Derived = derived
 		messages[key] = message
 	}
 	if messages != nil {
@@ -39,13 +45,33 @@ func (s Snapshot) publicPictureView() Snapshot {
 }
 
 func publicPictureDerived(message Message) *MessageDerived {
-	if message.Derived == nil {
+	hasPicture := strings.Contains(message.Body, "[picture attached]")
+	var original *MessageDerived
+	if message.Derived != nil {
+		original = message.Derived
+		hasPicture = hasPicture || strings.Contains(original.Summary, "[picture attached]") || picture.RedactText(original.Summary) != original.Summary
+	}
+	if original == nil && !hasPicture {
 		return nil
 	}
-	if message.Body != "" {
-		return derivedFromEntry(thread.Entry{Subject: message.Subject, Body: message.Body, Refs: message.Refs})
+	if original != nil && !hasPicture {
+		return original
 	}
-	derived := *message.Derived
-	derived.Summary = picture.RedactText(derived.Summary)
-	return &derived
+	var derived *MessageDerived
+	if message.Body != "" {
+		derived = derivedFromEntry(thread.Entry{Subject: message.Subject, Body: message.Body, Refs: message.Refs})
+	} else {
+		derived = &MessageDerived{}
+		if original != nil {
+			*derived = *original
+			derived.Summary = picture.RedactText(derived.Summary)
+		}
+	}
+	if hasPicture && !strings.Contains(derived.Summary, "[picture attached]") {
+		if derived.Summary != "" {
+			derived.Summary += " "
+		}
+		derived.Summary += "[picture attached]"
+	}
+	return derived
 }

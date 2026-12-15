@@ -14,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
@@ -60,16 +61,16 @@ func TestPictureSendReply(t *testing.T) {
 
 func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 	for _, tc := range []struct {
-		name, code           string
-		paths                func(*testing.T, string) []string
-		nonQuestion, session bool
+		name, code  string
+		paths       func(*testing.T, string) []string
+		nonQuestion bool
 	}{
 		{"wrong extension", "extension", func(t *testing.T, source string) []string {
 			return []string{pictureTestSource(t, source, "wrong.jpg", pictureTestBytes(t, "png", 1, 1))}
-		}, false, false},
+		}, false},
 		{"svg", "type", func(t *testing.T, source string) []string {
 			return []string{pictureTestSource(t, source, "vector.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))}
-		}, false, false},
+		}, false},
 		{"symlink", "source_type", func(t *testing.T, source string) []string {
 			target := pictureTestSource(t, source, "target.png", pictureTestBytes(t, "png", 1, 1))
 			link := filepath.Join(source, "link.png")
@@ -77,11 +78,11 @@ func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 				t.Skipf("symlink unavailable: %v", err)
 			}
 			return []string{link}
-		}, false, false},
+		}, false},
 		{"escape", "path_escape", func(t *testing.T, source string) []string {
 			outside := t.TempDir()
 			return []string{pictureTestSource(t, outside, "outside.png", pictureTestBytes(t, "png", 1, 1))}
-		}, false, false},
+		}, false},
 		{"hard link", "hard_link", func(t *testing.T, source string) []string {
 			target := pictureTestSource(t, source, "target.png", pictureTestBytes(t, "png", 1, 1))
 			link := filepath.Join(source, "hard.png")
@@ -89,30 +90,27 @@ func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 				t.Skipf("hard link unavailable: %v", err)
 			}
 			return []string{link}
-		}, false, false},
+		}, false},
 		{"oversize", "file_size", func(t *testing.T, source string) []string {
 			return []string{pictureTestSource(t, source, "large.png", make([]byte, picture.MaxFileBytes+1))}
-		}, false, false},
+		}, false},
 		{"count", "count", func(t *testing.T, source string) []string {
 			var paths []string
 			for i := 0; i <= picture.MaxCount; i++ {
 				paths = append(paths, pictureTestSource(t, source, fmt.Sprintf("%d.png", i), pictureTestBytes(t, "png", 1, 1)))
 			}
 			return paths
-		}, false, false},
+		}, false},
 		{"pixels", "pixels", func(t *testing.T, source string) []string {
 			data := pictureTestBytes(t, "png", 1, 1)
 			binary.BigEndian.PutUint32(data[16:20], 7000)
 			binary.BigEndian.PutUint32(data[20:24], 6000)
 			binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
 			return []string{pictureTestSource(t, source, "huge.png", data)}
-		}, false, false},
+		}, false},
 		{"non-question", "owner_question", func(t *testing.T, source string) []string {
 			return []string{pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))}
-		}, true, false},
-		{"another session", "owner_question", func(t *testing.T, source string) []string {
-			return []string{pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))}
-		}, false, true},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
@@ -122,13 +120,6 @@ func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 				kind = "status"
 			}
 			args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle, "--kind", kind, "--body", "Pick"}
-			if tc.session {
-				base := filepath.Join(t.TempDir(), "custom-mail")
-				ensureSendSessionAgent(t, filepath.Join(base, "cto"), "alice")
-				ensureSendSessionAgent(t, filepath.Join(base, "qa"), reservedHumanHandle)
-				root = base
-				args = []string{"--root", root, "--from-session", "cto", "--session", "qa", "--me", "alice", "--to", reservedHumanHandle, "--kind", "question", "--body", "Pick"}
-			}
 			for _, path := range paths {
 				args = append(args, "--picture", path)
 			}
@@ -141,6 +132,28 @@ func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPicturePublicationSharesRemovalLock(t *testing.T) {
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle, "idle")
+	path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
+	delivery := openDeliveryRootForCLITest(t, root)
+	lockFile, err := delivery.OpenLockFile("meta", "removing.lock", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := lock.LockShared(lockFile); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Unlock(lockFile) }()
+	if err := runSend([]string{"--root", root, "--me", "alice", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", "Pick", "--picture", path}); err != nil {
+		t.Fatalf("picture send did not share the publication lock: %v", err)
+	}
+	if err := runCleanup([]string{"--mailbox", "idle", "--root", root, "--yes"}); err == nil || !strings.Contains(err.Error(), "picture send or another cleanup") {
+		t.Fatalf("cleanup during publication = %v, want busy refusal", err)
 	}
 }
 

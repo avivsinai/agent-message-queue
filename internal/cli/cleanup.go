@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -285,17 +286,20 @@ func runCleanup(args []string) error {
 				return keptHistoryFiles[filepath.Base(candidate.Path)]
 			})
 			historyCandidates, err = keepClosersOfKeptOpeners(root, candidates, closers, historyIDs(scan))
-			return err
-		}
-		if err := refreshHistory(); err != nil {
-			return err
-		}
-		if !cutoff.IsZero() {
-			bad, err := findQuarantinedFollowUps(root, cutoff)
 			if err != nil {
 				return err
 			}
-			historyCandidates = append(historyCandidates, bad...)
+			if !cutoff.IsZero() {
+				bad, err := findQuarantinedFollowUps(root, cutoff)
+				if err != nil {
+					return err
+				}
+				historyCandidates = append(historyCandidates, bad...)
+			}
+			return nil
+		}
+		if err := refreshHistory(); err != nil {
+			return err
 		}
 	}
 	var captureCandidates []string
@@ -387,6 +391,10 @@ func runCleanup(args []string) error {
 		return err
 	}
 	defer admission.Release()
+	confirmedHistory := map[string]bool{}
+	for _, candidate := range historyCandidates {
+		confirmedHistory[candidate.Path] = true
+	}
 	removed := 0
 	if historySelected {
 		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
@@ -401,6 +409,9 @@ func runCleanup(args []string) error {
 			if err := refreshHistory(); err != nil {
 				return err
 			}
+			historyCandidates = slices.DeleteFunc(historyCandidates, func(candidate fsq.HistoryFile) bool {
+				return !confirmedHistory[candidate.Path]
+			})
 			historyBytes = 0
 			for _, path := range captureCandidates {
 				if info, err := os.Stat(path); err == nil {
@@ -421,6 +432,9 @@ func runCleanup(args []string) error {
 			return nil
 		})
 		_ = delivery.Close()
+		if errors.Is(err, fsq.ErrLockBusy) {
+			return ActionRequiredError("a picture send or another cleanup holds the mailbox lock on %s; try again", root)
+		}
 		if err != nil {
 			return err
 		}
