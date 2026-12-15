@@ -260,6 +260,43 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 	}
 }
 
+// Issue #2481: recovery replaced a Pi pane before discovering that the
+// bridge needed to confirm the saved conversation had never reported.
+func TestExitedPiSeatRequiresBridgeBeforeRecovery(t *testing.T) {
+	const id = "3b3d8b96-c4e1-4179-8039-66951ada578c"
+	ticket := launch.ExecutionTicket{
+		SessionRoot: secureTempDirForTest(t), Handle: "worker", Provider: launch.PiProvider,
+		Backend: launch.LauncherRex, ConversationID: id, State: launch.ExecutionAcknowledged,
+	}
+	if err := json.Unmarshal([]byte(`{"rex_seat":{"holder":{"pid":42}}}`), &ticket); err != nil {
+		t.Fatal(err)
+	}
+	previous := cliVersion
+	cliVersion = "v0.270.0"
+	t.Cleanup(func() { cliVersion = previous })
+	requireRefusal := func() {
+		t.Helper()
+		_, err := checkManagedSeatRuntime(ticket, launch.SeatExited)
+		if err == nil || !strings.Contains(err.Error(), "AMQ Pi bridge") ||
+			!strings.Contains(err.Error(), "pi install git:github.com/avivsinai/agent-message-queue@v0.270.0") {
+			t.Fatalf("exited Pi seat without a bridge report: %v", err)
+		}
+	}
+	requireRefusal()
+	dir := filepath.Join(ticket.SessionRoot, "agents", ticket.Handle, "extensions", "pi-bridge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	requireRefusal()
+	report := fmt.Sprintf(`{"protocol":"amq:pi-bridge:v1","pid":42,"live":false,"session_id":%q}`, id)
+	if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), []byte(report), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err != nil {
+		t.Fatalf("exited Pi seat with a shutdown report: %v", err)
+	}
+}
+
 // Regression (codex-lead review of c55493c7, finding 4): fresh seat operations
 // and exited-seat vacancy checks must not reject non-ResumeProven providers
 // such as Codex on Rex before inspecting holder and wake evidence.
