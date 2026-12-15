@@ -131,7 +131,8 @@ vm.createContext(context);
   if (!retry.hidden || !output.hidden || requests.length !== 3) throw new Error("Ask again did not reset only the browser state");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("coder-removal page behavior: %v\n%s", err, out)
 	}

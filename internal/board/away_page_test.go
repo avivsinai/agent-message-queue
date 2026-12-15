@@ -66,7 +66,8 @@ vm.createContext(context);
   if (context.reloads !== 2) throw new Error("committed return action did not reload");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("away start control: %v\n%s", err, out)
 	}
