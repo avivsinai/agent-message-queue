@@ -206,6 +206,45 @@ func TestAwayStartAtCapOfNeededPeriodsKeepsHistory(t *testing.T) {
 	}
 }
 
+// Periods stored before identifiers existed cannot be returned with an empty
+// id. The next full write gives each a unique id that later writes keep.
+func TestAwayLegacyPeriodsGetIDsOnFullWrite(t *testing.T) {
+	store := newLockTestStore(t)
+	now := time.Now().UTC()
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.AwayPeriods = []AwayPeriod{{StartedAt: now.Add(-time.Hour), Until: now.Add(time.Hour)}}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReturnAway(t.Context(), ""); err == nil {
+		t.Fatal("an empty id ended a legacy period")
+	}
+	ids := make([]string, 2)
+	for i := range ids {
+		if err := store.update(t.Context(), func(*Snapshot) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		state, err := store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = state.AwayPeriods[0].ID
+	}
+	if ids[0] == "" || ids[0] != ids[1] {
+		t.Fatalf("legacy period ids after two full writes = %q", ids)
+	}
+	if err := store.ReturnAway(t.Context(), ids[0]); err != nil {
+		t.Fatalf("return with the migrated id: %v", err)
+	}
+}
+
 func TestAwayHistoryIsBounded(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	periods := make([]AwayPeriod, maxAwayPeriods+1)
