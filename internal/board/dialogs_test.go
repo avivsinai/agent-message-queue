@@ -220,6 +220,56 @@ func TestAttachDialogsKeepsUnmatchedParentPrompt(t *testing.T) {
 	}
 }
 
+func TestAttachDialogsDedupesOnlyExactScopedPrompt(t *testing.T) {
+	now := time.Now().UTC()
+	question := func(id, prompt string) DialogItem {
+		req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: id, FreeText: true,
+			OpenedAt: now.Add(-10 * time.Minute), PromptID: prompt, Options: []dialog.Option{{N: 1, Label: "One"}}}
+		return DialogItem{ID: req.ID, SeatSession: "scope", SeatHandle: "agent", Request: req, Digest: "sha256:digest"}
+	}
+	terminal := func(id, prompt string) DialogItem {
+		item := question(id, prompt)
+		item.Request.Kind = ""
+		return item
+	}
+	seat := func(session, prompt string) OwnerItem {
+		return OwnerItem{ID: "dialog/" + session + "/agent", Kind: "prompt", Title: "terminal " + session, Blocking: true, dialogPromptID: prompt}
+	}
+	t.Run("different prompt IDs on one seat", func(t *testing.T) {
+		model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{seat("scope", "p-one")}}}
+		AttachDialogs(&model, []DialogItem{terminal("terminal", "p-one"), question("question", "p-two")})
+		if len(model.Inbox.Items) != 2 {
+			t.Fatalf("different prompt IDs were deduped: %+v", model.Inbox.Items)
+		}
+	})
+	t.Run("missing prompt ID keeps both", func(t *testing.T) {
+		model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{seat("scope", "p-one")}}}
+		AttachDialogs(&model, []DialogItem{terminal("terminal", ""), question("question", "p-one")})
+		if len(model.Inbox.Items) != 2 {
+			t.Fatalf("missing prompt ID hid a card: %+v", model.Inbox.Items)
+		}
+	})
+	t.Run("same prompt ID on two seats", func(t *testing.T) {
+		model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{seat("one", "p-same"), seat("two", "p-same")}}}
+		first := terminal("terminal", "p-same")
+		first.SeatSession = "one"
+		second := question("question", "p-same")
+		second.SeatSession = "two"
+		AttachDialogs(&model, []DialogItem{first, second})
+		if len(model.Inbox.Items) != 2 {
+			t.Fatalf("same prompt ID on different seats was deduped: %+v", model.Inbox.Items)
+		}
+		var terminalKept, answerable bool
+		for _, item := range model.Inbox.Items {
+			terminalKept = terminalKept || item.ID == "dialog/one/agent"
+			answerable = answerable || item.dialog != nil
+		}
+		if !terminalKept || !answerable {
+			t.Fatalf("scoped prompts missing: %+v", model.Inbox.Items)
+		}
+	})
+}
+
 func TestAttachDialogsShowsSessionForRepeatedHandles(t *testing.T) {
 	now := time.Now().UTC()
 	model := Model{GeneratedAt: now, Config: DefaultConfig()}

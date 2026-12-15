@@ -18,7 +18,9 @@ import (
 )
 
 const boardDialogFileMax = 256 << 10
-const dialogTerminalReason = "answer in terminal"
+
+// DialogTerminalReason is the fixed public reason for a terminal-only card.
+const DialogTerminalReason = "answer in terminal"
 
 // DialogItem is server-only dialog evidence. It never enters a board JSON or
 // HTML model: AttachDialogs copies only the card facts and private write route.
@@ -78,7 +80,7 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 			continue
 		}
 		terminal := func() {
-			items = append(items, DialogItem{ID: id, TerminalReason: dialogTerminalReason})
+			items = append(items, DialogItem{ID: id, TerminalReason: DialogTerminalReason})
 		}
 		phase, _, _, _, err := dialog.Lookup(dir, id)
 		if err != nil {
@@ -118,10 +120,9 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 // stay in the server-only DialogItem.
 func AttachDialogs(m *Model, items []DialogItem) {
 	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool { return strings.HasPrefix(it.ID, "agent-dialog/") })
-	seatPrompts, prompts := map[string]string{}, map[string]bool{}
+	seatPrompts := map[string]string{}
 	for _, it := range m.Inbox.Items {
 		seatPrompts[it.ID] = it.dialogPromptID
-		prompts[it.dialogPromptID] = it.dialogPromptID != ""
 	}
 	handleCounts := map[string]int{}
 	for _, item := range items {
@@ -129,7 +130,6 @@ func AttachDialogs(m *Model, items []DialogItem) {
 	}
 	cards := make([]OwnerItem, 0, len(items))
 	replaceIDs := map[string]bool{}
-	replacePrompts := map[string]bool{}
 	for _, item := range items {
 		if dialog.External(item.Request) || item.Request.ToolCallID != "" {
 			continue
@@ -144,12 +144,11 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		card := dialogOwnerItemFromRequest(item)
 		if card.dialog == nil {
 			// A terminal-only dialog keeps every unmatched prompt card.
-			if exactSeat || item.Request.PromptID != "" && prompts[item.Request.PromptID] {
+			if exactSeat {
 				continue
 			}
 		} else {
 			replaceIDs[seat] = exactSeat
-			replacePrompts[item.Request.PromptID] = item.Request.PromptID != ""
 		}
 		if item.SeatSession != "" && handleCounts[item.SeatHandle] > 1 {
 			card.From = item.SeatHandle + " (" + item.SeatSession + ")"
@@ -157,7 +156,7 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		cards = append(cards, card)
 	}
 	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool {
-		return replaceIDs[it.ID] || it.dialogPromptID != "" && replacePrompts[it.dialogPromptID]
+		return replaceIDs[it.ID]
 	})
 	m.Inbox.Items = append(m.Inbox.Items, cards...)
 	sortOwnerItems(m.Inbox.Items)
@@ -202,7 +201,7 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 		Kind:     "prompt",
 		Title:    "Agent dialog needs a terminal answer",
 		Summary:  "The board could not verify an open answerable request. Answer in terminal.",
-		NoAnswer: dialogTerminalReason,
+		NoAnswer: DialogTerminalReason,
 		Since:    item.Request.OpenedAt,
 		Blocking: item.TerminalReason == "",
 		From:     from,
@@ -213,7 +212,7 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 	req := item.Request
 	class := dialog.ClassifyBoardRequest(req)
 	if req.ID != item.ID || class == dialog.BoardAnswerTerminal {
-		return dialogOwnerItemFromRequest(DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: dialogTerminalReason})
+		return dialogOwnerItemFromRequest(DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
 	}
 	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: item.Digest, Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
 	if class == dialog.BoardAnswerQuestion {

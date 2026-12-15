@@ -44,14 +44,7 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 			req := row.req
 			req.ID, req.OpenedAt, req.PID = dialog.NewID(), time.Now().UTC().Add(-time.Hour), os.Getpid()
 			dir := t.TempDir()
-			for _, child := range []string{"requests", "answers", "decisions", "resolved", "events"} {
-				if err := os.MkdirAll(filepath.Join(dir, child), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := dialog.Open(dir, req); err != nil {
-				t.Fatal(err)
-			}
+			openBoardAnswerDialog(t, dir, req)
 			raw, err := os.ReadFile(filepath.Join(dir, "requests", req.ID+".json"))
 			if err != nil {
 				t.Fatal(err)
@@ -107,14 +100,7 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 func TestBoardAnswerEnforcesEncodedFileLimit(t *testing.T) {
 	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, Text: "Why?", FreeText: true, OpenedAt: time.Now().UTC(), PID: os.Getpid()}
 	dir := t.TempDir()
-	for _, child := range []string{"requests", "answers", "decisions", "resolved", "events"} {
-		if err := os.MkdirAll(filepath.Join(dir, child), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := dialog.Open(dir, req); err != nil {
-		t.Fatal(err)
-	}
+	openBoardAnswerDialog(t, dir, req)
 	raw, err := os.ReadFile(filepath.Join(dir, "requests", req.ID+".json"))
 	if err != nil {
 		t.Fatal(err)

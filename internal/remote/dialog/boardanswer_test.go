@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
@@ -44,6 +45,14 @@ func openBoardAnswerDialog(t *testing.T, dir string, req dialog.Request) string 
 	}
 	if req.Kind == dialog.HistoryKindPermission && req.Tool == "" {
 		req.Tool = "Bash"
+	}
+	if req.Session == "" {
+		req.Session = "native-session"
+	}
+	t.Setenv(binding.EnvPath, filepath.Join(dir, "binding.json"))
+	name := filepath.Base(dir)
+	if err := binding.WriteNamed(binding.Binding{Name: name, Root: dir, Target: req.Harness + ":target", Harness: req.Harness, NativeSession: req.Session, BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
+		t.Fatal(err)
 	}
 	if len(req.Options) == 0 {
 		if req.Kind == dialog.HistoryKindPermission {
@@ -94,6 +103,42 @@ func TestWriteBoardAnswerRecordsOrdinaryChoices(t *testing.T) {
 }
 
 // Board review: approval and every one-way answer fail by type before exclusive create.
+func TestWriteBoardAnswerRechecksNativeBinding(t *testing.T) {
+	for _, mismatch := range []string{"unreadable", "harness", "session"} {
+		t.Run(mismatch, func(t *testing.T) {
+			dir := t.TempDir()
+			req := dialog.Request{Harness: "claude", Session: "same-session", Kind: dialog.HistoryKindPermission, Tool: "Bash", Text: "run ls",
+				Options: []dialog.Option{{N: 1, Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+			id := openBoardAnswerDialog(t, dir, req)
+			name := filepath.Base(dir)
+			if mismatch == "unreadable" {
+				path, err := binding.FilePath(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				bound := binding.Binding{Name: name, Root: dir, Target: "claude:target", Harness: "claude", NativeSession: "same-session", BoundAt: "2026-12-15T00:00:00Z"}
+				if mismatch == "harness" {
+					bound.Harness = "codex"
+				} else {
+					bound.NativeSession = "other-session"
+				}
+				if err := binding.WriteNamed(bound); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: 2}, time.Now().UTC())
+			if !errors.Is(err, dialog.ErrBoardDialogChanged) {
+				t.Fatalf("binding %s error = %v; want changed", mismatch, err)
+			}
+			requireNoBoardAnswer(t, dir, id)
+		})
+	}
+}
+
 func TestWriteBoardAnswerRefusesApprovalAndOneWayByType(t *testing.T) {
 	allow := []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}
 	for _, tc := range []struct {

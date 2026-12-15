@@ -48,7 +48,7 @@ func TestDialogCardsSkipsUnreadableBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := dialog.Open(goodDir, dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion,
+	if err := dialog.Open(goodDir, dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "session-z-good", Kind: dialog.HistoryKindQuestion,
 		Text: "Good question", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, Options: []dialog.Option{{N: 1, Label: "Yes"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +58,42 @@ func TestDialogCardsSkipsUnreadableBinding(t *testing.T) {
 	}
 	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "Good question" || !model.Inbox.DialogsUnavailable {
 		t.Fatalf("cards or reading warning = %+v; want healthy question and incomplete notice", model.Inbox)
+	}
+}
+
+func TestDialogCardsBindingIdentityMismatchIsTerminalOnly(t *testing.T) {
+	for _, mismatch := range []string{"harness", "session"} {
+		t.Run(mismatch, func(t *testing.T) {
+			base := t.TempDir()
+			t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+			writeNativeDialogBinding(t, "bound", base)
+			dir, err := dialog.DirFor("bound")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "session-bound", Kind: dialog.HistoryKindQuestion,
+				Text: "Wrong identity", OpenedAt: now.Add(-10 * time.Minute), FreeText: true, Options: []dialog.Option{{N: 1, Label: "Yes"}}}
+			if mismatch == "harness" {
+				req.Harness = "codex"
+				req.Tool = "request_user_input"
+			} else {
+				req.Session = "other-session"
+			}
+			if err := dialog.Open(dir, req); err != nil {
+				t.Fatal(err)
+			}
+			model := verifiedDialogSourceModel(base, now)
+			if err := dialogCards(t.Context(), &model, now); err != nil {
+				t.Fatal(err)
+			}
+			if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].NoAnswer != board.DialogTerminalReason {
+				t.Fatalf("identity mismatch produced an answerable card: %+v", model.Inbox.Items)
+			}
+			if _, ok := board.SelectDialog(model, model.Inbox.Items[0].ID); ok {
+				t.Fatal("identity mismatch has a board write route")
+			}
+		})
 	}
 }
 

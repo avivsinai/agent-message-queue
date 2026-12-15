@@ -40,7 +40,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: kind, Text: "Which database?", OpenedAt: now.Add(-10 * time.Minute), FreeText: true,
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Session: "http-session", Kind: kind, Text: "Which database?", OpenedAt: now.Add(-10 * time.Minute), FreeText: true,
 		Options: []dialog.Option{{N: 1, Label: "Postgres"}, {N: 2, Label: "SQLite"}}}
 	if kind == dialog.HistoryKindPermission {
 		req.Text = "$ private-tool-input"

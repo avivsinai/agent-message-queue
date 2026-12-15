@@ -57,6 +57,9 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 		for i := range rows {
 			rows[i].Binding = bound.name
 			rows[i].SeatSession = bound.queueSession
+			if rows[i].TerminalReason == "" && (rows[i].Request.Harness != bound.harness || rows[i].Request.Session != bound.session) {
+				rows[i].TerminalReason = board.DialogTerminalReason
+			}
 		}
 		items = append(items, rows...)
 	}

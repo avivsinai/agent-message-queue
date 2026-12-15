@@ -27,7 +27,7 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("AM_ROOT", root)
 	t.Setenv("AM_ME", "agent")
-	if err := binding.WriteNamed(binding.Binding{Name: "proj", Carrier: binding.CarrierMailbox, Root: root, Handle: "agent", BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
+	if err := binding.WriteNamed(binding.Binding{Name: "proj", Root: root, Target: "claude:proj", Harness: "claude", NativeSession: "s-1", BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := dialog.DirFor("proj")

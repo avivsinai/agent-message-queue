@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
 var (
@@ -173,6 +174,12 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 	}
 	if RequestDigest(raw) != requestDigest {
 		return fmt.Errorf("request digest differs: %w", ErrBoardDialogChanged)
+	}
+	bound, bindingErr := binding.ReadNamed(filepath.Base(dir))
+	if req.Session == "" || bindingErr != nil || bound.Removed != "" ||
+		bound.Carrier != "" && bound.Carrier != binding.CarrierNative ||
+		bound.Harness != req.Harness || bound.NativeSession != req.Session {
+		return fmt.Errorf("dialog binding differs or is unavailable: %w", ErrBoardDialogChanged)
 	}
 	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) || !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
 		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
