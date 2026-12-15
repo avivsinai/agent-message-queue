@@ -74,7 +74,7 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writ
 // ReportPiPrompt reports typed pi input through the same discovery and
 // two-frame capture path as the Claude hook. It returns no text to pi and
 // never changes the input event.
-func ReportPiPrompt(root, sessionID, words string, deadline time.Time) {
+func ReportPiPrompt(root, sessionID, target, generation, words string, deadline time.Time) {
 	at := time.Now().UTC()
 	eventID, err := format.NewMessageID(at)
 	if err != nil {
@@ -82,7 +82,7 @@ func ReportPiPrompt(root, sessionID, words string, deadline time.Time) {
 	}
 	in := claude.PromptHookInput{SessionID: sessionID, Harness: "pi", Mode: "interactive", Words: words,
 		EventID: eventID, ObservedAt: at.Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(words)}
-	for _, ep := range remotepi.PromptEndpoints(root, sessionID) {
+	for _, ep := range remotepi.PromptEndpoints(root, sessionID, target, generation) {
 		reportPromptEndpoint(ep.StateDir, ep.Target, ep.Instance, in, "", io.Discard, io.Discard, deadline)
 	}
 }

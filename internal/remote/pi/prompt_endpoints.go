@@ -19,7 +19,7 @@ type PromptEndpoint struct {
 // PromptEndpoints returns the exact endpoint a live pi bridge publishes for
 // sessionID. The target, attachment generation, and native session are one
 // liveness record, so a mailbox handle alone never authorizes a prompt.
-func PromptEndpoints(root, sessionID string) []PromptEndpoint {
+func PromptEndpoints(root, sessionID, target, generation string) []PromptEndpoint {
 	if !harness.ValidPiSessionID(sessionID) {
 		return nil
 	}
@@ -40,8 +40,8 @@ func PromptEndpoints(root, sessionID string) []PromptEndpoint {
 			continue
 		}
 		live := liveBridgeForHandle(root, handle, now)
-		if !live.live || live.sessionID != sessionID || !validGeneration(live.gen) ||
-			live.promptTarget != "pi:"+handle || live.promptStateDir != filepath.Join(root, "extensions", "remote") {
+		if !live.live || live.sessionID != sessionID || live.gen != generation || !validGeneration(live.gen) ||
+			live.promptTarget != target || live.promptTarget != "pi:"+handle || live.promptStateDir != filepath.Join(root, "extensions", "remote") {
 			continue
 		}
 		return []PromptEndpoint{{StateDir: live.promptStateDir, Target: live.promptTarget, Instance: live.gen}}

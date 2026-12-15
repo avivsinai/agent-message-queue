@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// ShortSocketBase is the short, excluded parent for tests whose Unix endpoint
-// path must fit sun_path while remaining under the workspace scratch area.
-const ShortSocketBase = "/Users/aviv.s/workspace/agent-message-queue-wt-scratch"
-
 // ShortSocketDir returns <short> for a test that binds a Unix socket. An
 // empty <short>/.git marker uses the route package's existing Git-boundary
 // rule as this fixture's own ceiling. No shared state or production behavior

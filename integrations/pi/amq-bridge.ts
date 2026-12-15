@@ -725,7 +725,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			// and fail-open: no error or timeout changes the event.
 			if (b && event.text && b.sessionId) {
 				try {
-					const child = childProcess.execFile("amq-remote", ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId], {
+					const child = childProcess.execFile("amq-remote", ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", b.generation], {
 						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
 						stdio: ["pipe", "ignore", "ignore"],
 					}, () => {});

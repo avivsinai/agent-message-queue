@@ -17,7 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook --root ROOT --session ID"
+const piUsage = "Usage: amq-remote pi bridge-path | prompt-hook --root ROOT --session ID --target TARGET --generation ID"
 
 // piSubcommand hands out the pi extension built into this binary. A pi host
 // loads the file it prints, so the bridge always matches the amq-remote on
@@ -53,14 +53,16 @@ func piPromptHook(args []string, stdin io.Reader) int {
 	fs.SetOutput(io.Discard)
 	root := fs.String("root", "", "AMQ root")
 	session := fs.String("session", "", "pi native session")
-	if fs.Parse(args) != nil || *root == "" || *session == "" || fs.NArg() != 0 {
+	target := fs.String("target", "", "exact originating pi target")
+	generation := fs.String("generation", "", "originating bridge generation")
+	if fs.Parse(args) != nil || *root == "" || *session == "" || *target == "" || *generation == "" || fs.NArg() != 0 {
 		return 0
 	}
 	words, err := io.ReadAll(io.LimitReader(stdin, instruction.MaxPromptBytes+1))
 	if err != nil || len(words) > instruction.MaxPromptBytes {
 		return 0
 	}
-	ReportPiPrompt(*root, *session, string(words), time.Now().Add(promptHookBudget))
+	ReportPiPrompt(*root, *session, *target, *generation, string(words), time.Now().Add(promptHookBudget))
 	return 0
 }
 

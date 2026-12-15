@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+const piCaptureGeneration = "01234567-0123-0123-0123-0123456789ab"
 const piCaptureSession = "2026-12-15T00-00-00-000Z_01234567-0123-0123-0123-0123456789ab"
 
 type piCaptureFixture struct {
@@ -33,11 +35,8 @@ type piCaptureFixture struct {
 
 func newPiCaptureFixture(t *testing.T, enabled bool) *piCaptureFixture {
 	t.Helper()
-	rootPath, err := os.MkdirTemp(testenv.ShortSocketBase, "p")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rootPath, err = filepath.EvalSymlinks(rootPath)
+	rootPath := testenv.ShortSocketDir(t, "p")
+	rootPath, err := filepath.EvalSymlinks(rootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +108,7 @@ func newPiCaptureFixture(t *testing.T, enabled bool) *piCaptureFixture {
 func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 	fixture := newPiCaptureFixture(t, true)
 	words := "pi owner typed exact text\nsecond line"
-	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession}, bytes.NewBufferString(words)); code != 0 {
+	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString(words)); code != 0 {
 		t.Fatalf("Pi prompt hook code = %d", code)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -118,13 +117,13 @@ func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if len(entries) == 1 {
-			id := entries[0].Name()[:len(entries[0].Name())-len(filepath.Ext(entries[0].Name()))]
+		if len(entries) == 1 && !strings.HasPrefix(entries[0].Name(), ".") {
+			id := strings.TrimSuffix(entries[0].Name(), filepath.Ext(entries[0].Name()))
 			record, err := instruction.Lookup(fixture.root, "", id)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if record.Words != words || !record.Verify().OwnerVerified || record.Capture.Source.Harness != "pi" || record.Capture.Source.Method != "input.interactive" {
+			if record.MessageID != id || record.ID != fixture.rootPath+"#"+id || record.Words != words || !record.Verify().OwnerVerified || record.Capture.Source.Harness != "pi" || record.Capture.Source.Method != "input.interactive" {
 				t.Fatalf("record = %#v, verification = %#v", record, record.Verify())
 			}
 			return
@@ -138,7 +137,7 @@ func TestPiPromptHookCapturesVerifiedInputEndToEnd(t *testing.T) {
 
 func TestPiPromptHookWithoutConsentWritesNoEvidence(t *testing.T) {
 	fixture := newPiCaptureFixture(t, false)
-	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession}, bytes.NewBufferString("must not be saved")); code != 0 {
+	if code := piPromptHook([]string{"--root", fixture.rootPath, "--session", piCaptureSession, "--target", "pi:lead", "--generation", piCaptureGeneration}, bytes.NewBufferString("must not be saved")); code != 0 {
 		t.Fatalf("Pi prompt hook code = %d", code)
 	}
 	entries, err := os.ReadDir(fsq.AgentOutboxSent(fixture.rootPath, thread.HumanHandle))

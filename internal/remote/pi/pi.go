@@ -1355,7 +1355,7 @@ func (a *Attachment) PromptInstance() string {
 	}
 	// This attachment is reached only through PromptEndpoints' exact root
 	// discovery; its target/generation must still be the same live record.
-	for _, endpoint := range PromptEndpoints(a.dir.root, live.sessionID) {
+	for _, endpoint := range PromptEndpoints(a.dir.root, live.sessionID, a.target, live.gen) {
 		if endpoint.Target == a.target && endpoint.Instance == live.gen && endpoint.StateDir == live.promptStateDir {
 			return live.gen
 		}
