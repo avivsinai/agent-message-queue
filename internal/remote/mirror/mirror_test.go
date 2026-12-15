@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -538,6 +539,39 @@ func TestFailedOnSwitchFencesItsDecision(t *testing.T) {
 	}
 	if applied || ModeOf(dir) != ModeOff {
 		t.Fatal("the decision whose timestamp write failed enabled on after repair")
+	}
+}
+
+func TestStampedOffFencesAnOlderSwitchRecord(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	decided := time.Now()
+	if err := SetMode("alpha", ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := decided.UTC().MarshalText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := decided.Add(-time.Minute).UTC().MarshalText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), switchedFile), older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), stamp, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := SwitchMode("alpha", ModeOn, decided)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied || ModeOf(dir) != ModeOff {
+		t.Fatal("the stamped off decision lost to an older switch record")
 	}
 }
 

@@ -848,19 +848,17 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 		if err != nil {
 			return err
 		}
-		// Fence older decisions before a markerless binding can expose on.
-		// Once on is already visible, keep it visible: only the decision
-		// timestamp needs rewriting. A protective off here would let a
-		// concurrent mirror tick end the running turn and drop queued events.
+		// Publish the stamped protective off atomically before any marker
+		// cleanup or decision rewrite. No failure can leave an empty marker
+		// whose filesystem mtime predates this attempted decision.
 		if mode != ModeOn || ModeOf(dir) != ModeOn {
-			if err := writeMode(dir, ModeOff); err != nil {
+			if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), stamp, 0o600); err != nil {
 				return err
 			}
-			// Persist the attempted decision on the protective marker before
-			// recording the switch. If the latter fails, the same signed
-			// decision cannot date after the marker's filesystem mtime and
-			// enable on after repair.
-			if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), stamp, 0o600); err != nil {
+			if err := writeMarker(dir, onFile, false); err != nil {
+				return err
+			}
+			if err := writeMarker(dir, legacyPeopleFile, false); err != nil {
 				return err
 			}
 		}
@@ -883,41 +881,41 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 	return applied, err
 }
 
-// switchedAt is when the current switch was decided. With no switchedFile
-// it is the decision recorded on the off marker, or the modification time of
-// a legacy empty marker. A decision time that cannot be read or parsed is an
-// error: no decision may be dated before it.
+// switchedAt returns the later valid decision recorded by the switch and
+// protective off. Failed replacements can leave either record older than the
+// other. Empty legacy off markers use mtime only when no switch record
+// survives. Invalid records fail closed.
 func switchedAt(dir string) (time.Time, error) {
-	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
-	if errors.Is(err, os.ErrNotExist) {
-		raw, err = fsq.ReadRegularNoFollowBounded(filepath.Join(dir, offFile), 64)
-		if errors.Is(err, os.ErrNotExist) {
-			return time.Time{}, nil
+	switchRaw, switchErr := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
+	if switchErr != nil && !errors.Is(switchErr, os.ErrNotExist) {
+		return time.Time{}, fmt.Errorf("mirror switch time: %w", switchErr)
+	}
+	offRaw, offErr := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, offFile), 64)
+	if offErr != nil && !errors.Is(offErr, os.ErrNotExist) {
+		return time.Time{}, fmt.Errorf("mirror switch fence: %w", offErr)
+	}
+	var switchTime, offTime time.Time
+	if switchErr == nil {
+		if err := switchTime.UnmarshalText(bytes.TrimSpace(switchRaw)); err != nil {
+			return time.Time{}, fmt.Errorf("mirror switch time: %w", err)
 		}
-		if err != nil {
+	}
+	switch {
+	case offErr == nil && len(bytes.TrimSpace(offRaw)) != 0:
+		if err := offTime.UnmarshalText(bytes.TrimSpace(offRaw)); err != nil {
 			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
 		}
-		if len(bytes.TrimSpace(raw)) != 0 {
-			var at time.Time
-			if err := at.UnmarshalText(bytes.TrimSpace(raw)); err != nil {
-				return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
-			}
-			return at, nil
-		}
+	case offErr == nil && switchErr != nil:
 		fi, err := os.Lstat(filepath.Join(dir, offFile))
 		if err != nil {
 			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
 		}
-		return fi.ModTime(), nil
+		offTime = fi.ModTime()
 	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("mirror switch time: %w", err)
+	if offTime.After(switchTime) {
+		return offTime, nil
 	}
-	var at time.Time
-	if err := at.UnmarshalText(bytes.TrimSpace(raw)); err != nil {
-		return time.Time{}, fmt.Errorf("mirror switch time: %w", err)
-	}
-	return at, nil
+	return switchTime, nil
 }
 
 func writeMode(dir string, mode Mode) error {
