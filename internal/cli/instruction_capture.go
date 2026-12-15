@@ -135,15 +135,5 @@ func runInstructionConfigure(args []string) error {
 }
 
 func enabledCaptureConflict(root *fsq.DeliveryRoot, candidate instruction.CaptureConfig) (string, error) {
-	configs, _, err := instruction.CaptureConfigs(root)
-	if err != nil {
-		return "", err
-	}
-	for _, cfg := range configs {
-		if cfg.Seat != candidate.Seat && cfg.Enabled && cfg.Harness == candidate.Harness &&
-			cfg.NativeSession == candidate.NativeSession && cfg.TargetID == candidate.TargetID && cfg.Instance == candidate.Instance {
-			return cfg.Seat, nil
-		}
-	}
-	return "", nil
+	return instruction.EnabledCaptureConflict(root, candidate)
 }

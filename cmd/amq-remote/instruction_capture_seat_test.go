@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,10 +117,28 @@ func TestCaptureIgnoresDisabledAndNonmatchingConfigs(t *testing.T) {
 	}
 }
 
+func writeRawDuplicateSeatConfig(t *testing.T, path, seat string) {
+	t.Helper()
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: seat,
+		RootNamespace: path, Harness: "claude", NativeSession: "native", TargetID: "cc-lead",
+		Instance: "instance", MaxRecords: 16, MaxAgeSeconds: 3600}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(path, "agents", seat, "extensions", "instructions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "capture.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCaptureRejectsDuplicateSeatBindingThroughProbe(t *testing.T) {
 	path := t.TempDir()
 	writeSeatCaptureConfig(t, path, "lead", "native", "cc-lead", "instance")
-	writeSeatCaptureConfig(t, path, "team-lead", "native", "cc-lead", "instance")
+	writeRawDuplicateSeatConfig(t, path, "team-lead")
 	var warnings bytes.Buffer
 	warningSet := captureWarnings(nil)
 	probe := ownerCaptureBinding(func(core.PromptReport) bool { return true }, path, &warnings, warningSet)
