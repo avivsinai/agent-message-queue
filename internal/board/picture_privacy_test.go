@@ -57,10 +57,15 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	for name, body := range map[string]string{
 		"relative": entry.Body,
 		"legacy":   "[image: /private/queue/agents/alice/remote-files/legacy.png]",
+		"inline":   "Before [image: agents/alice/remote-files/legacy.png] after",
+		"native":   `[image: C:\private\queue\agents\alice\remote-files\legacy.png]`,
 	} {
 		team := teamChatMessage(Message{Body: body}, teamMemberRef{})
-		if strings.Contains(team.Body, "agents/alice") || strings.Contains(team.Body, "/private/") || !strings.Contains(team.Body, "[picture attached]") {
-			t.Fatalf("%s team picture text = %q", name, team.Body)
+		view := (Snapshot{Messages: map[string]Message{"stored": {Body: body}}}).publicPictureView().Messages["stored"]
+		for face, text := range map[string]string{"team": team.Body, "snapshot": view.Body} {
+			if strings.Contains(text, "agents/alice") || strings.Contains(text, `agents\alice`) || strings.Contains(text, "/private/") || strings.Contains(text, "legacy.png") || !strings.Contains(text, "[picture attached]") {
+				t.Fatalf("%s %s picture text = %q", name, face, text)
+			}
 		}
 	}
 	legacySnapshot := Snapshot{Messages: map[string]Message{"legacy": {Derived: &MessageDerived{Summary: "Choose [image: /private/legacy.png] and [image: " + path + "]"}}}}

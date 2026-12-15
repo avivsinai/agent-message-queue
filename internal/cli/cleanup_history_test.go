@@ -472,9 +472,11 @@ func TestCleanupHistoryDeletesOnlyConfirmedEligibleFiles(t *testing.T) {
 }
 
 func TestCleanupHistoryKeepsTolerantStoredPictureReferences(t *testing.T) {
-	for name, reference := range map[string]string{
-		"inline historical": "/private/queue/agents/user/remote-files/legacy.png",
-		"native separators": `C:\private\queue\agents\user\remote-files\legacy.png`,
+	for name, body := range map[string]string{
+		"relative whole-line":        "[image: agents/user/remote-files/legacy.png]",
+		"legacy absolute whole-line": "[image: /private/queue/agents/user/remote-files/legacy.png]",
+		"inline historical":          "Before [image: agents/user/remote-files/legacy.png] after",
+		"native separators":          `[image: C:\private\queue\agents\user\remote-files\legacy.png]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := newCleanupMailboxRoot(t, reservedHumanHandle)
@@ -492,7 +494,7 @@ func TestCleanupHistoryKeepsTolerantStoredPictureReferences(t *testing.T) {
 			message := format.Message{Header: format.Header{
 				Schema: format.CurrentSchema, ID: "legacy", From: "alice", To: []string{reservedHumanHandle},
 				Kind: format.KindQuestion, Created: time.Now().UTC().Format(time.RFC3339Nano),
-			}, Body: "Before [image: " + reference + "] after"}
+			}, Body: body}
 			data, err := message.Marshal()
 			if err != nil {
 				t.Fatal(err)
