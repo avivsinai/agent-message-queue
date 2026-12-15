@@ -45,7 +45,7 @@ func captureFixture(t *testing.T) (*fsq.DeliveryRoot, string, CaptureConfig, Ter
 	return root, path, cfg, input
 }
 
-// #2585 review F2: neither writer starts with an enabled binding.
+// #2585 review: neither writer starts with an enabled binding.
 func TestWriteCaptureConfigSerializesDuplicateSeatRefusal(t *testing.T) {
 	root, _, cfg, _ := captureFixture(t)
 	off := cfg

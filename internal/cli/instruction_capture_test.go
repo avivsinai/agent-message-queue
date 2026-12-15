@@ -73,7 +73,7 @@ func TestInstructionConfigureAcceptsExactPiCapture(t *testing.T) {
 	}
 }
 
-// #2585 review F10: disable-then-move must remain available to the owner.
+// #2585 review: disable-then-move must remain available to the owner.
 func TestInstructionConfigureRefusesDuplicateSeatBinding(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)

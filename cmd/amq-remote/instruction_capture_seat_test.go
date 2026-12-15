@@ -169,7 +169,7 @@ func TestCaptureRejectsDuplicateSeatBindingThroughProbe(t *testing.T) {
 	}
 }
 
-// #2585 review F3: a recovered malformed seat must report a later recurrence.
+// #2585 review: a recovered malformed seat must report a later recurrence.
 func TestCaptureMalformedConfigIsLocalToSeatAndLoggedOnce(t *testing.T) {
 	path := t.TempDir()
 	writeSeatCaptureConfig(t, path, "lead", "native", "cc-lead", "instance")

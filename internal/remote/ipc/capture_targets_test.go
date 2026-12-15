@@ -31,7 +31,7 @@ func captureTestConnections(t *testing.T, server *Server, requests ...PromptRequ
 	return connections, peers
 }
 
-// #2585 review F10: a later probe must retain its target's generation.
+// #2585 review: a later probe must retain its target's generation.
 func TestCaptureProbeFromAnotherTargetDoesNotRevokeConnections(t *testing.T) {
 	server := &Server{}
 	first := captureTestRequest("target-a", "one", "native-a")
