@@ -336,7 +336,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "statusline":
 		return statusline(rest, stdin, stdout)
 	case "pi":
-		return piSubcommand(rest, stdout, stderr)
+		return piSubcommand(rest, stdin, stdout, stderr)
 	case "claude":
 		// Stop-hook bridge: the receiver subcommand is FAIL-OPEN by
 		// contract — exit 0 on ANY error, any parse failure, any panic —

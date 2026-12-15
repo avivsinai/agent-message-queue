@@ -595,6 +595,71 @@ func settleSessionQuestionInChat(t *testing.T, root string, h format.Header) {
 	}
 }
 
+// Reconciling an unchanged mailbox must not reopen every retained header;
+// replacing a file with identical size and mtime must invalidate its cache.
+func TestAskHeaderCacheSkipsUnchangedAndReadsReplacement(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().Add(-time.Minute)
+	id, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := format.Header{Schema: format.CurrentSchema, ID: id, From: "claude", To: []string{"user"},
+		Thread: "p2p/claude__user", Kind: format.KindQuestion, Subject: "When do we ship?",
+		Created: now.UTC().Format(time.RFC3339Nano)}
+	raw, err := (format.Message{Header: header, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fsq.AgentInboxNew(root, "claude"), id+".md")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * fsq.FileVersionSettle)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	var cache askHeaders
+	first, err := collectAskHeaders(root, now, cache)
+	if err != nil || first.HeaderReads != 1 {
+		t.Fatalf("first scan reads = %d, err = %v; want one header", first.HeaderReads, err)
+	}
+	cache.remember(first, root)
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	second, err := collectAskHeaders(root, now, cache)
+	if err != nil || second.HeaderReads != 0 {
+		t.Fatalf("unchanged scan reads = %d, err = %v; want zero headers", second.HeaderReads, err)
+	}
+	cache.remember(second, root)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := header
+	replaced.Subject = "When do we stop?"
+	raw, err = (format.Message{Header: replaced, Body: "Tomorrow?"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	third, err := collectAskHeaders(root, now, cache)
+	if err != nil || third.HeaderReads != 1 {
+		t.Fatalf("replacement scan reads = %d, err = %v; want one header", third.HeaderReads, err)
+	}
+	if len(third.Entries) != 1 || third.Entries[0].Subject != replaced.Subject {
+		t.Fatalf("replacement scan = %+v, want subject %q", third.Entries, replaced.Subject)
+	}
+}
+
 func TestAskShowsSettledInChat(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())
