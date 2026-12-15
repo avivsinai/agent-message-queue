@@ -83,9 +83,9 @@ func openFileAdapterTarget(dirfd int, name, path string) (int, error) {
 		_ = unix.Close(fd)
 		return -1, fmt.Errorf("file adapter target %q is owned by uid %d, want %d", path, stat.Uid, os.Geteuid())
 	}
-	if err := unix.Fchmod(fd, 0o600); err != nil {
+	if stat.Mode&0o111 != 0 {
 		_ = unix.Close(fd)
-		return -1, fmt.Errorf("chmod file adapter target %q: %w", path, err)
+		return -1, fmt.Errorf("file adapter target %q must not be an executable", path)
 	}
 	return fd, nil
 }
