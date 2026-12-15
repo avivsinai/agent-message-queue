@@ -82,9 +82,9 @@ func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	if err != nil || request.Status != Pending {
 		t.Fatalf("blocked visible publish changed state = %+v, %v", request, err)
 	}
-	privateOnly, _ := store.ResolveOwnerPrivate(id, call.ToolCallID, testTime.Add(3*time.Second))
+	privateOnly, privateErr := store.ResolveOwnerPrivate(id, call.ToolCallID, testTime.Add(3*time.Second))
 	if privateOnly.Decision == gate.Allow {
-		t.Fatalf("private-only resolution after rollback = %+v, %v", privateOnly, err)
+		t.Fatalf("private-only resolution after rollback = %+v, %v", privateOnly, privateErr)
 	}
 	first, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(4*time.Second))
 	if err != nil || first.Decision != gate.Allow {
@@ -148,9 +148,9 @@ func TestBoardApprovalOwnerKeyStateCannotRewriteProof(t *testing.T) {
 	if err := state.save(store.root); err != nil {
 		t.Fatal(err)
 	}
-	auth, _ := store.ResolveOwner(id, call.ToolCallID, testTime.Add(3*time.Second))
+	auth, resolveErr := store.ResolveOwner(id, call.ToolCallID, testTime.Add(3*time.Second))
 	if auth.Decision == gate.Allow {
-		t.Fatalf("owner-key state rewrite = %+v, %v", auth, err)
+		t.Fatalf("owner-key state rewrite = %+v, %v", auth, resolveErr)
 	}
 }
 
@@ -196,7 +196,6 @@ func TestRecordBoardApprovalConcurrentReplay(t *testing.T) {
 func TestRecordBoardApprovalSignoffCannotApproveAnotherRequest(t *testing.T) {
 	store, call, id, dir := pendingBoardRequest(t, false)
 	secondCall := call
-	secondCall.ToolCallID = "tool-2"
 	secondCall.Facts.Session = "session-2"
 	second, err := store.Prepare(secondCall, testTime.Add(time.Second))
 	if err != nil || second.Decision != gate.Ask {
@@ -223,12 +222,40 @@ func TestRecordBoardApprovalSignoffCannotApproveAnotherRequest(t *testing.T) {
 	rootBefore := actionGateTreeDigest(t, store.root.Base())
 	dialogBefore := actionGateTreeDigest(t, dir)
 	secondDialogBefore := actionGateTreeDigest(t, secondDir)
+	// A signoff cannot approve another request that uses the same tool-call ID.
 	auth, err := store.RecordBoardApproval(second.RequestID, secondCall.ToolCallID, proof, testTime.Add(3*time.Second))
 	if err == nil || auth.Decision != gate.Deny {
 		t.Fatalf("cross-request approval = %+v, %v", auth, err)
 	}
 	if actionGateTreeDigest(t, store.root.Base()) != rootBefore || actionGateTreeDigest(t, dir) != dialogBefore || actionGateTreeDigest(t, secondDir) != secondDialogBefore {
 		t.Fatal("cross-request approval wrote evidence")
+	}
+}
+
+func TestRecordBoardApprovalSignedDigestCannotBindAnotherDialog(t *testing.T) {
+	store, call, id, dir := pendingBoardRequest(t, false)
+	secondCall := call
+	secondCall.ToolCallID = "tool-2"
+	secondCall.Facts.Session = "session-2"
+	second, err := store.Prepare(secondCall, testTime.Add(time.Second))
+	if err != nil || second.Decision != gate.Ask {
+		t.Fatalf("second request = %+v, %v", second, err)
+	}
+	boardDialog(t, store, secondCall, second.RequestID, false)
+	firstProof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
+	if _, err := store.RecordBoardApproval(id, call.ToolCallID, firstProof, testTime.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	secondProof := boardApprovalProof(t, store, second.RequestID, secondCall, "board-approval-receipt", strings.Repeat("1", 64))
+	rootBefore := actionGateTreeDigest(t, store.root.Base())
+	dialogBefore := actionGateTreeDigest(t, dir)
+	// A correctly bound signoff cannot reuse a signed digest bound to another dialog.
+	auth, err := store.RecordBoardApproval(second.RequestID, secondCall.ToolCallID, secondProof, testTime.Add(4*time.Second))
+	if err == nil || auth.Decision != gate.Deny {
+		t.Fatalf("reused signed digest = %+v, %v", auth, err)
+	}
+	if actionGateTreeDigest(t, store.root.Base()) != rootBefore || actionGateTreeDigest(t, dir) != dialogBefore {
+		t.Fatal("reused signed digest wrote evidence")
 	}
 }
 

@@ -289,7 +289,7 @@ func recordBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, r
 		if err != nil {
 			return err
 		}
-		if boundDialog != dialogID {
+		if outcome == dialog.OutcomeAllowed && boundDialog != dialogID {
 			return fmt.Errorf("signed event is bound to another dialog")
 		}
 		wrote, err := dialog.WriteAnswer(dir, dialog.Answer{ID: dialogID, Option: option.N, By: dialog.ByBoard, At: at,
@@ -307,7 +307,7 @@ func recordBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, r
 	if err != nil {
 		return err
 	}
-	if boundDialog != dialogID {
+	if outcome == dialog.OutcomeAllowed && boundDialog != dialogID {
 		return fmt.Errorf("signed event is bound to another dialog")
 	}
 	if !found {
