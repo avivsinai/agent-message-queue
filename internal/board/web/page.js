@@ -1921,7 +1921,7 @@
   }
   var checking = false;
   function check() {
-    if (checking || (window.amqInboxKeys && window.amqInboxKeys.pending())) { return Promise.resolve(); }
+    if (checking) { return Promise.resolve(); }
     checking = true;
     return fetch("pane.json", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("read failed"); }
@@ -1931,6 +1931,8 @@
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
       if (overlayChanged) { clearOwnerOverlay(); }
+      // A pending answer keeps its card; the overlay still hides at once.
+      if (window.amqInboxKeys && window.amqInboxKeys.pending()) { stateText(""); return; }
       if (publicationError) {
         if (overlayChanged) {
           return updateSnapshot(model).then(function () { stateError(true); stateText(publicationError.detail); });

@@ -413,8 +413,8 @@ With live answer controls, the focused Inbox card supports these keys:
 
 Answers wait for `answer_hold` (default 15 s) before the page posts them.
 The hold names the answer, including a denial. Until it expires, nothing is
-sent, Undo needs no retract message, and snapshot polling waits so the hold
-stays visible. Live updates preserve an unchanged armed option; a changed
+sent, and Undo needs no retract message. Snapshot replacement waits so the
+hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
 option requires reselection and never falls back to the recommendation.
 Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
 Hiding the page flushes a hold with a typed `allow` effect once with

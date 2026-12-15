@@ -160,7 +160,8 @@ per-key overlay. See [Session routing and safety](session-routing.md).
 live Inbox holds an answer before posting it. The default is `15s`; `0s`
 sends at once. A negative, malformed, or above-`10m` value is refused and
 keeps the last good value. The hold is local: `z`, `Esc`, or Undo cancels
-before any request. Snapshot polling waits while a hold is pending. Hiding
+before any request. Snapshot replacement waits while a hold is pending;
+owner-instruction overlays still clear on the next poll. Hiding
 the page flushes a hold with a typed `allow` effect once with `keepalive`;
 one-way-door, denial, missing-effect, and unknown-effect holds cancel instead. Board sync and serve reload
 this setting with the rest of the board configuration, and an open page uses
