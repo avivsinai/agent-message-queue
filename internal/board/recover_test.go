@@ -3,6 +3,7 @@ package board
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,6 +21,27 @@ func writeRecoveryJournal(contents string) func(*testing.T, Store) {
 	}
 }
 
+func rewriteRecoverySnapshot(t *testing.T, store Store, change func(map[string]any)) {
+	t.Helper()
+	path := filepath.Join(store.Dir, "snapshot.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	change(snapshot)
+	raw, err = json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecoverInterruptedPublications(t *testing.T) {
 	for _, test := range []struct {
 		name           string
@@ -33,7 +55,11 @@ func TestRecoverInterruptedPublications(t *testing.T) {
 		{name: "journal append complete record", marker: "journal append pending\n", wantAction: RecoveryJournalKeep, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n"), wantGeneration: 2},
 		{name: "journal append partial tail", marker: "journal append pending\n", wantAction: RecoveryJournalRemove, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[")},
 		{name: "journal append keeps complete records", marker: "journal append pending\n", wantAction: RecoveryJournalTruncate, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n{\"generation\":3,\"ops\":["), wantGeneration: 2},
-		{name: "new base installed", marker: "new base pending: generation 1\n", wantAction: RecoveryJournalRemove, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n"), wantGeneration: 1},
+		{name: "new base installed", marker: "new base pending: generation 1\n", wantAction: RecoveryJournalRemove, prepare: writeRecoveryJournal("{\"generation\":1,\"ops\":[{\"p\":[\"generation\"],\"v\":1},{\"p\":[\"facts\"],\"v\":{}}]}\n")},
+		{name: "new base installed discards older journal", marker: "new base pending: generation 3\n", wantAction: RecoveryJournalRemove, prepare: func(t *testing.T, store Store) {
+			rewriteRecoverySnapshot(t, store, func(snapshot map[string]any) { snapshot["generation"] = 3 })
+			writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n")(t, store)
+		}, wantGeneration: 3},
 		{name: "new base not installed", marker: "new base pending: generation 2\n", wantAction: RecoveryJournalKeep},
 		{name: "durability uncertain", marker: "durability uncertain\n", wantAction: RecoveryJournalKeep},
 	} {
@@ -99,20 +125,26 @@ func TestInterruptedPublicationNamesRecoveryCommand(t *testing.T) {
 
 func TestRecoveryRefusalsKeepTheInterruptedPublicationUnchanged(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		marker  string
-		journal string
-		reason  string
+		name     string
+		marker   string
+		journal  string
+		snapshot func(map[string]any)
+		reason   string
 	}{
 		{name: "extra marker line", marker: "new base pending: generation 1\nextra\n", journal: "stale\n", reason: "unknown_marker"},
 		{name: "noncanonical generation", marker: "new base pending: generation 01\n", journal: "stale\n", reason: "unknown_marker"},
 		{name: "invalid retained journal", marker: "durability uncertain\n", journal: "not json\n", reason: "retained_publication_invalid"},
 		{name: "new base does not discard an invalid retained journal", marker: "new base pending: generation 1\n", journal: "stale journal\n", reason: "retained_publication_invalid"},
+		{name: "new base does not discard a newer journal", marker: "new base pending: generation 1\n", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n", reason: "retained_publication_invalid"},
+		{name: "durability uncertain validates snapshot schema", marker: "durability uncertain\n", snapshot: func(snapshot map[string]any) { snapshot["schema"] = "invalid" }, reason: "retained_publication_invalid"},
 		{name: "journal does not continue snapshot", marker: "journal append pending\n", journal: "{\"generation\":3,\"ops\":[]}\n", reason: "retained_publication_invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store, _ := acquisitionTestStore(t)
 			writeRecoveryJournal(test.journal)(t, store)
+			if test.snapshot != nil {
+				rewriteRecoverySnapshot(t, store, test.snapshot)
+			}
 			marker := []byte(test.marker)
 			markerPath := filepath.Join(store.Dir, "write-pending")
 			if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
@@ -186,6 +218,30 @@ func TestRecoverFinalSyncFailureRestoresDurabilityMarker(t *testing.T) {
 				t.Fatalf("recovery error = %v; restored marker = %q, %v; want %q", err, marker, readErr, test.wantMarker)
 			}
 		})
+	}
+}
+
+func TestRecoverKeepSyncsBeforeMarkerRemoval(t *testing.T) {
+	store, _ := acquisitionTestStore(t)
+	markerPath := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(markerPath, []byte("durability uncertain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("sync failed")
+	restore := fsq.SetPackageSyncDirFaultForTest(func(dir string) error {
+		if dir == store.Dir {
+			return failure
+		}
+		return nil
+	})
+	defer restore()
+	_, err := store.RecoverPublication(context.Background(), true)
+	if !errors.Is(err, failure) {
+		t.Fatalf("recovery error = %v, want sync failure", err)
+	}
+	marker, readErr := os.ReadFile(markerPath)
+	if readErr != nil || string(marker) != "durability uncertain\n" {
+		t.Fatalf("sync failure changed marker: %q, %v", marker, readErr)
 	}
 }
 

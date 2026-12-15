@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,7 +66,7 @@ func (s Store) RecoverPublication(ctx context.Context, apply bool) (Recovery, er
 			return refuseRecovery("marker_unreadable", err)
 		}
 		result = Recovery{Marker: strings.TrimSpace(string(marker)), Apply: apply}
-		plan, err := s.recoveryPlan(marker)
+		plan, err := s.recoveryPlan(ctx, marker)
 		if err != nil {
 			return err
 		}
@@ -94,7 +95,7 @@ func (s Store) RecoverPublication(ctx context.Context, apply bool) (Recovery, er
 	return result, nil
 }
 
-func (s Store) recoveryPlan(marker []byte) (recoveryPlan, error) {
+func (s Store) recoveryPlan(ctx context.Context, marker []byte) (recoveryPlan, error) {
 	const newBasePrefix = "new base pending: generation "
 	plan := recoveryPlan{journalAction: RecoveryJournalKeep}
 	base, journal, err := s.recoveryPublication()
@@ -102,6 +103,7 @@ func (s Store) recoveryPlan(marker []byte) (recoveryPlan, error) {
 		return recoveryPlan{}, err
 	}
 	generation := uint64(0)
+	newBasePending := false
 	switch {
 	case string(marker) == "journal append pending\n":
 		if len(journal) > 0 && journal[len(journal)-1] != '\n' {
@@ -115,6 +117,7 @@ func (s Store) recoveryPlan(marker []byte) (recoveryPlan, error) {
 			}
 		}
 	case strings.HasPrefix(string(marker), newBasePrefix) && strings.HasSuffix(string(marker), "\n"):
+		newBasePending = true
 		number := strings.TrimSuffix(strings.TrimPrefix(string(marker), newBasePrefix), "\n")
 		generation, err = strconv.ParseUint(number, 10, 64)
 		if err != nil || generation == 0 || strconv.FormatUint(generation, 10) != number {
@@ -131,16 +134,62 @@ func (s Store) recoveryPlan(marker []byte) (recoveryPlan, error) {
 	if err := s.validatePublicationBase(head); err != nil {
 		return recoveryPlan{}, refuseRecovery("publication_identity", err)
 	}
-	publication := rawPublication{base: base, journal: journal}
-	if _, err := publication.document(publication.content(), true); err != nil {
-		return recoveryPlan{}, refuseRecovery("retained_publication_invalid", err)
-	}
-	if head.Generation == generation {
+	if newBasePending && head.Generation == generation {
+		if len(journal) > 0 {
+			lastGeneration, err := retainedJournalGeneration(journal)
+			if err != nil {
+				return recoveryPlan{}, refuseRecovery("retained_publication_invalid", err)
+			}
+			if lastGeneration > head.Generation {
+				return recoveryPlan{}, refuseRecovery("retained_publication_invalid", fmt.Errorf("journal generation %d is newer than installed base generation %d", lastGeneration, head.Generation))
+			}
+		}
 		plan.journalAction = RecoveryJournalRemove
-		journal = nil
+		plan.journal = nil
+		if err := s.validateRecoveredPublication(ctx, rawPublication{base: base}); err != nil {
+			return recoveryPlan{}, err
+		}
+		return plan, nil
+	}
+	if err := s.validateRecoveredPublication(ctx, rawPublication{base: base, journal: journal}); err != nil {
+		return recoveryPlan{}, err
 	}
 	plan.journal = journal
 	return plan, nil
+}
+
+// retainedJournalGeneration parses a superseded base's journal without
+// replaying it onto the newly installed base. Only a journal wholly at or
+// below the installed generation is obsolete; newer data must be preserved.
+func retainedJournalGeneration(journal []byte) (uint64, error) {
+	lastGeneration := uint64(0)
+	for rest := journal; len(rest) > 0; {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
+			return 0, errors.New("board journal ends in a partial record")
+		}
+		var record journalRecord
+		if err := json.Unmarshal(rest[:i], &record); err != nil {
+			return 0, fmt.Errorf("board journal record unreadable: %w", err)
+		}
+		if record.Generation == 0 || (lastGeneration != 0 && record.Generation != lastGeneration+1) {
+			return 0, fmt.Errorf("board journal generation %d does not follow %d", record.Generation, lastGeneration)
+		}
+		lastGeneration = record.Generation
+		rest = rest[i+1:]
+	}
+	return lastGeneration, nil
+}
+
+func (s Store) validateRecoveredPublication(ctx context.Context, publication rawPublication) error {
+	doc, err := publication.document(publication.content(), true)
+	if err != nil {
+		return refuseRecovery("retained_publication_invalid", err)
+	}
+	if _, err := s.readParsed(ctx, doc, nil, false); err != nil {
+		return refuseRecovery("retained_publication_invalid", err)
+	}
+	return nil
 }
 
 func (s Store) recoveryPublication() ([]byte, []byte, error) {
@@ -169,10 +218,8 @@ func (s Store) applyRecovery(plan recoveryPlan) error {
 			return err
 		}
 	}
-	if plan.journalAction != RecoveryJournalKeep {
-		if err := fsq.SyncDir(s.Dir); err != nil {
-			return err
-		}
+	if err := fsq.SyncDir(s.Dir); err != nil {
+		return err
 	}
 	return os.Remove(filepath.Join(s.Dir, "write-pending"))
 }
