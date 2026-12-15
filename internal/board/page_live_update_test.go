@@ -63,6 +63,9 @@ function launchRow(view) {
   return row;
 }
 let currentViews = [];
+const ownerSection = element({id:"view-instructions", innerHTML:"private owner words"});
+Object.defineProperty(ownerSection, "innerHTML", {get(){return this.textContent;}, set(value){this.textContent = value;}});
+let failPage = false, pageOverlayOverride = "";
 function view(title) {
   let node;
   node = element({id:"view-flow", dataset:{view:"flow", writeToken:title === "Old card" ? "old-token" : "new-token"}, title,
@@ -117,7 +120,7 @@ const nextDocument = {
   body:{dataset:{defaultView:"flow"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : [thirdView, thirdInbox]) : [];},
-  getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
+  getElementById(id){if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
   title:"demo · AMQ",
@@ -146,6 +149,7 @@ const document = {
     return [];
   },
   getElementById(id){
+    if (id === "view-instructions") return ownerSection;
     if (id === "content") return currentContent;
     if (id === "view-flow") return currentViews[0];
     if (id === "view-inbox") return currentViews[1];
@@ -180,7 +184,10 @@ const context = {
   fetch(url){
     fetches.push(url);
     if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:nextModel.generation, overlay_revision:nextModel.overlay_revision, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:nextModel.sources || []});}});
-    if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
+    if (url === "") {
+      if (failPage) return Promise.reject(new Error("HTML failed"));
+      return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
+    }
     throw new Error("unexpected fetch " + url);
   }
 };
@@ -252,6 +259,47 @@ vm.runInContext(SOURCE, context);
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 1, "an identical overlay refetched the full page");
+  ownerSection.innerHTML = "private owner words";
+  nextModel.overlay_revision = "overlay-failed";
+  failPage = true;
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "failed HTML was not attempted");
+  assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "failed HTML retained private DOM");
+  before = fetches.length;
+  ownerSection.innerHTML = "private owner words";
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "failed HTML revision was accepted prematurely");
+  assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "retry retained private DOM");
+  failPage = false;
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "HTML recovery did not refresh");
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 1, "recovered revision was not retained");
+  ownerSection.innerHTML = "private owner words";
+  nextModel.overlay_revision = "overlay-mismatch";
+  pageOverlayOverride = "wrong-overlay";
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "mismatched HTML was not attempted");
+  assert.strictEqual(ownerSection.innerHTML.includes("private owner words"), false, "mismatched HTML retained private DOM");
+  before = fetches.length;
+  ownerSection.innerHTML = "private owner words";
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "mismatched HTML revision was accepted prematurely");
+  pageOverlayOverride = "";
+  before = fetches.length;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(fetches.length, before + 2, "matched HTML recovery did not refresh");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

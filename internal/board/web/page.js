@@ -1808,6 +1808,10 @@
     stateError(false);
     stateText("");
   }
+  function clearOwnerOverlay() {
+    var section = document.getElementById("view-instructions");
+    if (section) { section.textContent = "Owner instructions not read."; }
+  }
   function updateSnapshot(model) {
     stateError(false); stateText("Updating snapshot…");
     return freshPage(model).then(function (page) { applyFreshPage(page, model); });
@@ -1823,6 +1827,7 @@
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
       var overlayChanged = (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
+      if (overlayChanged) { clearOwnerOverlay(); }
       if (publicationError) {
         if (overlayChanged) {
           return updateSnapshot(model).then(function () { stateError(true); stateText(publicationError.detail); });
