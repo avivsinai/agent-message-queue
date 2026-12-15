@@ -274,19 +274,56 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 	populated := pass(true, failed)
 	assertRows(true, 1)
 
-	// A degraded reload must not project the cached owner rows. Keep the
-	// publication interruption in place for the first GET, then recover in
-	// the same clock bucket with the correct unavailable owner state.
-	unavailable := pass(false, populated)
-	writePending := filepath.Join(store.Dir, "write-pending")
-	if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// A degraded reload must not project the cached owner rows. Exercise both
+	// an interrupted publication and a non-regular journal before the GET,
+	// then recover each in the same clock bucket.
+	unavailable := populated
+	for i, failure := range []string{"non-regular-journal", "write-pending"} {
+		if i > 0 {
+			populated = pass(true, unavailable)
+			assertRows(true, 1)
+		}
+		unavailable = pass(false, populated)
+		writePending := filepath.Join(store.Dir, "write-pending")
+		journal := filepath.Join(store.Dir, "journal.jsonl")
+		switch failure {
+		case "write-pending":
+			if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		case "non-regular-journal":
+			if _, err := os.Stat(journal); os.IsNotExist(err) {
+				if err := os.WriteFile(journal, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(journal, journal+".regular"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(journal, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertRows(false, 0)
+		switch failure {
+		case "write-pending":
+			if err := os.Remove(writePending); err != nil {
+				t.Fatal(err)
+			}
+		case "non-regular-journal":
+			if err := os.Remove(journal); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(journal+".regular", journal); err != nil {
+				t.Fatal(err)
+			}
+			unavailable, err = store.ReadPublication(t.Context(), unavailable)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertRows(false, 0)
 	}
-	assertRows(false, 0)
-	if err := os.Remove(writePending); err != nil {
-		t.Fatal(err)
-	}
-	assertRows(false, 0)
 	populated = pass(true, unavailable)
 	assertRows(true, 1)
 
