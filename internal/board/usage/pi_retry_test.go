@@ -26,6 +26,7 @@ func TestClassifyPiModelErrorDoesNotReadIncidentalSubstrings(t *testing.T) {
 		{"connection refused: invalid credentials", false},
 		{"rate limit exceeded by upstream connection", false},
 		{"socket broken", true},
+		{"The model provider could not be reached: no connection to the model service. Check your connection, then try again.", true},
 	} {
 		if got := retryableModelConnectionError(test.detail); got != test.retry {
 			t.Errorf("classify(%q) retry = %v, want %v", test.detail, got, test.retry)
@@ -44,8 +45,9 @@ func TestClassifyPiModelErrorSeesPastDisplayLimit(t *testing.T) {
 	}
 }
 
-// An intermediate row hides an old final error, but does not affirm a
-// completed turn. Only a final successful assistant stop does that.
+// A new turn does not resolve an old connection failure, and it does not affirm
+// a completed turn. Only a final successful assistant stop does that. A
+// bookkeeping row after the failure changes nothing (agent-message-queue-syjg).
 func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 	home := CanonicalHome(t.TempDir())
 	path := filepath.Join(home, "sessions", "--work-demo--", "2026-10-22T11-00-00-000Z_aaaaaaaa-0000-4000-8000-000000000001.jsonl")
@@ -56,10 +58,12 @@ func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 		last     string
 		complete bool
 		present  bool
+		inFlight bool
 	}{
-		{"completed", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","model":"example","stopReason":"stop"}}`, true, true},
-		{"intermediate user", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"user","content":[]}}`, false, false},
-		{"tool use", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","stopReason":"toolUse"}}`, false, false},
+		{"completed", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","model":"example","stopReason":"stop"}}`, true, true, false},
+		{"intermediate user", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"user","content":[]}}`, false, true, true},
+		{"bookkeeping", `{"type":"custom","timestamp":"2026-10-22T11:00:01Z","data":{"role":"assistant"}}`, false, true, false},
+		{"tool use", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","stopReason":"toolUse"}}`, false, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -70,7 +74,7 @@ func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 			}
 			report := Read(Config{Homes: map[string][]string{Pi: {filepath.Dir(home)}}, SessionFiles: map[string][]string{Pi: {path}}}, testNow, demoRoots, Mapping{{Harness: Pi, ID: "seat"}: {Session: "s1", Handle: "worker"}})
 			stop, ok := report.PiModelStops[path]
-			if ok != test.present || stop.Completed != test.complete || stop.Retry {
+			if ok != test.present || stop.Completed != test.complete || stop.Retry != (test.present && !test.complete) || stop.InFlight != test.inFlight {
 				t.Fatalf("stop = %#v, ok=%v, want completed=%v present=%v", stop, ok, test.complete, test.present)
 			}
 			if test.complete && (stop.Model != "example" || stop.At.Format(time.RFC3339) != "2026-10-22T11:00:01Z") {
