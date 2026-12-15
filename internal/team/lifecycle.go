@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -52,6 +53,10 @@ func ReadRecord(rootPath, name string) (Record, error) {
 func CheckLaunchAllowed(rootPath, session string) error {
 	if err := fsq.ValidateHandle(session); err != nil {
 		return err
+	}
+	// A symlinked session root keeps the real child's record and reservation.
+	if real, err := filepath.EvalSymlinks(filepath.Join(rootPath, session)); err == nil && fsq.ValidateHandle(filepath.Base(real)) == nil {
+		rootPath, session = filepath.Dir(real), filepath.Base(real)
 	}
 	root, err := openQueueRoot(rootPath)
 	if errors.Is(err, fs.ErrNotExist) {

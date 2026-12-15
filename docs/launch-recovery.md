@@ -107,9 +107,10 @@ removal. Both Apply creation paths validate it under that lock and return
 The existing-child Apply path validates the same reservation before launch.
 Ordinary `AcquireLease` also validates it under the launch interlock, so direct
 reconcile and seat operations keep the fence without a surviving child fact.
-It resolves the canonical child name and compares its physical identity with
-the pinned root, so a symlink alias cannot select another reservation name.
-The shared team launch preflight checks the same reservation for dry-run,
+Lease acquisition and the shared preflight resolve the canonical child name,
+so a symlink alias cannot select another reservation name. Lease acquisition
+also compares the child's physical identity with the pinned root. The shared
+team launch preflight checks the same reservation for dry-run,
 resume, and board creation paths. Direct `launchapi.Prepare` checks it in the
 launch package and returns `session_declared` without provider execution or
 filesystem mutation.

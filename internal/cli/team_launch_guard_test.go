@@ -291,3 +291,36 @@ func TestUnreadableRecordStopsLaunchBeforePlanning(t *testing.T) {
 		t.Fatalf("unreadable record changed launch state\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
+
+func TestBaseReservationStopsAliasDryRun(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	basePath := filepath.Join(project, defaultCoopRoot)
+	identity, err := fsq.SnapshotDeliveryRoot(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := fsq.OpenDeliveryRoot(basePath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteDeclaredReservation(base, "collab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(basePath, "alias")
+	if err := os.Symlink("collab", alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, _, err = captureEnvOutput(t, func() error {
+		return runLaunchEngine([]string{"--root", alias, "--dry-run", "--json"}, launchCLIOptions{})
+	})
+	want := "session collab has a declared team name reservation; launch into a new session"
+	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
+		t.Fatalf("alias dry run = %v, code=%d", err, GetExitCode(err))
+	}
+	if err := guardDeclaredTeamLaunch(basePath, "beta"); err != nil {
+		t.Fatalf("ordinary session preflight = %v", err)
+	}
+}

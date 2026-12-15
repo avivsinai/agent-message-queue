@@ -98,7 +98,7 @@ func CheckDeclaredReservation(root *fsq.DeliveryRoot, session string) error {
 	}
 	present, err := readDeclaration(root, DeclaredReservationPath(session), session)
 	if err != nil {
-		return declaredFactError(session, err)
+		return fmt.Errorf("session %s: declared reservation state cannot be read; fix permissions of %s: %v", session, filepath.Join(root.Base(), bindingDirectory), err)
 	}
 	if !present {
 		return nil
