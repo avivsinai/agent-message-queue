@@ -8,6 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROTOCOL = "amq:pi-bridge:v1";
 // BRIDGE_REVISION names the implementation rules the adapter relies on
@@ -34,7 +35,10 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // request stops an idle TUI with a clean editor and no extension prompt.
 // Revision 12 adds process- and generation-bound prompt provenance and the
 // live open-prompt count used to retain long dialog incidents for diagnosis.
-export const BRIDGE_REVISION = 12;
+// Revision 13 publishes the exact owner-input capture endpoint in liveness;
+// Observed TUI input reaches the agent before its bounded asynchronous observation.
+// The bridge holds words until its fixed sidecar helper proves exact consent.
+export const BRIDGE_REVISION = 13;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
 const DOORBELL_BUSY_REVISION = 9;
@@ -65,6 +69,7 @@ const DOORBELL_DONE_MAX = 128;
 // without one comes from an adapter that predates the revision fence and is
 // refused, so an old adapter cannot send work through this bridge.
 const MIN_ADAPTER_REVISION = 3;
+const PROMPT_HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), "amq-remote");
 
 const HEARTBEAT_MS = 2000;
 // OWNER_STALE_MS is how long a live liveness record keeps the mailbox for
@@ -175,6 +180,9 @@ type Bridge = {
 	ctx: ExtensionContext;
 	generation: string;
 	processStart?: string;
+	// captureObservers owns helpers waiting for consent. Teardown kills them
+	// before owner words can cross the bridge-to-helper boundary.
+	captureObservers: Set<childProcess.ChildProcess>;
 	surface: string;
 	// ready is true only after pi has an active model. Until then the wake
 	// must hold its doorbell instead of starting a session that cannot run it.
@@ -229,6 +237,8 @@ type Bridge = {
 	doorbell: { claimed: Map<string, number>; queued: { attempt: string; queuedAt: number; enqueued: boolean } | null; done: Set<string>; turn: string; agentEnded: boolean };
 	ownerNotice: { shown: boolean };
 	displaced: (b: Bridge) => void;
+	// endpointStateDir is the endpoint this bridge reports owner input to.
+	endpointStateDir: string;
 	// sessionId is pi's own session id; "" disables activity records.
 	sessionId: string;
 	// turn is the id of the open turn, "" outside one. turns counts turns.
@@ -714,8 +724,83 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	pi.on("agent_settled", (_event, ctx) => settleArms(pi, ctx));
 	// pi emits input before the run that the input starts.
 	pi.on("input", (event) => {
-		if (arms.size === 0) return undefined;
-		if (event.source === "interactive" && event.streamingBehavior === undefined) endTypedArms(pi);
+		if (arms.size > 0 && event.source === "interactive" && event.streamingBehavior === undefined) endTypedArms(pi);
+		if (event.source === "interactive") {
+			const b = bridge;
+			// Pi has already accepted this input. One helper consents its own
+			// exact-binding connection, prints ready, and only then receives words.
+			// Observation is asynchronous and fail-open: no error changes the event.
+			if (b && event.text && b.sessionId) {
+				try {
+					if (b.ctx.mode !== "tui" || !b.ctx.hasUI) return undefined;
+					const generation = b.generation;
+					let reported = false;
+					let phase: "consent" | "ready" | "submitted" | "refused" | "saved" = "consent";
+					let buffered = "";
+					const unknown = () => {
+						if (reported || bridge !== b) return;
+						reported = true;
+						try {
+							notify(b.ctx, "amq-bridge: owner-input capture outcome unknown; verify its evidence before treating it as recorded.");
+						} catch {
+							// Observation never changes input or escapes an async callback.
+						}
+					};
+					const child = childProcess.execFile(PROMPT_HELPER, ["pi", "prompt-hook", "--root", b.identity.root, "--session", b.sessionId, "--target", `pi:${b.identity.handle}`, "--generation", generation], {
+						cwd: b.ctx.cwd || process.cwd(), timeout: 5000, maxBuffer: 1024,
+						stdio: ["pipe", "pipe", "ignore"],
+					}, (error, stdout) => {
+						try {
+							if (bridge === b) b.captureObservers.delete(child);
+							// execFile's callback has the same complete stdout as the data
+							// stream. Parsing both must not report the same outcome twice.
+							transcript(stdout);
+							transcript("\n");
+							if (error || (phase !== "saved" && phase !== "refused")) unknown();
+						} catch {
+							unknown();
+						}
+					});
+					const transcript = (chunk: Buffer | string) => {
+						buffered += String(chunk);
+						while (true) {
+							const newline = buffered.indexOf("\n");
+							if (newline < 0) return;
+							const line = buffered.slice(0, newline);
+							buffered = buffered.slice(newline + 1);
+							if (line === "") continue;
+							if (phase === "consent") {
+								if (line === "refused") { phase = "refused"; continue; }
+								if (line !== "ready") { unknown(); continue; }
+								phase = "ready";
+								// A synchronous write has no intervening JS turn. The exact
+								// serving generation must still own this input immediately here.
+								if (bridge !== b || b.generation !== generation || b.sessionId !== sessionIdOf(b.ctx) || !owns(b)) {
+									b.captureObservers.delete(child);
+									child.kill();
+									return;
+								}
+								child.stdin?.end(event.text);
+								phase = "submitted";
+							} else if (phase === "submitted" && (line === "saved" || line === "refused")) {
+								phase = line;
+							} else if (phase !== "saved" && phase !== "refused") {
+								unknown();
+							}
+						}
+					};
+					b.captureObservers.add(child);
+					child.on("error", unknown);
+					child.stdin?.on("error", unknown);
+					child.stdout?.on("data", (chunk: Buffer | string) => {
+						try { transcript(chunk); } catch { unknown(); }
+					});
+					child.unref();
+				} catch {
+					// Capture is optional; input is never held for it.
+				}
+			}
+		}
 		return undefined;
 	});
 
@@ -781,6 +866,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// liveness; this pi then waits as a held-off pi does.
 	const displaced = (b: Bridge) => {
 		if (bridge !== b) return;
+		for (const child of b.captureObservers) child.kill();
+		b.captureObservers.clear();
 		bridge = null;
 		serve(b.ctx, b.identity);
 	};
@@ -962,6 +1049,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		closeMarker();
 		closeRemoteDialog();
 		stopWaiting();
+		if (bridge) {
+			for (const child of bridge.captureObservers) child.kill();
+			bridge.captureObservers.clear();
+		}
 		stop(bridge, event.reason);
 		// A claimed doorbell never crosses a session boundary: a claim whose
 		// acceptance never arrived waits for the wake's deadline, and a new
@@ -1270,6 +1361,10 @@ function bridgeDir(identity: AmqIdentity): string {
 	return path.join(identity.root, "agents", identity.handle, "extensions", "pi-bridge");
 }
 
+function endpointStateDir(identity: AmqIdentity): string {
+	return path.join(identity.root, "extensions", "remote");
+}
+
 // start starts the bridge and takes the mailbox by writing liveness, or
 // returns null when the bridge cannot run. displaced is called when another
 // generation's liveness later replaces this bridge's.
@@ -1298,6 +1393,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		ctx,
 		generation,
 		processStart: readProcessStart(),
+		captureObservers: new Set(),
 		surface: ctx.mode,
 		// Restore emits no model_select; an already selected model is the
 		// session-start readiness proof.
@@ -1316,6 +1412,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		orphans: null,
 		ownerNotice,
 		displaced,
+		endpointStateDir: endpointStateDir(identity),
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
@@ -1387,6 +1484,8 @@ function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadli
 }
 
 function retire(b: Bridge): void {
+	for (const child of b.captureObservers) child.kill();
+	b.captureObservers.clear();
 	for (const t of b.timers.splice(0)) clearInterval(t);
 	for (const promptId of [...b.gateDialogs]) closeAdvisoryGateDialog(b, promptId);
 }
@@ -2211,6 +2310,9 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		// The wake holds in that state and retries after this becomes true.
 		urgent_steer: b.deliver ? undefined : URGENT_STEER_REVISION,
 		doorbell: b.ready,
+		prompt_state_dir: b.endpointStateDir,
+		prompt_target: `pi:${b.identity.handle}`,
+		has_ui: b.ctx.hasUI,
 		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued
