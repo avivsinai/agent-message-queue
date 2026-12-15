@@ -120,6 +120,11 @@ and check the receiving host's [noninteractive Git access](../../internal/worksp
 Use `git+ssh://`, `ssh://` or `https://` with no password, query or
 fragment. A successful probe alone cannot prove both databases agree.
 
+`TRACKER_SCHEMA_MISMATCH` means that host's `bd` is older than the local
+tracker schema. Upgrade `bd` on the named source or destination host. A
+probe and a pull refusal name that host. Other tracker configuration,
+command and Git transport failures remain `TRACKER_UNAVAILABLE`.
+
 ### Pin the hosts
 
 From the main checkout on **each** host, set the local paths and IDs.
@@ -183,6 +188,55 @@ amq-bridge dial set --root "$root" --peer hostb \
   ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$b_ssh"
 amq-bridge dial show --root "$root" --peer hostb
 ```
+
+### Local command transport (no SSH)
+
+The saved dial is any operator command, not only `ssh`. `amq-bridge peer
+pair` and `amq-bridge dial set` both accept any trailing `-- ARGV`. The
+transport appends the remote binary and its arguments to that saved
+command: `amq-bridge peer line` and `amq-bridge peer add` during
+pairing, and the sibling `amq-zap serve --stdio` during a transfer. The
+command must execute the appended binary and argv unmodified and
+preserve stdin/stdout as a binary stream with no banner, no echo and no
+pseudo-terminal. A container exec or a small wrapper script that
+switches into the sandbox root both satisfy this.
+
+Use this path when the destination sandbox has no SSH daemon (for
+example, a container scheduled by an external orchestrator). The
+operator pre-stages the destination before pairing: one checkout, one
+empty queue, one durable control directory, and one registered slot.
+Automatic provisioning, trust enrollment, and live surrender are out of
+scope for this recipe.
+
+1. On the destination, prepare the checkout, the empty queue root, the
+   control directory and the slot (see [Register the
+   slots](#register-the-slots)). Note the absolute queue root and the
+   absolute path to `amq-bridge` inside the sandbox.
+2. On A, pair with a command that executes the appended remote binary
+   inside the prepared sandbox. The example uses a generic wrapper;
+   replace it with your container exec or equivalent. Compare the
+   destination fingerprint with the one obtained directly on the
+   destination before answering `y`.
+
+   ```sh
+   amq-bridge peer pair --root "$root" --dial hostb \
+     --allow-in builder --remote-allow-in builder \
+     --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+     /usr/local/bin/sandbox-exec --sandbox demo
+   ```
+
+3. Save the dial with the same command. Pairing does not save it.
+
+   ```sh
+   amq-bridge dial set --root "$root" --peer hostb \
+     --remote-root "$b_root" --remote-bin "$b_bridge" -- \
+     /usr/local/bin/sandbox-exec --sandbox demo
+   ```
+
+Reconnects reuse the same saved dial, the same slot, the same identity
+and the same journal. A new allocation with a different identity cannot
+continue a move: the pinned Noise handshake refuses a remote key that
+does not match the stored pin.
 
 ### Hand off work and stop writers
 
@@ -312,6 +366,111 @@ does not start wake. Have the seat read its handoff and drain mail with
 can use `amq launch --session SESSION` from the project when the declaration
 and session are available locally. Zap does not restore terminal windows,
 focus, or harness conversations.
+
+### Launch through a host-owned gateway profile
+
+This optional recipe starts one declared Claude seat through an external
+provider gateway after the project has moved. It uses the existing
+[role](../../internal/launch/role.go), [wrapper](../../internal/launch/wrapper.go)
+and [managed launcher](../../internal/cli/launch.go). AMQ owns the seat,
+exact provider argv, terminal and wake. The host-owned gateway and wrapper own
+provider connectivity. There is no scheduler, launch on message arrival,
+credential store, or new AMQ launch flag.
+
+The two files in [`examples/host-launch-profile`](examples/host-launch-profile/)
+are a starting point, not a gateway implementation. This example configures
+Claude through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, using the Claude
+[environment-variable settings](https://code.claude.com/docs/en/env-vars).
+The gateway and its Claude version must support those settings. The same
+role/wrapper boundary works for adapters that permit a declared wrapper;
+`acp` reserves its own wrapper and does not. The wrapper must translate the
+profile into the provider's own non-secret configuration.
+
+On B, keep the role in the **user** scope and the wrapper outside the
+project. These example paths are literal, not variables that a seat can
+change:
+
+```sh
+install -d -m 700 "$HOME/.amq/roles"
+install -m 600 examples/host-launch-profile/gateway-worker.json \
+  "$HOME/.amq/roles/gateway-worker.json"
+install -d -m 755 /opt/amq-host-profiles/bin
+install -m 755 examples/host-launch-profile/provider-gateway \
+  /opt/amq-host-profiles/bin/provider-gateway
+```
+
+Replace the fixed example values `gateway.example.invalid` and
+`team-default` in the installed wrapper with values supplied by the host
+operator. The `team-gateway` name is non-secret configuration. The gateway
+supplies authentication; no API key or token belongs in the project, role,
+wrapper, provider argv or seat environment. Use a clean worker account with
+no stored provider login, credential helper or inherited provider
+credentials. The operator must verify separately that the provider accepts
+the gateway without a local key. A successful health response does not
+prove provider authentication.
+
+Check the real gateway endpoint from the host **before** running `amq
+launch`. Adapter capability probes can run before the wrapper; the wrapper's
+check protects provider execution, not those earlier probes. It checks
+`<endpoint>/health` with `curl`, without following redirects or printing
+response bodies, and only then uses `exec` on the provider argv AMQ
+supplied. `curl -q` disables curlrc, the response body is discarded, and
+only an HTTP 200 response from the endpoint itself is healthy; a redirect
+refuses provider execution. The host operator must install `curl` and adapt
+the health check and its timeout to the real gateway contract. For this
+Claude example the wrapper clears inherited raw API-key, authorization and
+OAuth-token variables before the health check, then sets the non-secret
+endpoint and model.
+
+Declare exactly one runnable seat in the moved project's committed
+`.amq/launch.json`, using the destination session that Zap transferred:
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [{"handle": "builder", "role": "gateway-worker"}]
+}
+```
+
+Keep the provider wrapper outside the project. Do not copy the example role
+into `.amq/roles/`: a project role with the same name shadows the user role.
+From the moved project, inspect both the scope and the dry-run plan before
+starting anything:
+
+```sh
+cd "$workspace"
+amq setup --preview --json
+amq launch --session collab --launcher tmux --dry-run
+```
+
+The setup preview must list `gateway-worker` with `"scope": "user"` and the
+installed role path. If it says `"project"`, stop and resolve the shadow; the
+user role is not the one AMQ will use. In the launch trust review, confirm
+that `builder` is the only runnable seat, `role_file` is the same installed
+role, and `wrapper` is exactly
+`/opt/amq-host-profiles/bin/provider-gateway --profile team-gateway`. The
+provider argv shown there is information, not a shell command to execute.
+Stop on any mismatch.
+
+Only after that inspection, explicitly launch from the project:
+
+```sh
+amq launch --session collab --launcher tmux
+```
+
+The dry run does not grant trust or start a seat. If the actual launch
+presents a trust question, inspect the same fields again and reject any
+mismatch; an existing matching grant can let it proceed without another
+question.
+
+The launch prepares the seat and starts its wake. The wrapper checks the
+gateway beside the provider execution boundary; if the dependency or
+endpoint is unavailable, it exits nonzero and does not start Claude. AMQ's
+executable and ticket checks do not prove that an external gateway is
+reachable. Neither Zap nor AMQ transfers the user role, wrapper, provider
+gateway or its authentication: provision those separately on each host and
+repeat this inspection after a move.
 
 ### Return an environment
 

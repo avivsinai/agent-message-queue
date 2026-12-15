@@ -67,7 +67,7 @@ func (s Store) generationLocked(memo *GenerationMemo) (uint64, error) {
 		return s.fullGeneration()
 	}
 	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
-		return 0, errors.New("board publication interrupted; recovery required")
+		return 0, errors.New(publicationInterruptedMessage)
 	}
 	snapshotPath, journalPath := filepath.Join(s.Dir, "snapshot.json"), filepath.Join(s.Dir, journalName)
 	sv, ss, err := fsq.LstatVersion(snapshotPath, time.Now())

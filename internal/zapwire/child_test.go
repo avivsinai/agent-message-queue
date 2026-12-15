@@ -230,7 +230,8 @@ func TestRealCompanionProbe(t *testing.T) {
 	}
 	var report struct {
 		Destination struct {
-			PendingTransfers *struct {
+			DstSlotIncarnation string `json:"dst_slot_incarnation"`
+			PendingTransfers   *struct {
 				Count     int `json:"count"`
 				Transfers []struct {
 					ID  string        `json:"id"`
@@ -241,6 +242,11 @@ func TestRealCompanionProbe(t *testing.T) {
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("decode plan: %v: %s", err, stdout.String())
+	}
+	// A non-SSH saved command must reach the registered slot on the first
+	// dial; the same incarnation must answer on every reconnect.
+	if report.Destination.DstSlotIncarnation != incarnation {
+		t.Fatalf("plan destination slot incarnation = %q, want %q", report.Destination.DstSlotIncarnation, incarnation)
 	}
 	pending := report.Destination.PendingTransfers
 	if pending == nil || pending.Count != len(expectedTransfers) || len(pending.Transfers) != len(expectedTransfers) {

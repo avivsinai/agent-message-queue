@@ -28,6 +28,8 @@ amq-board --pane-json               # bounded native pane, amq/board-pane/v1
 amq-board --html --out board.html   # one self-contained page
 amq-board serve                     # live view on 127.0.0.1
 amq-board check                     # one line per floor problem (exit 6 when any)
+amq-board recover                   # inspect an interrupted publication
+amq-board recover --yes             # complete a verified interrupted publication
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
@@ -2248,18 +2250,27 @@ the new snapshot, and `journal.jsonl` is removed once the new snapshot is
 durable. Readers replay the journal over the snapshot; a journal that does not
 continue the snapshot's generation one by one requires recovery.
 
-An interrupted publication leaves `write-pending`, and its text says which
-step was interrupted:
+An interrupted publication leaves `write-pending`. Run `amq-board recover`
+from the project directory. It validates the marker and published files under
+the publication lock, then prints the planned recovery without changing files.
+Run `amq-board recover --yes` to apply that plan; add `--json` for machine
+output. The plan names whether the journal is kept, truncated or removed.
+An unknown marker, unreadable file, invalid identity, or journal that does
+not continue the snapshot refuses unchanged with a typed reason.
 
-- `journal append pending`: the last journal line can lack a newline. Its
-  generation was never published: remove that partial line, then
-  `write-pending`.
-- `new base pending: generation N`: if `snapshot.json` has generation N, the
-  new snapshot is published: remove `journal.jsonl` if it is still there, then
-  `write-pending`. Otherwise the old snapshot and `journal.jsonl` are still the
-  published state: remove only `write-pending`.
-- `durability uncertain`: the publication is written, but its directory sync
-  failed. Once the disk is healthy, remove `write-pending`.
+For `journal append pending`, recovery accepts a verified missing, empty or
+complete journal and removes only a trailing partial line. For
+`new base pending: generation N`, it validates the installed snapshot alone.
+Before removing a nonempty old journal, it requires the same bytes in the
+recovery copy, replays that copy through the ordinary journal reader, and
+requires its validated generation to be N-1. Without the installed base the
+retained primary pair is itself validated through the ordinary reader and
+kept only when its effective generation is exactly N-1. Invalid operations,
+an unrelated journal, or missing provenance refuse unchanged. Every recovery path validates the retained
+result's schema, identity and replayed state, checks the directory before
+taking the writer lock and the live store identity under it. Retained
+snapshot and journal files are synchronized before the directory is
+synchronized and the marker is removed.
 
 To restore the recovery copy, copy `snapshot.backup.json` to `snapshot.json`
 and `snapshot.backup.journal.jsonl` to `journal.jsonl` (or remove
