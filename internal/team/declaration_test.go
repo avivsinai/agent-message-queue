@@ -231,6 +231,23 @@ func TestFailedReservationWritePublishesNoChildFact(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "alpha", launch.DeclaredFactPath)); !os.IsNotExist(err) {
 		t.Fatalf("failed reservation write left a child fact without its base reservation: %v", err)
 	}
+	sessionPath := filepath.Join(root, "alpha")
+	identity, err := fsq.SnapshotDeliveryRoot(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := fsq.OpenDeliveryRoot(sessionPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	retry, err := launch.AcquireDeclarationLease(session, "")
+	if err != nil {
+		t.Fatalf("failed reservation write left the session lease held: %v", err)
+	}
+	if err := retry.Release(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTeamOriginIsImmutable(t *testing.T) {
