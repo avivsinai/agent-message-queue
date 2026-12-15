@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -90,11 +92,14 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		}, Logf: func(string, ...any) {}}
 	live.Refresh(t.Context(), false)
 	live.ReadRequests()
-	proof, _, err := dialog.ReadBoardBinding("dialog-http")
-	if err != nil {
-		t.Fatal(err)
+	handler := live.Handler("read", actionHost)
+	page := httptest.NewRecorder()
+	handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+	rendered := regexp.MustCompile(`data-dialog-digest="([^"]+)"`).FindStringSubmatch(page.Body.String())
+	if rendered == nil {
+		t.Fatalf("rendered page has no dialog action digest: %d", page.Code)
 	}
-	return dialogHTTPFixture{handler: live.Handler("read", actionHost), dir: dir, id: req.ID, item: "agent-dialog/" + req.ID, digest: dialog.BoardActionDigest(items[0].Digest, proof)}
+	return dialogHTTPFixture{handler: handler, dir: dir, id: req.ID, item: "agent-dialog/" + req.ID, digest: html.UnescapeString(rendered[1])}
 }
 
 func (f dialogHTTPFixture) post(t *testing.T, fields map[string]string) *httptest.ResponseRecorder {

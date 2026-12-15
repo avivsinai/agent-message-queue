@@ -699,7 +699,13 @@ func ReadNamed(name string) (Binding, error) {
 // returns a digest of the exact bytes it validated. Any file rewrite changes
 // the incarnation, including a rewrite that preserves SessionIdentity.
 func ReadNamedIncarnation(name string) (Binding, string, error) {
+	if !noFollowSupported {
+		return Binding{}, "", errors.New("the binding needs a no-follow file open, which this platform lacks")
+	}
 	path, err := FilePath(name)
+	if name == LegacyName {
+		path, err = confinedPath(false)
+	}
 	if err != nil {
 		return Binding{}, "", err
 	}

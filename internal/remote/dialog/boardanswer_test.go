@@ -129,14 +129,11 @@ func TestBoardActionDigestBindsExactIdentity(t *testing.T) {
 }
 
 func TestWriteBoardAnswerRechecksNativeBinding(t *testing.T) {
-	for _, mismatch := range []string{"unreadable", "harness", "session", "incarnation", "whitespace", "target", "root", "expired"} {
+	for _, mismatch := range []string{"unreadable", "harness", "session", "incarnation", "whitespace", "target", "root"} {
 		t.Run(mismatch, func(t *testing.T) {
 			dir := t.TempDir()
 			req := dialog.Request{Harness: "claude", Session: "same-session", Kind: dialog.HistoryKindPermission, Tool: "Bash", Text: "run ls",
 				Options: []dialog.Option{{N: 1, Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
-			if mismatch == "expired" {
-				req.ExpiresAt = time.Now().UTC().Add(25 * time.Millisecond)
-			}
 			id := openBoardAnswerDialog(t, dir, req)
 			name := filepath.Base(dir)
 			bound, err := binding.ReadNamed(name)
@@ -180,14 +177,12 @@ func TestWriteBoardAnswerRechecksNativeBinding(t *testing.T) {
 			case "target":
 				bound.Target = "claude:other-target"
 			case "root":
-				if err := os.RemoveAll(bound.Root); err != nil {
+				if err := os.Rename(bound.Root, bound.Root+"-replaced"); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Mkdir(bound.Root, 0o700); err != nil {
 					t.Fatal(err)
 				}
-			case "expired":
-				time.Sleep(30 * time.Millisecond)
 			}
 			if mismatch == "harness" || mismatch == "session" || mismatch == "incarnation" || mismatch == "target" {
 				if err := binding.WriteNamed(bound); err != nil {
@@ -195,12 +190,8 @@ func TestWriteBoardAnswerRechecksNativeBinding(t *testing.T) {
 				}
 			}
 			err = dialog.WriteBoardAnswer(dir, actionDigest, dialog.Answer{ID: id, Option: 2}, time.Now().UTC())
-			want := dialog.ErrBoardDialogChanged
-			if mismatch == "expired" {
-				want = dialog.ErrBoardDialogGone
-			}
-			if !errors.Is(err, want) {
-				t.Fatalf("binding %s error = %v; want %v", mismatch, err, want)
+			if !errors.Is(err, dialog.ErrBoardDialogChanged) {
+				t.Fatalf("binding %s error = %v; want changed", mismatch, err)
 			}
 			requireNoBoardAnswer(t, dir, id)
 		})
@@ -220,6 +211,7 @@ func TestWriteBoardAnswerRefusesApprovalAndOneWayByType(t *testing.T) {
 		{name: "gate one-way deny", req: dialog.Request{Kind: dialog.HistoryKindQuestion, ApprovalRequest: "g-0123456789abcdef0123456789abcdef", ToolCallID: "call-1"}, pick: 2},
 		{name: "external one-way allow", req: dialog.Request{Kind: dialog.HistoryKindQuestion, ApprovalRequest: "g-0123456789abcdef0123456789abcdef"}, pick: 1},
 		{name: "permission free text", req: dialog.Request{Kind: dialog.HistoryKindPermission, FreeText: true}, text: "allow"},
+		{name: "expiring deny", req: dialog.Request{Kind: dialog.HistoryKindPermission, Options: allow, ExpiresAt: time.Now().UTC().Add(time.Hour)}, pick: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

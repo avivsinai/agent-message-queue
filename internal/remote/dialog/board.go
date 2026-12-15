@@ -51,7 +51,7 @@ const (
 // known. Drawing and writing both call this function so an unseen or ambiguous
 // request stays terminal-only at both boundaries.
 func ClassifyBoardRequest(req Request) BoardAnswerClass {
-	if External(req) || req.ToolCallID != "" || req.ApprovalRequest != "" || req.Text == "" || req.Truncated {
+	if External(req) || req.ToolCallID != "" || req.ApprovalRequest != "" || req.Text == "" || req.Truncated || !req.ExpiresAt.IsZero() {
 		return BoardAnswerTerminal
 	}
 	class := BoardAnswerTerminal
@@ -259,7 +259,7 @@ func WriteBoardAnswer(dir, actionDigest string, answer Answer, now time.Time) er
 		bound.Harness != req.Harness || bound.NativeSession != req.Session {
 		return fmt.Errorf("dialog binding differs or is unavailable: %w", ErrBoardDialogChanged)
 	}
-	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) || !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
+	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) {
 		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
 	}
 	if err := answers.WriteFileWholeExclusive(".", answer.ID+".json", encoded, 0o600); err != nil {
