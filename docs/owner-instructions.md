@@ -52,7 +52,7 @@ Claude Code prompts use only the live endpoint's in-process
 a separate human process. Configuration is owner-only and rejects an agent
 asserting the reserved `user` identity.
 
-Pi interactive typed input uses the same opt-in capture channel. The bridge starts a bounded asynchronous helper with only the root and native session in argv; exact words travel on its private stdin. The helper discovers the live bridge whose target, generation, native session, and canonical endpoint match the configured terminal. Capture errors and timeouts never change or delay the input delivered to Pi. Extension input is not captured as typed owner input.
+Pi interactive typed input uses the same opt-in capture channel. The bridge starts a bounded asynchronous helper with only the root, native session, originating target, and bridge generation in argv; exact words travel on its private stdin. The helper discovers the live bridge whose target, generation, native session, and canonical endpoint match the configured terminal. Capture errors and timeouts never change or delay the input delivered to Pi. Extension input is not captured as typed owner input.
 
 A terminal must match its live target, instance, native session, and
 harness-specific report. The hook sends a metadata-only probe and optional

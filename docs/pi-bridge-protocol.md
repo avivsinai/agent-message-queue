@@ -1029,8 +1029,8 @@ when the live bridge process and generation match, and it never touches
 
 Revision 13 publishes the exact remote endpoint and target in `bridge.liveness`.
 Interactive input continues to Pi unchanged. The extension asynchronously
-starts `amq-remote pi prompt-hook --root ROOT --session ID`, with no owner
-words in argv, environment, or logs, and writes the exact input to the
+starts `amq-remote pi prompt-hook --root ROOT --session ID --target TARGET --generation GENERATION`,
+with no owner words in argv, environment, or logs, and writes the exact input to the
 helper's private stdin. The helper discovers the live native binding and uses
 the existing metadata-probe, enabled exact-binding consent, same-connection
 content frame, and saved-evidence readback protocol. A disabled or missing
