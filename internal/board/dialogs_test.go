@@ -76,7 +76,7 @@ func TestAttachDialogsProjectsOnlyMinimalCardFacts(t *testing.T) {
 		ID: "dialog//agent", Kind: "prompt", Title: "old prompt", dialogPromptID: question.PromptID,
 	}}}}
 	AttachDialogs(&model, []DialogItem{{ID: question.ID, Binding: "private-binding", SeatHandle: "agent", Request: question, Digest: "sha256:private-request-digest"}})
-	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "Which database?" || model.Inbox.Items[0].dialog == nil {
+	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "Which database?" || model.Inbox.Items[0].From != "agent" || model.Inbox.Items[0].dialog == nil {
 		t.Fatalf("dialog cards = %+v; want one actionable question replacing its prompt", model.Inbox.Items)
 	}
 	encoded, err := json.Marshal(model.Inbox)
@@ -140,6 +140,19 @@ func TestAttachDialogsTerminalReasonIsFixedAndOneWayIsSkipped(t *testing.T) {
 	encoded, _ := json.Marshal(model.Inbox)
 	if strings.Contains(string(encoded), "/private") || strings.Contains(string(encoded), "secret request") {
 		t.Fatalf("terminal card leaked parser detail: %s", encoded)
+	}
+}
+
+func TestAttachDialogsTerminalOnlyRequestKeepsBlockingSeatCard(t *testing.T) {
+	now := time.Now().UTC()
+	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{
+		ID: "dialog/session/agent", Kind: "prompt", Title: "agent waits on a prompt", Since: now.Add(-10 * time.Minute), Blocking: true,
+	}}}}
+	item := DialogItem{ID: dialog.NewID(), SeatSession: "session", SeatHandle: "agent", Digest: "sha256:private-request-digest",
+		Request: dialog.Request{Kind: "", OpenedAt: now.Add(-10 * time.Minute), Options: []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No", Deny: true}}}}
+	AttachDialogs(&model, []DialogItem{item})
+	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "agent waits on a prompt" || !model.Inbox.Items[0].Blocking {
+		t.Fatalf("terminal-only dialog replaced the blocking seat card: %+v", model.Inbox.Items)
 	}
 }
 

@@ -42,12 +42,12 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 		}
 		dir, err := dialog.DirRead(bound.Name)
 		if err != nil {
-			log.Printf("amq-board: dialog binding %q skipped: %v", bound.Name, err)
+			log.Printf("amq-board: dialog binding=%q skipped: %q", bound.Name, err)
 			continue
 		}
 		rows, err := board.OpenDialogs(dir, now)
 		if err != nil {
-			log.Printf("amq-board: dialog binding %q skipped: %v", bound.Name, err)
+			log.Printf("amq-board: dialog binding=%q skipped: %q", bound.Name, err)
 			continue
 		}
 		for i := range rows {

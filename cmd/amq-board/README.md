@@ -332,8 +332,8 @@ Correcting the trailer restores the normal joined card.
 
 ## Inbox
 
-Open agent question dialogs show their ordinary options and free-text answer
-control. A board answer uses the existing write-token, Host and Origin checks,
+After `dialog_wait`, open agent question dialogs show their ordinary options
+and free-text answer control. A board answer uses the existing write-token, Host and Origin checks,
 then revalidates the open phase, exact request digest and selected choice
 before one exclusive answer create. Permission Deny takes two clicks. Permission
 Allow and every one-way answer are refused without a file until signed owner

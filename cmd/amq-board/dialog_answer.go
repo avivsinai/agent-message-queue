@@ -83,7 +83,7 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 		result.ID, result.OK = selected.ID, true
 		return result
 	case errors.Is(err, dialog.ErrBoardApprovalRequired):
-		log.Printf("amq-board: dialog answer refused: signed owner approval required")
+		log.Printf("amq-board: dialog=%q answer refused: signed owner approval required", selected.ID)
 		result.MarkForbidden()
 		return refuse("this answer requires signed owner approval; answer in terminal")
 	case errors.Is(err, dialog.ErrBoardNoSuchChoice):
@@ -91,7 +91,7 @@ func submitDialogAnswer(ctx context.Context, store board.Store, env board.Env, s
 	case errors.Is(err, dialog.ErrBoardDialogChanged), errors.Is(err, dialog.ErrBoardDialogGone), errors.Is(err, dialog.ErrBoardAnswered):
 		return refuse("the dialog changed or was already answered; refresh the board")
 	default:
-		log.Printf("amq-board: dialog answer indeterminate: %v", err)
+		log.Printf("amq-board: dialog=%q answer indeterminate: %q", selected.ID, err)
 		result.Indeterminate = true
 		return refuse("answer not recorded or already answered; refresh before retrying")
 	}

@@ -112,7 +112,13 @@ func OpenDialogs(dir string, now time.Time) ([]DialogItem, error) {
 // reach OwnerItem. Request bytes, tool input, binding roots and parser errors
 // stay in the server-only DialogItem.
 func AttachDialogs(m *Model, items []DialogItem) {
-	included := make([]DialogItem, 0, len(items))
+	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool { return strings.HasPrefix(it.ID, "agent-dialog/") })
+	seats, prompts := map[string]bool{}, map[string]bool{}
+	for _, it := range m.Inbox.Items {
+		seats[it.ID] = true
+		prompts[it.dialogPromptID] = it.dialogPromptID != ""
+	}
+	cards := make([]OwnerItem, 0, len(items))
 	replaceIDs := map[string]bool{}
 	replacePrompts := map[string]bool{}
 	for _, item := range items {
@@ -123,24 +129,31 @@ func AttachDialogs(m *Model, items []DialogItem) {
 		if !opened.IsZero() && m.GeneratedAt.Sub(opened) <= m.Config.DialogWait {
 			continue
 		}
-		included = append(included, item)
-		if item.SeatHandle != "" {
-			replaceIDs["dialog/"+item.SeatSession+"/"+item.SeatHandle] = true
+		seat := "dialog/" + item.SeatSession + "/" + item.SeatHandle
+		card := dialogOwnerItemFromRequest(item)
+		if card.dialog == nil {
+			// A terminal-only dialog keeps the seat's own prompt card.
+			if item.SeatHandle != "" && seats[seat] || item.Request.PromptID != "" && prompts[item.Request.PromptID] {
+				continue
+			}
+		} else {
+			replaceIDs[seat] = item.SeatHandle != ""
+			replacePrompts[item.Request.PromptID] = item.Request.PromptID != ""
 		}
-		if item.Request.PromptID != "" {
-			replacePrompts[item.Request.PromptID] = true
-		}
+		cards = append(cards, card)
 	}
 	m.Inbox.Items = slices.DeleteFunc(m.Inbox.Items, func(it OwnerItem) bool {
-		return strings.HasPrefix(it.ID, "agent-dialog/") || replaceIDs[it.ID] || it.dialogPromptID != "" && replacePrompts[it.dialogPromptID]
+		return replaceIDs[it.ID] || it.dialogPromptID != "" && replacePrompts[it.dialogPromptID]
 	})
-	for _, item := range included {
-		m.Inbox.Items = append(m.Inbox.Items, dialogOwnerItemFromRequest(item))
-	}
+	m.Inbox.Items = append(m.Inbox.Items, cards...)
 	sortOwnerItems(m.Inbox.Items)
 }
 
 func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
+	from := item.SeatHandle
+	if from == "" {
+		from = item.Request.Harness
+	}
 	owner := OwnerItem{
 		ID:       "agent-dialog/" + item.ID,
 		Kind:     "prompt",
@@ -149,7 +162,7 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 		NoAnswer: dialogTerminalReason,
 		Since:    item.Request.OpenedAt,
 		Blocking: item.TerminalReason == "",
-		From:     item.Request.Harness,
+		From:     from,
 	}
 	if item.TerminalReason != "" || item.Digest == "" {
 		return owner
