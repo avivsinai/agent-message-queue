@@ -25,6 +25,8 @@ func classify(policy Policy, facts Facts) (match, error) {
 			}
 			if directoryChanges > 0 && mentionsCDPATH(command) && cdpathSensitiveDirectoryChange(command) {
 				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
+			} else if AmbientCDPATHTargetChangesDecision(facts) {
+				matches = append(matches, match{action: "unverified_shell", target: "CDPATH"})
 			}
 		}
 		if externalWrite(facts.ToolName) {
@@ -2085,6 +2087,20 @@ func cdpathExemptOperand(operand string) bool {
 	return filepath.IsAbs(operand) || operand == "." || operand == ".." ||
 		strings.HasPrefix(operand, "."+string(filepath.Separator)) ||
 		strings.HasPrefix(operand, ".."+string(filepath.Separator))
+}
+
+// AmbientCDPATHTargetChangesDecision reports a CDPATH-dependent cd followed
+// by another path operation. A read-only command after one cd does not depend
+// on that target. The caller shell's exported environment is unavailable, so
+// both a set and an unset hook CDPATH leave this evidence unverified.
+func AmbientCDPATHTargetChangesDecision(facts Facts) bool {
+	operations := PathOperations(facts)
+	for index, operation := range operations {
+		if operation.Kind == DirectoryChangeOperation && !cdpathExemptOperand(operation.Operand) && index+1 < len(operations) {
+			return true
+		}
+	}
+	return false
 }
 
 func mentionsCDPATH(command string) bool {

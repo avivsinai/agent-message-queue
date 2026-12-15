@@ -78,7 +78,7 @@ func ResolveDirectories(ctx context.Context, facts gate.Facts) gate.Facts {
 			}
 		}
 	}
-	facts.DirectoryResolutionComplete = complete
+	facts.DirectoryResolutionComplete = complete && !gate.AmbientCDPATHTargetChangesDecision(facts)
 	return facts
 }
 
@@ -125,6 +125,20 @@ func resolvePath(ctx context.Context, path string) (string, bool) {
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", false
+	}
+	// Bash's default logical cd removes dot and dot-dot textually. Apply that
+	// normalization only after raw resolution failed, so an existing symlink
+	// still controls the physical identity before the deepest-ancestor walk.
+	cleaned := filepath.Clean(path)
+	if cleaned != path {
+		path = cleaned
+		resolved, err = filepath.EvalSymlinks(path)
+		if err == nil {
+			return resolved, true
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", false
+		}
 	}
 	trimmed := strings.TrimRight(path, string(filepath.Separator))
 	if trimmed == "" {

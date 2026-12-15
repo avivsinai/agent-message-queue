@@ -61,7 +61,7 @@ func TestDiscoverForCallResolvesDirectoryFacts(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	input, _ := json.Marshal(map[string]string{"command": "cd sub && rm -f ../x"})
+	input, _ := json.Marshal(map[string]string{"command": "cd ./sub && rm -f ../x"})
 	facts, err := DiscoverForCall(context.Background(), gate.Policy{Enabled: true}, gate.Facts{
 		Cwd: root, ToolName: "Bash", ToolInput: input, OwnerChannel: "terminal",
 	}, QueueScope{})

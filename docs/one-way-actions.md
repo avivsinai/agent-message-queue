@@ -418,8 +418,14 @@ Slack/Discord/webhook and external-message tools ask.
 Directory changes and deletions resolve both bash's logical path and the
 filesystem's physical path. A relative deletion after a resolved `cd` in a
 top-level `&&` chain uses that directory; other forms also check the original
-directory. Missing tails resolve beneath the deepest existing ancestor.
-Windows junctions and bind mounts are not resolved.
+directory. A `cd` operand that does not start with `/`, `./`, or `../` asks
+when a later path operation depends on its target, because the caller shell's
+exported CDPATH is unavailable. A set or unset CDPATH in the hook process
+proves nothing about that shell. A read-only command after one `cd` keeps its
+ordinary outcome. Missing tails resolve beneath the deepest existing ancestor.
+Dot and dot-dot are normalized only after raw symlink resolution fails, so an
+existing symlink still controls the physical identity. Windows junctions and
+bind mounts are not resolved.
 
 An ordinary origin push to the current non-default, non-protected branch is
 allowed only after local Git discovery verifies origin, its effective push
