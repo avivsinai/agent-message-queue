@@ -244,7 +244,8 @@ change turns the writer on after deployed readers accept it. The board uses
 a received effect, not the visible label, to decide whether hiding the page
 may flush a held answer. An allow hold flushes once with `keepalive`; a
 deny, missing, or unknown effect cancels without a POST. One-way-door holds
-always cancel. Readers without `effect` support refuse it as an unknown
+always cancel. Bare Enter requires a digit unless the received effect is
+`allow`. Readers without `effect` support refuse it as an unknown
 option field.
 
 `send` and `reply` refuse, as a usage error that

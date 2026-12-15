@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
@@ -151,7 +150,7 @@ type pageOption struct {
 	Recommended    bool
 	// Effect decides pagehide delivery. Empty and unknown values cancel.
 	Effect string
-	// Deny makes keyboard Enter require an explicit digit for a denial.
+	// Deny makes keyboard Enter require a digit for denial or an unknown effect.
 	Deny       bool
 	Why        string
 	Pros, Cons []string
@@ -409,12 +408,11 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	for _, o := range ordered {
 		label := clean(o.Label)
-		words := strings.FieldsFunc(label, func(r rune) bool { return !unicode.IsLetter(r) })
 		effect := o.Effect
 		if effect != format.DecisionEffectAllow && effect != format.DecisionEffectDeny {
 			effect = ""
 		}
-		po := pageOption{Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect == format.DecisionEffectDeny || len(words) > 0 && strings.EqualFold(words[0], "deny")}
+		po := pageOption{Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}

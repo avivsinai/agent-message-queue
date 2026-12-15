@@ -2,11 +2,17 @@ package board
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
 func TestAnswerHoldReachesPage(t *testing.T) {
@@ -61,7 +67,69 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	}
 }
 
+func publishedPermissionQuestion(t *testing.T) format.Message {
+	t.Helper()
+	home := t.TempDir()
+	identity, err := fsq.SnapshotDeliveryRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(home, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	payload, err := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/work/keyboard",
+		"tool_input": map[string]any{"command": "go test ./..."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := permlearn.ParseAtRoot(payload, requestNow, "/work/keyboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := permlearn.RecordEvent(root, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.Publish(root, "native", event, requestNow); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(root.Base(), "agents", "user", "inbox", "new", "*.md"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("published questions = %v, %v", files, err)
+	}
+	published, err := format.ReadMessageFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return published
+}
+
 func TestInboxKeyboardAnswerFlow(t *testing.T) {
+	published := publishedPermissionQuestion(t)
+	ask := requestMessage(published.Header.ID, "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow)
+	ask.Context = maps.Clone(published.Header.Context)
+	ask.Context[format.TaskRefKey] = "p2p/lead__user"
+	model := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	var rendered strings.Builder
+	if err := writeLiveHTML(&rendered, model, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rendered.String(), `data-option="Keep blocked" data-effect="" data-deny class="recommended-choice"`) {
+		t.Fatal("published untyped Keep blocked does not require a digit")
+	}
+	decision, ok, err := format.ParseDecision(published.Header.Context)
+	if err != nil || !ok {
+		t.Fatalf("published decision = %t, %v", ok, err)
+	}
+	publishedOption := decision.Options[0]
+	for _, option := range decision.Options {
+		if option.Label == decision.Recommended {
+			publishedOption = option
+		}
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal("Node.js is required to exercise Inbox keyboard answers")
@@ -132,7 +200,7 @@ function makeRow(door) {
   optionButtons = ["Allow deploy", "Deny deploy"].map(function(label){
     return {dataset:{option:label, effect:label === "Deny deploy" ? "deny" : "allow"}, textContent:label, disabled:false,
       classList:{toggle(name, on){this[name] = on;}}, setAttribute(){}, removeAttribute(){},
-      hasAttribute(name){return name === "data-option" || (name === "data-deny" && this.dataset.option.split(" ")[0] === "Deny");},
+      hasAttribute(name){return name === "data-option" || (name === "data-deny" && this.dataset.effect !== "allow");},
       closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-option]")) return this; return null;},
       click(){answerClick({target:this});}};
   });
@@ -221,6 +289,14 @@ key("Enter");
 assert.strictEqual(sends.length, 2, "ordinary Enter sent before the hold");
 tick(15000);
 assert.strictEqual(sends.length, 3, "ordinary Enter did not use the recommendation");
+
+newRow("");
+optionButtons[0].dataset.option = PUBLISHED_LABEL;
+optionButtons[0].dataset.effect = PUBLISHED_EFFECT;
+const beforePublished = sends.length;
+key("Enter"); tick(15000);
+assert.strictEqual(sends.length, beforePublished, "bare Enter queued the real untyped Keep blocked option");
+assert.ok(result.textContent.toLowerCase().includes("pick 1-9 first"), "untyped published option did not ask for a digit");
 
 newRow("");
 key("1"); key("Enter"); pagehide();
@@ -454,6 +530,8 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
   console.log("Inbox keyboard answer flow passed");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
+	harness = strings.Replace(harness, "PUBLISHED_LABEL", strconv.Quote(publishedOption.Label), 1)
+	harness = strings.Replace(harness, "PUBLISHED_EFFECT", strconv.Quote(publishedOption.Effect), 1)
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(harness)

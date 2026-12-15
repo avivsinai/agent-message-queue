@@ -406,7 +406,7 @@ With live answer controls, the focused Inbox card supports these keys:
 | --- | --- |
 | `j`, `k`, or arrow keys | Move between cards. |
 | `1`–`9` | Arm an option. A digit never sends by itself. |
-| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door or recommended denial requires an explicit digit. |
+| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
 | `e` | Open an answer in your own words. |
 | `z` or `Esc` | Cancel a held answer before it sends. |
 | `?` | Show the key summary. Keys never act inside a text field. |
