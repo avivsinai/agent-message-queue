@@ -58,7 +58,7 @@ func (File) NormalizeTarget(target string) (string, error) {
 			return "", fmt.Errorf("inspect resolved file adapter target: %w", err)
 		}
 		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("file adapter target %q must not be a regular file: %w", resolved, ErrTargetNotRegular)
+			return "", fmt.Errorf("file adapter target %q must be a regular file: %w", resolved, ErrTargetNotRegular)
 		}
 		if info.Mode().Perm()&0o111 != 0 {
 			return "", fmt.Errorf("file adapter target %q must not be an executable", resolved)

@@ -27,13 +27,15 @@ func TestFileAdapterInjectRefusesRegisteredExecutableTarget(t *testing.T) {
 	if err := os.Symlink(binary, target); err != nil {
 		t.Fatal(err)
 	}
-	file := File{}
-	resolved, err := file.NormalizeTarget(target)
-	if err == nil {
-		t.Fatal("NormalizeTarget() error = nil, want executable target refusal")
+	if _, err := (File{}).NormalizeTarget(target); err == nil {
+		t.Error("NormalizeTarget() error = nil, want executable target refusal")
 	}
-	if err := file.Inject(context.Background(), resolved, "wake"); err == nil {
-		t.Fatal("Inject() error = nil, want executable target refusal")
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (File{}).Inject(context.Background(), resolved, "wake"); err == nil {
+		t.Error("Inject() error = nil, want executable target refusal")
 	}
 	info, err := os.Stat(binary)
 	if err != nil {
