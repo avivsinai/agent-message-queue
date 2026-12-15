@@ -263,13 +263,51 @@ func TestPublicCleanupKeepsConcurrentCaptureBurst(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		writeExpiredPruneRecord(t, root, cfg, fmt.Sprintf("cleanup-burst-expired-%03d", i), input.ObservedAt.Add(-time.Hour))
 	}
+	// Regression: Release Tag CI run 49521841207 failed when cleanup finished
+	// during the old fixed sleep. Establish overlap before starting the burst.
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	oldHook := pruneEvidenceStagedHook
+	t.Cleanup(func() { pruneEvidenceStagedHook = oldHook })
+	started := false
+	pruneEvidenceStagedHook = func(_ *fsq.DeliveryRoot, _ string, index int) error {
+		if index != 0 || started {
+			return nil
+		}
+		started = true
+		close(cleanupStarted)
+		<-releaseCleanup
+		return nil
+	}
 	cleanupDone := make(chan error, 1)
 	pruneNow := input.ObservedAt
 	go func() {
 		_, err := PruneCaptures(root, pruneNow, false)
 		cleanupDone <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
+	finished := false
+	var cleanupErr error
+	finishCleanup := func() {
+		if finished {
+			return
+		}
+		finished = true
+		if started {
+			close(releaseCleanup)
+			cleanupErr = <-cleanupDone
+		}
+	}
+	defer finishCleanup()
+	select {
+	case <-cleanupStarted:
+	case cleanupErr = <-cleanupDone:
+		finished = true
+		t.Fatalf("cleanup finished before staged evidence: %v", cleanupErr)
+	}
+	active, err := ownerEvidenceCleanupActive(root)
+	if err != nil || !active {
+		t.Fatalf("cleanup overlap = active %v, %v", active, err)
+	}
 	var ids []string
 	staged := 0
 	for i := 0; i < 20; i++ {
@@ -288,8 +326,9 @@ func TestPublicCleanupKeepsConcurrentCaptureBurst(t *testing.T) {
 	if staged == 0 {
 		t.Fatal("captures competed with active cleanup instead of staging")
 	}
-	if err := <-cleanupDone; err != nil {
-		t.Fatal(err)
+	finishCleanup()
+	if cleanupErr != nil {
+		t.Fatal(cleanupErr)
 	}
 	input.EventID = "cleanup-burst-final-capture"
 	input.ObservedAt = input.ObservedAt.Add(time.Millisecond)
