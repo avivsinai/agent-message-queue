@@ -13,10 +13,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// Regression: the learning thread is longer than the board's task_ref limit.
-// Keep that thread identity, but give the board its bounded digest so the
-// published choices render as answer buttons.
-func TestPermissionLearningQuestionRendersAnswerButtons(t *testing.T) {
+// Regression: the learning thread is longer than the message format's
+// task_ref limit. Keep that thread identity, but bound its task_ref digest.
+// The board must not turn its answer into an unrecorded ordinary reply.
+func TestPermissionLearningQuestionRefusesBoardAnswers(t *testing.T) {
 	home := t.TempDir()
 	identity, err := fsq.SnapshotDeliveryRoot(home)
 	if err != nil {
@@ -68,17 +68,15 @@ func TestPermissionLearningQuestionRendersAnswerButtons(t *testing.T) {
 		t.Fatalf("inbox items = %+v", model.Inbox.Items)
 	}
 	item := model.Inbox.Items[0]
-	if len(item.Options) != 4 || item.NoAnswer != "" {
-		t.Fatalf("learning options = %+v, no answer = %q", item.Options, item.NoAnswer)
+	if len(item.Options) != 0 || len(item.Answer) != 0 || !strings.Contains(item.NoAnswer, "Answer on the phone") || !strings.Contains(item.NoAnswer, "amq permissions decide <key> block") {
+		t.Fatalf("learning answers = %+v / %+v, no answer = %q", item.Options, item.Answer, item.NoAnswer)
 	}
 	var page bytes.Buffer
 	if err := WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, option := range item.Options {
-		if !strings.Contains(page.String(), "Copy answer: "+option.Label) {
-			t.Fatalf("answer button %q is missing", option.Label)
-		}
+	if strings.Contains(page.String(), "Copy answer:") || !strings.Contains(page.String(), "Answer on the phone") || !strings.Contains(page.String(), "amq permissions decide") {
+		t.Fatalf("board answer controls or refusal are wrong")
 	}
 	taskRef, present, err := format.ParseTaskRef(message.Header.Context)
 	if err != nil || !present {

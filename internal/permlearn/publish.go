@@ -161,7 +161,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
 		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
 		Context: map[string]any{
-			// The board accepts 64 code points; the phone reconciler matches the prefix.
+			// The message format accepts 64 code points; the phone reconciler matches the prefix.
 			format.TaskRefKey: question.Thread[:min(len(question.Thread), 64)],
 			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
 				Why: "The choice is remembered without changing settings."},

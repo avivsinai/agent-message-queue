@@ -21,8 +21,14 @@ Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
 owner. The thread keeps the `permlearn/` prefix and 64-hex digest.
 `context.task_ref` is the thread's first 64 ASCII bytes: `permlearn/` plus the
-first 54 hex characters. The board accepts its length, and the phone answer
-reconciler still matches the prefix. Options come from `Offered(Class(event))`:
+first 54 hex characters. The message format accepts its length, and the phone
+answer reconciler still matches the prefix. Options come from `Offered(Class(event))`:
+
+The board does not answer permission-learning questions. An ordinary board reply
+would suppress the phone question without recording a choice. The card offers no
+options or free text and directs the owner to the phone, or to
+`amq permissions decide <key> block` from the project to keep the pattern blocked.
+The board POST handler refuses the same answers.
 
 - `Allow (remember only)`
 - `Tool (remember only)`
