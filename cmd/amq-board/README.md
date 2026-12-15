@@ -429,11 +429,16 @@ write-token, Host and Origin checks, then revalidates the open phase, exact
 action digest, which covers the request and binding, and exact option number
 before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
-are refused without a file until signed owner approval is available. "Answer
+are refused without a file until signed owner approval is available. A
+terminal-channel gated permission can use `Allow once` with the passkey
+challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+request body and selected option before `RecordBoardApproval` writes owner
+evidence. External approval keeps its signed phone retry path, and
+permission-learning writes keep their separate passkey digest domain. "Answer
 in terminal" writes nothing. A corrupt request, answer or resolution is
 terminal-only and does not hide other dialogs. Board models omit tool input,
-private roots and raw request digests; permission cards show only fixed text and
-Deny. Mirrored posts show a fixed Board outcome without answer text.
+private roots and raw request digests. Mirrored posts show a fixed Board
+outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
 unreadable dialog directory adds an incomplete-reading notice instead of

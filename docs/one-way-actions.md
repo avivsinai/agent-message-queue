@@ -167,9 +167,15 @@ An approved reservation that expires without a successful run is labeled
 `Approved, expired before a successful run` and leaves Inbox and Status Needs
 you. Failed approval reads make Status Needs you unknown, not a complete count.
 
-The browser sends only its deny choice and owner action receipt ID. The board
-does not approve requests; owners use the existing terminal or signed Buzz
-approval path. The server derives the tool-call ID, verified operation digest, root and
+The tool-approval card sends only its deny choice and owner action receipt ID.
+A terminal-channel permission dialog can instead offer `Allow once` through
+the board passkey flow. Its verified proof binds the exact request, tool call,
+dialog, request body, selected option and tool digest. The server consumes the
+challenge after the Undo hold and records the approval through
+`RecordBoardApproval`; an unsigned Allow writes nothing. Dialog Deny keeps its
+two-click confirmation and uses the existing denial recorder. External
+approval and the permission-learning user-wide settings answer remain
+terminal-only. The server derives the tool-call ID, verified operation digest, root and
 membership. Pending queue requests must match the published roster seat and
 exact `ready` harness conversation; revoked conversations retain history only.
 Native requests use their exact trusted native binding and harness session.
