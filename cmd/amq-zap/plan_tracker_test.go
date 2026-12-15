@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+// bd 1.4 wraps an HTTPS tracker URL as git+https://. checkTrackerRemote
+// must normalize it to https before the allowed-protocol check.
+func TestTrackerNormalizesGitPlusHTTPS(t *testing.T) {
+	// No broker needed: the probe will fail to connect, but the URL must
+	// pass scheme validation and reach ZapTrackerRemoteReachable.
+	err := checkTrackerRemote(t.Context(), "git+https://127.0.0.1:1/repo.git")
+	if err == nil || !strings.Contains(err.Error(), "TRACKER_UNAVAILABLE") {
+		t.Fatalf("expected TRACKER_UNAVAILABLE from unreachable host, got %v", err)
+	}
+	if strings.Contains(err.Error(), "expected a Git SSH or HTTPS") {
+		t.Fatalf("git+https was not normalized to https: %v", err)
+	}
+}
+
 // The observed bd 1.4 diagnostic was discarded before the typed plan error.
 func TestTrackerReportsSchemaMismatch(t *testing.T) {
 	const diagnostic = `{"error":"schema version mismatch: database is at v2147483647, binary knows up to v74 (2147483573 migrations ahead)","hint":"upgrade bd","schema_skew":{"current_version":2147483647,"delta":2147483573,"required_version":74},"schema_version":1}`

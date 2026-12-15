@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,9 +28,18 @@ import (
 type trackerBroker struct {
 	URL    string
 	CACert string
-	Log    []string
+	mu     sync.Mutex
+	log    []string
 	Deny   bool
 	Server *httptest.Server
+}
+
+func (b *trackerBroker) requests() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]string, len(b.log))
+	copy(out, b.log)
+	return out
 }
 
 func startTrackerBroker(t *testing.T, scratch string) *trackerBroker {
@@ -54,8 +64,11 @@ func startTrackerBroker(t *testing.T, scratch string) *trackerBroker {
 	b := &trackerBroker{CACert: cert}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repo.git/", func(w http.ResponseWriter, r *http.Request) {
-		b.Log = append(b.Log, r.Method+" "+r.URL.Path)
-		if b.Deny {
+		b.mu.Lock()
+		b.log = append(b.log, r.Method+" "+r.URL.Path)
+		deny := b.Deny
+		b.mu.Unlock()
+		if deny {
 			w.WriteHeader(403)
 			return
 		}
@@ -132,10 +145,12 @@ func trackerGitLauncher(t *testing.T, dir, caCert string) {
 }
 
 // trackerMockBd writes a mock bd binary that returns the given remote URL
-// for `bd --readonly --sandbox --json dolt remote list`.
+// for `bd --readonly --sandbox --json dolt remote list`. Real bd 1.4 wraps
+// HTTPS URLs as git+https://; the stub matches that behavior.
 func trackerMockBd(t *testing.T, dir, remoteURL string) {
 	t.Helper()
-	script := fmt.Sprintf("#!/bin/sh\nprintf '[{\"name\":\"shared\",\"url\":\"%s\",\"sql_url\":\"%s\",\"status\":\"ok\"}]\\n'\n", remoteURL, remoteURL)
+	wrapped := "git+" + remoteURL
+	script := fmt.Sprintf("#!/bin/sh\nprintf '[{\"name\":\"shared\",\"url\":\"%s\",\"sql_url\":\"%s\",\"status\":\"ok\"}]\\n'\n", wrapped, wrapped)
 	path := filepath.Join(dir, "bd")
 	put(t, path, []byte(script))
 	if err := os.Chmod(path, 0o700); err != nil {
@@ -210,7 +225,7 @@ func TestTrackerBroker403RefusesProbe(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "TRACKER_UNAVAILABLE") {
 		t.Fatalf("expected TRACKER_UNAVAILABLE with 403 broker, got %v", err)
 	}
-	if len(broker.Log) == 0 {
+	if len(broker.requests()) == 0 {
 		t.Fatal("expected at least one request to the 403 broker")
 	}
 }
@@ -245,13 +260,13 @@ func TestTrackerBrokerProbeSucceeds(t *testing.T) {
 		t.Fatalf("tracker check through broker: %v", err)
 	}
 	found := false
-	for _, entry := range broker.Log {
+	for _, entry := range broker.requests() {
 		if strings.Contains(entry, "info/refs") {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected info/refs request to broker, got %v", broker.Log)
+		t.Fatalf("expected info/refs request to broker, got %v", broker.requests())
 	}
 }
