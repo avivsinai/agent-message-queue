@@ -56,9 +56,10 @@ const (
 	SeatsAbsent  SeatPresence = "absent"
 )
 
-// Repository contains only verified Git facts discovered by the adapter.
+// Repository contains verified repository and working-directory facts discovered by the adapter.
 type Repository struct {
 	Worktree            string              `json:"worktree,omitempty"`
+	ResolvedWorktree    string              `json:"resolved_worktree,omitempty"`
 	CommonDir           string              `json:"common_dir,omitempty"`
 	GitIdentityResolved bool                `json:"git_identity_resolved,omitempty"`
 	NotGitRepository    bool                `json:"not_git_repository,omitempty"`
@@ -76,20 +77,33 @@ type Repository struct {
 	BranchWorktreesComplete bool                `json:"branch_worktrees_complete,omitempty"`
 }
 
+// ResolvedDirectory preserves both bash's logical path and the filesystem's
+// physical path. Either one can select a different directory when symlinks and
+// .. are combined.
+type ResolvedDirectory struct {
+	Logical  string `json:"logical,omitempty"`
+	Physical string `json:"physical,omitempty"`
+}
+
 // Facts is one call from a harness, independent of callbacks or persistence.
 type Facts struct {
-	Session           string
-	Harness           string
-	Cwd               string
-	OwnerChannel      string
-	ToolName          string
-	ToolInput         json.RawMessage
-	Repository        Repository
-	Checkout          CheckoutKind
-	Seats             SeatPresence
-	PullRequestTarget string
-	PullRequestRepo   string
-	PullRequestHead   string
+	Session                     string
+	Harness                     string
+	Cwd                         string
+	OwnerChannel                string
+	ToolName                    string
+	ToolInput                   json.RawMessage
+	Repository                  Repository
+	Checkout                    CheckoutKind
+	Seats                       SeatPresence
+	PullRequestTarget           string
+	PullRequestRepo             string
+	PullRequestHead             string
+	ResolvedDirectories         map[string]ResolvedDirectory
+	DirectoryResolutionComplete bool
+
+	// directoryChain caches DirectoryChainTrusted for one Decide call.
+	directoryChain int8
 }
 
 // PullRequestMerge identifies the owner-visible target and head enforced by
@@ -157,6 +171,11 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 	}
 	if !policy.Enabled {
 		return Result{Decision: Allow}, nil
+	}
+	if DirectoryChainTrusted(facts) {
+		facts.directoryChain = 1
+	} else {
+		facts.directoryChain = -1
 	}
 	match, err := classify(policy, facts)
 	if err != nil {

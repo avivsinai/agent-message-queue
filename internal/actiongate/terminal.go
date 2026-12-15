@@ -105,6 +105,9 @@ func (s *Store) FailStartedNativeTool(identity ToolIdentity, now time.Time) (boo
 		}
 		r.Status, r.ActiveAttempt = Approved, ""
 		r.Status = r.StatusAt(now)
+		if r.DirectoryEvidenceIncomplete {
+			r.Status = Expired
+		}
 		state.Requests[r.ID] = r
 		a := appendAttempt(state, r, identity.ToolCallID, now, gate.Allow, "", r.EvidenceChannel, r.Attempt)
 		a.Outcome, a.Finished = "failed", at(now)

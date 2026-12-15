@@ -623,6 +623,19 @@ func LoadJournal(root *fsq.DeliveryRoot) (LaunchJournal, error) {
 }
 
 func loadJournalWithBytes(root *fsq.DeliveryRoot) (LaunchJournal, []byte, error) {
+	record, data, err := readJournalUnvalidated(root)
+	if err != nil {
+		return LaunchJournal{}, nil, err
+	}
+	if err := record.Validate(); err != nil {
+		return LaunchJournal{}, nil, err
+	}
+	return record, data, nil
+}
+
+// readJournalUnvalidated reads exactly the journal shape accepted by
+// amq cleanup --launch-journal, without semantic launch validation.
+func readJournalUnvalidated(root *fsq.DeliveryRoot) (LaunchJournal, []byte, error) {
 	if root == nil {
 		return LaunchJournal{}, nil, fmt.Errorf("missing pinned session root")
 	}
@@ -641,9 +654,6 @@ func loadJournalWithBytes(root *fsq.DeliveryRoot) (LaunchJournal, []byte, error)
 	var record LaunchJournal
 	if err := decodeStrict(data, &record); err != nil {
 		return LaunchJournal{}, nil, fmt.Errorf("decode launch journal: %w", err)
-	}
-	if err := record.Validate(); err != nil {
-		return LaunchJournal{}, nil, err
 	}
 	return record, data, nil
 }

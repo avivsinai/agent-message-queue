@@ -311,7 +311,7 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 	// Acquire session lease and sorted handle locks for all bound handles.
 	lease, err := AcquireLease(req.Root, targetRev)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -754,7 +754,7 @@ func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBack
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -814,7 +814,7 @@ func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBacken
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
