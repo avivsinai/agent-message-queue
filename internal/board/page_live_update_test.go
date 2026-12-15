@@ -117,6 +117,7 @@ function inboxView(rows) {
 const inbox = inboxView([row]), nextInbox = inboxView([inboxRow("question-1"), inboxRow("question-2")]);
 const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-1", ["Different"])]);
 const fourthInbox = inboxView([toolRow("tool-new"), inboxRow("question-2")]);
+const fifthInbox = inboxView([toolRow("tool-new-2"), inboxRow("question-2")]);
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
@@ -127,7 +128,7 @@ const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow", answerHoldMs:"20000"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
-  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
+  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
@@ -288,7 +289,7 @@ vm.runInContext(SOURCE, context);
   nextModel.generation = 7;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
+  assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
   assert.strictEqual(fetches.length, 13, "the reselection update did not finish");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
