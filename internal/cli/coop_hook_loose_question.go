@@ -9,9 +9,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+const looseQuestionMarkerTTL = 24 * time.Hour
 
 var (
 	looseQuestionFence     = regexp.MustCompile("(?s)```.*?```")
@@ -20,6 +24,12 @@ var (
 	looseQuestionAsk       = regexp.MustCompile(`(?i)^(?:(?:should|shall|can|could|may)\s+(?:i|we)\b|do\s+you\s+(?:want|prefer|approve|agree|mind)\b|would\s+you\s+(?:like|prefer|rather)\b|want\s+me\s+to\b|can\s+you\s+confirm\b|(?:is\s+it\s+)?ok(?:ay)?\s+(?:to|if)\b|are\s+you\s+ok(?:ay)?\s+with\b|any\s+objections?\b)`)
 	looseQuestionCourtesy  = regexp.MustCompile(`(?i)^(?:anything\s+else|is\s+there\s+anything\s+else|what\s+else|any\s+(?:other\s+|more\s+)?questions?|let\s+me\s+know\s+if\s+you\s+need\s+anything|hope\s+this\s+helps|does\s+(?:this|that|it)\s+make\s+sense)\b`)
 )
+
+type looseQuestionStopState struct {
+	Schema   int    `json:"schema"`
+	LastStop string `json:"last_stop"`
+	Nudged   bool   `json:"nudged,omitempty"`
+}
 
 func looseOwnerQuestionEnabled(root string) bool {
 	file, _, err := fsq.OpenRegularNoFollow(filepath.Join(root, "meta", "config.json"))
@@ -45,28 +55,16 @@ func looseOwnerQuestionMessage(text string) bool {
 	}
 	paragraphs := looseQuestionParagraph.Split(text, -1)
 	paragraph := strings.TrimSpace(paragraphs[len(paragraphs)-1])
-	if paragraph == "" || looseQuestionFiledInAMQ(paragraph) {
+	if paragraph == "" {
 		return false
 	}
-	paragraph = looseQuestionListItem.ReplaceAllString(paragraph, "")
-	paragraph = strings.Trim(paragraph, " \t\r\n*_`\"'")
-	if looseQuestionCourtesy.MatchString(paragraph) {
+	lines := strings.Split(paragraph, "\n")
+	line := looseQuestionListItem.ReplaceAllString(lines[len(lines)-1], "")
+	line = strings.Trim(line, " \t\r\n*_`\"'")
+	if looseQuestionCourtesy.MatchString(line) {
 		return false
 	}
-	return looseQuestionAsk.MatchString(paragraph) && strings.HasSuffix(paragraph, "?")
-}
-
-func looseQuestionFiledInAMQ(text string) bool {
-	lower := strings.ToLower(text)
-	if !strings.Contains(lower, "amq") || !strings.Contains(lower, "question") {
-		return false
-	}
-	for _, verb := range []string{"sent", "filed", "posted", "recorded", "asked"} {
-		if strings.Contains(lower, verb) {
-			return true
-		}
-	}
-	return false
+	return looseQuestionAsk.MatchString(line) && strings.HasSuffix(line, "?")
 }
 
 func looseQuestionMarkerPath(root, me, session, agent string) string {
@@ -75,30 +73,69 @@ func looseQuestionMarkerPath(root, me, session, agent string) string {
 	return filepath.Join(fsq.AgentBase(root, me), name)
 }
 
-func looseQuestionMarkerExists(path string) bool {
-	file, _, err := fsq.OpenRegularNoFollow(path)
+func pruneLooseQuestionMarkers(root, me string, now time.Time) {
+	matches, err := filepath.Glob(filepath.Join(fsq.AgentBase(root, me), ".loose-owner-question-*.json"))
+	if err != nil {
+		return
+	}
+	for _, path := range matches {
+		info, err := os.Lstat(path)
+		if err == nil && now.Sub(info.ModTime()) >= looseQuestionMarkerTTL {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+func looseQuestionSentSince(root, me string, since time.Time) bool {
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, me))
 	if err != nil {
 		return false
 	}
-	_ = file.Close()
-	return true
+	for index := len(entries) - 1; index >= 0; index-- {
+		entry := entries[index]
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		header, err := format.ReadHeaderFile(filepath.Join(fsq.AgentOutboxSent(root, me), entry.Name()))
+		if err != nil {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, header.Created)
+		if err != nil {
+			continue
+		}
+		if !since.IsZero() && !created.After(since) {
+			break
+		}
+		if header.Kind != format.KindQuestion {
+			continue
+		}
+		for _, recipient := range header.To {
+			if recipient == reservedHumanHandle {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // looseOwnerQuestionStop returns one block per stop chain. Its separate
 // marker is advisory and older AMQ versions never read it.
 func looseOwnerQuestionStop(root, me, session, agent, message string) map[string]string {
+	now := time.Now().UTC()
+	pruneLooseQuestionMarkers(root, me, now)
 	marker := looseQuestionMarkerPath(root, me, session, agent)
-	if !looseOwnerQuestionMessage(message) {
-		_ = os.Remove(marker)
-		return nil
+	old := looseQuestionStopState{Schema: 1}
+	if _, ok := readCoopHookRecord(marker, &old); !ok {
+		old = looseQuestionStopState{Schema: 1}
 	}
-	if looseQuestionMarkerExists(marker) {
-		_ = os.Remove(marker)
-		return nil
+	previousStop, _ := time.Parse(time.RFC3339Nano, old.LastStop)
+	next := looseQuestionStopState{Schema: 1, LastStop: now.Format(time.RFC3339Nano)}
+	block := looseOwnerQuestionMessage(message) && !old.Nudged && !looseQuestionSentSince(root, me, previousStop)
+	if block {
+		next.Nudged = true
 	}
-	if err := writeCoopHookState(marker, struct {
-		Schema int `json:"schema"`
-	}{Schema: 1}); err != nil {
+	if err := writeCoopHookState(marker, next); err != nil || !block {
 		return nil
 	}
 	return map[string]string{

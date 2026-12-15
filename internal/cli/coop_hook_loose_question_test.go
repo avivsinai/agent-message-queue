@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func looseQuestionStopRoot(t *testing.T, enabled bool) string {
@@ -79,8 +80,13 @@ func TestCoopStopLooseOwnerQuestionBlocksOnce(t *testing.T) {
 	if second := callLooseQuestionStop(t, "Should I merge?", "session-a", true); second != "" {
 		t.Fatalf("second stop = %q; want no loop", second)
 	}
-	if got := looseQuestionMarkers(t, root); len(got) != 0 {
-		t.Fatalf("markers after second stop = %v; want none", got)
+	markers := looseQuestionMarkers(t, root)
+	if len(markers) != 1 {
+		t.Fatalf("markers after second stop = %v; want one state file", markers)
+	}
+	var state looseQuestionStopState
+	if _, ok := readCoopHookRecord(markers[0], &state); !ok || state.Nudged || state.LastStop == "" {
+		t.Fatalf("state after second stop = %+v, %t; want a cleared nudge with a Stop time", state, ok)
 	}
 	if third := callLooseQuestionStop(t, "Should I merge?", "session-a", false); !strings.Contains(third, `"decision":"block"`) {
 		t.Fatalf("later turn = %q; want a fresh one-shot guard", third)
@@ -104,7 +110,6 @@ func TestCoopStopLooseOwnerQuestionKeepsFalsePositivesLow(t *testing.T) {
 		{name: "not owner directed", message: "Is the sky blue?"},
 		{name: "question is not final", message: "Should I merge?\n\nCI is green."},
 		{name: "code", message: "```text\nShould I merge?\n```"},
-		{name: "AMQ question filed", message: "Should I merge?\nSent with amq send --to user --kind question."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,6 +118,49 @@ func TestCoopStopLooseOwnerQuestionKeepsFalsePositivesLow(t *testing.T) {
 				t.Fatalf("stop = %q; want no block", got)
 			}
 		})
+	}
+}
+
+func TestCoopStopLooseOwnerQuestionPassesAfterRealAMQSend(t *testing.T) {
+	root := looseQuestionStopRoot(t, true)
+	if _, err := captureStdout(t, func() error {
+		return runSend([]string{"--root", root, "--me", "claude", "--to", "user", "--kind", "question", "--body", "Should I merge? Default: merge."})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := callLooseQuestionStop(t, "Should I merge?", "session-a", false); got != "" {
+		t.Fatalf("stop after AMQ send = %q; want pass", got)
+	}
+	if got := callLooseQuestionStop(t, "Should I merge?", "session-a", false); !strings.Contains(got, `"decision":"block"`) {
+		t.Fatalf("next stop without a new send = %q; want block", got)
+	}
+}
+
+func TestCoopStopLooseOwnerQuestionTextClaimDoesNotProveSend(t *testing.T) {
+	looseQuestionStopRoot(t, true)
+	message := "Sent with amq send --to user --kind question.\nShould I merge?"
+	if got := callLooseQuestionStop(t, message, "session-a", false); !strings.Contains(got, `"decision":"block"`) {
+		t.Fatalf("text-only filing claim = %q; want block without a sent record", got)
+	}
+}
+
+func TestCoopStopLooseOwnerQuestionPrunesStaleMarkers(t *testing.T) {
+	root := looseQuestionStopRoot(t, true)
+	stale := time.Now().Add(-25 * time.Hour)
+	for _, session := range []string{"session-a", "session-b"} {
+		path := looseQuestionMarkerPath(root, "claude", session, "")
+		if err := os.WriteFile(path, []byte(`{"schema":1,"nudged":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stale, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := callLooseQuestionStop(t, "Should I merge?", "session-a", false); !strings.Contains(got, `"decision":"block"`) {
+		t.Fatalf("stop with stale marker = %q; want a fresh block", got)
+	}
+	if _, err := os.Stat(looseQuestionMarkerPath(root, "claude", "session-b", "")); !os.IsNotExist(err) {
+		t.Fatalf("other stale marker still exists: %v", err)
 	}
 }
 

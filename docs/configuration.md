@@ -31,9 +31,11 @@ from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
 `loose_owner_question` defaults to `false`. When enabled, the Claude co-op
 Stop hook sends back one final plain-text owner question that was not filed
 through AMQ, with an instruction to include options, a recommendation and a
-default. A separate marker under the seat's agent directory lets the next
-Stop pass. The hook reads the key on every call. Older AMQ versions ignore
-the key and the marker file.
+default. Detection covers English owner-question forms in the final paragraph
+only. A real sent `question` to `user` since the previous Stop counts as
+filed. A separate marker under the seat's agent directory lets the next Stop
+pass and is pruned after 24 hours. The hook reads the key on every call.
+Older AMQ versions ignore the key and the marker file.
 
 ## Consultant launch seats
 

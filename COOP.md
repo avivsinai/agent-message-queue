@@ -66,8 +66,10 @@ This adds four hooks to `$CLAUDE_CONFIG_DIR/settings.json` (default
   allows the stop with a notice. When root `meta/config.json` sets
   `hooks.loose_owner_question` to `true`, Stop also sends back one final
   plain-text owner question that was not filed through AMQ, with an
-  instruction to ask through AMQ. The next stop passes. This guard is off by
-  default.
+  instruction to ask through AMQ. The next stop passes. Detection covers
+  English owner-question forms in the final paragraph only. A real sent
+  `question` to `user` since the previous Stop counts as filed. This guard is
+  off by default.
 - **UserPromptSubmit.** It adds one line of context when unread mail waits,
   so the user's own submit tells the model. It prints nothing for the wake's
   own doorbell. Reinstall to add this entry to an earlier hook installation.
