@@ -199,6 +199,20 @@ func (s *Snapshot) heldMessages() map[string]bool {
 			held[key] = true
 		}
 	}
+	// An answered two-way decision can still be overruled while an away period
+	// pauses its deadline. Keep that decision and its direct owner replies;
+	// unrelated replies continue to age out.
+	now := time.Now().UTC()
+	ownerReplies := ownerReplyIndex(s.Messages)
+	for _, m := range s.Messages {
+		if !s.awayPausedDecision(s.messageEnvelope(m.Key), now) {
+			continue
+		}
+		held[m.Key] = true
+		for _, reply := range ownerReplies[m.ID] {
+			held[reply.Key] = true
+		}
+	}
 	return held
 }
 
@@ -2202,6 +2216,60 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 	}
 	if _, _, _, _, _, err := obs.projectWithHistory(ctx, *s, p, time.Time{}); err != nil {
 		return nil, err
+	}
+
+	// Match heldMessages for an answered two-way decision whose away-paused
+	// overrule clock is live. Load only decision envelopes, then keep their
+	// direct owner replies without retaining unrelated history.
+	now := time.Now().UTC()
+	pausedDecisions := map[string]bool{}
+	pausedThreads := map[string]bool{}
+	p.HistoryRange(func(m Message) bool {
+		if m.Kind != format.KindDecision || m.From == reservedHuman {
+			return true
+		}
+		created, err := time.Parse(time.RFC3339Nano, m.Created)
+		if err != nil {
+			return true
+		}
+		deadline := created.Add(decidedWindow(s.Input.Config))
+		paused := pausedDeadline(created, deadline, s.AwayPeriods)
+		if !paused.After(deadline) || !paused.After(now) {
+			return true
+		}
+		full, err := loadHistoryEnvelope(ctx, p, m.Key)
+		if err != nil {
+			loadErr = err
+			return false
+		}
+		if s.awayPausedDecision(full, now) {
+			pausedDecisions[m.ID] = true
+			pausedThreads[m.Thread] = true
+			held[m.Key] = true
+		}
+		return true
+	})
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	for thread := range pausedThreads {
+		p.HistoryThread(thread, func(m Message) bool {
+			if m.From != reservedHuman {
+				return true
+			}
+			full, err := loadHistoryEnvelope(ctx, p, m.Key)
+			if err != nil {
+				loadErr = err
+				return false
+			}
+			if len(full.Refs) > 0 && pausedDecisions[full.Refs[len(full.Refs)-1]] {
+				held[m.Key] = true
+			}
+			return true
+		})
+		if loadErr != nil {
+			return nil, loadErr
+		}
 	}
 	return held, nil
 }
