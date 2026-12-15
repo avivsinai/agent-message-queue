@@ -232,13 +232,13 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	}
 	options := make([]format.DecisionOption, 0, 3)
 	if len(Offered(class)) > 1 {
-		options = append(options, format.DecisionOption{Label: LabelRemember, Effect: format.DecisionEffectAllow, Summary: "Default. Record the choice and write no settings."})
+		options = append(options, format.DecisionOption{Label: LabelRemember, Summary: "Default. Record the choice and write no settings."})
 		if question.AutoAllowRule != "" {
 			options = append(options, format.DecisionOption{Label: WriteDecisionLabel(),
 				Summary: WriteDecisionSummary(question)})
 		}
 	}
-	options = append(options, format.DecisionOption{Label: LabelBlock, Effect: format.DecisionEffectDeny, Summary: "Deny. Write no settings."})
+	options = append(options, format.DecisionOption{Label: LabelBlock, Summary: "Deny. Write no settings."})
 	part := record.Event.Part
 	if part == "" {
 		part = record.Event.Tool

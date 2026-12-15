@@ -1,6 +1,7 @@
 package permlearn
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -612,15 +613,16 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 		t.Fatalf("decision = %+v, %t, %v", decision, ok, err)
 	}
 	labels := []string{}
-	effects := []string{}
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
-		effects = append(effects, option.Effect)
 	}
 	want := []string{LabelRemember, LabelWrite, LabelBlock}
-	wantEffects := []string{format.DecisionEffectAllow, "", format.DecisionEffectDeny}
-	if !reflect.DeepEqual(effects, wantEffects) {
-		t.Fatalf("effects = %v", effects)
+	context, err := json.Marshal(message.Header.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(context), `"effect"`) {
+		t.Fatalf("published decision wrote an effect before deployed readers accepted it: %s", context)
 	}
 	if !reflect.DeepEqual(labels, want) || decision.Recommended != LabelRemember {
 		t.Fatalf("labels = %v, recommended = %q", labels, decision.Recommended)

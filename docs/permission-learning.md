@@ -130,6 +130,11 @@ the recorded write to finish. A non-lock settings failure leaves the choice
 remembered with `applied=false`, sends `Choice remembered. Auto-mode rule was
 not verified.`, and does not enter a retry loop.
 
+The option text is identical on the terminal, board, and phone. No option
+writes an `effect` key yet: older readers reject unknown fields. The decision
+reader accepts and validates that field for compatibility, and a later change
+can enable it after deployed readers accept it.
+
 Publication commits the question ID, thread, creation time, actor, content
 digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes
 and identity. It does not create a second phone ask. After delivery, the
