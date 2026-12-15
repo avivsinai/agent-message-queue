@@ -56,7 +56,7 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
   if (success.answers.length !== 0 || success.verifications.length !== 1 || success.timers.length !== 1 || success.timers[0].ms !== 15000) { throw new Error("answer posted during hold: " + JSON.stringify({answers: success.answers.length, verifications: success.verifications.length, timers: success.timers.length})); }
   success.timers[0].fn();
   var signed = await pending;
-  if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce" || success.answers[0].text !== "Ship it") { throw new Error("hold did not post exactly once with exact text"); }
+  if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce" || success.answers[0].text !== "Ship it" || success.cancels.length !== 0) { throw new Error("hold did not post exactly once with exact text and no cancel"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);
