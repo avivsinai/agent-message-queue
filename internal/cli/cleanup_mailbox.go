@@ -630,7 +630,11 @@ func inspectMailboxDir(root, parent *fsq.DeliveryRoot, handle, name string, orig
 		return state, err
 	}
 	if len(remoteFiles) > 0 {
-		references, err := referencedRemoteFiles(root.Base(), map[string]bool{})
+		_, open, _, err := openObligationIDs(root.Base())
+		if err != nil {
+			return state, err
+		}
+		references, err := referencedRemoteFiles(root.Base(), open)
 		if err != nil {
 			return state, err
 		}

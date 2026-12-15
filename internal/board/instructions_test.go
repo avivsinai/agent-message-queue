@@ -78,9 +78,10 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
 			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
 			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
+			{ID: "picture-1", Type: "instruction", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Words: "Open [image: /private/queue/agents/user/remote-files/legacy.png]"},
 		},
 	}}}})
-	if len(m.Instructions) != 4 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 5 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -105,6 +106,9 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
+		if strings.Contains(output, "/private/") || !strings.Contains(output, "[picture attached]") {
+			t.Errorf("%s leaked an instruction picture path", name)
+		}
 		for _, want := range []string{"Review the release evidence.", "Use the safe option.", "open", "done"} {
 			if !strings.Contains(output, want) {
 				t.Errorf("%s does not contain %q", name, want)

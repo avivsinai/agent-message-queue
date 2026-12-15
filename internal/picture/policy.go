@@ -14,7 +14,7 @@ const canonicalPathPattern = `agents/([a-z0-9_][a-z0-9_-]*)/remote-files/([A-Za-
 var canonicalPath = regexp.MustCompile(`^` + canonicalPathPattern + `$`)
 
 // StoredReference matches whole-line relative and legacy absolute references.
-var StoredReference = regexp.MustCompile(`(?m)^\[image: ((?:` + canonicalPathPattern + `)|(?:/[^\]\n]+))\]\r?$`)
+var StoredReference = regexp.MustCompile(`(?m)^\[image: ((?:` + canonicalPathPattern + `)|(?:/[^\]\n]+)|(?:[A-Za-z]:[\\/][^\]\n]+)|(?:\\\\[^\]\n]+))\]\r?$`)
 var displayReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
 
 // RawReference is one parsed stored or legacy reference.
@@ -33,9 +33,14 @@ func References(body string) []RawReference {
 	matches := StoredReference.FindAllStringSubmatch(body, -1)
 	refs := make([]RawReference, 0, len(matches))
 	for _, match := range matches {
-		refs = append(refs, RawReference{Path: match[1], Handle: match[2], Name: path.Base(match[1]), Absolute: strings.HasPrefix(match[1], "/")})
+		normalized := strings.ReplaceAll(match[1], "\\", "/")
+		refs = append(refs, RawReference{Path: match[1], Handle: match[2], Name: path.Base(normalized), Absolute: storedPathAbsolute(normalized)})
 	}
 	return refs
+}
+
+func storedPathAbsolute(normalized string) bool {
+	return strings.HasPrefix(normalized, "/") || len(normalized) >= 3 && normalized[1] == ':' && normalized[2] == '/'
 }
 
 // DisplayReferences parses already-stored references tolerantly. It accepts
@@ -47,8 +52,7 @@ func DisplayReferences(body string) []RawReference {
 	for _, match := range matches {
 		storedPath := body[match[2]:match[3]]
 		normalized := strings.ReplaceAll(storedPath, "\\", "/")
-		absolute := strings.HasPrefix(normalized, "/") || len(normalized) >= 3 && normalized[1] == ':' && normalized[2] == '/'
-		ref := RawReference{Path: storedPath, Name: path.Base(normalized), Absolute: absolute, start: match[0], end: match[1]}
+		ref := RawReference{Path: storedPath, Name: path.Base(normalized), Absolute: storedPathAbsolute(normalized), start: match[0], end: match[1]}
 		if canonical := canonicalPath.FindStringSubmatch(normalized); canonical != nil {
 			ref.Handle = canonical[1]
 		}
@@ -100,18 +104,42 @@ func RedactBody(body string) string {
 	}
 	var redacted strings.Builder
 	last := 0
+	changed := false
 	for _, ref := range refs {
+		if !ref.Absolute && ref.Handle == "" && !strings.ContainsAny(ref.Path, "/\\") {
+			continue
+		}
+		changed = true
 		redacted.WriteString(body[last:ref.start])
 		redacted.WriteString("[picture attached]")
 		last = ref.end
+	}
+	if !changed {
+		return body
 	}
 	redacted.WriteString(body[last:])
 	return redacted.String()
 }
 
-// RedactText also matches a reference flattened into a display summary.
+// RedactText also matches a reference flattened into a display summary. A
+// summary can end before the closing bracket; replace only a path-like
+// fragment and leave ordinary unfinished prose alone.
 func RedactText(text string) string {
-	return RedactBody(text)
+	redacted := RedactBody(text)
+	start := strings.LastIndex(redacted, "[image: ")
+	if start < 0 || strings.Contains(redacted[start:], "]") {
+		return redacted
+	}
+	fragment := redacted[start+len("[image: "):]
+	normalized := strings.ReplaceAll(fragment, "\\", "/")
+	if !storedPathAbsolute(normalized) && !strings.ContainsAny(fragment, "/\\") {
+		return redacted
+	}
+	prefix := strings.TrimRight(redacted[:start], " \t")
+	if prefix != "" {
+		prefix += " "
+	}
+	return prefix + "[picture attached]"
 }
 
 // PublicContext removes picture references and digests from a public face.

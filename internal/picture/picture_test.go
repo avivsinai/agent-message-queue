@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -122,6 +123,9 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 	if len(refs) != 2 || strings.Contains(BodyLines(refs), dir) || strings.Count(BodyLines(refs), "[image: agents/user/remote-files/") != 2 {
 		t.Fatalf("refs or body lines invalid: %#v %q", refs, BodyLines(refs))
 	}
+	if err := Publish(root, refs); err != nil {
+		t.Fatal(err)
+	}
 	for i, ref := range refs {
 		data, err := os.ReadFile(filepath.Join(queue, filepath.FromSlash(ref.Ref)))
 		if err != nil || !bytes.Equal(data, pictures[i].Bytes) {
@@ -146,6 +150,37 @@ func TestValidateJPEGApplicationHeaders(t *testing.T) {
 				t.Fatalf("valid application header refused: %v", err)
 			}
 		})
+	}
+}
+
+func TestStoreStagesOutsideHistoryCleanup(t *testing.T) {
+	dir := t.TempDir()
+	path := writeSource(t, dir, "one.png", imageBytes(t, "png", 1, 1))
+	pictures, err := Validate(dir, []string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := t.TempDir()
+	root := openPictureRoot(t, queue)
+	refs, err := Store(root, "alice", "2026-01-01T00-00-00.000Z_pid1_a", pictures)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(queue, filepath.FromSlash(refs[0].Ref))); !os.IsNotExist(err) {
+		t.Fatalf("picture published before message commit: %v", err)
+	}
+	candidates, err := fsq.FindHistoryFiles(queue, time.Time{}, 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("in-flight picture entered history cleanup: %#v", candidates)
+	}
+	if err := Publish(root, refs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(queue, filepath.FromSlash(refs[0].Ref))); err != nil {
+		t.Fatalf("published picture missing: %v", err)
 	}
 }
 

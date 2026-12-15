@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -64,6 +65,7 @@ type Ref struct {
 	Height int    `json:"height"`
 
 	name    string
+	staging string
 	mailbox string
 }
 
@@ -139,16 +141,16 @@ func makeRefs(messageID string, pictures []Picture) ([]Ref, error) {
 		name := fmt.Sprintf("%s_%d_%s.%s", messageID, i, picture.SHA256, ext)
 		refs = append(refs, Ref{
 			Ref: path.Join("agents", thread.HumanHandle, "remote-files", name), SHA256: picture.SHA256,
-			MIME: picture.MIME, Width: picture.Width, Height: picture.Height, name: name, mailbox: thread.HumanHandle,
+			MIME: picture.MIME, Width: picture.Width, Height: picture.Height, name: name, staging: ".incoming-" + name, mailbox: thread.HumanHandle,
 		})
 	}
 	return refs, nil
 }
 
-// Store writes validated pictures below the owner's remote-files directory.
-// Released cleanup cannot remove them through the sender's mailbox, and it
-// refuses to remove the owner's mailbox while the question is unread.
-// On failure it removes only files created by this call.
+// Store stages validated pictures below the owner's remote-files directory.
+// Publish moves them to their referenced names after inbox commit. Released
+// cleanup ignores staging and cannot remove published files through the
+// sender's mailbox. On failure Store removes only files created by this call.
 func Store(root *fsq.DeliveryRoot, sender, messageID string, pictures []Picture) ([]Ref, error) {
 	if len(pictures) == 0 {
 		return nil, nil
@@ -169,7 +171,7 @@ func Store(root *fsq.DeliveryRoot, sender, messageID string, pictures []Picture)
 		return primary
 	}
 	for i, ref := range refs {
-		if _, err := root.WriteFileExclusive(dir, ref.name, pictures[i].Bytes, 0o600); err != nil {
+		if _, err := root.WriteFileExclusive(dir, ref.staging, pictures[i].Bytes, 0o600); err != nil {
 			var committed *fsq.CommittedDurabilityError
 			if errors.As(err, &committed) {
 				written = append(written, ref)
@@ -182,6 +184,24 @@ func Store(root *fsq.DeliveryRoot, sender, messageID string, pictures []Picture)
 		return nil, rollback(refuse("store_sync", len(pictures)))
 	}
 	return refs, nil
+}
+
+// Publish moves staged pictures into their referenced names after inbox
+// commit. Released history cleanup ignores the dot-prefixed staging names.
+func Publish(root *fsq.DeliveryRoot, refs []Ref) error {
+	for _, ref := range refs {
+		finalPath, stagingPath, ok := refPaths(ref)
+		if !ok {
+			return refuse("publish", len(refs))
+		}
+		if err := root.RenameNoReplace(stagingPath, finalPath); err != nil {
+			return refuse("publish", len(refs))
+		}
+	}
+	if err := root.SyncDirChain(filepath.Join("agents", thread.HumanHandle, "remote-files")); err != nil {
+		return refuse("publish", len(refs))
+	}
+	return nil
 }
 
 // ValidatePhoneBody enforces the released phone reader's body limit before
@@ -249,16 +269,25 @@ func Rollback(root *fsq.DeliveryRoot, refs []Ref) error {
 	return removeRefs(root, refs)
 }
 
+func refPaths(ref Ref) (finalPath, stagingPath string, ok bool) {
+	finalPath = path.Join("agents", ref.mailbox, "remote-files", ref.name)
+	stagingPath = path.Join("agents", ref.mailbox, "remote-files", ref.staging)
+	ok = ref.name != "" && ref.staging == ".incoming-"+ref.name && ref.mailbox == thread.HumanHandle && ref.Ref == finalPath
+	return finalPath, stagingPath, ok
+}
+
 func removeRefs(root *fsq.DeliveryRoot, refs []Ref) error {
 	failed := 0
 	for _, ref := range refs {
-		expected := path.Join("agents", ref.mailbox, "remote-files", ref.name)
-		if ref.name == "" || ref.mailbox == "" || ref.Ref != expected {
+		finalPath, stagingPath, ok := refPaths(ref)
+		if !ok {
 			failed++
 			continue
 		}
-		if err := root.Remove(filepath.FromSlash(expected)); err != nil {
-			failed++
+		for _, name := range []string{stagingPath, finalPath} {
+			if err := root.Remove(filepath.FromSlash(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				failed++
+			}
 		}
 	}
 	if failed > 0 {

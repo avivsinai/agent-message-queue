@@ -448,9 +448,22 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 			}
 		}
 		if _, err := fsq.DeliverToInboxes(m.deliveryFS, m.recipients, filename, data); err != nil {
+			var committed *fsq.CommittedDurabilityError
+			if errors.As(err, &committed) && len(storedPictures) > 0 {
+				keepPictures = true
+				if publishErr := picture.Publish(m.sourceFS, storedPictures); publishErr != nil {
+					err = joinOutcomeErr(err, UsageError("%v; message durability is indeterminate", publishErr))
+				}
+			}
 			return o, reportDeliveryError(id, err)
 		}
 		keepPictures = true
+	}
+	if len(storedPictures) > 0 {
+		keepPictures = true
+		if err := picture.Publish(m.sourceFS, storedPictures); err != nil {
+			return o, UsageError("%v; message committed", err)
+		}
 	}
 
 	// Best-effort presence touch.

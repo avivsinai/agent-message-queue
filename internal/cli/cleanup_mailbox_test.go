@@ -67,6 +67,35 @@ func TestCleanupMailboxKeepsPictureNamedByUnreadQuestion(t *testing.T) {
 	}
 }
 
+func TestCleanupMailboxKeepsPictureNamedByReadOpenQuestion(t *testing.T) {
+	root := newCleanupMailboxRoot(t, "alice")
+	delivery := openDeliveryRootForCLITest(t, root)
+	if err := delivery.EnsureAgentDirs(reservedHumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(fsq.AgentRemoteFiles(root, "alice"), "legacy.png")
+	if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(image, []byte("picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCleanupPictureQuestion(t, root, reservedHumanHandle, "question", image)
+	if err := os.Rename(
+		filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "question.md"),
+		filepath.Join(fsq.AgentInboxCur(root, reservedHumanHandle), "question.md"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	err := runCleanup([]string{"--mailbox", "alice", "--root", root, "--yes", "--json"})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("cleanup removed a read-open question's legacy attachment: %v", err)
+	}
+	if _, err := os.Stat(image); err != nil {
+		t.Fatalf("read-open question picture missing: %v", err)
+	}
+}
+
 func TestCleanupMailboxRemovesEmptyMailboxThenReportsAbsent(t *testing.T) {
 	rootPath := newCleanupMailboxRoot(t, "chat-1")
 	// Read history in inbox/cur goes with the mailbox; only unread mail blocks.

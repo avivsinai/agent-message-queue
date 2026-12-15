@@ -68,10 +68,32 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 			}
 		}
 	}
+	for _, body := range []string{
+		"[image: a cat on a mat] is the caption",
+		"Use the form [image: <path>] in your body.",
+	} {
+		team := teamChatMessage(Message{Body: body}, teamMemberRef{})
+		view := (Snapshot{Messages: map[string]Message{"prose": {Body: body}}}).publicPictureView().Messages["prose"]
+		if team.Body != body || view.Body != body {
+			t.Fatalf("ordinary board prose changed: %q / %q", team.Body, view.Body)
+		}
+	}
 	legacySnapshot := Snapshot{Messages: map[string]Message{"legacy": {Derived: &MessageDerived{Summary: "Choose [image: /private/legacy.png] and [image: " + path + "]"}}}}
 	derived := legacySnapshot.publicPictureView().Messages["legacy"].Derived
 	if strings.Contains(derived.Summary, "/private/") || strings.Contains(derived.Summary, path) || strings.Count(derived.Summary, "[picture attached]") != 2 {
 		t.Fatalf("flattened summary = %q", derived.Summary)
+	}
+	for _, summary := range []string{
+		"Choose [image: agents/alice/remote-fi…",
+		"[image: /Users/zz/a",
+		`[image: C:\Users\John…`,
+	} {
+		compact := (Snapshot{Messages: map[string]Message{"compact": {
+			Derived: &MessageDerived{Summary: summary},
+		}}}).publicPictureView().Messages["compact"].Derived.Summary
+		if strings.Contains(compact, "[image:") || strings.Contains(compact, "remote-fi") || strings.Contains(compact, "/Users/") || strings.Contains(compact, `C:\Users`) || !strings.Contains(compact, "[picture attached]") {
+			t.Fatalf("compact summary leaked an ambiguous fragment: %q", compact)
+		}
 	}
 	jsonFace, err := json.Marshal(model)
 	if err != nil {

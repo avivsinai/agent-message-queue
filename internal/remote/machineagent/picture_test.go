@@ -34,4 +34,15 @@ func TestPhoneTextHidesStoredPicturePaths(t *testing.T) {
 			}
 		})
 	}
+	for _, body := range []string{
+		"[image: a cat on a mat] is the caption",
+		"Use the form [image: <path>] in your body.",
+	} {
+		if text := askText("A session", format.Header{Kind: format.KindQuestion}, body, nil); !strings.Contains(text, body) {
+			t.Fatalf("ordinary phone question changed: %q", text)
+		}
+		if text := buzzText(body); text != body {
+			t.Fatalf("ordinary phone reply changed: %q", text)
+		}
+	}
 }
