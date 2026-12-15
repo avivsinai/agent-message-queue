@@ -64,6 +64,20 @@ func openBoardAnswerDialog(t *testing.T, dir string, req dialog.Request) string 
 	return req.ID
 }
 
+func boardBindingForTest(t *testing.T, dir string) dialog.BoardBinding {
+	t.Helper()
+	proof, _, err := dialog.ReadBoardBinding(filepath.Base(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proof
+}
+
+func boardActionDigestForTest(t *testing.T, dir, id string) string {
+	t.Helper()
+	return dialog.BoardActionDigest(boardRequestDigest(t, dir, id), boardBindingForTest(t, dir))
+}
+
 func requireNoBoardAnswer(t *testing.T, dir, id string) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(dir, "answers", id+".json")); !os.IsNotExist(err) {
@@ -87,7 +101,7 @@ func TestWriteBoardAnswerRecordsOrdinaryChoices(t *testing.T) {
 			dir := t.TempDir()
 			id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: tc.kind, FreeText: tc.freeText || tc.kind == dialog.HistoryKindQuestion, QuestionCount: 1})
 			now := time.Now().UTC()
-			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick, Text: tc.text}, now)
+			err := dialog.WriteBoardAnswer(dir, boardActionDigestForTest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick, Text: tc.text}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,16 +113,45 @@ func TestWriteBoardAnswerRecordsOrdinaryChoices(t *testing.T) {
 	}
 }
 
-// Board review: approval and every one-way answer fail by type before exclusive create.
+func TestBoardActionDigestBindsExactIdentity(t *testing.T) {
+	route := dialog.BoardBinding{RootID: "root", Target: "target", Incarnation: "incarnation"}
+	base := dialog.BoardActionDigest("request", route)
+	for _, changed := range []string{
+		dialog.BoardActionDigest("other-request", route),
+		dialog.BoardActionDigest("request", dialog.BoardBinding{RootID: "other-root", Target: "target", Incarnation: "incarnation"}),
+		dialog.BoardActionDigest("request", dialog.BoardBinding{RootID: "root", Target: "other-target", Incarnation: "incarnation"}),
+		dialog.BoardActionDigest("request", dialog.BoardBinding{RootID: "root", Target: "target", Incarnation: "other-incarnation"}),
+	} {
+		if changed == base {
+			t.Fatal("different request or binding identity produced the rendered action digest")
+		}
+	}
+}
+
 func TestWriteBoardAnswerRechecksNativeBinding(t *testing.T) {
-	for _, mismatch := range []string{"unreadable", "harness", "session"} {
+	for _, mismatch := range []string{"unreadable", "harness", "session", "incarnation", "whitespace", "target", "root", "expired"} {
 		t.Run(mismatch, func(t *testing.T) {
 			dir := t.TempDir()
 			req := dialog.Request{Harness: "claude", Session: "same-session", Kind: dialog.HistoryKindPermission, Tool: "Bash", Text: "run ls",
 				Options: []dialog.Option{{N: 1, Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+			if mismatch == "expired" {
+				req.ExpiresAt = time.Now().UTC().Add(25 * time.Millisecond)
+			}
 			id := openBoardAnswerDialog(t, dir, req)
 			name := filepath.Base(dir)
-			if mismatch == "unreadable" {
+			bound, err := binding.ReadNamed(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mismatch == "root" {
+				bound.Root = t.TempDir()
+				if err := binding.WriteNamed(bound); err != nil {
+					t.Fatal(err)
+				}
+			}
+			actionDigest := boardActionDigestForTest(t, dir, id)
+			switch mismatch {
+			case "unreadable":
 				path, err := binding.FilePath(name)
 				if err != nil {
 					t.Fatal(err)
@@ -116,20 +159,48 @@ func TestWriteBoardAnswerRechecksNativeBinding(t *testing.T) {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				bound := binding.Binding{Name: name, Root: dir, Target: "claude:target", Harness: "claude", NativeSession: "same-session", BoundAt: "2026-12-15T00:00:00Z"}
-				if mismatch == "harness" {
-					bound.Harness = "codex"
-				} else {
-					bound.NativeSession = "other-session"
+			case "harness":
+				bound.Harness = "codex"
+			case "session":
+				bound.NativeSession = "other-session"
+			case "incarnation":
+				bound.BoundAt = "2027-01-01T00:00:00Z"
+			case "whitespace":
+				path, err := binding.FilePath(name)
+				if err != nil {
+					t.Fatal(err)
 				}
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "target":
+				bound.Target = "claude:other-target"
+			case "root":
+				if err := os.RemoveAll(bound.Root); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(bound.Root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				time.Sleep(30 * time.Millisecond)
+			}
+			if mismatch == "harness" || mismatch == "session" || mismatch == "incarnation" || mismatch == "target" {
 				if err := binding.WriteNamed(bound); err != nil {
 					t.Fatal(err)
 				}
 			}
-			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: 2}, time.Now().UTC())
-			if !errors.Is(err, dialog.ErrBoardDialogChanged) {
-				t.Fatalf("binding %s error = %v; want changed", mismatch, err)
+			err = dialog.WriteBoardAnswer(dir, actionDigest, dialog.Answer{ID: id, Option: 2}, time.Now().UTC())
+			want := dialog.ErrBoardDialogChanged
+			if mismatch == "expired" {
+				want = dialog.ErrBoardDialogGone
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("binding %s error = %v; want %v", mismatch, err, want)
 			}
 			requireNoBoardAnswer(t, dir, id)
 		})
@@ -153,7 +224,7 @@ func TestWriteBoardAnswerRefusesApprovalAndOneWayByType(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			id := openBoardAnswerDialog(t, dir, tc.req)
-			err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick, Text: tc.text}, time.Now().UTC())
+			err := dialog.WriteBoardAnswer(dir, boardActionDigestForTest(t, dir, id), dialog.Answer{ID: id, Option: tc.pick, Text: tc.text}, time.Now().UTC())
 			if !errors.Is(err, dialog.ErrBoardApprovalRequired) {
 				t.Fatalf("WriteBoardAnswer = %v; want ErrBoardApprovalRequired", err)
 			}
@@ -172,10 +243,19 @@ func TestWriteBoardAnswerRechecksRequestAndPhase(t *testing.T) {
 		}
 		requireNoBoardAnswer(t, dir, id)
 	})
+	t.Run("pre-upgrade raw digest", func(t *testing.T) {
+		dir := t.TempDir()
+		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1})
+		err := dialog.WriteBoardAnswer(dir, boardRequestDigest(t, dir, id), dialog.Answer{ID: id, Option: 1}, time.Now().UTC())
+		if !errors.Is(err, dialog.ErrBoardDialogChanged) {
+			t.Fatalf("raw digest = %v; want changed", err)
+		}
+		requireNoBoardAnswer(t, dir, id)
+	})
 	t.Run("existing resolution", func(t *testing.T) {
 		dir := t.TempDir()
 		id := openBoardAnswerDialog(t, dir, dialog.Request{Kind: dialog.HistoryKindQuestion, FreeText: true, QuestionCount: 1})
-		digest := boardRequestDigest(t, dir, id)
+		digest := boardActionDigestForTest(t, dir, id)
 		if _, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeTerminal, By: dialog.ByTerminal}); err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +290,7 @@ func TestWriteBoardAnswerRefusesInvalidOrClosedAnswers(t *testing.T) {
 			}
 			dir := t.TempDir()
 			id := openBoardAnswerDialog(t, dir, tc.req)
-			digest := boardRequestDigest(t, dir, id)
+			digest := boardActionDigestForTest(t, dir, id)
 			if tc.prepare != nil {
 				tc.prepare(t, dir, id)
 			}

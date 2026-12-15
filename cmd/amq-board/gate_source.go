@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
@@ -13,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // gateApprovalHandle owns one already-open approval-state capability. Nothing in it
@@ -57,6 +57,9 @@ func openGateApproval(route board.ToolApprovalRoute) (gateApprovalHandle, error)
 type nativeGateBinding struct {
 	name, harness, session string
 	queueSession           string
+	rootID                 string
+	target                 string
+	incarnation            string
 }
 
 func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoot) ([]nativeGateBinding, error) {
@@ -79,19 +82,20 @@ func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoo
 	}
 	out := make([]nativeGateBinding, 0, len(available))
 	for _, bound := range available {
+		proof, fresh, err := dialog.ReadBoardBinding(bound.Name)
+		if err != nil {
+			continue
+		}
+		bound = fresh
 		if bound.Carrier != "" && bound.Carrier != binding.CarrierNative || bound.Removed != "" {
 			continue
 		}
-		if bound.Root == "" || filepath.Clean(bound.Root) != bound.Root {
-			continue
-		}
-		rootID, err := fsq.StableTreeIdentity(bound.Root)
-		queueSession, member := allowedRoots[rootID]
-		if err != nil || !member {
+		queueSession, member := allowedRoots[proof.RootID]
+		if !member {
 			continue
 		}
 		if bound.Name != "" && bound.Harness != "" && bound.NativeSession != "" {
-			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession, queueSession: queueSession})
+			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession, queueSession: queueSession, rootID: proof.RootID, target: proof.Target, incarnation: proof.Incarnation})
 		}
 	}
 	return out, nil

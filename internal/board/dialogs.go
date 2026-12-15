@@ -27,6 +27,7 @@ const DialogTerminalReason = "answer in terminal"
 type DialogItem struct {
 	ID             string
 	Binding        string
+	Route          dialog.BoardBinding
 	SeatSession    string
 	SeatHandle     string
 	Request        dialog.Request
@@ -219,7 +220,7 @@ func dialogOwnerItemFromRequest(item DialogItem) OwnerItem {
 	if req.ID != item.ID || class == dialog.BoardAnswerTerminal {
 		return dialogOwnerItemFromRequest(DialogItem{ID: item.ID, SeatHandle: item.SeatHandle, Request: dialog.Request{OpenedAt: req.OpenedAt, Harness: req.Harness}, TerminalReason: DialogTerminalReason})
 	}
-	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: item.Digest, Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
+	route := &InboxDialog{ID: req.ID, Binding: item.Binding, Digest: dialog.BoardActionDigest(item.Digest, item.Route), Options: map[string]int{}, FreeText: req.FreeText, Permission: class == dialog.BoardAnswerDeny}
 	if class == dialog.BoardAnswerQuestion {
 		owner.Kind, owner.Title = "question", req.Text
 		owner.Summary = req.Text

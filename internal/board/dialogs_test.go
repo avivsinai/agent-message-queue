@@ -76,7 +76,8 @@ func TestAttachDialogsProjectsOnlyMinimalCardFacts(t *testing.T) {
 	model := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{Items: []OwnerItem{{
 		ID: "dialog//agent", Kind: "prompt", Title: "old prompt", dialogPromptID: question.PromptID,
 	}}}}
-	AttachDialogs(&model, []DialogItem{{ID: question.ID, Binding: "private-binding", SeatHandle: "agent", Request: question, Digest: "sha256:private-request-digest"}})
+	route := dialog.BoardBinding{RootID: "private-root-id", Target: "private-target", Incarnation: "private-incarnation"}
+	AttachDialogs(&model, []DialogItem{{ID: question.ID, Binding: "private-binding", Route: route, SeatHandle: "agent", Request: question, Digest: "sha256:private-request-digest"}})
 	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].Title != "Which database?" || model.Inbox.Items[0].From != "agent" || model.Inbox.Items[0].dialog == nil || model.Inbox.Items[0].NoAnswer != "" {
 		t.Fatalf("dialog cards = %+v; want one actionable question replacing its prompt", model.Inbox.Items)
 	}
@@ -84,7 +85,7 @@ func TestAttachDialogsProjectsOnlyMinimalCardFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{"private-binding", "private-request-digest", "dialogPromptID"} {
+	for _, private := range []string{"private-binding", "private-request-digest", "private-root-id", "private-target", "private-incarnation", "dialogPromptID"} {
 		if strings.Contains(string(encoded), private) {
 			t.Fatalf("Inbox JSON exposed %q: %s", private, encoded)
 		}
@@ -95,7 +96,8 @@ func TestAttachDialogsProjectsOnlyMinimalCardFacts(t *testing.T) {
 	}
 	if !strings.Contains(page.String(), `data-dialog-item="agent-dialog/`+question.ID+`"`) ||
 		!strings.Contains(page.String(), `data-dialog-option="2"`) ||
-		!strings.Contains(page.String(), `data-dialog-digest="sha256:private-request-digest"`) {
+		!strings.Contains(page.String(), `data-dialog-digest="`+dialog.BoardActionDigest("sha256:private-request-digest", route)+`"`) ||
+		strings.Contains(page.String(), "private-request-digest") || strings.Contains(page.String(), "private-root-id") || strings.Contains(page.String(), "private-target") || strings.Contains(page.String(), "private-incarnation") {
 		t.Fatalf("question controls or privacy are wrong: %s", page.String())
 	}
 }

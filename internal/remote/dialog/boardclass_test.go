@@ -87,7 +87,7 @@ func TestBoardProducerShapesShareCardAndWriterClassification(t *testing.T) {
 					answer.Option, answer.Text = 0, "main"
 				}
 			}
-			err = dialog.WriteBoardAnswer(dir, dialog.RequestDigest(raw), answer, time.Now().UTC())
+			err = dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(dialog.RequestDigest(raw), boardBindingForTest(t, dir)), answer, time.Now().UTC())
 			if row.class == "terminal" {
 				if !errors.Is(err, dialog.ErrBoardApprovalRequired) {
 					t.Fatalf("terminal-only write error = %v, want approval required", err)
@@ -115,7 +115,7 @@ func TestBoardAnswerEnforcesEncodedFileLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = dialog.WriteBoardAnswer(dir, dialog.RequestDigest(raw), dialog.Answer{ID: req.ID, Text: strings.Repeat("<", 44000)}, time.Now().UTC())
+	err = dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(dialog.RequestDigest(raw), boardBindingForTest(t, dir)), dialog.Answer{ID: req.ID, Text: strings.Repeat("<", 44000)}, time.Now().UTC())
 	if !errors.Is(err, dialog.ErrBoardNoSuchChoice) {
 		t.Fatalf("escaped answer error = %v, want invalid choice", err)
 	}

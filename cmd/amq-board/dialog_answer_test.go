@@ -90,7 +90,11 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		}, Logf: func(string, ...any) {}}
 	live.Refresh(t.Context(), false)
 	live.ReadRequests()
-	return dialogHTTPFixture{handler: live.Handler("read", actionHost), dir: dir, id: req.ID, item: "agent-dialog/" + req.ID, digest: items[0].Digest}
+	proof, _, err := dialog.ReadBoardBinding("dialog-http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dialogHTTPFixture{handler: live.Handler("read", actionHost), dir: dir, id: req.ID, item: "agent-dialog/" + req.ID, digest: dialog.BoardActionDigest(items[0].Digest, proof)}
 }
 
 func (f dialogHTTPFixture) post(t *testing.T, fields map[string]string) *httptest.ResponseRecorder {
@@ -188,6 +192,23 @@ func TestDialogHTTPFreeTextLimitAndControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDialogHTTPBindingRelaunchAfterRenderRefuses(t *testing.T) {
+	f := newDialogHTTPFixture(t, dialog.HistoryKindQuestion)
+	bound, err := binding.ReadNamed("dialog-http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound.BoundAt = "2027-01-01T00:00:00Z"
+	if err := binding.WriteNamed(bound); err != nil {
+		t.Fatal(err)
+	}
+	response := f.post(t, f.answerFields("2", ""))
+	if response.Code != http.StatusConflict {
+		t.Fatalf("relaunch answer = %d %s; want conflict", response.Code, response.Body.String())
+	}
+	requireDialogHTTPNoAnswer(t, f)
 }
 
 func TestDialogOverlayRevisionFollowsBindingAndEmbeddedPage(t *testing.T) {

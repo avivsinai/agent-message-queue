@@ -63,7 +63,11 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Digest == "" {
 		t.Fatalf("OpenDialogs = %+v, %v; want one digest-bound request", items, err)
 	}
-	if err := dialog.WriteBoardAnswer(dir, items[0].Digest, dialog.Answer{ID: req.ID, Option: 2}, time.Now().UTC()); err != nil {
+	proof, _, err := dialog.ReadBoardBinding("proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(items[0].Digest, proof), dialog.Answer{ID: req.ID, Option: 2}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -120,7 +124,11 @@ func TestPermissionHookAppliesOrdinaryBoardAnswer(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("OpenDialogs = %+v, %v; want one permission request", items, err)
 	}
-	if err := dialog.WriteBoardAnswer(dir, items[0].Digest, dialog.Answer{ID: req.ID, Option: 2}, time.Now().UTC()); err != nil {
+	proof, _, err = dialog.ReadBoardBinding("proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.WriteBoardAnswer(dir, dialog.BoardActionDigest(items[0].Digest, proof), dialog.Answer{ID: req.ID, Option: 2}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	select {

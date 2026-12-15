@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
@@ -123,11 +124,42 @@ func boardDisplayLabel(label string) string {
 	}, label)
 }
 
+// BoardBinding is the exact private native identity rendered with an action.
+type BoardBinding struct {
+	RootID      string
+	Target      string
+	Incarnation string
+}
+
+// BoardActionDigest binds the originally rendered action to its request and
+// exact native binding. JSON framing prevents ambiguous field concatenation.
+func BoardActionDigest(requestDigest string, route BoardBinding) string {
+	raw, _ := json.Marshal([5]string{"amq-board-dialog-v1", requestDigest, route.RootID, route.Target, route.Incarnation})
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// ReadBoardBinding returns the native record and exact identity from one fresh read.
+func ReadBoardBinding(name string) (BoardBinding, binding.Binding, error) {
+	bound, incarnation, err := binding.ReadNamedIncarnation(name)
+	if err != nil {
+		return BoardBinding{}, binding.Binding{}, err
+	}
+	if bound.Root == "" || filepath.Clean(bound.Root) != bound.Root {
+		return BoardBinding{}, binding.Binding{}, fmt.Errorf("binding root is not canonical")
+	}
+	rootID, err := fsq.StableTreeIdentity(bound.Root)
+	if err != nil {
+		return BoardBinding{}, binding.Binding{}, err
+	}
+	return BoardBinding{RootID: rootID, Target: bound.Target, Incarnation: incarnation}, bound, nil
+}
+
 // WriteBoardAnswer is the only ordinary board-answer seam. The request read,
 // phase checks, digest comparison, option validation, and exclusive create all
 // use the same pinned dialog directory. Permission Allow and every gate or
 // external one-way answer require the signed approval path, never this file.
-func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) error {
+func WriteBoardAnswer(dir, actionDigest string, answer Answer, now time.Time) error {
 	if !idRe.MatchString(answer.ID) {
 		return fmt.Errorf("invalid dialog id: %w", ErrBoardDialogGone)
 	}
@@ -171,18 +203,6 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 	var req Request
 	if json.Unmarshal(raw, &req) != nil || req.ID != answer.ID {
 		return fmt.Errorf("request is invalid: %w", ErrBoardDialogChanged)
-	}
-	if RequestDigest(raw) != requestDigest {
-		return fmt.Errorf("request digest differs: %w", ErrBoardDialogChanged)
-	}
-	bound, bindingErr := binding.ReadNamed(filepath.Base(dir))
-	if req.Session == "" || bindingErr != nil || bound.Removed != "" ||
-		bound.Carrier != "" && bound.Carrier != binding.CarrierNative ||
-		bound.Harness != req.Harness || bound.NativeSession != req.Session {
-		return fmt.Errorf("dialog binding differs or is unavailable: %w", ErrBoardDialogChanged)
-	}
-	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) || !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
-		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
 	}
 	class := ClassifyBoardRequest(req)
 	if class == BoardAnswerTerminal {
@@ -232,6 +252,15 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 	}
 	if len(encoded) > maxFileBytes {
 		return fmt.Errorf("encoded answer exceeds %d bytes: %w", maxFileBytes, ErrBoardNoSuchChoice)
+	}
+	current, bound, bindingErr := ReadBoardBinding(filepath.Base(dir))
+	if req.Session == "" || bindingErr != nil || BoardActionDigest(RequestDigest(raw), current) != actionDigest || bound.Removed != "" ||
+		bound.Carrier != "" && bound.Carrier != binding.CarrierNative ||
+		bound.Harness != req.Harness || bound.NativeSession != req.Session {
+		return fmt.Errorf("dialog binding differs or is unavailable: %w", ErrBoardDialogChanged)
+	}
+	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) || !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
+		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
 	}
 	if err := answers.WriteFileWholeExclusive(".", answer.ID+".json", encoded, 0o600); err != nil {
 		if errors.Is(err, os.ErrExist) {

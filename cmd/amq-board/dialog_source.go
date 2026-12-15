@@ -57,6 +57,7 @@ func dialogCards(ctx context.Context, m *board.Model, now time.Time) error {
 		seatHandle := dialogSeatHandle(m, bound)
 		for i := range rows {
 			rows[i].Binding = bound.name
+			rows[i].Route = dialog.BoardBinding{RootID: bound.rootID, Target: bound.target, Incarnation: bound.incarnation}
 			rows[i].SeatSession = bound.queueSession
 			rows[i].SeatHandle = seatHandle
 			if rows[i].TerminalReason == "" && (rows[i].Request.Harness != bound.harness || rows[i].Request.Session != bound.session) {
