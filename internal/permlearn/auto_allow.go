@@ -21,11 +21,7 @@ var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // structurally masked command shape and ProjectRoot is the canonical full path;
 // raw tool input is never reconstructed.
 func AutoAllowRule(event Event) (string, error) {
-	shape := event.Part
-	if shape == "" {
-		shape = event.Tool
-	}
-	shape = autoAllowText(shape)
+	shape := autoAllowText(event.Part)
 	if shape == "" || len(shape) > maxAutoAllowShapeBytes || strings.ContainsAny(shape, "*?") {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}

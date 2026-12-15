@@ -146,6 +146,15 @@ func TestNoSettingsPathGivesRememberedOnlyQuestion(t *testing.T) {
 	}
 }
 
+func TestAutoAllowRuleRequiresBoundedActionShape(t *testing.T) {
+	for _, part := range []string{"", " \t\n "} {
+		event := Event{Tool: "WebFetch", Part: part, ProjectRoot: "/work/example"}
+		if rule, err := AutoAllowRule(event); err == nil {
+			t.Fatalf("shape %q produced a tool-wide rule: %q", part, rule)
+		}
+	}
+}
+
 func TestAutoAllowRuleRefusesUnsafeProject(t *testing.T) {
 	for _, event := range []Event{
 		{Tool: "Bash", Part: "go test", ProjectRoot: "relative/api"},

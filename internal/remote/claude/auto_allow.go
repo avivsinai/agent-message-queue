@@ -240,6 +240,9 @@ func readAutoModeSnapshot(path string) (autoModeSnapshot, error) {
 var errAutoModeSettingsChanged = errors.New("auto-mode settings changed before rename")
 
 func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte) error {
+	if len(data) > maxAutoModeSettingsBytes {
+		return fmt.Errorf("auto-mode settings edit exceeds %d bytes", maxAutoModeSettingsBytes)
+	}
 	if !json.Valid(data) {
 		return fmt.Errorf("internal error: invalid auto-mode settings edit")
 	}

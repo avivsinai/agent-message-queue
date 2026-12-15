@@ -170,6 +170,19 @@ func TestEnsureAutoAllowRefusesWrongClassifyTypeBeforeWrite(t *testing.T) {
 	}
 }
 
+func TestEnsureAutoAllowEnforcesSizeBeforeRename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	original := `{"autoMode":{"allow":[]},"padding":"` + strings.Repeat("x", maxAutoModeSettingsBytes-100) + `"}`
+	writeAutoAllowFixture(t, path, original)
+	if _, err := EnsureAutoAllow(path, testAutoAllowRule, nil); err == nil {
+		t.Fatal("oversized edit was accepted")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != original {
+		t.Fatalf("oversized edit changed settings: %v", err)
+	}
+}
+
 func TestAutoAllowJSONEscapesAndCRLF(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := "{\r\n  \"autoMode\": {\r\n    \"allow\": [\r\n      \"$defaults\",\r\n      \"https:\\/\\/example.com\\/\\uD83D\\uDE00\"\r\n    ]\r\n  }\r\n}"
