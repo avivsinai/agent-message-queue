@@ -215,7 +215,8 @@ evidence. The sidecar uses the same local OS-user trust
 model as the queue files; another process running as that user can forge it.
 Floor alerts name the instruction and elapsed time but never its words;
 details stay in the authenticated owner view. Progress resets only for the
-assignee in the instruction record's canonical queue.
+assignee seat in the instruction record's canonical session, the base root; the
+same handle in a session root is another seat and does not reset it.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

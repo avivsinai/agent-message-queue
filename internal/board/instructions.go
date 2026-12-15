@@ -93,12 +93,16 @@ func instructionProgressAt(index requestIndex, instruction OwnerInstruction) tim
 				continue
 			}
 			session, scoped := index.recipientOf(opener, handle)
-			recipient := RequestRecipient{Handle: handle, Session: session, Scoped: scoped}
-			if scoped {
-				recipient.DirectReplies = index.directReplies(opener, recipient.participant())
+			// The board lists base-root records only, so the assignee's
+			// canonical seat is the base root: the same handle in a session
+			// root is another agent and does not reset the clock.
+			if !scoped || session != "" {
+				continue
 			}
+			recipient := RequestRecipient{Handle: handle, Session: session, Scoped: scoped}
+			recipient.DirectReplies = index.directReplies(opener, recipient.participant())
 			progress := index.resolveRecipientProgress(opener, recipient)
-			if scoped && progress != nil && progress.Created.After(latest) {
+			if progress != nil && progress.Created.After(latest) {
 				latest = progress.Created
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -457,7 +458,13 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				cached = complete && stable && previous == version
 			}
 			if !cached {
-				header, err := format.ReadHeaderFileRoot(root, path)
+				file, _, err := versions.Open(name)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				opened, _, openedErr := fsq.OpenVersion(file, time.Now())
+				header, err := format.ReadHeader(file)
+				_ = file.Close()
 				if err != nil {
 					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
 				}
@@ -469,7 +476,10 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 				// Keep only a settled version, as fsq.VersionCache does. A
 				// second write in the same timestamp tick can leave every
 				// field of an unsettled version equal.
-				if stable {
+				// Cache only when the listed version names the same file whose
+				// descriptor supplied the header bytes. A directory swap can make
+				// the path and held directory name different files.
+				if stable && openedErr == nil && opened == version {
 					cache.put(cacheKey, flags)
 				} else {
 					cache.drop(cacheKey)
@@ -477,6 +487,32 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			}
 			if !flags.Lifecycle {
 				continue
+			}
+			if _, preRead := history.fullMessages[path]; !preRead {
+				file, info, err := versions.Open(name)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				opened, _, openedErr := fsq.OpenVersion(file, time.Now())
+				var data []byte
+				if info.Size() <= format.MaxMessageSize {
+					data, err = io.ReadAll(io.LimitReader(file, format.MaxMessageSize+1))
+				} else {
+					err = fmt.Errorf("%w: %d bytes", format.ErrMessageTooLarge, info.Size())
+				}
+				_ = file.Close()
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				message, err := format.ParseMessage(data)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				history.headers[path] = message.Header
+				history.fullMessages[path] = message
+				if openedErr != nil || opened != version {
+					cache.drop(cacheKey)
+				}
 			}
 			history.files[path] = true
 			if err := history.readUserFile(root, leaf, name); err != nil {
