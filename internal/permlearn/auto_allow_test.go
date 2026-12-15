@@ -52,18 +52,18 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule := record.Question.AutoAllowRule
-	if err := BeginAutoAllow(root, record.Key, rule, true); err != nil {
+	if err := BeginAutoAllow(root, record.Key, rule); err != nil {
 		t.Fatal(err)
 	}
 	pending, err := AutoAllowForQuestion(root, record.Question.ID)
-	if err != nil || !pending.Pending || !pending.Added || pending.Verified {
+	if err != nil || !pending.Pending || !!pending.Added || pending.Verified {
 		t.Fatalf("pending state = %+v, %v", pending, err)
 	}
-	// A retry after the settings write finds the rule present. It must retain AMQ ownership.
-	if err := BeginAutoAllow(root, record.Key, rule, false); err != nil {
+	// A retry after the settings write finds the rule present. Ownership is still only pending.
+	if err := BeginAutoAllow(root, record.Key, rule); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishAutoAllow(root, record.Key, rule); err != nil {
+	if err := FinishAutoAllow(root, record.Key, rule, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := RecordPhoneDecision(root, record.Question.ID, answerID, strings.Repeat("b", 64), LabelAllow, record.Question.Digest, answerAt); err != nil {
@@ -80,10 +80,10 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	if err != nil || forgotten.Verified || forgotten.Pending || !forgotten.Added || !forgotten.Forgotten {
 		t.Fatalf("forgotten state = %+v, %v", forgotten, err)
 	}
-	if err := BeginAutoAllow(root, record.Key, rule, true); err == nil {
+	if err := BeginAutoAllow(root, record.Key, rule); err == nil {
 		t.Fatal("a delayed answer retry reopened a forgotten rule")
 	}
-	if err := FinishAutoAllow(root, record.Key, rule); err == nil {
+	if err := FinishAutoAllow(root, record.Key, rule, true); err == nil {
 		t.Fatal("a delayed verification marked a forgotten rule applied")
 	}
 }

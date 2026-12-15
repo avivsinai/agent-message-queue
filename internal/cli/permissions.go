@@ -324,12 +324,41 @@ func runPermissionsForget(args []string) error {
 	if record.Question == nil {
 		return fmt.Errorf("auto-mode decision has no question settings path")
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+	reference := store.SettingsRuleReferenceForStore(key)
 	reason := permlearn.AutoAllowForgetNone
 	removed, err := claude.CommitAutoAllowForget(record.Question.SettingsPath, decision.AutoAllowRule, func() (bool, error) {
-		remove, currentReason, err := store.AutoAllowForgetAction(key, decision.AutoAllowRule, record.Question.SettingsPath)
+		current, err := store.Show(key)
+		if err != nil {
+			return false, err
+		}
+		if current.Decision == nil || current.Question == nil || current.Decision.AutoAllowRule != decision.AutoAllowRule ||
+			current.Question.SettingsPath != record.Question.SettingsPath {
+			return false, permlearn.ErrInvalidDecision
+		}
+		if current.Decision.AutoAllowForgotten {
+			reason = permlearn.AutoAllowForgetAlready
+			return false, nil
+		}
+		if !current.Decision.Applied && !current.Decision.RuleWritePending {
+			reason = permlearn.AutoAllowForgetNotWritten
+			return false, nil
+		}
+		remove, currentReason, err := registry.SettingsRuleForgetAction(record.Question.SettingsPath, decision.AutoAllowRule, reference)
 		reason = currentReason
 		return remove, err
 	}, func() error {
+		if err := registry.CommitSettingsRuleForget(record.Question.SettingsPath, decision.AutoAllowRule, reference); err != nil {
+			return err
+		}
 		return store.ForgetAutoAllow(key, decision.AutoAllowRule)
 	})
 	if err != nil {

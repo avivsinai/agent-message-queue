@@ -2,6 +2,7 @@ package machineagent
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
@@ -16,9 +17,23 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	if err != nil || application.Rule == "" || application.Verified || application.Forgotten {
 		return err
 	}
-	if _, err := claude.EnsureAutoAllow(application.SettingsPath, application.Rule, func(added bool) error {
-		return permlearn.BeginAutoAllow(root, application.Key, application.Rule, added)
-	}); err != nil {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(home)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = registry.Close() }()
+	reference := permlearn.SettingsRuleReference(root, application.Key)
+	added, err := claude.EnsureAutoAllow(application.SettingsPath, application.Rule, func(added bool) error {
+		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference); err != nil {
+			return err
+		}
+		return permlearn.BeginAutoAllow(root, application.Key, application.Rule)
+	})
+	if err != nil {
 		return err
 	}
 	status, err := claude.VerifyAutoAllow(application.SettingsPath, application.Rule)
@@ -28,5 +43,8 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	if !status.Present {
 		return fmt.Errorf("auto-mode rule is absent after writing")
 	}
-	return permlearn.FinishAutoAllow(root, application.Key, application.Rule)
+	if err := registry.FinishSettingsRuleWrite(application.SettingsPath, application.Rule, reference, added); err != nil {
+		return err
+	}
+	return permlearn.FinishAutoAllow(root, application.Key, application.Rule, added)
 }

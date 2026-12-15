@@ -93,6 +93,36 @@ func TestLearningApplyRefusesForgedStoredPath(t *testing.T) {
 	}
 }
 
+func TestLearningApplyCorruptRegistryDoesNotWrite(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryPath := filepath.Join(home, ".amq", "extensions", "permlearn", "settings-rules.json")
+	if err := os.MkdirAll(filepath.Dir(registryPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registryPath, []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(registryPath) })
+	record := learningRecord(t, root, event)
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	first := learningClaimState(t, f, claim.TaskRef)
+	if first.Answer == nil || !first.LearningApplyFailed {
+		t.Fatalf("corrupt-registry apply = %+v", first)
+	}
+	record = learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Applied {
+		t.Fatalf("corrupt-registry decision = %+v", record.Decision)
+	}
+	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
+		t.Fatalf("corrupt registry allowed settings write: %v", err)
+	}
+}
+
 func TestLearningApplyMissingParentStaysUnapplied(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
 	record := learningRecord(t, root, event)

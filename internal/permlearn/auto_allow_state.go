@@ -80,64 +80,15 @@ const (
 	AutoAllowForgetAlready     AutoAllowForgetReason = "already_forgotten"
 )
 
-// AutoAllowForgetAction reads the current decision and all references to the
-// same rule in the same settings file. The caller holds that file's lock.
-// The last forget may remove a rule introduced by any now-forgotten decision.
-func (s *Store) AutoAllowForgetAction(key PatternKey, rule, settingsPath string) (bool, AutoAllowForgetReason, error) {
-	state, err := readRecordedState(s.root)
-	if err != nil {
-		return false, AutoAllowForgetNone, err
-	}
-	record, ok := state.Records[string(key)]
-	if !ok || record.Decision == nil || record.Question == nil {
-		return false, AutoAllowForgetNone, fs.ErrNotExist
-	}
-	decision := *record.Decision
-	if decision.Kind != KindAllow || decision.AutoAllowRule != rule || record.Question.SettingsPath != settingsPath {
-		return false, AutoAllowForgetNone, ErrInvalidDecision
-	}
-	if decision.AutoAllowForgotten {
-		return false, AutoAllowForgetAlready, nil
-	}
-	shared := false
-	forgottenAdded := false
-	canonicalPath := canonicalAutoAllowSettingsPath(settingsPath)
-	for otherKey, other := range state.Records {
-		if otherKey == string(key) || other.Decision == nil || other.Question == nil ||
-			canonicalAutoAllowSettingsPath(other.Question.SettingsPath) != canonicalPath || other.Decision.AutoAllowRule != rule {
-			continue
-		}
-		if other.Decision.AutoAllowForgotten {
-			forgottenAdded = forgottenAdded || other.Decision.RuleAdded
-		} else {
-			shared = true
-		}
-	}
-	if shared {
-		return false, AutoAllowForgetShared, nil
-	}
-	if decision.RuleAdded || forgottenAdded {
-		return true, AutoAllowForgetNone, nil
-	}
-	if !decision.Applied && !decision.RuleWritePending {
-		return false, AutoAllowForgetNotWritten, nil
-	}
-	return false, AutoAllowForgetPreexisting, nil
-}
-
-// BeginAutoAllow records write intent and ownership before settings can change.
-// added is whether the writer found the exact rule absent. A crash after the
-// write preserves a true ownership marker when a retry finds the rule present.
-func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool) error {
+// BeginAutoAllow records write intent before settings can change. Ownership
+// is recorded only by FinishAutoAllow after exact verification.
+func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
 		if decision.AutoAllowForgotten {
 			return ErrDecisionExists
 		}
 		if decision.Applied {
 			return nil
-		}
-		if !decision.RuleWritePending || !decision.RuleAdded || added {
-			decision.RuleAdded = added
 		}
 		decision.RuleWritePending = true
 		return nil
@@ -146,7 +97,7 @@ func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added b
 
 // FinishAutoAllow marks a rule applied only after the caller verified that the
 // written settings contain its exact text.
-func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error {
+func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
 		if decision.AutoAllowForgotten {
 			return ErrDecisionExists
@@ -155,6 +106,7 @@ func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error 
 			return fmt.Errorf("auto-mode rule has no recorded write intent")
 		}
 		decision.Applied = true
+		decision.RuleAdded = decision.RuleAdded || added
 		decision.RuleWritePending = false
 		return nil
 	})

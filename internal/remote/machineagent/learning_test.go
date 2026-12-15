@@ -13,6 +13,7 @@ import (
 
 	"fiatjaf.com/nostr"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	amqlock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
@@ -96,6 +97,9 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	f.s.posts = mention
 	home, err := os.UserHomeDir()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(amqhome.Under(home), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(claude.SettingsPath(home)), 0o700); err != nil {
