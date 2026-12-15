@@ -226,11 +226,14 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 		if message.Kind != format.KindQuestion || slices.Contains(message.Labels, "ruling") {
 			continue
 		}
+		created := obligation.Opener.RawTime.UTC()
 		replyBy := replyTime(message)
+		if replyBy.IsZero() && s.Input.Config.OwnerQuestionReminder > 0 {
+			replyBy = created.Add(s.Input.Config.OwnerQuestionReminder)
+		}
 		if replyBy.IsZero() {
 			continue
 		}
-		created := obligation.Opener.RawTime.UTC()
 		clocks = append(clocks, clock{created: created, paused: pausedDeadline(created, replyBy, s.AwayPeriods)})
 	}
 	window := decidedWindow(s.Input.Config)

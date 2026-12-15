@@ -1253,8 +1253,9 @@ but their notification history is retained until the incident resolves.
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
   ruling. Set `owner_question_reminder` (for example `48h`) to give owner
-  questions without an explicit deadline a default clock. Unset leaves
-  those questions without a default, and explicit clocks are unchanged.
+  questions without an explicit deadline a reminder time. Unset leaves
+  reminder times off. The question still has no default answer, and explicit
+  clocks and rulings are unchanged.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.

@@ -441,8 +441,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	problems = append(problems, checkDeadWakes(m, problems, cfg, now)...)
 	for _, ask := range m.Asks {
 		replyBy := ask.ReplyBy
-		if replyBy.IsZero() && ask.Human && ask.Kind == "question" && cfg.OwnerQuestionReminder > 0 {
-			replyBy = ask.Opened.Add(cfg.OwnerQuestionReminder)
+		if replyBy.IsZero() {
+			replyBy = ask.reminderBy
 		}
 		if replyBy.IsZero() || !replyBy.Before(now) || ask.mergedHead {
 			continue
