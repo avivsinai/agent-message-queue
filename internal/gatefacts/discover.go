@@ -48,6 +48,13 @@ func DiscoverForCall(ctx context.Context, policy gate.Policy, facts gate.Facts, 
 	if sharedNeeded {
 		facts.Checkout, facts.Seats = resolveSharedCheckout(repository, scope, registry, registryErr)
 	}
+	facts = ResolveDirectories(ctx, facts)
+	if ctx.Err() != nil {
+		// Late directory evidence is not an identity. Keep the ordinary ask
+		// path; its owner decision is one-time because the snapshot is incomplete.
+		facts.ResolvedDirectories = nil
+		facts.DirectoryResolutionComplete = false
+	}
 	// Decide owns the user-facing invalid-input result and its audit action.
 	return facts, nil
 }

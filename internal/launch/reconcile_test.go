@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestReconcileRejectsProjectProviderBeforeCapabilities(t *testing.T) {
@@ -459,6 +460,39 @@ func reconcileFixture(t *testing.T, backend Backend) ReconcileRequest {
 		Launcher: backendName, Preferences: []string{backendName}, Backends: map[string]Backend{backendName: backend},
 		Adapters:   map[string]HarnessAdapter{"claude": reconcileAdapter{name: "claude", mode: AdapterModeMint, available: true}},
 		TrustStore: store, ConfirmTrust: func(Plan, string) (bool, error) { return true, nil }, HostIdentity: "host:test",
+	}
+}
+
+func TestReconcileMapsDeclaredReservation(t *testing.T) {
+	req := reconcileFixture(t, &reconcileBackend{name: "test"})
+	basePath := filepath.Dir(req.Root.Base())
+	identity, err := fsq.SnapshotDeliveryRoot(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := fsq.OpenDeliveryRoot(basePath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootName := filepath.Base(req.Root.Base())
+	if err := WriteDeclaredReservation(base, rootName); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "session " + rootName + " is reserved by a declared team; launch into a new session"
+	if result.Outcome != OutcomeActionRequired || result.Reason != want || result.AggregateCode != 6 {
+		t.Fatalf("declared reservation Reconcile = %#v", result)
+	}
+	for _, agent := range result.Agents {
+		if agent.Code != 6 || agent.Reason != "session_declared" {
+			t.Fatalf("declared reservation agent = %#v", agent)
+		}
 	}
 }
 

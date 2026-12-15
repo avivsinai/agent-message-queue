@@ -29,6 +29,13 @@ func init() {
 		{Name: "init", Summary: "Initialize the queue root and agent mailboxes", Handler: runInit},
 		{Name: "setup", Summary: "Configure project launch and session defaults", Handler: runSetup},
 		{Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch},
+		{
+			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
+			Children: []CommandInfo{
+				{Name: "declare", Summary: "Declare an existing fleet's seats and models"},
+				{Name: "close", Summary: "Close a declared team record without touching agents"},
+			},
+		},
 		{Name: "send", Summary: "Send a message", Handler: runSend},
 		{Name: "list", Summary: "List inbox messages", Handler: runList},
 		{Name: "read", Summary: "Read a message by id", Handler: runRead},

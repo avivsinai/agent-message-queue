@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -84,6 +85,140 @@ func TestPrepareApplyCreatesAuthorizedProfileBaseRoot(t *testing.T) {
 		if path != filepath.Join(sessionRoot, "agents", "operator") && info.Mode().Perm() != 0o700 {
 			t.Fatalf("created path %s mode = %o, want 0700", path, info.Mode().Perm())
 		}
+	}
+}
+
+func TestApplyDeclaredFactCompatibilityAndRefusal(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		fact  string
+		valid bool
+		want  string
+	}{
+		{name: "absent fact keeps legacy apply"},
+		{name: "valid declared fact refuses apply", valid: true, want: "declared team record"},
+		{name: "corrupt fact fails closed", fact: "{", want: "declared fact invalid"},
+		{name: "wrong version fails closed", fact: `{"version":2,"team":"collab"}`, want: "declared fact invalid"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := newPublicPrepareFixture(t, true)
+			fixture.request.Intent.Participants = []ParticipantV1{{Handle: "operator", Runnable: false}}
+			prepared, err := Prepare(context.Background(), fixture.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.valid {
+				identity, err := fsq.SnapshotDeliveryRoot(fixture.request.Target.SessionRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root, err := fsq.OpenDeliveryRoot(fixture.request.Target.SessionRoot, identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lease, err := internallaunch.AcquireDeclarationLease(root, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := internallaunch.WriteDeclaredFact(root, lease, "collab"); err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.fact != "" {
+				path := filepath.Join(fixture.request.Target.SessionRoot, internallaunch.DeclaredFactPath)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tt.fact), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				identity, err := fsq.SnapshotDeliveryRoot(fixture.request.Target.SessionRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root, err := fsq.OpenDeliveryRoot(fixture.request.Target.SessionRoot, identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lease, err := internallaunch.AcquireDeclarationLease(root, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var beforeLaunchDir os.FileInfo
+			if tt.want != "" {
+				beforeLaunchDir, err = os.Stat(filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := snapshotTestTree(t, fixture.request.Target.SessionRoot)
+			result, err := Apply(context.Background(), ApplyRequestV1{
+				RequestVersion: RequestVersionV1,
+				Prepare:        fixture.request,
+				SubjectSchema:  prepared.SubjectSchema,
+				SubjectDigest:  prepared.SubjectDigest,
+				Decisions:      []DecisionV1{},
+			})
+			if tt.want == "" {
+				if err != nil || result.Outcome != "provisioned_no_runnable" {
+					t.Fatalf("legacy Apply result = %#v, %v", result, err)
+				}
+				return
+			}
+			if err != nil || result.Outcome != "action_required" || result.ReasonCode != "launch_lease_unavailable" {
+				t.Fatalf("Apply result = %#v, error = %v, want lease refusal (%s)", result, err, tt.want)
+			}
+			if after := snapshotTestTree(t, fixture.request.Target.SessionRoot); after != before {
+				t.Fatalf("refused Apply changed the session:\nbefore=%s\nafter=%s", before, after)
+			}
+			afterLaunchDir, statErr := os.Stat(filepath.Join(fixture.request.Target.SessionRoot, "meta", "launch"))
+			if statErr != nil {
+				t.Fatal(statErr)
+			}
+			if !afterLaunchDir.ModTime().Equal(beforeLaunchDir.ModTime()) {
+				t.Fatalf("refused Apply rewrote the launch lease: before=%v after=%v", beforeLaunchDir.ModTime(), afterLaunchDir.ModTime())
+			}
+		})
+	}
+}
+
+func TestApplyWithPreflightRunsBeforeSessionPublication(t *testing.T) {
+	fixture := newPublicPrepareFixture(t, false)
+	fixture.request.Intent.Participants = []ParticipantV1{{Handle: "operator", Runnable: false}}
+	prepared, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := errors.New("public preflight refused")
+	calls := 0
+	_, err = ApplyWithPreflight(context.Background(), ApplyRequestV1{
+		RequestVersion: RequestVersionV1,
+		Prepare:        fixture.request,
+		SubjectSchema:  prepared.SubjectSchema,
+		SubjectDigest:  prepared.SubjectDigest,
+		Decisions:      []DecisionV1{},
+	}, func() error {
+		calls++
+		return refusal
+	})
+	if !errors.Is(err, refusal) || calls != 1 {
+		t.Fatalf("public preflight calls = %d, error = %v", calls, err)
+	}
+	if _, err := os.Stat(fixture.request.Target.SessionRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("public preflight published the session: %v", err)
 	}
 }
 
