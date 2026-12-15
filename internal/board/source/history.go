@@ -74,6 +74,13 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 	if !index.Coverage.Complete {
 		gap(fmt.Sprintf("history enumeration skipped %d records", len(index.Coverage.Skipped)))
 	}
+	invalidNames := 0
+	for i := range index.Threads {
+		var skipped int
+		index.Threads[i].Roots, skipped = filterInvalidHistoryRoots(index.Threads[i].Roots)
+		invalidNames += skipped
+	}
+	recordInvalidMailboxGap(&result.Coverage, invalidNames)
 	if pruned != nil {
 		threads := index.Threads[:0]
 		for _, record := range index.Threads {
@@ -543,6 +550,39 @@ type watchThreadRoot struct {
 	MessageIDs []string `json:"message_ids"`
 }
 
+// filterInvalidHistoryRoots preserves a genuinely empty agent list for the
+// exporter's existing diagnostic. Only invalid-only roots are skipped.
+func filterInvalidHistoryRoots(roots []watchThreadRoot) ([]watchThreadRoot, int) {
+	valid := roots[:0]
+	skipped := 0
+	for _, root := range roots {
+		if len(root.Agents) == 0 {
+			valid = append(valid, root)
+			continue
+		}
+		var invalid int
+		root.Agents, invalid = validMailboxNames(root.Agents)
+		skipped += invalid
+		if len(root.Agents) > 0 {
+			valid = append(valid, root)
+		}
+	}
+	return valid, skipped
+}
+
+func validMailboxNames(agents []string) ([]string, int) {
+	valid := agents[:0]
+	skipped := 0
+	for _, agent := range agents {
+		if fsq.ValidateHandle(agent) != nil {
+			skipped++
+			continue
+		}
+		valid = append(valid, agent)
+	}
+	return slices.Clip(valid), skipped
+}
+
 type watchThreadRecord struct {
 	ID    string            `json:"thread_id"`
 	Roots []watchThreadRoot `json:"roots"`
@@ -606,6 +646,7 @@ func (w *WatchHistory) Read(
 			Complete bool              `json:"complete"`
 			Skipped  []json.RawMessage `json:"skipped"`
 		}
+		invalidNames   int
 		pendingExports []watchExportThread
 		copyUpdates    []watchCopyUpdate
 		seenHeldCount  int
@@ -619,6 +660,9 @@ func (w *WatchHistory) Read(
 	)
 
 	onThread := func(rec watchThreadRecord) {
+		var skipped int
+		rec.Roots, skipped = filterInvalidHistoryRoots(rec.Roots)
+		invalidNames += skipped
 		if pruned != nil {
 			roots := rec.Roots[:0]
 			for _, root := range rec.Roots {
@@ -719,6 +763,7 @@ func (w *WatchHistory) Read(
 	if !coverage.Complete {
 		gap(fmt.Sprintf("history enumeration skipped %d records", len(coverage.Skipped)))
 	}
+	recordInvalidMailboxGap(&result.Coverage, invalidNames)
 
 	// Detect held rows not present in this bus enumeration (deleted, pruned, or
 	// foreign namespace) without allocating a seen map on the common append-only path.
