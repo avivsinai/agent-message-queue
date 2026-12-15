@@ -121,18 +121,6 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	if err != nil || unchanged.Lifecycle.CurrentID != deviated.Lifecycle.CurrentID || unchanged.Lifecycle.AcceptedID != "" {
 		t.Fatalf("gated acceptance wrote lifecycle = %#v, %v", unchanged.Lifecycle, err)
 	}
-	instruction.AcceptWritesEnabled = true
-	t.Cleanup(func() { instruction.AcceptWritesEnabled = false })
-	accepted, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json")
-	if err != nil || accepted.Lifecycle.State != instruction.StateDeviated || accepted.Lifecycle.AcceptedID != accepted.ActionID ||
-		accepted.Lifecycle.ResolutionID != deviated.Lifecycle.CurrentID || accepted.Channel != instruction.ChannelOwnerTerminal ||
-		accepted.InstructionID != input.EventID || accepted.Operation != instruction.ActionAccept {
-		t.Fatalf("acceptance = %#v, %v", accepted, err)
-	}
-	if _, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil || !strings.Contains(err.Error(), "refusal=repeat_accept") {
-		t.Fatalf("repeat acceptance error = %v", err)
-	}
-
 	successor := writeInstructionCLICapture(t, root, "captured-successor", "replacement instruction\n", input.ObservedAt.Add(time.Second))
 	t.Setenv("AM_ME", "lead")
 	successorPromotion, err := call("promote", successor.EventID, "--root", root, "--json")
@@ -141,14 +129,14 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	}
 
 	setOptionalEnv(t, envMe, "", false)
-	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", accepted.Lifecycle.CurrentID, input.EventID,
+	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, input.EventID,
 		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
 	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||
 		superseded.Permission != "not_granted" {
 		t.Fatalf("supersession = %#v, %v", superseded, err)
 	}
 	final, err := call("show", input.EventID, "--root", root, "--json")
-	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Lifecycle.AcceptedID != accepted.ActionID || final.Record.Words != input.Words {
+	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Lifecycle.AcceptedID != "" || final.Record.Words != input.Words {
 		t.Fatalf("final show = %#v, %v", final, err)
 	}
 }

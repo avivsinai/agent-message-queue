@@ -48,7 +48,7 @@ const (
 )
 
 // SHORTCUT: accept writer gate; enable after deployed readers decode accept and owner-action channel/deviation_id.
-var AcceptWritesEnabled = false
+const AcceptWritesEnabled = false
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")
