@@ -1,9 +1,11 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +108,69 @@ func TestInstructionOwnerSnapshotRedactsNonOwnerFaces(t *testing.T) {
 	failedModel := afterFailure.Project(DefaultConfig(), time.Now().UTC(), "test")
 	if failedModel.InstructionsRead || len(failedModel.Instructions) != 0 {
 		t.Fatalf("failed source retained stale instructions: %#v", failedModel.Instructions)
+	}
+}
+
+// Unstable sidecar metadata must use bounded validated content, not a metadata-only identity.
+func TestOwnerInstructionRevisionReadsUnstableContent(t *testing.T) {
+	clearInstructionOwnerEnvironment(t)
+	store, _ := acquisitionTestStore(t)
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, InstructionsRead: true,
+		Instructions: []OwnerInstruction{{ID: "unstable-order", Root: store.BaseRoot, Type: "instruction", State: "open", Words: "first"}}}}}
+	if err := store.publish(&state, document{}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Dir, ownerInstructionStateFile)
+	before, err := store.OwnerInstructionStateRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc ownerInstructionState
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc.Instructions[0].Words = "other"
+	changed, err := json.Marshal(doc)
+	if err != nil || len(changed) != len(data) {
+		t.Fatalf("changed sidecar length = %d, want %d (%v)", len(changed), len(data), err)
+	}
+	if err := os.WriteFile(path, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(path, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.OwnerInstructionStateRevision()
+	if err != nil || after == before || !strings.Contains(after, "content:") {
+		t.Fatalf("unstable content revision = %q before %q, err %v", after, before, err)
+	}
+	// Same-size invalid JSON must not inherit the valid content identity.
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), len(data)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if invalid, err := store.OwnerInstructionStateRevision(); err != nil || invalid != "unavailable" {
+		t.Fatalf("invalid unstable JSON revision = %q, err %v", invalid, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		if unreadable, err := store.OwnerInstructionStateRevision(); err != nil || unreadable != "unavailable" {
+			t.Fatalf("unreadable unstable revision = %q, err %v", unreadable, err)
+		}
 	}
 }
 
