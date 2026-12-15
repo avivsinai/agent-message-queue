@@ -88,7 +88,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	}
 }
 
-func TestLegacyAllowAnswerNeverBindsRule(t *testing.T) {
+func TestLegacyRecordNeverAcquiresRule(t *testing.T) {
 	root := openRecordRoot(t)
 	event := recordedEvent(t, "legacy")
 	if _, err := RecordEvent(root, event); err != nil {
@@ -115,6 +115,9 @@ func TestLegacyAllowAnswerNeverBindsRule(t *testing.T) {
 	if err := publishForTest(root, "native", event, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	if record, err := (&Store{root: root}).Show(Key(event)); err != nil || record.Question.AutoAllowRule != "" {
+		t.Fatalf("delivered legacy question acquired a rule: %q, %v", record.Question.AutoAllowRule, err)
+	}
 	answerID, _ := format.NewMessageID(now.Add(time.Minute))
 	if err := RecordPhoneDecision(root, question.ID, answerID, strings.Repeat("b", 64), legacyLabelAllow, strings.Repeat("c", 64), now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
@@ -122,6 +125,24 @@ func TestLegacyAllowAnswerNeverBindsRule(t *testing.T) {
 	application, err := AutoAllowForQuestion(root, question.ID)
 	if err != nil || application.Rule != "" {
 		t.Fatalf("legacy answer bound a rule: %+v, %v", application, err)
+	}
+}
+
+func TestNoSettingsPathGivesRememberedOnlyQuestion(t *testing.T) {
+	for _, path := range []string{"", "relative/settings.json"} {
+		root := openRecordRoot(t)
+		event := recordedEvent(t, "relpath")
+		if _, err := RecordEvent(root, event); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		if err := Publish(root, "native", event, now, path); err != nil {
+			t.Fatalf("path %q: publish = %v", path, err)
+		}
+		record, err := (&Store{root: root}).Show(Key(event))
+		if err != nil || record.Question == nil || !record.Published || record.Question.AutoAllowRule != "" || record.Question.SettingsPath != "" {
+			t.Fatalf("path %q: record = %+v, %v", path, record.Question, err)
+		}
 	}
 }
 
@@ -155,7 +176,8 @@ func TestQuestionShowsExactAutoAllowRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if question.AutoAllowRule != rule || question.SettingsPath != testQuestionSettingsPath() ||
-		!strings.Contains(string(data), "Auto-mode allow rule: "+rule) {
+		!strings.Contains(string(data), "Auto-mode allow rule: "+rule) ||
+		!strings.Contains(string(data), "User settings file: "+testQuestionSettingsPath()+"\n") {
 		t.Fatalf("question did not bind the exact rule and settings path\nrule: %q\nquestion: %+v\n%s", rule, question, data)
 	}
 }

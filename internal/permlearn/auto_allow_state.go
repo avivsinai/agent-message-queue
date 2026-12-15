@@ -1,10 +1,14 @@
 package permlearn
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // AutoAllowState is the durable settings-write state for one verified answer.
@@ -36,10 +40,33 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 		if decision.Kind != KindAllow || decision.AutoAllowRule == "" {
 			return AutoAllowState{}, nil
 		}
+		if err := verifyDeliveredAutoAllowQuestion(root, record); err != nil {
+			return AutoAllowState{}, err
+		}
 		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, SettingsPath: record.Question.SettingsPath, Added: decision.RuleAdded,
 			Pending: decision.RuleWritePending, Verified: decision.Applied, Forgotten: decision.AutoAllowForgotten}, nil
 	}
 	return AutoAllowState{}, fs.ErrNotExist
+}
+
+func verifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record recordedPattern) error {
+	if !ValidAutoAllowSettingsPath(record.Question.SettingsPath) {
+		return ErrInvalidDecision
+	}
+	name := record.Question.ID + ".md"
+	for _, folder := range []string{"new", "cur"} {
+		data, err := root.ReadFile("agents/" + thread.HumanHandle + "/inbox/" + folder + "/" + name)
+		if err != nil {
+			continue
+		}
+		digest := sha256.Sum256(data)
+		if hex.EncodeToString(digest[:]) != record.Question.Digest ||
+			!strings.Contains(string(data), "User settings file: "+record.Question.SettingsPath+"\n") {
+			return ErrInvalidDecision
+		}
+		return nil
+	}
+	return fs.ErrNotExist
 }
 
 // AutoAllowForgetReason explains why an exact settings rule is retained.
@@ -74,9 +101,10 @@ func (s *Store) AutoAllowForgetAction(key PatternKey, rule, settingsPath string)
 	}
 	shared := false
 	forgottenAdded := false
+	canonicalPath := canonicalAutoAllowSettingsPath(settingsPath)
 	for otherKey, other := range state.Records {
 		if otherKey == string(key) || other.Decision == nil || other.Question == nil ||
-			other.Question.SettingsPath != settingsPath || other.Decision.AutoAllowRule != rule {
+			canonicalAutoAllowSettingsPath(other.Question.SettingsPath) != canonicalPath || other.Decision.AutoAllowRule != rule {
 			continue
 		}
 		if other.Decision.AutoAllowForgotten {

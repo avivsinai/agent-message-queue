@@ -38,10 +38,12 @@ Claude Code documents `autoMode.allow` as an array of prose rules in
 [`~/.claude/settings.json`](https://code.claude.com/docs/en/auto-mode-config#override-the-block-and-allow-rules).
 The [settings documentation](https://code.claude.com/docs/en/settings#find-or-create-your-settings-files)
 states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. The
-Claude hook records its absolute user-settings path in the question. Apply,
-show, and forget use only that stored path, not the login service or terminal
-environment. A relative `CLAUDE_CONFIG_DIR` produces a remembered-only
-question. AMQ never writes project, local, or managed settings.
+Claude hook records its clean, absolute `settings.json` path in the visible
+question. Apply, show, forget, and reset use only that stored path, not the
+login service or terminal environment. Apply re-verifies the delivered
+question bytes, committed digest, and visible path before writing. A relative
+`CLAUDE_CONFIG_DIR` produces a remembered-only question. AMQ never writes
+project, local, or managed settings.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the stored structurally masked command part,
@@ -52,7 +54,8 @@ shapes over 200 bytes are refused. Tool names must match
 `^[A-Za-z0-9._-]{1,80}$` and cannot be masked. Unsafe names produce a
 remembered-only question. The signed question digest binds the exact rule
 text. The rule names the folder name, not its full path: two folders with the
-same name and tool pattern share one rule.
+same name and tool pattern share one rule. Symlink aliases of the same
+settings file count as one shared destination.
 
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
@@ -62,8 +65,10 @@ writing. Before rename, AMQ re-reads and compares the file and retries a
 bounded three times if Claude Code or another writer changed it. Claude Code
 does not take AMQ's lock, so a change after the final comparison is still a
 race; AMQ never claims cross-writer serialization. Invalid, unreadable,
-duplicate-key, or non-object settings are refused without a write and leave
-`applied=false`.
+duplicate-key, wrong-type, non-object, or missing-parent settings are refused
+without a write and leave `applied=false`. Apply does not recreate a deleted
+settings directory. Forget treats a missing directory as an absent rule and
+still records the tombstone.
 
 After writing, AMQ re-reads the file and requires the exact rule. Only then
 does it set `applied=true`. This verifies file content only; it does not run

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,6 +298,102 @@ func TestPermissionsForgetSharedRuleRemovesOnlyLastReference(t *testing.T) {
 	status, err := claude.VerifyAutoAllow(settings, rule)
 	if err != nil || status.Present {
 		t.Fatalf("shared rule after last forget = %+v, %v", status, err)
+	}
+}
+
+func TestPermissionsAgentCannotForgetDecidedRule(t *testing.T) {
+	home, record, rule := permissionAutoAllowFixture(t, true)
+	path := record.Question.SettingsPath
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"autoMode":{"allow":[` + strconvQuoteCLI(rule) + `]}}`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ME", "agent")
+	err := runPermissions([]string{"forget", string(record.Key)})
+	after, _ := os.ReadFile(path)
+	state, _ := permissionOpenStore(t, home).Show(record.Key)
+	if err == nil || string(after) != string(original) || state.Decision.AutoAllowForgotten {
+		t.Fatalf("agent forget: err=%v settingsChanged=%v tombstone=%v", err, string(after) != string(original), state.Decision.AutoAllowForgotten)
+	}
+}
+
+func TestPermissionsConcurrentSharedForget(t *testing.T) {
+	for i := 0; i < 25; i++ {
+		home, first, rule := permissionAutoAllowFixture(t, true)
+		second := permissionAddSharedDecision(t, home, first)
+		path := first.Question.SettingsPath
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"autoMode":{"allow":["$defaults",`+strconvQuoteCLI(rule)+`]}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		removed := make([]bool, 2)
+		errs := make([]error, 2)
+		for n, key := range []permlearn.PatternKey{first.Key, second.Key} {
+			wg.Add(1)
+			go func(n int, key permlearn.PatternKey) {
+				defer wg.Done()
+				store := permissionOpenStore(t, home)
+				removed[n], errs[n] = claude.CommitAutoAllowForget(path, rule, func() (bool, error) {
+					remove, _, err := store.AutoAllowForgetAction(key, rule, path)
+					return remove, err
+				}, func() error { return store.ForgetAutoAllow(key, rule) })
+			}(n, key)
+		}
+		wg.Wait()
+		status, err := claude.VerifyAutoAllow(path, rule)
+		a, _ := permissionOpenStore(t, home).Show(first.Key)
+		b, _ := permissionOpenStore(t, home).Show(second.Key)
+		if errs[0] != nil || errs[1] != nil || err != nil || status.Present || removed[0] == removed[1] ||
+			!a.Decision.AutoAllowForgotten || !b.Decision.AutoAllowForgotten {
+			t.Fatalf("iteration %d: removed=%v errors=%v present=%v", i, removed, errs, status.Present)
+		}
+	}
+}
+
+func TestPermissionsSharedRuleAliasedPath(t *testing.T) {
+	home, first, rule := permissionAutoAllowFixture(t, true)
+	real := filepath.Dir(first.Question.SettingsPath)
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(home, "alias-config")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	second := permissionAddSharedDecision(t, home, first)
+	if err := os.WriteFile(first.Question.SettingsPath, []byte(`{"autoMode":{"allow":[`+strconvQuoteCLI(rule)+`]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := root.ReadFile("extensions/permlearn/state.json")
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	state["records"].(map[string]any)[string(second.Key)].(map[string]any)["question"].(map[string]any)["settings_path"] = filepath.Join(alias, "settings.json")
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(first.Key)}) })
+	if err != nil || !strings.Contains(out, "kept for another project") {
+		t.Fatalf("aliased shared forget = %q, %v", out, err)
+	}
+	if status, _ := claude.VerifyAutoAllow(filepath.Join(alias, "settings.json"), rule); !status.Present {
+		t.Fatal("rule used through an aliased settings path was removed")
 	}
 }
 

@@ -94,7 +94,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 				bindRule = known && !exists
 			}
 			if bindRule {
-				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && filepath.IsAbs(settingsPath) {
+				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && ValidAutoAllowSettingsPath(settingsPath) {
 					record.Question.AutoAllowRule = rule
 					record.Question.SettingsPath = filepath.Clean(settingsPath)
 				}
@@ -179,7 +179,8 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		"\nRisk: " + string(class) + "\n"
 	if question.AutoAllowRule != "" {
 		body += "\nAuto-mode allow rule: " + question.AutoAllowRule +
-			"\n\nAllow writes this exact rule to user auto-mode settings after verification. Tool and Teach are remembered only. " +
+			"\nUser settings file: " + question.SettingsPath +
+			"\n\nAllow writes this exact rule to that user auto-mode settings file after verification. Tool and Teach are remembered only. " +
 			"The current permission result does not change.\n"
 	} else {
 		body += "\nNo settings change now. The current permission result does not change.\n"

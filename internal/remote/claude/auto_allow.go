@@ -24,9 +24,9 @@ const (
 // CLAUDE_CONFIG_DIR is refused so it cannot redirect an owner write into a
 // repository or another working-directory file.
 func AutoModeSettingsPath(home string) (string, error) {
-	path := SettingsPath(home)
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path for auto-mode writes")
+	path := hookfile.Canonical(filepath.Clean(SettingsPath(home)))
+	if !permlearn.ValidAutoAllowSettingsPath(path) {
+		return "", fmt.Errorf("CLAUDE_CONFIG_DIR must resolve to a clean absolute settings.json path for auto-mode writes")
 	}
 	return path, nil
 }
@@ -56,8 +56,8 @@ func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error) (add
 	if !permlearn.ValidAutoAllowRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, err
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		return false, fmt.Errorf("auto-mode settings directory is unavailable")
 	}
 	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
 		for attempt := 0; attempt < autoModeWriteAttempts; attempt++ {

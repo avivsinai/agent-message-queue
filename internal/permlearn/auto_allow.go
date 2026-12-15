@@ -2,6 +2,7 @@ package permlearn
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -38,6 +39,21 @@ func AutoAllowRule(event Event) (string, error) {
 	shape = strings.ReplaceAll(shape, "`", "\\`")
 	return "Running " + tool + " with exactly `" + shape + "` in the " + project + " project" +
 		" is allowed: the owner approved this exact action.", nil
+}
+
+// ValidAutoAllowSettingsPath is the only accepted stored user-settings shape.
+// The delivered-question digest provides the binding to the owner-visible path.
+func ValidAutoAllowSettingsPath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && filepath.Base(path) == "settings.json" &&
+		strings.IndexFunc(path, unicode.IsControl) < 0
+}
+
+func canonicalAutoAllowSettingsPath(path string) string {
+	path = filepath.Clean(path)
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return path
 }
 
 // ValidAutoAllowRule reports whether rule is bounded single-line prose.

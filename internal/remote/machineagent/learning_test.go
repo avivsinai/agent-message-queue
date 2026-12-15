@@ -98,6 +98,9 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Dir(claude.SettingsPath(home)), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := permlearn.Publish(root, binding.Handle, event, now, claude.SettingsPath(home)); err != nil {
 		t.Fatal(err)
 	}
