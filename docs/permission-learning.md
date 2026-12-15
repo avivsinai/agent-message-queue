@@ -20,8 +20,9 @@ decision has `applied=false`.
 Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
 owner. The thread keeps the `permlearn/` prefix and 64-hex digest.
-`context.task_ref` carries only that digest, within the board's 64-codepoint
-limit. Options come from `Offered(Class(event))`:
+`context.task_ref` is the thread's first 64 ASCII bytes: `permlearn/` plus the
+first 54 hex characters. The board accepts its length, and the phone answer
+reconciler still matches the prefix. Options come from `Offered(Class(event))`:
 
 - `Allow (remember only)`
 - `Tool (remember only)`

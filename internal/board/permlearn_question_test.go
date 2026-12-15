@@ -84,7 +84,8 @@ func TestPermissionLearningQuestionRendersAnswerButtons(t *testing.T) {
 	if err != nil || !present {
 		t.Fatalf("task_ref: %q, %t, %v", taskRef, present, err)
 	}
-	if len(record.Question.Thread) != 74 || taskRef != strings.TrimPrefix(record.Question.Thread, "permlearn/") || len(taskRef) != 64 {
+	wantTaskRef := "permlearn/" + strings.TrimPrefix(record.Question.Thread, "permlearn/")[:54]
+	if len(record.Question.Thread) != 74 || len(taskRef) != 64 || taskRef != wantTaskRef || !strings.HasPrefix(record.Question.Thread, taskRef) {
 		t.Fatalf("thread = %q, task_ref = %q", record.Question.Thread, taskRef)
 	}
 }
