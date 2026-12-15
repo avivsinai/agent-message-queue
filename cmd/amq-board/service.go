@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -960,11 +963,17 @@ func boardServeStatusURL(r serveRecord) string {
 }
 
 // boardServeLocalhostProven distinguishes a new dual-loopback serve from a
-// released IPv4-only serve without changing the sealed record. The token path
-// and board headers prove that this board, not another IPv6 listener, answers.
+// released IPv4-only serve without changing the sealed record. It sends no
+// token: only the board that holds the token and the [::1] listener can
+// answer the random challenge for that listener address.
 func boardServeLocalhostProven(token string, port int) bool {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return false
+	}
+	nonce := hex.EncodeToString(raw[:])
 	address := net.JoinHostPort("::1", strconv.Itoa(port))
-	req, err := http.NewRequest(http.MethodGet, "http://"+address+"/"+token+"/", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+address+board.LoopbackProofPath+"?"+nonce, nil)
 	if err != nil {
 		return false
 	}
@@ -985,11 +994,10 @@ func boardServeLocalhostProven(token string, port int) bool {
 	if err != nil {
 		return false
 	}
-	_ = response.Body.Close()
-	return response.StatusCode == http.StatusOK &&
-		response.Header.Get("Cache-Control") == "no-store" &&
-		response.Header.Get("Content-Type") == "text/html; charset=utf-8" &&
-		response.Header.Get("Content-Security-Policy") != ""
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 65))
+	return err == nil && response.StatusCode == http.StatusOK &&
+		hmac.Equal(body, []byte(board.LoopbackProof(token, address, nonce)))
 }
 
 func runServiceUninstall(asJSON bool) int {

@@ -200,19 +200,19 @@ func runServe(args []string) int {
 		logf("self-refresh has no IPv6 listener: %s", board.PublicCommandDetail("IPv6 descriptor unreadable", inheritV6Err))
 	}
 	var v6 net.Listener
-	if adopted && inheritedV6 != nil {
-		if sameServeLoopbackPort(ln, inheritedV6) {
-			v6, inheritedV6 = inheritedV6, nil
-		} else {
-			logf("self-refresh has no IPv6 listener: inherited address does not match the IPv4 port")
-		}
-	}
-	if !refreshHandoff {
+	switch chooseServeIPv6(adopted, refreshHandoff, inheritedV6, ln) {
+	case serveIPv6Inherited:
+		v6, inheritedV6 = inheritedV6, nil
+	case serveIPv6Fresh:
 		v6, err = listenLocalhostIPv6(ln.Addr().String())
 		if err != nil {
 			_ = ln.Close()
 			_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable; serve refused:", err)
 			return exitGeneral
+		}
+	default:
+		if adopted && inheritedV6 != nil {
+			logf("self-refresh has no IPv6 listener: inherited address does not match the IPv4 port")
 		}
 	}
 	host := ln.Addr().String()
@@ -224,6 +224,10 @@ func runServe(args []string) int {
 			fmt.Fprintln(os.Stderr, "amq-board serve:", err)
 			return exitGeneral
 		}
+	}
+	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
+	if holder, herr := launch.HolderOf(pid); herr == nil {
+		record.ProcessStart = holder.ProcessStart
 	}
 	admitted := newServeAdmissions()
 	srv := &http.Server{
@@ -239,10 +243,6 @@ func runServe(args []string) int {
 		output = os.Stdout
 	}
 	_, _ = fmt.Fprint(output, serveAnnouncement(host, secret, serveRecordPath(), term.IsTerminal(int(os.Stdout.Fd()))))
-	record := serveRecord{URL: serveStoredURL(ln.Addr().String()), Token: secret, PID: pid, StartedAt: time.Now().UTC(), WriteToken: live.WriteToken, StoreDigest: storeDigest(store.Dir)}
-	if holder, herr := launch.HolderOf(pid); herr == nil {
-		record.ProcessStart = holder.ProcessStart
-	}
 	if err := writeServeFile(record); err != nil {
 		logf("serve.json not written; local clients will not find this server: %s", board.PublicCommandDetail("serve record write failed", err))
 	}
@@ -573,6 +573,24 @@ func listenLocalhostIPv6(listenAddr string) (net.Listener, error) {
 		return nil, nil
 	}
 	return v6, err
+}
+
+type serveIPv6Source int
+
+const (
+	serveIPv6Fresh serveIPv6Source = iota
+	serveIPv6Inherited
+	serveIPv6Absent
+)
+
+func chooseServeIPv6(adopted, refreshHandoff bool, inheritedV6, v4 net.Listener) serveIPv6Source {
+	if adopted && inheritedV6 != nil && sameServeLoopbackPort(v4, inheritedV6) {
+		return serveIPv6Inherited
+	}
+	if !refreshHandoff {
+		return serveIPv6Fresh
+	}
+	return serveIPv6Absent
 }
 
 func sameServeLoopbackPort(v4, v6 net.Listener) bool {

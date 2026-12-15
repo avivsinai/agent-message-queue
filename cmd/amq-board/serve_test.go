@@ -206,6 +206,34 @@ func TestServeRecordKeepsReleasedLoopbackForm(t *testing.T) {
 	}
 }
 
+type serveListenerStub struct{ addr net.Addr }
+
+func (s serveListenerStub) Accept() (net.Conn, error) { panic("not a serving fixture") }
+func (s serveListenerStub) Close() error              { return nil }
+func (s serveListenerStub) Addr() net.Addr            { return s.addr }
+
+func TestChooseServeIPv6(t *testing.T) {
+	v4 := serveListenerStub{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}}
+	v6 := serveListenerStub{addr: &net.TCPAddr{IP: net.IPv6loopback, Port: 4242}}
+	for _, tc := range []struct {
+		name                    string
+		adopted, refreshHandoff bool
+		inherited               net.Listener
+		want                    serveIPv6Source
+	}{
+		{name: "fresh serve binds fresh IPv6", inherited: nil, want: serveIPv6Fresh},
+		{name: "adopted dual serve inherits IPv6", adopted: true, refreshHandoff: true, inherited: v6, want: serveIPv6Inherited},
+		{name: "adopted IPv4 only serve stays IPv4", adopted: true, refreshHandoff: true, want: serveIPv6Absent},
+		{name: "failed adoption never binds fresh IPv6", refreshHandoff: true, inherited: v6, want: serveIPv6Absent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := chooseServeIPv6(tc.adopted, tc.refreshHandoff, tc.inherited, v4); got != tc.want {
+				t.Fatalf("chooseServeIPv6 = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
 	squat, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {

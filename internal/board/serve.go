@@ -487,6 +487,10 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
+		if r.URL.Path == LoopbackProofPath {
+			ServeLoopbackProof(w, r, token)
+			return
+		}
 		seg, rest, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		if subtle.ConstantTimeCompare([]byte(seg), []byte(token)) != 1 {
 			http.NotFound(w, r)

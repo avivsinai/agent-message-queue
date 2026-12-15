@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
 func TestServeRefreshCarriesBothLoopbackListeners(t *testing.T) {
@@ -20,8 +22,17 @@ func TestServeRefreshCarriesBothLoopbackListeners(t *testing.T) {
 		t.Skipf("IPv6 loopback unavailable: listener=%v, err=%v", v6, err)
 	}
 	token := strings.Repeat("a", 32)
+	_, port, err := net.SplitHostPort(v4.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := serveRecord{URL: "http://127.0.0.1:" + port, Token: token}
 	admitted := newServeAdmissions()
-	srv := &http.Server{Handler: admitted.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == board.LoopbackProofPath {
+			board.ServeLoopbackProof(w, r, token)
+			return
+		}
 		if r.URL.Path != "/"+token+"/" {
 			http.NotFound(w, r)
 			return
@@ -30,7 +41,8 @@ func TestServeRefreshCarriesBothLoopbackListeners(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		w.WriteHeader(http.StatusOK)
-	}))}
+	})
+	srv := &http.Server{Handler: admitted.wrap(page)}
 	defer func() { _ = srv.Close() }()
 	v4Done := make(chan error, 1)
 	v6Done := make(chan error, 1)
@@ -57,11 +69,6 @@ func TestServeRefreshCarriesBothLoopbackListeners(t *testing.T) {
 	go func() { _ = srv.Serve(nextV4) }()
 	go func() { _ = srv.Serve(nextV6) }()
 
-	_, port, err := net.SplitHostPort(nextV4.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := serveRecord{URL: "http://127.0.0.1:" + port, Token: token}
 	want := "http://localhost:" + port + "/" + token + "/"
 	if got := boardServeStatusURL(record); got != want {
 		t.Fatalf("dual resume status URL = %q, want %q", got, want)

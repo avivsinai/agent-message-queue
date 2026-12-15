@@ -2194,10 +2194,11 @@ project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly
 `http://127.0.0.1:<port>` (or `http://localhost:<port>` from a transitional
 serve), with a numeric port from 1 to 65535 and no user info,
-path, query or fragment. Status presents localhost only after the board's
-token path answers over IPv6 with the expected board headers. An IPv4-only or
-unproven serve uses the IPv4 link, including for a transitional localhost
-record.
+path, query or fragment. Status presents localhost only after a fresh 32-byte
+nonce to `/loopback-proof` returns the expected HMAC-SHA256 for the listener's
+local address. The token keys the proof but is never sent. An IPv4-only,
+foreign, relayed, or otherwise unproven listener uses the IPv4 link, including
+for a transitional localhost record.
 An unresolved store withholds the URL. Otherwise,
 status names the expanded discovery path. JSON never prints that token and
 carries `store_digest`. Status and uninstall work after the board store is

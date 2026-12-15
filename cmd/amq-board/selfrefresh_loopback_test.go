@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -33,25 +37,56 @@ func TestServeStatusKeepsRunningIPv4OnlyLink(t *testing.T) {
 }
 
 func TestServeStatusRefusesForeignIPv6Listener(t *testing.T) {
-	v4, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = v4.Close() }()
-	v6, err := listenLocalhostIPv6(v4.Addr().String())
-	if err != nil || v6 == nil {
-		t.Skipf("IPv6 loopback unavailable: listener=%v, err=%v", v6, err)
-	}
-	foreign := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	token := strings.Repeat("a", 32)
+	board4 := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == board.LoopbackProofPath {
+			board.ServeLoopbackProof(w, r, token)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})}
-	defer func() { _ = foreign.Close() }()
-	go func() { _ = foreign.Serve(v6) }()
-	token := strings.Repeat("a", 32)
-	record := serveRecord{URL: "http://" + v4.Addr().String(), Token: token}
-	want := record.URL + "/" + token + "/"
-	if got := boardServeStatusURL(record); got != want {
-		t.Fatalf("foreign IPv6 listener produced localhost URL %q, want %q", got, want)
+	defer func() { _ = board4.Close() }()
+	for _, relay := range []bool{false, true} {
+		v4, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = board4.Serve(v4) }()
+		v6, err := listenLocalhostIPv6(v4.Addr().String())
+		if err != nil || v6 == nil {
+			_ = v4.Close()
+			t.Skipf("IPv6 loopback unavailable: listener=%v, err=%v", v6, err)
+		}
+		var seen []string
+		var mu sync.Mutex
+		proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: v4.Addr().String()})
+		foreign := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen = append(seen, fmt.Sprint(r.URL.String(), r.Header))
+			mu.Unlock()
+			if relay {
+				proxy.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'")
+			w.WriteHeader(http.StatusOK)
+		})}
+		go func() { _ = foreign.Serve(v6) }()
+		record := serveRecord{URL: "http://" + v4.Addr().String(), Token: token}
+		want := record.URL + "/" + token + "/"
+		got := boardServeStatusURL(record)
+		_ = foreign.Close()
+		_ = v4.Close()
+		if got != want {
+			t.Fatalf("relay=%v: foreign IPv6 listener produced %q, want %q", relay, got, want)
+		}
+		mu.Lock()
+		if len(seen) == 0 || strings.Contains(strings.Join(seen, "\n"), token) {
+			t.Fatalf("relay=%v: foreign IPv6 listener saw %q; want a challenge without the token", relay, seen)
+		}
+		mu.Unlock()
 	}
 }
 
@@ -128,7 +163,11 @@ func TestServeRefreshKeepsLiveLocalhostLink(t *testing.T) {
 		t.Fatal("inherited listeners do not share the loopback port")
 	}
 
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == board.LoopbackProofPath {
+			board.ServeLoopbackProof(w, r, token)
+			return
+		}
 		if r.URL.Path != "/"+token+"/" {
 			http.NotFound(w, r)
 			return
@@ -137,7 +176,8 @@ func TestServeRefreshKeepsLiveLocalhostLink(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		w.WriteHeader(http.StatusOK)
-	})}
+	})
+	srv := &http.Server{Handler: page}
 	defer func() { _ = srv.Close() }()
 	go func() { _ = srv.Serve(inherited) }()
 	go func() { _ = srv.Serve(v6) }()
