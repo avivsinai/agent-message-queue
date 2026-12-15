@@ -286,6 +286,18 @@ An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
 instruction.
 
+For the board's overdue clock, dispatch the order with a direct reference:
+
+```sh
+amq send --me lead --to coder --kind todo --refs <event-id> --body "Implement the order"
+amq send --me coder --to lead --kind status --refs <todo-id> --body "Progress"
+```
+
+Only newer scoped status progress from the assignee on a request referencing
+the instruction ID or promotion ID resets that clock. A todo without the ref,
+or a status from another seat, does not. This progress does not resolve the
+instruction.
+
 Only the unpinned owner terminal can supersede. Promote the successor first,
 then bind the exact current ID and words and link both records in one immutable
 owner action:
@@ -310,6 +322,48 @@ evidence. An outbox-only copy after a crash has no lifecycle effect until an
 identical re-apply, which then counts it once. Projection uses only the acting
 sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
 No lifecycle record grants approval or execution permission.
+
+Run `amq instruction list --json` from the owner terminal to read every record
+and its lifecycle in one command. It uses the same owner-routing and pinned-root
+checks as `instruction show`, does not claim messages, and returns `[]` when no
+records exist. Add `--state open` to read only explicitly promoted open records.
+That mode reuses a header only when its settled device, inode and ctime
+identity is unchanged. A recent file is always read, so same-size,
+same-mtime replacement cannot hide a new promotion. Platforms without a
+kernel change time always read. Empty and legacy-only roots write no derived
+files. The board runs this command only when its held publication contains
+lifecycle evidence. Every pass, idle watch passes included, runs it, so a
+recovered or replaced source shows on the next pass. An unreadable source uses
+the existing not-read state and never retains stale open rows. No mailbox message
+is modified. Only candidate records get the fail-closed lifecycle projection.
+
+Instruction rows are owner-only. They stay out of the shared board snapshot
+and journal. A generation-bound mode-0600 sidecar reattaches them only after
+the owner-proof check, so a non-owner reading an owner-generated snapshot gets
+no instruction rows in static HTML or JSON. An independent mode-0600 revision
+marks every quiet owner-state update. Live-view caching reloads when that
+revision changes, even at one snapshot generation and freshness stamp. An
+unchanged owner result keeps its revision. A pending revision precedes the
+sidecar write and the matching revision follows it, so readers cannot cache a
+new revision with old content. A failed write removes the revision and leaves
+older rows ineligible. Stable Lstat identity avoids a content read; unstable
+metadata requires a bounded, validated content hash and a failed read is
+unavailable. The model, pane, and embedded page model carry an opaque
+`overlay_revision` hash so an open tab refreshes when only this state changes.
+Observed invalidation clears the instructions DOM before the HTML refresh;
+a failed or mismatched response leaves the new revision unaccepted for retry. A
+cleared overlay is retried even when the server returns to the last accepted
+revision before a matching page arrives.
+A degraded reload clears owner rows while retaining public facts; recovery
+uses the same signal. Shared history `derived.summary`
+can retain capture words on main and in this version; that existing storage
+limit is unchanged. A missing, corrupt, or mismatched sidecar or revision is
+not-read evidence. The sidecar uses the same local OS-user trust
+model as the queue files; another process running as that user can forge it.
+Floor alerts name the instruction and elapsed time but never its words;
+details stay in the authenticated owner view. Progress resets only for the
+assignee seat in the instruction record's canonical session, the base root; the
+same handle in a session root is another seat and does not reset it.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and

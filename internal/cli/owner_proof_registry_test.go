@@ -82,6 +82,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"integration",
 			"instruction",
 			"instruction answer",
+			"instruction list",
 			"instruction show",
 			"launch",
 			"list",

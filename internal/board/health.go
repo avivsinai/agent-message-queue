@@ -281,6 +281,8 @@ func problemLabel(k ProblemKind) string {
 		return "Work stalled"
 	case ProblemReplyOverdue:
 		return "Reply overdue"
+	case ProblemInstructionOverdue:
+		return "Instruction overdue"
 	case ProblemNewsOverdue:
 		return "News overdue"
 	case ProblemBoardStale:
