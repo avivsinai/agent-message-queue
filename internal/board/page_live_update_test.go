@@ -2,7 +2,6 @@ package board
 
 import (
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -305,34 +304,36 @@ vm.runInContext(SOURCE, context);
 	runPageScript(t, harness, string(data))
 }
 
-func TestPageScriptRestoreOptionDoesNotMoveFocus(t *testing.T) {
-	data, err := os.ReadFile("web/inbox_keys.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(data)
-	start := strings.Index(source, "  function options(row) {")
-	end := strings.Index(source[start:], "  function armedOption(row) {")
-	if start < 0 || end < 0 {
-		t.Fatal("Inbox option restoration block not found")
-	}
+func TestPageScriptFocusMoveRequiresNewSelection(t *testing.T) {
+	block := pageScriptBlock(t, "    restoreReplacedInbox = function", "    restoreReplacedInbox();") + "\nthis.restoreFocusMove = restoreReplacedInbox;"
 	harness := `const vm = require("vm");
 const assert = require("assert");
-const other = {};
-let activeElement = other;
-const result = {textContent:""};
-const buttons = ["Allow", "Deny"].map(label => ({dataset:{option:label}, classList:{toggle(){}}, setAttribute(){}}));
-const row = {dataset:{}, focus(){activeElement = this;},
-  querySelector(selector){return selector === ".answer-result" ? result : null;},
-  querySelectorAll(selector){return selector === "[data-option]" ? buttons : [];}};
-const context = {console};
-vm.createContext(context);
-vm.runInContext(SOURCE, context);
-context.restoreOption(row, "Allow");
-assert.strictEqual(activeElement, other, "restoring an armed card stole focus");
-assert.strictEqual(row.dataset.armedOption, "1", "the exact option was not restored");
+[
+  {name:"two armed", leavingArmed:true, nextArmed:true},
+  {name:"only next armed", leavingArmed:false, nextArmed:true},
+  {name:"neither armed", leavingArmed:false, nextArmed:false}
+].forEach(function(item){
+  let reselected = 0;
+  const next = {id:"next", dataset:{question:"next", armedOption:item.nextArmed ? "2" : undefined}, focus(){}};
+  const inbox = {querySelectorAll(){return [next];}};
+  const context = {
+    saved:{focus:"leaving"}, rows(){return [];}, restoreAwayControls(){},
+    document:{getElementById(id){return id === "view-inbox" ? inbox : null;}},
+    window:{amqInboxKeys:{requireReselect(row){
+      reselected++; delete row.dataset.armedOption; row.dataset.reselectRequired = "true";
+    }}}
+  };
+  vm.createContext(context); vm.runInContext(SOURCE, context);
+  const armed = new Map();
+  if (item.leavingArmed) armed.set("leaving", "Allow");
+  if (item.nextArmed) armed.set("next", "Deny");
+  context.restoreFocusMove(0, armed, item.leavingArmed);
+  assert.strictEqual(reselected, 1, item.name + " did not require reselection");
+  assert.strictEqual(next.dataset.reselectRequired, "true", item.name + " lost reselection");
+  assert.strictEqual(next.dataset.armedOption, undefined, item.name + " kept an armed answer");
+});
 `
-	runPageScript(t, harness, source[start:start+end])
+	runPageScript(t, harness, block)
 }
 
 // A replacement must not turn an indeterminate dispatch into a new action ID.

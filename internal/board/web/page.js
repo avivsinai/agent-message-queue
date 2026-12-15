@@ -1685,7 +1685,7 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    restoreReplacedInbox = function (focusIndex, armedAnswers, focusArmed) {
+    restoreReplacedInbox = function (focusIndex, armedAnswers) {
       var currentRows = rows();
       var currentInbox = document.getElementById("view-inbox");
       var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
@@ -1719,7 +1719,7 @@
       });
       if (nextFocus) {
         nextFocus.focus();
-        if (focusArmed) { window.amqInboxKeys.requireReselect(nextFocus, "Focus moved. Pick 1-9 first."); }
+        window.amqInboxKeys.requireReselect(nextFocus, "Focus moved. Pick 1-9 first.");
       }
     };
     restoreReplacedInbox();
@@ -1838,7 +1838,7 @@
     });
     restoreOrderControls();
     restoreReplacedControls();
-    restoreReplacedInbox(focusIndex, armedAnswers, focusIndex >= 0 && armedAnswers.has(cards[focusIndex].dataset.question));
+    restoreReplacedInbox(focusIndex, armedAnswers);
     restoreContentState(true);
     syncOwnerNoticeButton();
     notifyOwnerItems();

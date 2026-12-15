@@ -109,7 +109,7 @@ function makeRow(door) {
   const ownText = {value:"wait for CI", focus(){activeElement = this;}};
   own.querySelector = () => ownText;
   row = {dataset:{question:"q-1", door:door}, isConnected:true, tabIndex:-1,
-    focus(){activeElement = this;},
+    focus(){activeElement = this; if (focusin) focusin({target:this});},
     querySelector(selector){
       if (selector === ".answer-controls") return controls;
       if (selector === ".answer-result") return result;
@@ -247,12 +247,12 @@ assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener
 // A digit on a focused button moves Enter to the armed row option.
 {
   newRow("");
-  key("1", optionButtons[1]);
+  key("2", optionButtons[0]);
   assert.strictEqual(activeElement, row, "arming did not move focus to the row");
   key("Enter", activeElement);
-  optionButtons[1].click();
+  optionButtons[0].click();
   tick(15000);
-  assert.strictEqual(sends[sends.length - 1].label, "Allow deploy", "the focused button replaced the armed answer");
+  assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "the focused button replaced the armed answer");
 }
 
 // Focused controls keep their native Enter behavior.
@@ -311,7 +311,10 @@ assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener
 }
 
 newRow("");
+const elsewhere = {};
+activeElement = elsewhere;
 window.amqInboxKeys.restoreOption(row, "Deny deploy");
+assert.strictEqual(activeElement, elsewhere, "restoring an armed card stole focus");
 assert.strictEqual(row.dataset.armedOption, "2", "the unchanged option was not restored");
 const beforeRestore = sends.length;
 key("Enter"); tick(15000);
@@ -335,6 +338,15 @@ key("Enter"); tick(15000);
 assert.strictEqual(sends.length, beforePriority, "a restored option bypassed reselection");
 key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends[sends.length - 1].label, "Allow deploy", "a new selection did not send");
+
+newRow("");
+window.amqInboxKeys.requireReselect(row, "Focus moved. Pick 1-9 first.");
+const beforeUnarmed = sends.length;
+key("Enter"); tick(15000);
+assert.strictEqual(sends.length, beforeUnarmed, "focus reselection sent the recommendation");
+key("2"); key("Enter"); tick(15000);
+assert.strictEqual(sends.length, beforeUnarmed + 1, "unarmed reselection did not send exactly once");
+assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "unarmed reselection sent the wrong option");
 
 newRow("");
 key("Enter");
