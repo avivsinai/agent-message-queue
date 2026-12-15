@@ -114,14 +114,16 @@ newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
-const nextModel = {generation:2, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextModel = {generation:2, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
+  get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
   body:{dataset:{defaultView:"flow"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
+  title:"demo · AMQ",
   body:{dataset:{defaultView:"flow"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
   get activeElement(){return activeElement;}, set activeElement(node){activeElement = node;},
   querySelector(s){
@@ -199,6 +201,7 @@ vm.runInContext(SOURCE, context);
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card");
+  assert.strictEqual(document.title, "(2) demo · AMQ", "live title did not gain the Inbox count");
   assert.strictEqual(newView.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
@@ -209,6 +212,7 @@ vm.runInContext(SOURCE, context);
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(newView.details.open, true, "dispatch disclosure closed before replacement");
   assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
+  assert.strictEqual(document.title, "demo · AMQ", "live title retained a zero Inbox count");
   assert.strictEqual(currentViews[0].details.open, true, "open dispatch disclosure was not restored");
   assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
   newView.details.dispatch.dataset.item = "different-item";
@@ -298,7 +302,7 @@ const context = {
   },
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
-  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, tick(){}, stateError(){}, stateText(){},
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
   dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
   staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null

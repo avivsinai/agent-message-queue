@@ -65,6 +65,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if err == nil && (in.HookEventName == gatePostHookType || in.HookEventName == gateFailureHookType) {
 		return runGateCompletion(home, in, err)
 	}
+	if in.HookEventName == gateDeniedHookType {
+		return runGateDeniedHook(home, data, in)
+	}
 	if in.HookEventName != "" && in.HookEventName != gateHookType {
 		return 0
 	}
@@ -109,6 +112,14 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	}
 	result, _ := gate.Decide(scope.policy, facts)
 	matched = true
+	if result.PullRequestHeadError != "" {
+		return writeDecision(result)
+	}
+	if result.PullRequest != nil {
+		facts.PullRequestTarget = result.PullRequest.Target
+		facts.PullRequestRepo = result.PullRequest.Repo
+		facts.PullRequestHead = result.PullRequest.Head
+	}
 	if result.Decision == gate.Allow {
 		if !selfTest {
 			gatelog.Log(home, in.ToolName, result)

@@ -62,6 +62,9 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", work).CombinedOutput(); err != nil {
+				t.Fatalf("git init work: %v: %s", err, out)
+			}
 			home := filepath.Join(work, "home")
 			project := filepath.Join(work, "proj")
 			beads := filepath.Join(project, ".beads")

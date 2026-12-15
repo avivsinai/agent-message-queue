@@ -18,6 +18,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -205,6 +207,33 @@ func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]by
 			err := WriteHTML(&out, model, "fixture")
 			return []byte(out.String()), err
 		}),
+	}
+}
+
+// The generic markers cannot reach an owner question: they rewrite the user
+// recipient and the context keys. Plant markers in one valid triage block and
+// project it through the real Inbox path.
+func nativeInboxTriageMarkerFaces(t *testing.T, marked map[string]bool) map[string]func() ([]byte, error) {
+	mark := func(path string) string {
+		marked[path] = true
+		return path + nativeMarkerSuffix
+	}
+	ask := requestMessage("triage", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	ask.Context = map[string]any{format.TriageKey: map[string]any{
+		"look_for": mark("InboxTriage.LookFor"),
+		"links":    []any{map[string]any{"label": mark("InboxTriage.Label"), "url": "https://example.com/" + mark("InboxTriage.URL")}},
+	}}
+	model := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "fixture")
+	if len(model.Inbox.Items) != 1 || model.Inbox.Items[0].LookFor == "" {
+		t.Fatalf("triage marker fixture did not project: %+v", model.Inbox.Items)
+	}
+	return map[string]func() ([]byte, error){
+		"inbox-triage/json": func() ([]byte, error) { return json.Marshal(model.Inbox) },
+		"inbox-triage/html": func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, model, "fixture")
+			return []byte(out.String()), err
+		},
 	}
 }
 
@@ -534,6 +563,30 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
+	awayCreated := snapshot.PublishedAt.Add(-time.Hour)
+	snapshot.AwayPeriods = []AwayPeriod{{StartedAt: awayCreated, Until: snapshot.PublishedAt.Add(-30 * time.Minute)}}
+	validSnapshot := snapshot.acquisitionCopy()
+	awayDecision := awayDecision("privacy-away-decision", awayCreated)
+	validSnapshot.Messages[awayDecision.Key] = awayDecision
+	validSnapshot.evidence = nil
+	validAway := validSnapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(validAway.Inbox.Decided) != 1 || !validAway.Inbox.Decided[0].Away {
+		t.Fatalf("away privacy fixture did not project its decision: %+v", validAway.Inbox.Decided)
+	}
+	if err := validSnapshot.FillModel(t.Context(), &validAway, false); err != nil {
+		t.Fatal(err)
+	}
+	awayJSON, err := json.Marshal(validAway.Inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var awayHTML strings.Builder
+	if err := WriteHTML(&awayHTML, validAway, ""); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(awayJSON, []byte("/base#privacy-away-decision")) || strings.Contains(awayHTML.String(), "/base#privacy-away-decision") {
+		t.Fatal("away decision exposed its private message key")
+	}
 	addNativeMarkerTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	retroFaces := nativeRetroReviewFaces(t, &snapshot, marked)
@@ -575,6 +628,11 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	markedApprovals := markNativeStrings(reflect.ValueOf(approvals).Elem(), "Snapshot.ToolApprovals", marked, true).Interface().(ToolApprovals)
 	attachToolApprovals(&model, &markedApprovals)
 	attachToolApprovals(&teamModel, &markedApprovals)
+	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Fingerprint: "fingerprint", RegisteredAt: "registered", Detail: "detail"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
+	model.Passkey = &passkeyStatus
+	const ownerNoticeID = "PageOwnerNotice.ID"
+	marked[ownerNoticeID] = true
+	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
@@ -596,6 +654,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
 	markNativeRetroDeliveryFace(t, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
+	for name, render := range nativeInboxTriageMarkerFaces(t, marked) {
 		faces[name] = render
 	}
 	for name, render := range nativeCoderRemovalMarkerFaces(marked) {

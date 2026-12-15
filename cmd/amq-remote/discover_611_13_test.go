@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // 611.13: `up --discover` lists the running Claude session with a manifest
@@ -76,11 +77,7 @@ func TestDiscoverKeepsClaudeCandidateWhenCodexSocketIsStale(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	writeClaudeRegistry(t, home)
-	sockDir, err := os.MkdirTemp("", "amqd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := testenv.ShortSocketDir(t, "amqd")
 	stale := filepath.Join(sockDir, "s.sock")
 	l, err := net.Listen("unix", stale)
 	if err != nil {

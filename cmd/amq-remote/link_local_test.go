@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/linkio"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // link confirm needs the person at the machine: without a terminal it
@@ -35,11 +36,7 @@ func TestLinkConfirmNeedsATerminal(t *testing.T) {
 // browser with a passkey answers it, the link keeps that key bound to the
 // page's origin, and a post that does not come from that origin is refused.
 func TestLocalKeyRegistrationOnTheEndpointPage(t *testing.T) {
-	root, err := os.MkdirTemp("", "arp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testenv.ShortSocketDir(t, "arp")
 	stateDir := filepath.Join(root, stateDirName)
 	if _, err := linkio.MintDeviceKey(stateDir, "example"); err != nil {
 		t.Fatal(err)

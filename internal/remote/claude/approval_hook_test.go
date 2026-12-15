@@ -128,6 +128,7 @@ func externalGateFixture(t *testing.T) (string, string) {
 
 func approvalFixture(t *testing.T, cwd, command string) (string, string, string, string) {
 	t.Helper()
+	command = withTestMergeHead(command)
 	home, dir := externalGateFixture(t)
 	return approvalFixtureAtHome(t, home, dir, cwd, command)
 }
@@ -181,11 +182,12 @@ func TestGatePhoneDialogShowsClaimingWorktree(t *testing.T) {
 
 func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		fixture func(*testing.T) (string, string, string, string)
+		name     string
+		wantText string
+		fixture  func(*testing.T) (string, string, string, string)
 	}{
-		{name: "native merge", fixture: func(t *testing.T) (string, string, string, string) {
-			return approvalFixture(t, t.TempDir(), "gh pr merge 42")
+		{name: "native merge", wantText: "PR #42 (github.com/example/project) head: " + testPullRequestHead, fixture: func(t *testing.T) (string, string, string, string) {
+			return approvalFixture(t, t.TempDir(), "gh pr merge 42 --repo github.com/example/project")
 		}},
 		{name: "shared checkout", fixture: func(t *testing.T) (string, string, string, string) {
 			repo, home := setupSharedCheckoutApproval(t)
@@ -236,6 +238,9 @@ func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
 				close(done)
 			}()
 			request := openRequest(t, dir)
+			if test.wantText != "" && !strings.Contains(request.Text, test.wantText) {
+				t.Fatalf("approval text = %q; want %q", request.Text, test.wantText)
+			}
 			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
 				t.Fatal(err)
 			}
@@ -870,7 +875,7 @@ func TestGateTranscriptFailureDoesNotReleaseApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer scope.Close()
-	input := []byte(`{"command":"gh pr merge 42"}`)
+	input := []byte(testMergeInput())
 	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
 		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: input}
 	text, complete := dialogText("Bash", cwd, input)
@@ -986,6 +991,26 @@ func TestGatePermissionRefusesUnreadablePolicyBeforeOwnerChoice(t *testing.T) {
 	}
 }
 
+func TestGatePermissionRefusesUnreadableQueuePolicyBeforeOwnerChoice(t *testing.T) {
+	repo, home := setupSharedCheckoutApproval(t)
+	dir, err := dialog.DirFor("gate-native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, input := approvalFixtureAtHome(t, home, dir, repo, "git restore .")
+	if err := os.WriteFile(filepath.Join(os.Getenv("AM_ROOT"), "meta", "config.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("unreadable queue policy decision = %v", decision)
+	}
+	requireNoGateDialog(t, dir)
+}
+
 func TestGatePermissionRefusesPolicyReadFailureWhileOwnerWaits(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
@@ -1078,17 +1103,17 @@ func TestGatePermissionCannotApplySessionGrant(t *testing.T) {
 
 func TestToolWatchSeesExactResultAlreadyInTranscript(t *testing.T) {
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")
-	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":` + string(testMergeInput()) + `}]}}` + "\n" +
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	locate := func() (string, error) { return transcript, nil }
-	watch := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_fixture")
+	watch := newToolWatch(locate, false, "Bash", testMergeInput(), "toolu_fixture")
 	if !watch.completed || !watch.answered() {
 		t.Fatalf("initial result was lost: %+v", watch)
 	}
-	other := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_other")
+	other := newToolWatch(locate, false, "Bash", testMergeInput(), "toolu_other")
 	if other.completed || other.answered() {
 		t.Fatalf("different tool call completed this watch: %+v", other)
 	}
@@ -1099,7 +1124,7 @@ func TestGateNativeResultSpendsOnlyOnce(t *testing.T) {
 	home, dir, transcript, input := approvalFixture(t, cwd, "gh pr merge 42")
 	wait := runHook(t, input)
 	_ = openRequest(t, dir)
-	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":` + string(testMergeInput()) + `}]}}` + "\n" +
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)

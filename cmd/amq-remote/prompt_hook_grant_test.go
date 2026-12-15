@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // fakeClaudeSocket writes, under home, what Claude Code writes for the idle
@@ -35,11 +36,7 @@ func fakeClaudeSocket(t *testing.T, home, cwd string) <-chan claude.Frame {
 	t.Helper()
 	pid := os.Getpid()
 	// A short directory: a unix socket path is bounded.
-	sockDir, err := os.MkdirTemp("", "cc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := testenv.ShortSocketDir(t, "cc")
 	sockPath := filepath.Join(sockDir, fmt.Sprintf("%d.sock", pid))
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -131,11 +128,7 @@ func TestPromptHookCarriesAGrantedLinkTaskEndToEnd(t *testing.T) {
 	appendSessionTranscript(t, home, cwd, messageEntry("user", "an earlier prompt"), messageEntry("assistant", "an earlier answer"))
 
 	// A short state directory: it holds the endpoint's socket.
-	stateDir, err := os.MkdirTemp("", "amqh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	stateDir := testenv.ShortSocketDir(t, "amqh")
 	cfg, err := json.Marshal(map[string]any{"pid": os.Getpid(), "home": home})
 	if err != nil {
 		t.Fatal(err)
@@ -267,11 +260,7 @@ func TestPromptHookCarriesAGrantedLinkTaskEndToEnd(t *testing.T) {
 func TestPromptHookWithItsBudgetSpentCallsNoEndpoint(t *testing.T) {
 	home := t.TempDir()
 	// A short state directory: it holds the endpoint's socket.
-	stateDir, err := os.MkdirTemp("", "amqh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	stateDir := testenv.ShortSocketDir(t, "amqh")
 	store, err := requests.Open(stateDir)
 	if err != nil {
 		t.Fatal(err)

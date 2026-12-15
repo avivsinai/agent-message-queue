@@ -6,8 +6,8 @@ func TestGatedProgramPathsUseTheirExecutableName(t *testing.T) {
 	for _, tc := range []struct {
 		command, action string
 	}{
-		{"/usr/local/bin/gh pr merge 1", "pr_merge"},
-		{"./gh pr merge 1", "pr_merge"},
+		{"/usr/local/bin/gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead, "pr_merge"},
+		{"./gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead, "pr_merge"},
 		{"/usr/local/bin/glab mr merge 1", "mr_merge"},
 		{"setsid /usr/local/bin/gh pr merge 1", "unverified_shell"},
 	} {
@@ -20,8 +20,8 @@ func TestGatedProgramPathsUseTheirExecutableName(t *testing.T) {
 
 func TestUnknownWrappersCannotHideGatedPrograms(t *testing.T) {
 	for _, command := range []string{
-		"env -S 'gh pr merge 1'",
-		"env --split-string='gh pr merge 1'",
+		"env -S 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "'",
+		"env --split-string='gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "'",
 		"setsid gh pr merge 1",
 		"caffeinate -i gh pr merge 1",
 		"doas gh pr merge 1",
@@ -42,14 +42,14 @@ func TestUnknownWrappersCannotHideGatedPrograms(t *testing.T) {
 
 func TestInterpretedInputCannotBypassTheGate(t *testing.T) {
 	for _, command := range []string{
-		"echo 'gh pr merge 1' | sh",
-		"printf 'gh pr merge 1' | bash",
-		"echo \"import os; os.system('gh pr merge 1')\" | python3",
-		"bash <(echo 'gh pr merge 1')",
-		"source <(echo 'gh pr merge 1')",
-		". <(printf 'gh pr merge 1')",
-		"sh < <(echo 'gh pr merge 1')",
-		"printf 'gh pr merge 1' | python3 -",
+		"echo 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "' | sh",
+		"printf 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "' | bash",
+		"echo \"import os; os.system('gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "')\" | python3",
+		"bash <(echo 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "')",
+		"source <(echo 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "')",
+		". <(printf 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "')",
+		"sh < <(echo 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "')",
+		"printf 'gh pr merge 1 --repo github.com/example/project --match-head-commit " + testPullRequestHead + "' | python3 -",
 	} {
 		result, err := Decide(Policy{Enabled: true}, actionFacts(command))
 		if err != nil || result.Decision != Ask {
@@ -82,8 +82,8 @@ func TestExpansionInInterpretedCodeAsks(t *testing.T) {
 	for _, command := range []string{
 		"eval 'echo $HOME'",
 		"eval 'echo $(date)'",
-		"echo \"$(true; gh pr merge 1)\"",
-		"echo `gh pr merge 1`",
+		"echo \"$(true; gh pr merge 1 --match-head-commit " + testPullRequestHead + ")\"",
+		"echo `gh pr merge 1 --match-head-commit " + testPullRequestHead + "`",
 		"rm -f \"$HOME\"",
 	} {
 		result, err := Decide(Policy{Enabled: true}, actionFacts(command))

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // Discovery lists each loaded thread of a running app-server daemon
@@ -34,10 +35,7 @@ func TestDiscoverListsLoadedThreads(t *testing.T) {
 // thread/loaded/list with one thread. It returns the socket path.
 func fakeLoadedDaemon(t *testing.T, sub string) string {
 	t.Helper()
-	root, err := os.MkdirTemp("", "amqcxd")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testenv.ShortSocketDir(t, "amqcxd")
 	// root is captured by the cleanup: the sub reassignment below must not
 	// narrow what RemoveAll deletes, or the parent (holding control.sock
 	// callers may have placed) leaks on every green run.
