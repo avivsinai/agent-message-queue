@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "adapter": "claude",
+  "command": ["claude"],
+  "resume_policy": "resume",
+  "wrapper": {
+    "executable": "/opt/amq-host-profiles/bin/provider-gateway",
+    "args": ["--profile", "team-gateway"]
+  }
+}
