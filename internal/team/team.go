@@ -530,7 +530,11 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool) error
 					err = errors.New("team record exceeds 256 KiB")
 				}
 				if err == nil {
-					_, err = decodeRecord(append(finalData, '\n'))
+					var published Record
+					published, err = decodeRecord(append(finalData, '\n'))
+					if err == nil && !recordsEqual(published, record) {
+						err = errors.New("reopen would change fields other than state and closure time")
+					}
 				}
 				if err != nil {
 					return fmt.Errorf("invalid team record: %w", err)

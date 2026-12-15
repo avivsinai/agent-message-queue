@@ -72,6 +72,7 @@ func TestOpenDeclaredRecordNormalizesLifecycleKeyCase(t *testing.T) {
 		{name: "Closed_UTC", stateKey: "state", closedKey: "Closed_UTC"},
 		{name: "uppercase", stateKey: "STATE", closedKey: "CLOSED_UTC"},
 		{name: "mixed case", stateKey: "sTaTe", closedKey: "cLoSeD_uTc"},
+		{name: "long s", stateKey: "ſtate", closedKey: "cloſed_utc"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := initializedRoot(t)
@@ -134,5 +135,39 @@ func TestOpenDeclaredRecordNormalizesLifecycleKeyCase(t *testing.T) {
 				t.Fatalf("published state = %s", document["state"])
 			}
 		})
+	}
+}
+
+// Regression for the #2580 persistence review.
+func TestOpenDeclaredRecordRefusesRewriteThatChangesRecord(t *testing.T) {
+	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
+	declared, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CloseDeclaredRecord(root, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, layerDir, "teams", "alpha.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"repo": `), []byte(`"repo": "/elsewhere",`+"\n  "+`"REPO": `), 1)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := ReadRecord(root, "alpha"); err != nil || loaded.Repo == "/elsewhere" {
+		t.Fatalf("fixture = %+v, %v", loaded, err)
+	}
+	if _, err := OpenDeclaredRecord(root, "alpha"); err == nil {
+		t.Fatal("reopen published a record with a different repo")
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, raw) {
+		t.Fatalf("refused reopen changed the record: %v", err)
 	}
 }
