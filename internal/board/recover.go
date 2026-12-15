@@ -214,17 +214,14 @@ func (s Store) validateObsoleteJournal(ctx context.Context, journal []byte, gene
 }
 
 func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPublication) (document, error) {
-	// Replay collapses records before validation, so a foreign intermediate
-	// generation restored later would vanish. Refuse any project change in
-	// any record, and any delete, against the pinned project up front; the
-	// ordinary reader then validates the one final document.
-	if s.ProjectID != "" {
-		if err := requireRecoveryProjectOps(publication.journal, s.ProjectID); err != nil {
-			return document{}, err
-		}
-	}
-	doc, err := publication.document(publication.content(), true)
+	// documentRecovery checks identity-bearing ops in every record during
+	// the ordinary unmarshal loop: replay collapses records, so a foreign
+	// intermediate generation restored later would otherwise vanish.
+	doc, err := publication.documentRecovery(publication.content(), true, s.ProjectID)
 	if err != nil {
+		if errors.Is(err, ErrProjectChanged) {
+			return document{}, refuseRecovery("publication_identity", err)
+		}
 		return document{}, refuseRecovery("retained_publication_invalid", err)
 	}
 	// The base header must carry this store's identity on its own: a journal
@@ -239,35 +236,6 @@ func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPub
 		return document{}, refuseRecovery("retained_publication_invalid", err)
 	}
 	return doc, nil
-}
-
-// requireRecoveryProjectOps rejects journal records that would move the
-// publication to another project at any intermediate generation. Only the
-// exact pinned value may be set; a delete or any other value refuses.
-func requireRecoveryProjectOps(journal []byte, project string) error {
-	for rest := journal; len(rest) > 0; {
-		i := bytes.IndexByte(rest, '\n')
-		if i < 0 {
-			// A partial tail is the append-pending case handled by the plan.
-			return nil
-		}
-		var record journalRecord
-		if err := json.Unmarshal(rest[:i], &record); err != nil {
-			// The ordinary reader reports the malformed record.
-			return nil
-		}
-		for _, op := range record.Ops {
-			if len(op.Path) != 1 || op.Path[0] != "project_id" {
-				continue
-			}
-			var value string
-			if op.Delete || json.Unmarshal(op.Value, &value) != nil || value != project {
-				return refuseRecovery("publication_identity", fmt.Errorf("journal generation %d changes the pinned project", record.Generation))
-			}
-		}
-		rest = rest[i+1:]
-	}
-	return nil
 }
 
 func (s Store) validateRecoveredPublication(ctx context.Context, publication rawPublication) error {

@@ -196,6 +196,46 @@ func TestRecoverRefusesForeignGenerationRestoredLater(t *testing.T) {
 	}
 }
 
+// Regression for the zf79 review: the predecessor replay must enforce the
+// same per-record project pin, and a refusal must not touch the backup pair.
+func TestRecoverRefusesForeignGenerationInPredecessor(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	prepareRecoveryCompaction(t, store, 3)
+	journal := "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"project_id\"],\"v\":\"project-other\"},{\"p\":[\"facts_digest\"],\"v\":\"foreign\"}]}\n{\"generation\":3,\"ops\":[{\"p\":[\"generation\"],\"v\":3},{\"p\":[\"project_id\"],\"v\":\"" + projectID + "\"}]}\n"
+	writeRecoveryJournal(journal)(t, store)
+	if err := os.WriteFile(filepath.Join(store.Dir, backupJournalName), []byte(journal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := []byte("new base pending: generation 3\n")
+	markerPath := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAll := func() map[string][]byte {
+		files := map[string][]byte{}
+		for _, name := range []string{"write-pending", journalName, "snapshot.json", "snapshot.backup.json", backupJournalName} {
+			raw, err := os.ReadFile(filepath.Join(store.Dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[name] = raw
+		}
+		return files
+	}
+	before := readAll()
+	_, err := store.RecoverPublication(context.Background(), true)
+	var refusal *RecoveryRefusal
+	if !errors.As(err, &refusal) || refusal.Reason != "publication_identity" {
+		t.Fatalf("refusal = %v, want publication_identity", err)
+	}
+	after := readAll()
+	for name, raw := range before {
+		if !bytes.Equal(after[name], raw) {
+			t.Fatalf("refusal changed %s", name)
+		}
+	}
+}
+
 func TestInterruptedPublicationNamesRecoveryCommand(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	if err := os.WriteFile(filepath.Join(store.Dir, "write-pending"), []byte("pending\n"), 0o600); err != nil {
