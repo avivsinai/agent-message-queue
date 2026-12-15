@@ -111,7 +111,7 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 		if chosen == nil {
 			return fmt.Errorf("option %d: %w", answer.Option, ErrBoardNoSuchChoice)
 		}
-		if req.Kind != HistoryKindQuestion && !(req.Kind == HistoryKindPermission && chosen.Deny) {
+		if req.Kind != HistoryKindQuestion && (req.Kind != HistoryKindPermission || !chosen.Deny) {
 			return fmt.Errorf("approval-type option: %w", ErrBoardApprovalRequired)
 		}
 		selected.Option = chosen.N
