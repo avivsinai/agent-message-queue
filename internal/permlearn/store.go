@@ -101,7 +101,7 @@ func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
 // Record applies the first verified owner decision. It never claims that a
 // settings fix, allow, or tool was applied.
 func (s *Store) Record(decision Decision) error {
-	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.AutoAllowForgotten || decision.AutoAllowRule != "" {
+	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.RuleAddIntent || decision.AutoAllowForgotten || decision.AutoAllowRule != "" {
 		return ErrInvalidDecision
 	}
 	decision.At = decision.At.UTC().Round(0)

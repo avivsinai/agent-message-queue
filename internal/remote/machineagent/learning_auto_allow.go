@@ -22,10 +22,10 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	defer func() { _ = registry.Close() }()
 	reference := permlearn.SettingsRuleReference(root, application.Key)
 	added, err := claude.EnsureAutoAllowAt(application.SettingsPath, application.SettingsVia, application.SettingsIdentity, application.Rule, func(added bool) error {
-		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference); err != nil {
+		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference, added); err != nil {
 			return err
 		}
-		return permlearn.BeginAutoAllow(root, application.Key, application.Rule)
+		return permlearn.BeginAutoAllow(root, application.Key, application.Rule, added)
 	})
 	if err != nil {
 		return err

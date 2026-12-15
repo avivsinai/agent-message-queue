@@ -71,7 +71,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule := record.Question.AutoAllowRule
-	if err := BeginAutoAllow(root, record.Key, rule); err != nil {
+	if err := BeginAutoAllow(root, record.Key, rule, true); err != nil {
 		t.Fatal(err)
 	}
 	pending, err := AutoAllowForQuestion(root, record.Question.ID)
@@ -79,7 +79,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatalf("pending state = %+v, %v", pending, err)
 	}
 	// A retry after the settings write finds the rule present. Ownership is still only pending.
-	if err := BeginAutoAllow(root, record.Key, rule); err != nil {
+	if err := BeginAutoAllow(root, record.Key, rule, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := FinishAutoAllow(root, record.Key, rule, true, record.Question.SettingsIdentity); err != nil {
@@ -99,7 +99,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	if err != nil || forgotten.Verified || forgotten.Pending || !forgotten.Added || !forgotten.Forgotten {
 		t.Fatalf("forgotten state = %+v, %v", forgotten, err)
 	}
-	if err := BeginAutoAllow(root, record.Key, rule); err == nil {
+	if err := BeginAutoAllow(root, record.Key, rule, true); err == nil {
 		t.Fatal("a delayed answer retry reopened a forgotten rule")
 	}
 	if err := FinishAutoAllow(root, record.Key, rule, true, record.Question.SettingsIdentity); err == nil {
@@ -298,6 +298,9 @@ func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
 	}{
 		{name: "plain fetch", command: "git fetch", allow: true},
 		{name: "quoted fetch", command: "git \"fetch\""},
+		{name: "zero-width program", command: "git\u200bfetch"},
+		{name: "zero-width argument", command: "git fetch\u200b"},
+		{name: "terminal control suffix", command: "make test\x1b[0m"},
 		{name: "plain make", command: "make test", allow: true},
 		{name: "package arguments", command: "go test ./..."},
 		{name: "process arguments", command: "kill 1234"},

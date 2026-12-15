@@ -32,7 +32,7 @@ func TestSettingsRuleRegistrySharesAcrossQueueRoots(t *testing.T) {
 	if first == second {
 		t.Fatal("queue roots share a reference")
 	}
-	if err := registry.BeginSettingsRuleWrite(path, rule, first); err != nil {
+	if err := registry.BeginSettingsRuleWrite(path, rule, first, false); err != nil {
 		t.Fatal(err)
 	}
 	state, err := registry.read()
@@ -42,7 +42,7 @@ func TestSettingsRuleRegistrySharesAcrossQueueRoots(t *testing.T) {
 	if err := registry.FinishSettingsRuleWrite(path, rule, first, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.BeginSettingsRuleWrite(path, rule, second); err != nil {
+	if err := registry.BeginSettingsRuleWrite(path, rule, second, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.FinishSettingsRuleWrite(path, rule, second, false); err != nil {
@@ -67,7 +67,7 @@ func TestSettingsRuleRegistryPreservesPendingAndPreexisting(t *testing.T) {
 	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
 	root := openRecordRoot(t)
 	pending := SettingsRuleReference(root, "pending")
-	if err := registry.BeginSettingsRuleWrite(path, rule, pending); err != nil {
+	if err := registry.BeginSettingsRuleWrite(path, rule, pending, false); err != nil {
 		t.Fatal(err)
 	}
 	remove, _, err := registry.SettingsRuleForgetAction(path, rule, pending)
@@ -77,7 +77,7 @@ func TestSettingsRuleRegistryPreservesPendingAndPreexisting(t *testing.T) {
 	preexisting := SettingsRuleReference(root, "preexisting")
 	preexistingPath := filepath.Join(t.TempDir(), "settings.json")
 	preexistingRegistry := openSettingsRegistryForTest(t, preexistingPath)
-	if err := preexistingRegistry.BeginSettingsRuleWrite(preexistingPath, rule, preexisting); err != nil {
+	if err := preexistingRegistry.BeginSettingsRuleWrite(preexistingPath, rule, preexisting, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := preexistingRegistry.FinishSettingsRuleWrite(preexistingPath, rule, preexisting, false); err != nil {
@@ -86,6 +86,47 @@ func TestSettingsRuleRegistryPreservesPendingAndPreexisting(t *testing.T) {
 	remove, _, err = preexistingRegistry.SettingsRuleForgetAction(preexistingPath, rule, preexisting)
 	if err != nil || remove {
 		t.Fatalf("pre-existing rule authorized removal: %v %v", remove, err)
+	}
+}
+
+func TestSettingsIdentityReplacementsSurviveRulesAndStayBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	registry := openSettingsRegistryForTest(t, path)
+	rule := "Running Bash with exactly `go test` in project `/work/api` is allowed: the owner approved this exact action."
+	root := openRecordRoot(t)
+	reference := SettingsRuleReference(root, "pattern")
+	if err := registry.BeginSettingsRuleWrite(path, rule, reference, true); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 80; i++ {
+		from := AutoAllowFileIdentity{Exists: true, Device: 1, Inode: uint64(2*i + 1)}
+		to := AutoAllowFileIdentity{Exists: true, Device: 1, Inode: uint64(2*i + 2)}
+		if err := RecordSettingsIdentityReplacement(path, from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := registry.read()
+	if err != nil || len(state.Replacements) != maxSettingsIdentityTransitions {
+		t.Fatalf("replacement count = %d, %v", len(state.Replacements), err)
+	}
+	if state.Replacements[0].From.Inode != 33 {
+		t.Fatalf("oldest retained transition = %+v", state.Replacements[0])
+	}
+	if err := registry.CommitSettingsRuleForget(path, rule, reference); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(SettingsRuleRegistryPath(path)); err != nil {
+		t.Fatalf("sidecar was deleted with live identity transitions: %v", err)
+	}
+	accepted, err := SettingsIdentityReplacementAccepted(path,
+		AutoAllowFileIdentity{Exists: true, Device: 1, Inode: 33}, AutoAllowFileIdentity{Exists: true, Device: 1, Inode: 34})
+	if err != nil || !accepted {
+		t.Fatalf("retained transition was not accepted: %t, %v", accepted, err)
+	}
+	dropped, err := SettingsIdentityReplacementAccepted(path,
+		AutoAllowFileIdentity{Exists: true, Device: 1, Inode: 1}, AutoAllowFileIdentity{Exists: true, Device: 1, Inode: 2})
+	if err != nil || dropped {
+		t.Fatalf("dropped transition was accepted: %t, %v", dropped, err)
 	}
 }
 
@@ -112,7 +153,7 @@ func TestSettingsRuleRegistryFailsClosedOnCorruptionAndLock(t *testing.T) {
 		t.Fatalf("registry lock = %v %v", locked, err)
 	}
 	defer func() { _ = lock.Unlock(held) }()
-	if err := registry.BeginSettingsRuleWrite(path, rule, "reference"); !errors.Is(err, ErrRecordLockBusy) {
+	if err := registry.BeginSettingsRuleWrite(path, rule, "reference", false); !errors.Is(err, ErrRecordLockBusy) {
 		t.Fatalf("busy registry write = %v", err)
 	}
 }

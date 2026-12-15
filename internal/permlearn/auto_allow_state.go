@@ -87,7 +87,7 @@ const (
 
 // BeginAutoAllow records write intent before settings can change. Ownership
 // is recorded only by FinishAutoAllow after exact verification.
-func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error {
+func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
 		if decision.AutoAllowForgotten {
 			return ErrDecisionExists
@@ -96,6 +96,7 @@ func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error {
 			return nil
 		}
 		decision.RuleWritePending = true
+		decision.RuleAddIntent = decision.RuleAddIntent || added
 		return nil
 	})
 }
@@ -111,9 +112,10 @@ func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added 
 			return fmt.Errorf("auto-mode rule has no recorded write intent")
 		}
 		decision.Applied = true
-		decision.RuleAdded = decision.RuleAdded || added
+		decision.RuleAdded = decision.RuleAdded || added || decision.RuleAddIntent
 		decision.SettingsIdentity = identity
 		decision.RuleWritePending = false
+		decision.RuleAddIntent = false
 		return nil
 	})
 }
@@ -124,6 +126,7 @@ func (s *Store) ForgetAutoAllow(key PatternKey, rule string) error {
 	return changeAutoAllow(s.root, key, rule, func(decision *Decision) error {
 		decision.Applied = false
 		decision.RuleWritePending = false
+		decision.RuleAddIntent = false
 		decision.AutoAllowForgotten = true
 		return nil
 	})

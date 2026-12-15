@@ -94,6 +94,7 @@ type Decision struct {
 	RuleAdded          bool                   `json:"rule_added,omitempty"`
 	SettingsIdentity   *AutoAllowFileIdentity `json:"settings_identity,omitempty"`
 	RuleWritePending   bool                   `json:"rule_write_pending,omitempty"`
+	RuleAddIntent      bool                   `json:"rule_add_intent,omitempty"`
 	Applied            bool                   `json:"applied,omitempty"`
 	AutoAllowForgotten bool                   `json:"auto_allow_forgotten,omitempty"`
 }

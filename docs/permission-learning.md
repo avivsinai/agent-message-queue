@@ -51,8 +51,8 @@ also shows `via <link>`. The question binds a digest of an existing file's
 device/inode identity. Apply and forget resolve the whole link route again
 under the final target's lock and refuse a moved link. Each AMQ atomic write
 records its old-to-new identity transition in the shared sidecar before the
-settings lock is released, so other consents and a post-write replay can
-continue. Any other replacement is refused while the exact rule is present.
+rename, so other consents and a post-write replay can continue. A refused
+transition leaves the settings bytes unchanged. Any other replacement is refused while the exact rule is present.
 If that rule is already absent, forget retires only this queue's reference
 and records the tombstone without changing settings. An absent file at
 consent permits AMQ to create that exact path. Platforms without file
@@ -91,9 +91,11 @@ canonicalization, so a moved settings-directory symlink also refuses apply and
 forget. One `.amq-permission-rules.json` sidecar beside the final settings file
 tracks write intent and verified AMQ ownership across queue roots and HOMEs.
 Its `.amq-permission-rules.lock` serializes updates. AMQ therefore writes one
-sidecar in the Claude config directory, mode 0600, and removes it after its
-last reference is gone. A queue record or one HOME alone is not proof that no
-other live record uses the rule.
+sidecar in the Claude config directory, mode 0600. It retains the newest 64
+identity transitions after rule references are gone, so an earlier consent
+still works after a later forget. The sidecar is removed only when both rule
+references and identity transitions are empty. A queue record or one HOME
+alone is not proof that no other live record uses the rule.
 
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
@@ -105,8 +107,8 @@ does not take AMQ's lock, so a change after the final comparison is still a
 race; AMQ never claims cross-writer serialization. Invalid, unreadable,
 duplicate-key, wrong-type, non-object, or missing-parent settings are refused
 without a write and leave `applied=false`. Apply does not recreate a deleted
-settings directory. Forget treats a missing directory as an absent rule and
-still records the tombstone.
+settings directory. Forget refuses a missing settings directory without
+writing a tombstone, so a later directory cannot inherit that decision.
 
 After writing, AMQ re-reads the file and requires the exact rule. Only then
 does it set `applied=true`. This verifies file content only; it does not run
@@ -190,7 +192,9 @@ an unforgotten decision in any queue uses it, forget leaves it and says why.
 The last verified shared reference can remove an AMQ-added rule. A missing or
 owner-edited exact rule produces no removal claim. After an external file
 replacement, forget refuses while the exact rule remains but reconciles this
-queue's reference once the owner has removed that rule. After successful
+queue's reference once the owner has removed that rule, whether the owner
+edited the file in place or replaced it. Identity is device and inode only:
+an outside save that reuses the same inode on Linux can still match. After successful
 removal or retention, the stored decision has `applied=false`.
 
 The shared registry takes its own lock and fails closed when unreadable.
@@ -251,8 +255,6 @@ after a successful write. Corrupt or unavailable state suppresses publication.
 never automatic. Reset of an unreadable state cannot run forget and drops
 every record after preserving that file. A crash, manual deletion, or such an
 unreadable reset can therefore orphan a sidecar reference after these
-safeguards. A crash between the settings rename and the sidecar identity
-transition can also leave ownership uncertain. In that case AMQ reports
-manual cleanup;
+safeguards. In that case AMQ reports manual cleanup;
 the owner inspects `.amq-permission-rules.json` beside the final settings file
 and removes only a rule whose ownership is known.

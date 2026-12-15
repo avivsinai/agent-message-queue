@@ -139,7 +139,7 @@ func WriteFileAtomicFollowLinks(dir, filename string, data []byte, perm os.FileM
 // WriteFileAtomicFollowLinksChecked runs beforeRename after the temporary file
 // is durable and immediately before replacement. A refused check removes the
 // temporary file and leaves the destination untouched.
-func WriteFileAtomicFollowLinksChecked(dir, filename string, data []byte, perm os.FileMode, beforeRename func() error) (string, error) {
+func WriteFileAtomicFollowLinksChecked(dir, filename string, data []byte, perm os.FileMode, beforeRename func(tmpPath string) error) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -154,7 +154,7 @@ func WriteFileAtomicFollowLinksChecked(dir, filename string, data []byte, perm o
 		return "", cleanupTemp(tmpPath, err)
 	}
 	if beforeRename != nil {
-		if err := beforeRename(); err != nil {
+		if err := beforeRename(tmpPath); err != nil {
 			return "", cleanupTemp(tmpPath, err)
 		}
 	}

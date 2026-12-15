@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	maxSettingsRegistryBytes = 4 << 20
-	settingsRegistryFilename = ".amq-permission-rules.json"
-	settingsRegistryLockname = ".amq-permission-rules.lock"
+	maxSettingsRegistryBytes       = 4 << 20
+	maxSettingsIdentityTransitions = 64
+	settingsRegistryFilename       = ".amq-permission-rules.json"
+	settingsRegistryLockname       = ".amq-permission-rules.lock"
 )
 
 // SettingsRuleRegistry is the owner-side, cross-queue ownership ledger for
@@ -37,6 +38,7 @@ type settingsRuleEntry struct {
 	Added        bool            `json:"added"`
 	References   map[string]bool `json:"references"`
 	Pending      map[string]bool `json:"pending,omitempty"`
+	AddIntent    map[string]bool `json:"add_intent,omitempty"`
 }
 
 type settingsIdentityReplacement struct {
@@ -134,6 +136,9 @@ func (r *SettingsRuleRegistry) read() (settingsRuleState, error) {
 			return settingsRuleState{}, fmt.Errorf("invalid settings rule registry entry")
 		}
 	}
+	if len(state.Replacements) > maxSettingsIdentityTransitions {
+		return settingsRuleState{}, fmt.Errorf("too many settings identity replacements")
+	}
 	for _, replacement := range state.Replacements {
 		if replacement.From == replacement.To {
 			return settingsRuleState{}, fmt.Errorf("invalid settings identity replacement")
@@ -195,7 +200,7 @@ func (r *SettingsRuleRegistry) update(apply func(*settingsRuleState) error, writ
 	if len(data) > maxSettingsRegistryBytes {
 		return fmt.Errorf("settings rule registry exceeds size limit")
 	}
-	if len(state.Rules) == 0 {
+	if len(state.Rules) == 0 && len(state.Replacements) == 0 {
 		err := r.root.Remove(settingsRegistryFilename)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -228,6 +233,9 @@ func RecordSettingsIdentityReplacement(settingsPath string, from, to AutoAllowFi
 			}
 		}
 		state.Replacements = append(state.Replacements, settingsIdentityReplacement{From: from, To: to})
+		if len(state.Replacements) > maxSettingsIdentityTransitions {
+			state.Replacements = append([]settingsIdentityReplacement(nil), state.Replacements[len(state.Replacements)-maxSettingsIdentityTransitions:]...)
+		}
 		return nil
 	}, true)
 }
@@ -266,7 +274,7 @@ func SettingsIdentityReplacementAccepted(settingsPath string, pinned, current Au
 
 // BeginSettingsRuleWrite records intent only. Added remains false until the
 // exact settings write has been verified.
-func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, reference string) error {
+func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, reference string, added bool) error {
 	if err := r.checkPath(settingsPath); err != nil {
 		return err
 	}
@@ -280,8 +288,12 @@ func (r *SettingsRuleRegistry) BeginSettingsRuleWrite(settingsPath, rule, refere
 		if entry.Pending == nil {
 			entry.Pending = map[string]bool{}
 		}
+		if entry.AddIntent == nil {
+			entry.AddIntent = map[string]bool{}
+		}
 		if !entry.References[reference] {
 			entry.Pending[reference] = true
+			entry.AddIntent[reference] = entry.AddIntent[reference] || added
 		}
 		return nil
 	}, true)
@@ -299,9 +311,10 @@ func (r *SettingsRuleRegistry) FinishSettingsRuleWrite(settingsPath, rule, refer
 		if entry == nil || !entry.Pending[reference] && !entry.References[reference] {
 			return fmt.Errorf("settings rule has no write intent")
 		}
-		entry.Added = entry.Added || added
+		entry.Added = entry.Added || added || entry.AddIntent[reference]
 		entry.References[reference] = true
 		delete(entry.Pending, reference)
+		delete(entry.AddIntent, reference)
 		return nil
 	}, true)
 }

@@ -350,10 +350,10 @@ func TestLearningApplyReplaysAfterWriteDuringStateLock(t *testing.T) {
 	}
 	reference := permlearn.SettingsRuleReference(root, application.Key)
 	if _, err := claude.EnsureAutoAllowAt(application.SettingsPath, application.SettingsVia, application.SettingsIdentity, application.Rule, func(added bool) error {
-		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference); err != nil {
+		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference, added); err != nil {
 			return err
 		}
-		return permlearn.BeginAutoAllow(root, application.Key, application.Rule)
+		return permlearn.BeginAutoAllow(root, application.Key, application.Rule, added)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +392,29 @@ func TestLearningApplyReplaysAfterWriteDuringStateLock(t *testing.T) {
 	registryData, err := os.ReadFile(permlearn.SettingsRuleRegistryPath(application.SettingsPath))
 	if err != nil || strings.Contains(string(registryData), "pending") {
 		t.Fatalf("replay left pending registry ownership: %s, %v", registryData, err)
+	}
+	if !record.Decision.RuleAdded {
+		t.Fatal("replay lost AMQ's original add intent")
+	}
+	registry, err = permlearn.OpenSettingsRuleRegistry(application.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = registry.Close() }()
+	remove, _, err := registry.SettingsRuleForgetAction(application.SettingsPath, application.Rule, reference)
+	if err != nil || !remove {
+		t.Fatalf("replay rule is not removable AMQ ownership: %t, %v", remove, err)
+	}
+	store := permlearn.StoreFromRoot(root)
+	removed, err := claude.CommitAutoAllowForgetAt(application.SettingsPath, application.SettingsVia, record.Decision.SettingsIdentity, application.Rule,
+		func() (bool, error) { return true, nil }, func() error {
+			if err := registry.CommitSettingsRuleForget(application.SettingsPath, application.Rule, reference); err != nil {
+				return err
+			}
+			return store.ForgetAutoAllow(application.Key, application.Rule)
+		})
+	if err != nil || !removed {
+		t.Fatalf("forget did not remove replayed AMQ rule: %t, %v", removed, err)
 	}
 }
 

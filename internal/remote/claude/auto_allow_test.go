@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	amqlock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
@@ -237,6 +238,60 @@ func TestConsentedFileIdentityMustRemainFixed(t *testing.T) {
 	}
 }
 
+func TestAutoAllowTransitionFailureLeavesSettingsUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	original := []byte("{}\n")
+	writeAutoAllowFixture(t, path, string(original))
+	identity, err := permlearn.AutoAllowSettingsIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = registry.Close() }()
+	var held *os.File
+	_, err = EnsureAutoAllowAt(path, "", &identity, testAutoAllowRule, func(added bool) error {
+		if err := registry.BeginSettingsRuleWrite(path, testAutoAllowRule, "reference", added); err != nil {
+			return err
+		}
+		held, err = os.OpenFile(strings.TrimSuffix(permlearn.SettingsRuleRegistryPath(path), ".json")+".lock", os.O_RDWR, 0o600)
+		if err != nil {
+			return err
+		}
+		locked, err := amqlock.TryLock(held)
+		if err != nil || !locked {
+			t.Fatalf("registry lock = %t, %v", locked, err)
+		}
+		return nil
+	})
+	if !errors.Is(err, permlearn.ErrRecordLockBusy) {
+		t.Fatalf("locked transition = %v", err)
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(data, original) {
+		t.Fatalf("failed transition changed settings: %q, %v", data, readErr)
+	}
+	if err := amqlock.Unlock(held); err != nil {
+		t.Fatal(err)
+	}
+	_ = held.Close()
+	added, err := EnsureAutoAllowAt(path, "", &identity, testAutoAllowRule, func(added bool) error {
+		return registry.BeginSettingsRuleWrite(path, testAutoAllowRule, "reference", added)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.FinishSettingsRuleWrite(path, testAutoAllowRule, "reference", added); err != nil {
+		t.Fatal(err)
+	}
+	remove, _, err := registry.SettingsRuleForgetAction(path, testAutoAllowRule, "reference")
+	if err != nil || !remove {
+		t.Fatalf("replayed add intent was lost: %t, %v", remove, err)
+	}
+}
+
 func TestEnsureAutoAllowRetriesExternalWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"model":"before","autoMode":{"allow":[]}}`)
@@ -340,10 +395,10 @@ func TestAutoAllowJSONEscapesAndCRLF(t *testing.T) {
 	}
 }
 
-func TestRemoveAutoAllowMissingParentIsNoOp(t *testing.T) {
+func TestRemoveAutoAllowMissingParentFailsClosed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "settings.json")
 	removed, err := removeAutoAllowForTest(t, path, testAutoAllowRule)
-	if err != nil || removed {
+	if err == nil || removed {
 		t.Fatalf("missing parent removal = %v, %v", removed, err)
 	}
 }

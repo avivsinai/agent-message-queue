@@ -361,6 +361,12 @@ func permissionsForget(store *permlearn.Store, key permlearn.PatternKey) (permle
 		}
 		remove, currentReason, err := registry.SettingsRuleForgetAction(record.Question.SettingsPath, decision.AutoAllowRule, reference)
 		reason = currentReason
+		if err == nil && reason == permlearn.AutoAllowForgetUncertain {
+			status, verifyErr := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, autoAllowRecordIdentity(record), decision.AutoAllowRule)
+			if verifyErr == nil && !status.Present {
+				reason = permlearn.AutoAllowForgetNone
+			}
+		}
 		return remove, err
 	}, func() error {
 		if reason == permlearn.AutoAllowForgetUncertain {

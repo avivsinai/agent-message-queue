@@ -295,8 +295,8 @@ func validateRecordedState(state recordedState) error {
 				decision.Applied && decision.SettingsIdentity == nil) {
 				return fmt.Errorf("auto-mode decision does not match its question")
 			}
-			if decision.AutoAllowRule == "" && (decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.AutoAllowForgotten || decision.SettingsIdentity != nil) ||
-				decision.Applied && decision.RuleWritePending || decision.AutoAllowForgotten && (decision.Applied || decision.RuleWritePending) {
+			if decision.AutoAllowRule == "" && (decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.RuleAddIntent || decision.AutoAllowForgotten || decision.SettingsIdentity != nil) ||
+				decision.Applied && (decision.RuleWritePending || decision.RuleAddIntent) || decision.AutoAllowForgotten && (decision.Applied || decision.RuleWritePending || decision.RuleAddIntent) {
 				return fmt.Errorf("invalid auto-mode application state")
 			}
 			proof := record.Decision.Proof

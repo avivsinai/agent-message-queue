@@ -83,7 +83,7 @@ func permissionAutoAllowFixture(t *testing.T, added bool, verified ...bool) (str
 	}
 	defer func() { _ = registry.Close() }()
 	reference := permlearn.SettingsRuleReference(root, state.Key)
-	if err := registry.BeginSettingsRuleWrite(state.Question.SettingsPath, rule, reference); err != nil {
+	if err := registry.BeginSettingsRuleWrite(state.Question.SettingsPath, rule, reference, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.FinishSettingsRuleWrite(state.Question.SettingsPath, rule, reference, added); err != nil {
@@ -248,19 +248,19 @@ func TestPermissionsForgetAfterOwnerEditDoesNotClaimRemoval(t *testing.T) {
 	}
 }
 
-func TestPermissionsForgetMissingConfigDirectory(t *testing.T) {
+func TestPermissionsForgetMissingConfigDirectoryFailsClosed(t *testing.T) {
 	home, record, _ := permissionAutoAllowFixture(t, true)
 	if err := os.RemoveAll(filepath.Dir(claude.SettingsPath(home))); err != nil {
 		t.Fatal(err)
 	}
 	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
-	if err != nil || strings.Contains(out, "Removed") || !strings.Contains(out, "not present") {
+	if err == nil || out != "" {
 		t.Fatalf("missing-directory forget = %q, %v", out, err)
 	}
 	store := permissionOpenStore(t, home)
 	after, err := store.Show(record.Key)
-	if err != nil || !after.Decision.AutoAllowForgotten {
-		t.Fatalf("missing-directory tombstone = %+v, %v", after.Decision, err)
+	if err != nil || after.Decision.AutoAllowForgotten {
+		t.Fatalf("uncertain missing-directory state = %+v, %v", after.Decision, err)
 	}
 }
 
@@ -350,7 +350,7 @@ func permissionAddSharedDecision(t *testing.T, home string, record permlearn.Pat
 	}
 	defer func() { _ = registry.Close() }()
 	reference := permlearn.SettingsRuleReference(root, second.Key)
-	if err := registry.BeginSettingsRuleWrite(question.SettingsPath, decision.AutoAllowRule, reference); err != nil {
+	if err := registry.BeginSettingsRuleWrite(question.SettingsPath, decision.AutoAllowRule, reference, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.FinishSettingsRuleWrite(question.SettingsPath, decision.AutoAllowRule, reference, false); err != nil {
@@ -540,6 +540,16 @@ func TestPermissionsResetKeepsUncertainRuleForManualCleanup(t *testing.T) {
 	if err != nil || after.Decision == nil || after.Decision.AutoAllowForgotten {
 		t.Fatalf("uncertain reset record = %+v, %v", after.Decision, err)
 	}
+	if err := os.WriteFile(settings, []byte(`{"autoMode":{"allow":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
+	if err != nil || strings.Contains(out, "Manual cleanup") {
+		t.Fatalf("reset after in-place removal = %q, %v", out, err)
+	}
+	if _, err := store.Show(record.Key); err == nil {
+		t.Fatal("in-place manual removal did not retire the uncertain record")
+	}
 }
 
 func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
@@ -647,7 +657,7 @@ func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.BeginSettingsRuleWrite(shared, rule, secondReference); err != nil {
+	if err := registry.BeginSettingsRuleWrite(shared, rule, secondReference, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.FinishSettingsRuleWrite(shared, rule, secondReference, false); err != nil {
@@ -675,8 +685,9 @@ func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
 	if err != nil || status.Present {
 		t.Fatalf("last shared forget retained rule: %+v, %v", status, err)
 	}
-	if _, err := os.Stat(permlearn.SettingsRuleRegistryPath(shared)); !os.IsNotExist(err) {
-		t.Fatalf("empty shared sidecar remains: %v", err)
+	sidecar, err := os.ReadFile(permlearn.SettingsRuleRegistryPath(shared))
+	if err != nil || !bytes.Contains(sidecar, []byte("replacements")) || bytes.Contains(sidecar, []byte(rule)) {
+		t.Fatalf("shared rule or identity transitions were lost: %s, %v", sidecar, err)
 	}
 }
 
@@ -705,13 +716,13 @@ func TestPermissionsSharedSettingsAcrossHomes(t *testing.T) {
 	}
 	defer func() { _ = second.Close() }()
 	firstRef, secondRef := "first-home", "second-home"
-	if err := first.BeginSettingsRuleWrite(settings, rule, firstRef); err != nil {
+	if err := first.BeginSettingsRuleWrite(settings, rule, firstRef, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.FinishSettingsRuleWrite(settings, rule, firstRef, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.BeginSettingsRuleWrite(settings, rule, secondRef); err != nil {
+	if err := second.BeginSettingsRuleWrite(settings, rule, secondRef, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := second.FinishSettingsRuleWrite(settings, rule, secondRef, false); err != nil {
@@ -740,8 +751,9 @@ func TestPermissionsSharedSettingsAcrossHomes(t *testing.T) {
 	if err != nil || status.Present {
 		t.Fatalf("last forget retained rule: %+v, %v", status, err)
 	}
-	if _, err := os.Stat(filepath.Join(config, ".amq-permission-rules.json")); !os.IsNotExist(err) {
-		t.Fatalf("empty settings sidecar remains: %v", err)
+	sidecar, err := os.ReadFile(filepath.Join(config, ".amq-permission-rules.json"))
+	if err != nil || !bytes.Contains(sidecar, []byte("replacements")) || bytes.Contains(sidecar, []byte(rule)) {
+		t.Fatalf("cross-HOME rule or identity transitions were lost: %s, %v", sidecar, err)
 	}
 }
 
