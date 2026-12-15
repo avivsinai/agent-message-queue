@@ -1,6 +1,7 @@
 package permlearn
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -191,6 +192,12 @@ func validateDecision(decision Decision) error {
 // Reset preserves the current file, even when corrupt, and then removes it.
 // Only an owner-terminal CLI caller should invoke it.
 func (s *Store) Reset(now time.Time) (bool, error) {
+	return s.ResetKeeping(nil, now)
+}
+
+// ResetKeeping preserves the pre-reset bytes and removes every record except
+// the named lifecycle records that still need owner reconciliation.
+func (s *Store) ResetKeeping(keep map[PatternKey]bool, now time.Time) (bool, error) {
 	if now.IsZero() {
 		return false, fmt.Errorf("permission learning reset requires a time")
 	}
@@ -222,6 +229,29 @@ func (s *Store) Reset(now time.Time) (bool, error) {
 		if _, err := s.root.WriteFileExclusive(recordStateDir, name, raw, 0o600); err != nil {
 			return err
 		}
-		return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+		if len(keep) == 0 {
+			return s.root.Remove(filepath.Join(recordStateDir, "state.json"))
+		}
+		var state recordedState
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return err
+		}
+		if err := validateRecordedState(state); err != nil {
+			return err
+		}
+		for key, record := range state.Records {
+			if !keep[record.Key] {
+				delete(state.Records, key)
+			}
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		if len(data) > maxRecordedState {
+			return fmt.Errorf("permission learning state exceeds %d bytes", maxRecordedState)
+		}
+		_, err = s.root.WriteFileAtomic(recordStateDir, "state.json", data, 0o600)
+		return err
 	})
 }

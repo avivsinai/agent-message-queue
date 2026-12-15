@@ -78,6 +78,7 @@ const (
 	AutoAllowForgetNone        AutoAllowForgetReason = ""
 	AutoAllowForgetShared      AutoAllowForgetReason = "shared"
 	AutoAllowForgetPreexisting AutoAllowForgetReason = "preexisting"
+	AutoAllowForgetUncertain   AutoAllowForgetReason = "uncertain"
 	AutoAllowForgetNotWritten  AutoAllowForgetReason = "not_written"
 	AutoAllowForgetAlready     AutoAllowForgetReason = "already_forgotten"
 )

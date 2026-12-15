@@ -286,6 +286,20 @@ func TestRecordEventCapacityKeepsClosePending(t *testing.T) {
 	}
 }
 
+func TestEvictionKeepsLiveSettingsRule(t *testing.T) {
+	now := time.Now()
+	records := map[string]recordedPattern{
+		"owned":    {Key: "owned", Status: Decided, LastSeen: now.Add(-time.Hour), Decision: &Decision{AutoAllowRule: "rule"}},
+		"ordinary": {Key: "ordinary", Status: Decided, LastSeen: now},
+	}
+	if dropped := dropOldestRecord(records, ""); dropped != "ordinary" {
+		t.Fatalf("evicted %q instead of ordinary record", dropped)
+	}
+	if dropped := dropOldestRecord(records, ""); dropped != "" || records["owned"].Decision == nil {
+		t.Fatalf("live settings rule was evicted: %q", dropped)
+	}
+}
+
 func TestRecordEventDropsOldestAtCap(t *testing.T) {
 	root := openRecordRoot(t)
 	hot := recordedEvent(t, "project")

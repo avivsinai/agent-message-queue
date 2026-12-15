@@ -308,29 +308,33 @@ func runPermissionsForget(args []string) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	key := permlearn.PatternKey(args[0])
+	_, err = permissionsForget(store, permlearn.PatternKey(args[0]))
+	return err
+}
+
+func permissionsForget(store *permlearn.Store, key permlearn.PatternKey) (permlearn.AutoAllowForgetReason, error) {
+	reason := permlearn.AutoAllowForgetNone
 	record, err := store.Show(key)
 	if err != nil {
-		return err
+		return reason, err
 	}
 	if record.Decision == nil || record.Decision.Kind != permlearn.KindWrite || record.Decision.AutoAllowRule == "" {
-		return fmt.Errorf("%s has no applied auto-mode rule", key)
+		return reason, fmt.Errorf("%s has no applied auto-mode rule", key)
 	}
 	decision := *record.Decision
 	if decision.AutoAllowForgotten {
 		fmt.Printf("Auto-mode rule already forgotten for %s. This pattern will not be asked again while learning state is retained.\n", key)
-		return nil
+		return permlearn.AutoAllowForgetAlready, nil
 	}
 	if record.Question == nil {
-		return fmt.Errorf("auto-mode decision has no question settings path")
+		return reason, fmt.Errorf("auto-mode decision has no question settings path")
 	}
 	registry, err := permlearn.OpenSettingsRuleRegistry(record.Question.SettingsPath)
 	if err != nil {
-		return err
+		return reason, err
 	}
 	defer func() { _ = registry.Close() }()
 	reference := store.SettingsRuleReferenceForStore(key)
-	reason := permlearn.AutoAllowForgetNone
 	removed, err := claude.CommitAutoAllowForgetAt(record.Question.SettingsPath, record.Question.SettingsVia, decision.AutoAllowRule, func() (bool, error) {
 		current, err := store.Show(key)
 		if err != nil {
@@ -352,13 +356,16 @@ func runPermissionsForget(args []string) error {
 		reason = currentReason
 		return remove, err
 	}, func() error {
+		if reason == permlearn.AutoAllowForgetUncertain {
+			return nil
+		}
 		if err := registry.CommitSettingsRuleForget(record.Question.SettingsPath, decision.AutoAllowRule, reference); err != nil {
 			return err
 		}
 		return store.ForgetAutoAllow(key, decision.AutoAllowRule)
 	})
 	if err != nil {
-		return err
+		return reason, err
 	}
 	switch {
 	case removed:
@@ -367,6 +374,8 @@ func runPermissionsForget(args []string) error {
 		fmt.Println("Rule kept for another project.")
 	case reason == permlearn.AutoAllowForgetPreexisting:
 		fmt.Println("Pre-existing rule left unchanged.")
+	case reason == permlearn.AutoAllowForgetUncertain:
+		fmt.Println("Ownership is uncertain; rule left unchanged.")
 	case reason == permlearn.AutoAllowForgetNotWritten:
 		fmt.Println("AMQ wrote no settings rule for this choice.")
 	case reason == permlearn.AutoAllowForgetAlready:
@@ -374,8 +383,12 @@ func runPermissionsForget(args []string) error {
 	default:
 		fmt.Println("Exact rule was not present; no settings changed.")
 	}
-	fmt.Printf("Permanent forget recorded for %s. This pattern will not be asked again while learning state is retained.\n", key)
-	return nil
+	if reason == permlearn.AutoAllowForgetUncertain {
+		fmt.Printf("Forget left %s unchanged so ownership can be reconciled later.\n", key)
+	} else {
+		fmt.Printf("Permanent forget recorded for %s. This pattern will not be asked again while learning state is retained.\n", key)
+	}
+	return reason, nil
 }
 
 func runPermissionsReset(args []string) error {
@@ -390,24 +403,33 @@ func runPermissionsReset(args []string) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	remaining := map[string]string{}
-	verifyErrors := 0
-	if records, listErr := store.List(); listErr == nil {
-		for _, record := range records {
-			if record.Decision == nil || !record.Decision.RuleAdded || record.Question == nil {
-				continue
-			}
-			status, verifyErr := claude.VerifyAutoAllowAt(record.Question.SettingsPath, record.Question.SettingsVia, record.Decision.AutoAllowRule)
-			if verifyErr != nil {
-				verifyErrors++
-				continue
-			}
-			if status.Present {
-				remaining[record.Question.SettingsPath+"\x00"+record.Decision.AutoAllowRule] = record.Question.SettingsPath + "\n  " + record.Decision.AutoAllowRule
-			}
+	records, err := store.List()
+	if err != nil {
+		preserved, resetErr := store.Reset(time.Now())
+		if resetErr != nil {
+			return resetErr
 		}
+		if !preserved {
+			fmt.Println("Permission learning state is already empty")
+		} else {
+			fmt.Println("Permission learning state was reset; the previous file was preserved")
+		}
+		return nil
 	}
-	preserved, err := store.Reset(time.Now())
+	keep := map[permlearn.PatternKey]bool{}
+	manual := map[string]string{}
+	for _, record := range records {
+		if record.Decision == nil || record.Decision.AutoAllowRule == "" || record.Decision.AutoAllowForgotten || record.Question == nil {
+			continue
+		}
+		reason, forgetErr := permissionsForget(store, record.Key)
+		if forgetErr == nil && reason != permlearn.AutoAllowForgetUncertain {
+			continue
+		}
+		keep[record.Key] = true
+		manual[record.Question.SettingsPath+"\x00"+record.Decision.AutoAllowRule] = record.Question.SettingsPath + "\n  " + record.Decision.AutoAllowRule
+	}
+	preserved, err := store.ResetKeeping(keep, time.Now())
 	if err != nil {
 		return err
 	}
@@ -416,19 +438,17 @@ func runPermissionsReset(args []string) error {
 		return nil
 	}
 	fmt.Println("Permission learning state was reset; the previous file was preserved")
-	if len(remaining) > 0 {
-		fmt.Println("AMQ-added auto-mode rules still in settings; remove them by hand:")
-		keys := make([]string, 0, len(remaining))
-		for key := range remaining {
+	if len(manual) > 0 {
+		fmt.Println("Manual cleanup is still required; these records were kept:")
+		keys := make([]string, 0, len(manual))
+		for key := range manual {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			fmt.Println(remaining[key])
+			fmt.Println(manual[key])
 		}
-	}
-	if verifyErrors > 0 {
-		fmt.Printf("Could not verify %d AMQ-added auto-mode rule(s); inspect the stored settings backup before deleting it.\n", verifyErrors)
+		fmt.Println("Remove the uncertain rules by hand, then run amq permissions reset again.")
 	}
 	return nil
 }

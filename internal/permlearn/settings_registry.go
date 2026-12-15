@@ -251,11 +251,11 @@ func (r *SettingsRuleRegistry) SettingsRuleForgetAction(settingsPath, rule, refe
 		return false, AutoAllowForgetNone, nil
 	}
 	var remove bool
-	reason := AutoAllowForgetPreexisting
+	reason := AutoAllowForgetUncertain
 	err := r.update(func(state *settingsRuleState) error {
 		entry := state.Rules[settingsRuleKey(settingsPath, rule)]
 		if entry == nil || len(entry.Pending) > 0 {
-			reason = AutoAllowForgetPreexisting
+			reason = AutoAllowForgetUncertain
 			return nil
 		}
 		if len(entry.References) > 1 {
@@ -263,6 +263,10 @@ func (r *SettingsRuleRegistry) SettingsRuleForgetAction(settingsPath, rule, refe
 			return nil
 		}
 		if !entry.References[reference] {
+			reason = AutoAllowForgetUncertain
+			return nil
+		}
+		if !entry.Added {
 			reason = AutoAllowForgetPreexisting
 			return nil
 		}

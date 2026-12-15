@@ -194,9 +194,12 @@ forgotten marker refuses a delayed answer retry or verification that would
 otherwise reapply the rule. Forget refuses while the link points elsewhere
 and works again after the owner restores the consented target.
 Forget is permanent for that pattern while learning state is retained: no new
-question opens and apply refuses the tombstone. Reset drops this history and
-leaves settings unchanged. Before deleting state, reset prints every
-trackable AMQ-added rule still present so the owner can remove it by hand.
+question opens and apply refuses the tombstone. Uncertain ownership does not
+receive a tombstone or lose its registry reference. Reset first runs this same
+forget path for every live rule. Safe references are retired before their
+records are dropped. A shared rule stays for the other queue. An uncertain
+rule and its record stay in place, with the settings path and rule printed for
+manual cleanup.
 
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
@@ -230,8 +233,13 @@ signed event bodies, owner keys, or credential secrets.
 The store holds at most 1,000 records and 4 MiB. At capacity, the oldest
 unpublished, undecided pattern is evicted first. A published open question is
 never evicted. If no such pattern exists, the oldest decided pattern is
-evicted. Every actual eviction is logged by key digest only after a successful
-write. Corrupt or unavailable state suppresses publication.
+evicted, except that an unforgotten settings-write decision is pinned and
+counts against the cap. Every actual eviction is logged by key digest only
+after a successful write. Corrupt or unavailable state suppresses publication.
 
 `amq permissions reset` preserves the current file as
-`state.json.bad-<time>` before starting fresh; reset is never automatic.
+`state.json.bad-<time>` before reconciling rules and starting fresh; reset is
+never automatic. A crash or manual deletion can still orphan a sidecar
+reference after these safeguards. In that case AMQ reports manual cleanup;
+the owner inspects `.amq-permission-rules.json` beside the final settings file
+and removes only a rule whose ownership is known.

@@ -459,8 +459,8 @@ func TestPermissionsForgetPreservesUncertainOwnership(t *testing.T) {
 	}
 }
 
-func TestPermissionsResetPrintsRemainingRules(t *testing.T) {
-	home, _, rule := permissionAutoAllowFixture(t, true)
+func TestPermissionsResetKeepsUncertainRuleForManualCleanup(t *testing.T) {
+	home, record, rule := permissionAutoAllowFixture(t, true)
 	settings := claude.SettingsPath(home)
 	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
 		t.Fatal(err)
@@ -469,13 +469,21 @@ func TestPermissionsResetPrintsRemainingRules(t *testing.T) {
 	if err := os.WriteFile(settings, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(permlearn.SettingsRuleRegistryPath(settings)); err != nil {
+		t.Fatal(err)
+	}
 	out, err := captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
-	if err != nil || !strings.Contains(out, "remove them by hand") || !strings.Contains(out, settings) || !strings.Contains(out, rule) {
+	if err != nil || !strings.Contains(out, "Manual cleanup") || !strings.Contains(out, settings) || !strings.Contains(out, rule) {
 		t.Fatalf("reset output = %q, %v", out, err)
 	}
 	data, _ := os.ReadFile(settings)
 	if string(data) != string(original) {
 		t.Fatal("reset changed settings")
+	}
+	store := permissionOpenStore(t, home)
+	after, err := store.Show(record.Key)
+	if err != nil || after.Decision == nil || after.Decision.AutoAllowForgotten {
+		t.Fatalf("uncertain reset record = %+v, %v", after.Decision, err)
 	}
 }
 
@@ -529,6 +537,74 @@ func TestPermissionsShowAndResetVerifyLinkedFinalTarget(t *testing.T) {
 	data, err = os.ReadFile(final)
 	if err != nil || !bytes.Equal(data, original) {
 		t.Fatalf("reset changed linked target: %q, %v", data, err)
+	}
+}
+
+func TestPermissionsResetReconcilesSharedRule(t *testing.T) {
+	homeOne, first, rule := permissionAutoAllowFixture(t, true)
+	shared := first.Question.SettingsPath
+	homeTwo, second, _ := permissionAutoAllowFixture(t, true)
+	oldSettings := second.Question.SettingsPath
+	rootTwo, err := gateconfig.OpenNativeRoot(amqhome.Under(homeTwo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := rootTwo.ReadFile("extensions/permlearn/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	question := state["records"].(map[string]any)[string(second.Key)].(map[string]any)["question"].(map[string]any)
+	question["settings_path"] = shared
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootTwo.WriteFileAtomic("extensions/permlearn", "state.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secondReference := permlearn.SettingsRuleReference(rootTwo, second.Key)
+	_ = rootTwo.Close()
+	if err := os.Remove(permlearn.SettingsRuleRegistryPath(oldSettings)); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := permlearn.OpenSettingsRuleRegistry(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.BeginSettingsRuleWrite(shared, rule, secondReference); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.FinishSettingsRuleWrite(shared, rule, secondReference, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = registry.Close()
+	if err := os.WriteFile(shared, []byte(`{"autoMode":{"allow":[`+strconvQuoteCLI(rule)+`]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeOne)
+	out, err := captureStdout(t, func() error { return runPermissions([]string{"reset"}) })
+	if err != nil || !strings.Contains(out, "Rule kept for another project") {
+		t.Fatalf("shared reset = %q, %v", out, err)
+	}
+	status, err := claude.VerifyAutoAllowAt(shared, "", rule)
+	if err != nil || !status.Present {
+		t.Fatalf("shared reset removed rule: %+v, %v", status, err)
+	}
+	t.Setenv("HOME", homeTwo)
+	out, err = captureStdout(t, func() error { return runPermissions([]string{"forget", string(second.Key)}) })
+	if err != nil || !strings.Contains(out, "Removed auto-mode rule") {
+		t.Fatalf("last shared forget = %q, %v", out, err)
+	}
+	status, err = claude.VerifyAutoAllowAt(shared, "", rule)
+	if err != nil || status.Present {
+		t.Fatalf("last shared forget retained rule: %+v, %v", status, err)
+	}
+	if _, err := os.Stat(permlearn.SettingsRuleRegistryPath(shared)); !os.IsNotExist(err) {
+		t.Fatalf("empty shared sidecar remains: %v", err)
 	}
 }
 

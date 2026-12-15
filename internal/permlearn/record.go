@@ -309,7 +309,8 @@ func validateRecordedState(state recordedState) error {
 func dropOldestRecord(records map[string]recordedPattern, protect PatternKey) PatternKey {
 	oldestPending, oldestDecided := "", ""
 	for key, record := range records {
-		if PatternKey(key) == protect {
+		if PatternKey(key) == protect ||
+			record.Decision != nil && record.Decision.AutoAllowRule != "" && !record.Decision.AutoAllowForgotten {
 			continue
 		}
 		if record.Status == Decided {
