@@ -22,7 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/passkey"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -1105,45 +1105,20 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 		t.Fatalf("stale signed answer: %+v", result)
 	}
 	q.SetSignoffProof(digest, credential)
-	pinned := passkey.Key{CredentialID: credential}
-	revoked := make(chan passkey.Key, 1)
 	q.SetSignoffGuard(func(context.Context) error {
-		select {
-		case current := <-revoked:
-			if current != pinned {
-				return fmt.Errorf("the registered passkey changed; restart the board")
-			}
-		default:
+		release, acquired, err := lock.TryExclusive(filepath.Join(f.store.Dir, "owner-answer.lock"))
+		if err != nil {
+			return fmt.Errorf("probe owner answer lock: %w", err)
 		}
-		return nil
+		if acquired {
+			release()
+			return fmt.Errorf("signoff guard ran without the owner answer lock")
+		}
+		return fmt.Errorf("the registered passkey was revoked; restart the board")
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	locked := make(chan struct{})
-	release := make(chan struct{})
-	lockDone := make(chan error, 1)
-	go func() {
-		lockDone <- f.store.WithAnswerSnapshot(ctx, func(board.Snapshot) {
-			close(locked)
-			<-release
-		})
-	}()
-	<-locked
-	started := make(chan struct{})
-	submitted := make(chan board.AnswerResult, 1)
-	go func() {
-		close(started)
-		submitted <- submit(ctx, q)
-	}()
-	<-started
-	// Maintainer #2549: replace the fake credential while dispatch waits for the lock.
-	revoked <- passkey.Key{CredentialID: "replacement"}
-	close(release)
-	if result := <-submitted; !strings.Contains(result.Reason, "passkey changed") || len(f.answers(t)) != 0 {
+	// Maintainer #2549 11:28 UTC: contention on a second handle proves the guard holds the lock.
+	if result := submit(t.Context(), q); !strings.Contains(result.Reason, "passkey was revoked") || len(f.answers(t)) != 0 {
 		t.Fatalf("revocation inside owner lock: %+v", result)
-	}
-	if err := <-lockDone; err != nil {
-		t.Fatal(err)
 	}
 	q.SetSignoffGuard(nil)
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
