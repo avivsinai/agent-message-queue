@@ -101,7 +101,8 @@ func runServe(args []string) int {
 	}
 	store.ProjectID = initial.ProjectID
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
-	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID)))
+	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
+	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
 		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
@@ -117,7 +118,10 @@ func runServe(args []string) int {
 	if live.AnswerNotice != "" {
 		logf("warning: %s", live.AnswerNotice)
 	}
-	live.SetSignoffKey(signoffKey)
+	live.SetSignoffKey(signoffKey, func(ctx context.Context) *passkey.Key {
+		_, current := passkey.ReadStatusWithKey(ctx, passkeyStore)
+		return current
+	})
 	live.WriteToken, err = randomToken()
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
@@ -187,13 +191,18 @@ func runServe(args []string) int {
 			return exitGeneral
 		}
 	}
-	_, port, err := net.SplitHostPort(ln.Addr().String())
+	host, err := servePublicHost(ln.Addr().String())
 	if err != nil {
 		_ = ln.Close()
 		fmt.Fprintln(os.Stderr, "amq-board serve:", err)
 		return exitGeneral
 	}
-	host := net.JoinHostPort("localhost", port)
+	v6, err := listenLocalhostIPv6(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable; serve refused:", err)
+		return exitGeneral
+	}
 	admitted := newServeAdmissions()
 	srv := &http.Server{
 		Handler:           admitted.wrap(live.Handler(secret, host)),
@@ -228,6 +237,12 @@ func runServe(args []string) int {
 		go func() { served <- srv.Serve(ln) }()
 	}
 	startServe(ln)
+	serveIPv6 := func(v6 net.Listener) {
+		if v6 != nil {
+			go func() { _ = srv.Serve(v6) }()
+		}
+	}
+	serveIPv6(v6)
 
 	// The refresh driver has one controller per running pid. State lives beside
 	// serve.<pid>.json so a service sharing the same home does not race on
@@ -296,6 +311,14 @@ loop:
 			case serveResumedOld:
 				ln = nextLn
 				startServe(ln)
+				// The stopped server closed its IPv6 listener; take the port back.
+				v6, err := listenLocalhostIPv6(ln.Addr().String())
+				if err != nil {
+					_, _ = fmt.Fprintln(log, "amq-board: localhost IPv6 port unavailable:", err)
+					code = exitGeneral
+					break loop
+				}
+				serveIPv6(v6)
 				continue
 			case serveAborted:
 				code = exitGeneral
@@ -496,6 +519,33 @@ func removeServeUpgradeFiles(dir string, pid int) {
 	state, lock := boardServeStatePaths(dir, pid)
 	_ = os.Remove(state)
 	_ = os.Remove(lock)
+}
+
+// servePublicHost is the one host the board publishes for its loopback
+// listener. WebAuthn needs the localhost relying party, so the serve record,
+// the page Host check, adoption and status all use this form.
+func servePublicHost(listenAddr string) (string, error) {
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort("localhost", port), nil
+}
+
+// listenLocalhostIPv6 holds [::1] on the board's port. A browser can resolve
+// localhost to IPv6 first, so another program on that port would receive the
+// token URL. A host without IPv6 continues with IPv4 only; any other error
+// (the port is held) refuses.
+func listenLocalhostIPv6(listenAddr string) (net.Listener, error) {
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return nil, err
+	}
+	v6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
+		return nil, nil
+	}
+	return v6, err
 }
 
 func serveAnnouncement(host, secret, recordPath string, terminal bool) string {

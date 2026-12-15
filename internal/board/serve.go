@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"net"
 	"net/http"
 	"reflect"
 	"strings"
@@ -468,6 +469,13 @@ func set(xs []string) map[string]bool {
 // action rechecks its published authority. Owner messages use literal stdin
 // to checked base or team handles. Model changes also require an exact declared
 // team and append their model history through the team package.
+func loopbackHostAlias(published, requested string) bool {
+	publishedHost, publishedPort, publishedErr := net.SplitHostPort(published)
+	requestedHost, requestedPort, requestedErr := net.SplitHostPort(requested)
+	return publishedErr == nil && requestedErr == nil && publishedPort == requestedPort &&
+		((publishedHost == "localhost" && requestedHost == "127.0.0.1") || (publishedHost == "127.0.0.1" && requestedHost == "localhost"))
+}
+
 // With ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -475,7 +483,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
-		if r.Host != host {
+		if r.Host != host && !loopbackHostAlias(host, r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
@@ -493,7 +501,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			return
 		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil) {
-			l.handleAnswer(w, r, host)
+			l.handleAnswer(w, r, r.Host)
 			return
 		}
 		if r.Method != http.MethodGet {

@@ -95,7 +95,7 @@ func readServeRecordForAdoption(dir string, pid int, holder launch.HolderIdentit
 	if boundAddr == "" {
 		return serveRecord{}, "listener has no bound address"
 	}
-	if r.URL != "http://"+boundAddr {
+	if public, err := servePublicHost(boundAddr); err != nil || r.URL != "http://"+public {
 		return serveRecord{}, fmt.Sprintf("recorded URL %s does not match listener %s", r.URL, boundAddr)
 	}
 	return r, ""

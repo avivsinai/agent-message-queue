@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -117,7 +118,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		return q.selectOverrule(inbox)
 	}
 	var match *OwnerItem
-	items := inbox.Items
+	items := slices.Clip(inbox.Items)
 	if inbox.Older != nil {
 		items = append(items, inbox.Older.Owner...)
 	}

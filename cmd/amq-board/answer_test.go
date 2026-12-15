@@ -1079,12 +1079,6 @@ func foreignQuestion(t *testing.T, f *answerFixture) string {
 	return string(value[1 : len(value)-1])
 }
 
-// A stale page cannot answer a message that is no longer valid: the served
-// route resolves the opener's decision block through the same reader the
-// page used. Here the question's block arrives already a one-way door
-// without blocking — the kind of block a stale page was written before —
-// so the page keeps the item without options and the answer is refused
-// with nothing sent.
 func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
@@ -1094,7 +1088,7 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
 		t.Fatalf("unsigned one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
 	}
-	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a named option") || len(f.answers(t)) != 0 {
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
 		t.Fatalf("free-text one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
 	}
 	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later"}
@@ -1113,8 +1107,25 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
 	}
+	textFixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
+	textAnswer := board.AnswerRequest{Action: "answer", Item: textFixture.model.Inbox.Items[0].ID, Text: "Later"}
+	textAnswer.SetSignoffProof("", credential)
+	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, credential)
+	if err != nil || !oneWay {
+		t.Fatalf("text digest = %q, %v, %v", textDigest, oneWay, err)
+	}
+	textAnswer.SetSignoffProof(textDigest, credential)
+	if result := ownerAnswer(t.Context(), textFixture.store, textFixture.env)(t.Context(), textAnswer); result.ID == "" || len(textFixture.answers(t)) != 1 {
+		t.Fatalf("current signed text answer: %+v", result)
+	}
 }
 
+// A stale page cannot answer a message that is no longer valid: the served
+// route resolves the opener's decision block through the same reader the
+// page used. Here the question's block arrives already a one-way door
+// without blocking — the kind of block a stale page was written before —
+// so the page keeps the item without options and the answer is refused
+// with nothing sent.
 func TestOwnerAnswerRefusedWhenDecisionBlockNotValid(t *testing.T) {
 	t.Parallel()
 	exe := buildAnswerCLI(t)

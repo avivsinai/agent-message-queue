@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
@@ -53,7 +55,8 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (dige
 	if q.Action != "answer" {
 		return "", false, nil
 	}
-	items := inbox.Items
+	// Clip so append never writes into the shared live model's array.
+	items := slices.Clip(inbox.Items)
 	if inbox.Older != nil {
 		items = append(items, inbox.Older.Owner...)
 	}
@@ -71,14 +74,17 @@ func OneWayAnswerDigest(q AnswerRequest, inbox Inbox, credentialID string) (dige
 	if match == nil || match.Door != DoorOneWay || match.question == nil {
 		return "", false, nil
 	}
-	if q.Text != "" || q.Option == "" {
-		return "", true, errors.New("one-way answers require a named option")
+	if (q.Option == "") == (q.Text == "") {
+		return "", true, errors.New("one-way answers require one named option or exact free text")
 	}
 	plan, selected, err := q.Select(inbox)
-	if err != nil || selected != q.Option {
-		if err == nil {
-			err = errors.New("answer does not match the current options")
-		}
+	if err == nil && q.Option != "" && selected != q.Option {
+		err = errors.New("answer does not match the current options")
+	}
+	if err == nil && q.Text != "" && selected != q.Text {
+		err = errors.New("answer text changed")
+	}
+	if err != nil {
 		return "", true, err
 	}
 	if match.messageKey != "" {
@@ -106,13 +112,31 @@ type signoffEntry struct {
 
 type signoffState struct {
 	key     *passkey.Key
+	current func(context.Context) *passkey.Key
 	entries map[string]signoffEntry
 }
 
-// SetSignoffKey installs only the registered public key. The authenticator
-// retains the private key. Serve sets this once with its startup status.
-func (l *Live) SetSignoffKey(key *passkey.Key) {
-	l.signoff.key = key
+// SetSignoffKey installs only the registered public key that serve read at
+// startup, and current, which reads the registered key again. The
+// authenticator retains the private key. A removed or replaced key refuses
+// sign-offs until the board restarts.
+func (l *Live) SetSignoffKey(key *passkey.Key, current func(context.Context) *passkey.Key) {
+	l.signoff.key, l.signoff.current = key, current
+}
+
+// signoffKey returns the pinned key only while the store still holds it.
+func (l *Live) signoffKey(ctx context.Context) (passkey.Key, string) {
+	if l.signoff.key == nil || l.signoff.current == nil {
+		return passkey.Key{}, "passkey unavailable; use the terminal or phone answer path"
+	}
+	current := l.signoff.current(ctx)
+	if current == nil {
+		return passkey.Key{}, "passkey unavailable; use the terminal or phone answer path"
+	}
+	if *current != *l.signoff.key {
+		return passkey.Key{}, "the registered passkey changed; restart the board, or use the terminal or phone answer path"
+	}
+	return *l.signoff.key, ""
 }
 
 // signoffWire carries public action identifiers and request-only WebAuthn
@@ -121,22 +145,12 @@ type signoffWire struct {
 	Action        string
 	Item          string
 	Option        string
+	Text          string
 	Nonce         string
 	CredentialID  string
 	ClientData    string
 	Authenticator string
 	Signature     string
-}
-
-func (wire signoffWire) MarshalJSON() ([]byte, error) {
-	fields := map[string]string{"action": wire.Action, "item": wire.Item, "option": wire.Option}
-	for key, value := range map[string]string{"nonce": wire.Nonce, "credential_id": wire.CredentialID,
-		"client_data_json": wire.ClientData, "authenticator_data": wire.Authenticator, "signature": wire.Signature} {
-		if value != "" {
-			fields[key] = value
-		}
-	}
-	return json.Marshal(fields)
 }
 
 func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
@@ -164,6 +178,8 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 			wire.Item = value
 		case "option":
 			wire.Option = value
+		case "text":
+			wire.Text = value
 		case "nonce":
 			wire.Nonce = value
 		case "credential_id":
@@ -189,7 +205,7 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 }
 
 func (wire signoffWire) request() AnswerRequest {
-	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option}
+	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text}
 }
 
 func decodeSignoff(w http.ResponseWriter, r *http.Request) (signoffWire, bool) {
@@ -202,7 +218,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request) (signoffWire, bool) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return signoffWire{}, false
 	}
-	if wire.Action != "answer" || wire.Item == "" || wire.Option == "" {
+	if wire.Action != "answer" || wire.Item == "" || (wire.Option == "") == (wire.Text == "") {
 		return signoffWire{}, false
 	}
 	return wire, true
@@ -251,11 +267,11 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusBadRequest, "invalid one-way answer")
 		return
 	}
-	if l.signoff.key == nil {
-		writeSignoffError(w, http.StatusForbidden, "passkey unavailable; use the terminal or phone answer path")
+	key, refused := l.signoffKey(r.Context())
+	if refused != "" {
+		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	key := *l.signoff.key
 	digest, err := l.signoffDigest(wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
@@ -329,11 +345,15 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusBadRequest, "invalid signed answer")
 		return
 	}
-	if l.signoff.key == nil || l.Submit == nil {
-		writeSignoffError(w, http.StatusForbidden, "passkey unavailable; use the terminal or phone answer path")
+	key, refused := l.signoffKey(r.Context())
+	if refused == "" && l.Submit == nil {
+		refused = "passkey unavailable; use the terminal or phone answer path"
+	}
+	if refused != "" {
+		writeSignoffError(w, http.StatusForbidden, refused)
 		return
 	}
-	digest, err := l.signoffDigest(wire.request(), l.signoff.key.CredentialID)
+	digest, err := l.signoffDigest(wire.request(), key.CredentialID)
 	if err != nil {
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return

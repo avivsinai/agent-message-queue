@@ -49,12 +49,12 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
 (async function () {
   var success = fixture();
   var flow = amqSignoffFlow(success.deps);
-  var pending = flow(row, {action: "answer", item: "item", option: "go"}, function (message) { success.reports.push(message); });
+  var pending = flow(row, {action: "answer", item: "item", text: "Ship it"}, function (message) { success.reports.push(message); });
   await flush();
   if (success.answers.length !== 0 || success.timers.length !== 1 || success.timers[0].ms !== 15000) { throw new Error("answer posted during hold: " + JSON.stringify({answers: success.answers.length, timers: success.timers.length})); }
   success.timers[0].fn();
   var signed = await pending;
-  if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce") { throw new Error("hold did not post exactly once"); }
+  if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce" || success.answers[0].text !== "Ship it") { throw new Error("hold did not post exactly once with exact text"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);

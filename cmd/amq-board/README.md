@@ -26,7 +26,7 @@ amq-board                           # text first look
 amq-board --json                    # full model, schema amq/board/v3
 amq-board --pane-json               # bounded native pane, amq/board-pane/v1
 amq-board --html --out board.html   # one self-contained page
-amq-board serve                     # live view on 127.0.0.1
+amq-board serve                     # live view on localhost
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
@@ -75,7 +75,7 @@ A named option on a one-way-door question needs a passkey assertion and a
 the challenge unused. The server enforces the same hold and checks the current
 question, options, route, one-way mark, and credential again before writing.
 Wrong origins, relying parties, assertions, digests, replays, and expired or
-concurrent challenges write nothing. One-way answers have no free-text path.
+concurrent challenges write nothing. One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
@@ -85,8 +85,9 @@ lock. It shows the fingerprint and registration time, or one sanitized status.
 Normal removal requires the current authenticator. `remove --lost` skips that
 check, prints and logs a loud warning, and requires typed `LOST`. Deny and
 terminal answers remain available while no key is registered. The served board
-reads Keychain once at startup. Restart it to show a change. CI uses fake stores
-and never accesses the real Keychain.
+reads Keychain once at startup. Restart it to show a change. A one-way answer
+reads Keychain again and is refused when the key was removed or replaced since
+startup. CI uses fake stores and never accesses the real Keychain.
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
 board does not scan mailboxes itself or fall back to another source.
@@ -1838,8 +1839,11 @@ harness home for a harness that writes no record; for example
 
 ## The page
 
-The live server binds 127.0.0.1 on a free port with a random token on
-every route and Host checks against DNS rebinding. The page opens on
+The live server binds 127.0.0.1 on a free port, publishes it as
+`http://localhost:<port>`, and uses a random token on
+every route and Host checks against DNS rebinding. Existing
+`http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
+and Origin; signoff routes require localhost. The page opens on
 Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
 Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
@@ -2117,7 +2121,8 @@ whether it is running, its executable and version, and its notice recipients
 and observer. Text status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The address must be exactly
-`http://127.0.0.1:<port>`, with a numeric port from 1 to 65535 and no user info,
+`http://localhost:<port>` (or `http://127.0.0.1:<port>` from an older
+serve), with a numeric port from 1 to 65535 and no user info,
 path, query or fragment. An unresolved store withholds the URL. Otherwise,
 status names the expanded discovery path. JSON never prints that token and
 carries `store_digest`. Status and uninstall work after the board store is

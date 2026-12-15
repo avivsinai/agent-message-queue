@@ -92,7 +92,7 @@ func TestServeAdoptsRecordAndTokensWhenHandOverIsSealed(t *testing.T) {
 	}
 	host := "127.0.0.1:43210"
 	rec := serveRecord{
-		URL: "http://" + host, Token: strings.Repeat("a", 32), PID: pid,
+		URL: "http://localhost:43210", Token: strings.Repeat("a", 32), PID: pid,
 		StartedAt:    time.Now().UTC(),
 		ProcessStart: holder.ProcessStart,
 		WriteToken:   strings.Repeat("b", 32),
@@ -138,7 +138,8 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 		{name: "different pid", mutate: func(r *serveRecord) { r.PID = pid + 1 }},
 		{name: "missing write token", mutate: func(r *serveRecord) { r.WriteToken = "" }},
 		{name: "missing secret", mutate: func(r *serveRecord) { r.Token = "" }},
-		{name: "address mismatch", mutate: func(r *serveRecord) { r.URL = "http://127.0.0.1:1" }},
+		{name: "address mismatch", mutate: func(r *serveRecord) { r.URL = "http://localhost:1" }},
+		{name: "IPv4 record", mutate: func(r *serveRecord) { r.URL = "http://127.0.0.1:43210" }},
 		{name: "trailing data", suffix: "{}"},
 		{name: "missing bound address", missingAddr: true},
 	}
@@ -149,7 +150,7 @@ func TestServeRefusesAnUnsealedHandOverAndStartsFresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := serveRecord{
-				URL: "http://" + host, Token: strings.Repeat("a", 32), PID: pid,
+				URL: "http://localhost:43210", Token: strings.Repeat("a", 32), PID: pid,
 				StartedAt:    time.Now().UTC(),
 				ProcessStart: holder.ProcessStart,
 				WriteToken:   strings.Repeat("b", 32),

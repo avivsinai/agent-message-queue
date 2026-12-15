@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -176,4 +177,23 @@ func TestServeRecordCarriesStoreDigest(t *testing.T) {
 	if record["store_digest"] != "01234567" {
 		t.Fatalf("serve record = %s", raw)
 	}
+}
+
+func TestServeHoldsLocalhostIPv6Port(t *testing.T) {
+	squat, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer squat.Close()
+	_, port, _ := net.SplitHostPort(squat.Addr().String())
+	if v6, err := listenLocalhostIPv6(net.JoinHostPort("127.0.0.1", port)); err == nil {
+		_ = v6.Close()
+		t.Fatal("serve accepted a localhost IPv6 port held by another program")
+	}
+	_ = squat.Close()
+	v6, err := listenLocalhostIPv6(net.JoinHostPort("127.0.0.1", port))
+	if err != nil || v6 == nil {
+		t.Fatalf("free IPv6 port: listener=%v err=%v", v6, err)
+	}
+	_ = v6.Close()
 }

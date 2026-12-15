@@ -1560,7 +1560,7 @@
       }
       try {
         var response, reply;
-        if (row.dataset.oneWay === "true" && payload.option) {
+        if (row.dataset.oneWay === "true" && (payload.option || payload.text)) {
           if (!signoff) { delete row.dataset.delivery; disable(row, false); result(row, "Not sent: passkey support is unavailable. Use the terminal or phone answer path.", "", true); return; }
           var signed = await signoff(row, payload, function (message, error) { result(row, message, "", error); });
           if (!signed) { delete row.dataset.delivery; disable(row, false); return; }

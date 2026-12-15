@@ -55,6 +55,7 @@ function amqSignoffFlow(deps) {
       action: payload.action,
       item: payload.item,
       option: payload.option,
+      text: payload.text || "",
       nonce: challenge.nonce,
       credential_id: amqSignoffBase64(credential.rawId),
       client_data_json: amqSignoffBase64(credential.response.clientDataJSON),
