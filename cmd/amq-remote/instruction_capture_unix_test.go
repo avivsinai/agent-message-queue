@@ -291,11 +291,7 @@ func TestPromptCaptureDisableAfterConfirmClosesConsent(t *testing.T) {
 func TestPromptCaptureAttachmentRebindClosesConsent(t *testing.T) {
 	fixture := newVerifiedPromptFixture(t)
 	session, full := fixture.openCaptureConsent(t, "attachment-rebind-content", "content after attachment rebind")
-	newStateDir, err := os.MkdirTemp("", "amqh-rebind")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(newStateDir) })
+	newStateDir := testenv.ShortSocketDir(t, "amqh-rebind")
 	cfg, err := json.Marshal(map[string]any{"pid": os.Getpid(), "home": fixture.home})
 	if err != nil {
 		t.Fatal(err)

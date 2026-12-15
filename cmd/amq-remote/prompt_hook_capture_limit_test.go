@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestPromptHookDoesNotTransmitInputWithoutCaptureApproval(t *testing.T) {
@@ -42,11 +43,7 @@ func TestPromptHookDoesNotTransmitInputWithoutCaptureApproval(t *testing.T) {
 
 func TestPromptHookChannelChangeDoesNotSendInput(t *testing.T) {
 	home := t.TempDir()
-	stateDir, err := os.MkdirTemp("", "amqh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	stateDir := testenv.ShortSocketDir(t, "amqh")
 	dir := filepath.Join(home, ".claude", "sessions", "amq-bound", "sess-abc")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
