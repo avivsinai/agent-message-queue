@@ -3,6 +3,8 @@ package machineagent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -15,11 +17,13 @@ import (
 	"fiatjaf.com/nostr"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	amqlock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type learningMentionPosts struct {
@@ -80,6 +84,73 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	return learningQuestionInHome(t, nil)
 }
 
+func shortLearningConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event permlearn.Event, settingsPath, settingsVia string) {
+	t.Helper()
+	record := learningRecord(t, root, event)
+	question := record.Question
+	question.AutoAllowRule = "Running exactly `" + event.Part + "`"
+	question.SettingsPath = settingsPath
+	question.SettingsVia = settingsVia
+	identity, err := permlearn.AutoAllowSettingsIdentity(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question.SettingsIdentity = &identity
+	name := question.ID + ".md"
+	for _, folder := range []string{"new", "cur"} {
+		path := "agents/" + thread.HumanHandle + "/inbox/" + folder + "/" + name
+		data, err := root.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		message, err := format.ParseMessage(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, ok, err := format.ParseDecision(message.Header.Context)
+		if err != nil || !ok || len(decision.Options) != 2 {
+			t.Fatalf("record-only fixture options = %+v, %t, %v", decision.Options, ok, err)
+		}
+		write := format.DecisionOption{Label: permlearn.WriteDecisionLabel(), Summary: permlearn.WriteDecisionSummary(question)}
+		decision.Options = append(decision.Options[:1], append([]format.DecisionOption{write}, decision.Options[1:]...)...)
+		message.Header.Context[format.DecisionKey] = decision
+		message.Body += "\nProposed auto-mode rule: " + question.AutoAllowRule + "\nUser settings file: " + question.SettingsPath + "\n"
+		if question.SettingsVia != "" {
+			message.Body += "via " + question.SettingsVia + "\n"
+		}
+		message.Body += "Settings file identity: " + identity.Digest() + "\n"
+		data, err = message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(data)
+		question.Digest = hex.EncodeToString(digest[:])
+		if _, err := root.WriteFileAtomic("agents/"+thread.HumanHandle+"/inbox/"+folder, name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stateData, err := root.ReadFile("extensions/permlearn/state.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state struct {
+			Records map[string]permlearn.PatternState `json:"records"`
+		}
+		if err := json.Unmarshal(stateData, &state); err != nil {
+			t.Fatal(err)
+		}
+		state.Records[string(record.Key)] = record
+		stateData, err = json.Marshal(map[string]any{"version": 1, "records": state.Records})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := root.WriteFileAtomic("extensions/permlearn", "state.json", stateData, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("record-only fixture question is missing")
+}
+
 func learningQuestionInHome(t *testing.T, setupSettings func(home string)) (*standaloneFixture, *fsq.DeliveryRoot, permlearn.Event, nostr.Event, askPost) {
 	f := standalone(t)
 	binding := liveSession(t, "alpha")
@@ -121,6 +192,7 @@ func learningQuestionInHome(t *testing.T, setupSettings func(home string)) (*sta
 	if err := permlearn.PublishWithSettings(root, binding.Handle, event, now, settingsPath, settingsVia); err != nil {
 		t.Fatal(err)
 	}
+	shortLearningConsentForTest(t, root, event, settingsPath, settingsVia)
 	f.s.askTick(now)
 	messages := f.agentMessages(machineChanA)
 	if len(messages) != 1 {

@@ -82,8 +82,12 @@ the exact rule text. Approving in one full path does not approve another
 repository with the same folder name. The user settings file and the learning
 record therefore contain that local path. Settings paths are bounded to 512
 bytes, rules to 1024 bytes, and the signed consent summary to 2300 codepoints.
-Before delivery AMQ also measures the body and every option with space for the
-phone's fixed text. If the whole question exceeds 3000 bytes, it publishes
+The writer offers that option only when its exact summary fits the deployed
+reader limit of 200 codepoints. Otherwise it publishes the two record-only
+choices. The write option is built and validated, but stays off while its
+text exceeds that limit. A later change raises the gate after deployed
+readers accept longer text. Before delivery AMQ also measures the body and
+every option with space for the phone's fixed text. If the whole question exceeds 3000 bytes, it publishes
 only the two record-only choices. Symlink aliases of the same final settings
 target count as one shared destination; a link that moves after consent is not
 such an alias. The original path is retained before any parent

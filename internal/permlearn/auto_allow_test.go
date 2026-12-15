@@ -1,6 +1,8 @@
 package permlearn
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func publishedDecisionOptions(t *testing.T, record recordedPattern) []format.DecisionOption {
@@ -47,6 +50,46 @@ func TestAutoAllowRuleIsBoundedProse(t *testing.T) {
 	}
 }
 
+func shortWriteConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event Event) recordedPattern {
+	t.Helper()
+	var updated recordedPattern
+	var data []byte
+	_, err := updateRecordedState(root, "", func(state *recordedState) (bool, error) {
+		record := state.Records[string(Key(event))]
+		record.Question.AutoAllowRule = "r"
+		record.Question.SettingsPath = "/settings.json"
+		identity, err := AutoAllowSettingsIdentity(record.Question.SettingsPath)
+		if err != nil {
+			return false, err
+		}
+		record.Question.SettingsIdentity = &identity
+		data, err = questionMessage(record, Class(record.Event))
+		if err != nil {
+			return false, err
+		}
+		digest := sha256.Sum256(data)
+		record.Question.Digest = hex.EncodeToString(digest[:])
+		state.Records[string(Key(event))] = record
+		updated = record
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := updated.Question.ID + ".md"
+	for _, folder := range []string{"new", "cur"} {
+		path := "agents/user/inbox/" + folder + "/" + name
+		if _, err := root.ReadFile(path); err == nil {
+			if _, err := root.WriteFileAtomic("agents/user/inbox/"+folder, name, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return updated
+		}
+	}
+	t.Fatal("published question file is missing")
+	return recordedPattern{}
+}
+
 func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	root := openRecordRoot(t)
 	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
@@ -58,10 +101,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 	if err := publishForTest(root, "seat", event, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	record, err := (&Store{root: root}).Show(Key(event))
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := shortWriteConsentForTest(t, root, event)
 	answerID, err := format.NewMessageID(now.Add(2 * time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -234,11 +274,15 @@ func TestAutoAllowRuleRequiresExactAction(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := publishedDecisionOptions(t, record)
-			if tc.allow && (len(options) != 3 || !strings.Contains(record.Question.AutoAllowRule, "exactly `make test`")) {
-				t.Fatalf("exact action options = %+v, rule = %q", options, record.Question.AutoAllowRule)
+			rule, ruleErr := AutoAllowRule(event)
+			if tc.allow && (ruleErr != nil || !strings.Contains(rule, "exactly `make test`") || !record.Event.ActionExact) {
+				t.Fatalf("exact action generation = %q, %v, stored exact = %t", rule, ruleErr, record.Event.ActionExact)
 			}
-			if !tc.allow && (len(options) != 2 || record.Question.AutoAllowRule != "") {
-				t.Fatalf("partial action options = %+v, rule = %q", options, record.Question.AutoAllowRule)
+			if !tc.allow && (ruleErr == nil || record.Event.ActionExact) {
+				t.Fatalf("partial action generation = %q, %v, stored exact = %t", rule, ruleErr, record.Event.ActionExact)
+			}
+			if len(options) != 2 || record.Question.AutoAllowRule != "" {
+				t.Fatalf("deployed-reader gate = %+v, rule = %q", options, record.Question.AutoAllowRule)
 			}
 		})
 	}
@@ -365,8 +409,8 @@ func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
 				return
 			}
 			options := publishedDecisionOptions(t, record)
-			if tc.allow && len(options) != 3 || !tc.allow && len(options) != 2 {
-				t.Fatalf("command %q options = %d, rule = %q", tc.command, len(options), record.Question.AutoAllowRule)
+			if len(options) != 2 || record.Question.AutoAllowRule != "" {
+				t.Fatalf("command %q deployed-reader options = %d, rule = %q", tc.command, len(options), record.Question.AutoAllowRule)
 			}
 		})
 	}
@@ -431,10 +475,7 @@ func TestAutoAllowSameFolderNameInAnotherProjectStillAsks(t *testing.T) {
 	if err := publishForTest(root, "seat", first, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	firstRecord, err := (&Store{root: root}).Show(Key(first))
-	if err != nil {
-		t.Fatal(err)
-	}
+	firstRecord := shortWriteConsentForTest(t, root, first)
 	answerID, err := format.NewMessageID(now.Add(2 * time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -447,32 +488,31 @@ func TestAutoAllowSameFolderNameInAnotherProjectStillAsks(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("second same-named project did not ask: ok=%v err=%v", ok, err)
 	}
-	if secondQuestion.AutoAllowRule == firstRecord.Question.AutoAllowRule ||
-		!strings.Contains(secondQuestion.AutoAllowRule, "/work/two/api") || !strings.Contains(string(data), "/work/two/api") {
-		t.Fatalf("same-named projects shared a rule: first=%q second=%q", firstRecord.Question.AutoAllowRule, secondQuestion.AutoAllowRule)
+	secondRule, err := AutoAllowRule(second)
+	if err != nil || !strings.Contains(secondRule, "/work/two/api") || strings.Contains(secondRule, "/work/one/api") {
+		t.Fatalf("same-named projects shared a rule: %q, %v", secondRule, err)
+	}
+	if secondQuestion.AutoAllowRule != "" || !strings.Contains(string(data), LabelRemember) {
+		t.Fatalf("second project did not get a record-only question: %+v", secondQuestion)
 	}
 }
 
 func TestQuestionShowsExactAutoAllowRule(t *testing.T) {
-	root := openRecordRoot(t)
 	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	event := Event{At: now, Harness: "claude", Project: "example", ProjectRoot: "/work/example", ProjectID: strings.Repeat("a", 64),
-		Tool: "Bash", Shape: "go test", Part: "go test", Risk: RiskOther}
-	event.Denied = true
-	if _, err := RecordEvent(root, event); err != nil {
-		t.Fatal(err)
-	}
-	question, data, ok, err := prepareQuestionForTest(root, "seat", event, now.Add(time.Minute))
-	if err != nil || !ok {
-		t.Fatalf("prepare question: ok=%v err=%v", ok, err)
-	}
-	rule, err := AutoAllowRule(event)
+	event := Event{At: now, Tool: "Bash", Part: "go test", Risk: RiskOther}
+	identity, err := AutoAllowSettingsIdentity("/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if question.AutoAllowRule != rule || question.SettingsPath != testQuestionSettingsPath() ||
-		!strings.Contains(string(data), "Proposed auto-mode rule: "+rule) ||
-		!strings.Contains(string(data), "User settings file: "+testQuestionSettingsPath()+"\n") {
-		t.Fatalf("question did not bind the exact rule and settings path\nrule: %q\nquestion: %+v\n%s", rule, question, data)
+	question := &Question{ID: "2026-12-15T00-00-00.000Z_pid1_abcd1234", Thread: "permlearn/test", From: "seat", Created: now,
+		AutoAllowRule: "r", SettingsPath: "/settings.json", SettingsIdentity: &identity}
+	data, err := questionMessage(recordedPattern{Event: event, Question: question}, RiskOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Proposed auto-mode rule: r\n") ||
+		!strings.Contains(string(data), "User settings file: /settings.json\n") ||
+		!strings.Contains(string(data), WriteDecisionSummary(question)) {
+		t.Fatalf("short consent did not preserve its exact text: %s", data)
 	}
 }

@@ -203,6 +203,7 @@ func TestLearningTwoOpenQuestionsBothApply(t *testing.T) {
 		if err := permlearn.PublishWithSettings(root, binding.Handle, event, now, settingsPath, settingsVia); err != nil {
 			t.Fatal(err)
 		}
+		shortLearningConsentForTest(t, root, event, settingsPath, settingsVia)
 		events = append(events, event)
 	}
 	f.s.askTick(now)

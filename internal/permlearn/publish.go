@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -22,6 +23,8 @@ const (
 	ReaskDelay                  = 7 * 24 * time.Hour
 	QuestionLease               = thread.DefaultObligationMaxAge
 	maxLearningQuestionPhoneLen = 3000
+	// SHORTCUT: deployed readers refuse option summaries over 200 code points; raise this to the consent limit in a later release, after deployed readers accept it.
+	deployedDecisionSummaryMax = 200
 )
 
 // Publish commits one stable decision-question identity before delivering it.
@@ -115,6 +118,9 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			}
 		}
 		record.SuppressUntil = time.Time{}
+		if record.Question.AutoAllowRule != "" && utf8.RuneCountInString(WriteDecisionSummary(record.Question)) > deployedDecisionSummaryMax {
+			clearAutoAllowQuestion(record.Question)
+		}
 		candidate, err := questionMessage(record, Class(event))
 		if err != nil {
 			return false, err
@@ -130,10 +136,7 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 				return false, sizeErr
 			}
 			if phoneLen > maxLearningQuestionPhoneLen {
-				record.Question.AutoAllowRule = ""
-				record.Question.SettingsPath = ""
-				record.Question.SettingsVia = ""
-				record.Question.SettingsIdentity = nil
+				clearAutoAllowQuestion(record.Question)
 				candidate, err = questionMessage(record, Class(event))
 				if err != nil {
 					return false, err
@@ -206,6 +209,13 @@ func learningQuestionPhoneLen(data []byte) (int, error) {
 		size += len("Why: \n") + len(decision.Why)
 	}
 	return size, nil
+}
+
+func clearAutoAllowQuestion(question *Question) {
+	question.AutoAllowRule = ""
+	question.SettingsPath = ""
+	question.SettingsVia = ""
+	question.SettingsIdentity = nil
 }
 
 func settingsIdentityText(question *Question) string {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -616,7 +617,12 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
 	}
-	want := []string{LabelRemember, LabelWrite, LabelBlock}
+	want := []string{LabelRemember, LabelBlock}
+	for _, option := range decision.Options {
+		if utf8.RuneCountInString(option.Summary) > deployedDecisionSummaryMax {
+			t.Fatalf("published summary exceeds the deployed-reader limit: %+v", option)
+		}
+	}
 	context, err := json.Marshal(message.Header.Context)
 	if err != nil {
 		t.Fatal(err)
@@ -626,12 +632,6 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	}
 	if !reflect.DeepEqual(labels, want) || decision.Recommended != LabelRemember {
 		t.Fatalf("labels = %v, recommended = %q", labels, decision.Recommended)
-	}
-	write := decision.Options[1].Summary
-	for _, want := range []string{record.Question.AutoAllowRule, record.Question.SettingsPath, "persistent classifier prose", "not an enforced project boundary"} {
-		if !strings.Contains(write, want) {
-			t.Fatalf("write consent omitted %q: %s", want, write)
-		}
 	}
 	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])
@@ -646,6 +646,18 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	}
 	if files := questionFiles(t, root); len(files) != 1 {
 		t.Fatalf("hard class published a question: %d", len(files))
+	}
+}
+
+func TestWriteDecisionSummaryExactWhenGatePasses(t *testing.T) {
+	question := &Question{AutoAllowRule: "r", SettingsPath: "/settings.json"}
+	got := WriteDecisionSummary(question)
+	want := LabelWritePrefix + "r User-wide, persistent classifier prose in /settings.json; not an enforced project boundary."
+	if got != want {
+		t.Fatalf("consent summary changed:\n got %q\nwant %q", got, want)
+	}
+	if utf8.RuneCountInString(got) > deployedDecisionSummaryMax {
+		t.Fatalf("short consent does not pass the deployed-reader gate: %d", utf8.RuneCountInString(got))
 	}
 }
 
