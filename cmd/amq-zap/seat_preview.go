@@ -276,10 +276,9 @@ func zapRunSeatPreview(args []string, stdout io.Writer, jsonOut bool) int {
 	if jsonOut {
 		return zapPrintJSON(report)
 	}
-	fmt.Fprintf(stdout, "seat %s session %s repository %s\n", report.Seat, report.Session, report.Repository)
-	fmt.Fprintf(stdout, "worktree %s base %s\n", report.Worktree.Key, report.Worktree.Base)
-	fmt.Fprintf(stdout, "destination %s pinned %t local root\n", report.DestinationAlias, report.PeerPinned)
-	fmt.Fprintln(stdout, "local preview only; queue open; no export or reservation; pin proves the host only; remote workspace and mailbox not checked")
+	if _, err := fmt.Fprintf(stdout, "seat %s session %s repository %s\nworktree %s base %s\ndestination %s pinned %t local root\nlocal preview only; queue open; no export or reservation; pin proves the host only; remote workspace and mailbox not checked\n", report.Seat, report.Session, report.Repository, report.Worktree.Key, report.Worktree.Base, report.DestinationAlias, report.PeerPinned); err != nil {
+		return rootError(err, jsonOut)
+	}
 	return 0
 }
 
