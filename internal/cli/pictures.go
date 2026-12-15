@@ -78,7 +78,7 @@ func preparePictures(m outgoingMessage, originalKind, body string, paths []strin
 	if err != nil {
 		return nil, err
 	}
-	if err := picture.ValidatePhoneBody(phoneID, body, pictures); err != nil {
+	if err := picture.ValidatePhoneBody(phoneID, m.subject, m.context, body, pictures); err != nil {
 		return nil, UsageError("%v; released phone readers limit question text to 3500 bytes", err)
 	}
 	return pictures, nil

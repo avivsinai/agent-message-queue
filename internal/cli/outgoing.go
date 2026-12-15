@@ -335,7 +335,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		}
 	}()
 	if len(m.pictures) > 0 {
-		if err := picture.ValidatePhoneBody(id, m.body, m.pictures); err != nil {
+		if err := picture.ValidatePhoneBody(id, m.subject, m.context, m.body, m.pictures); err != nil {
 			return o, UsageError("%v; released phone readers limit question text to 3500 bytes", err)
 		}
 		refs, err := picture.Store(m.sourceFS, m.me, id, m.pictures)

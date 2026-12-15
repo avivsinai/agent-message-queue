@@ -81,20 +81,50 @@ func TestPictureSurvivesSenderMailboxCleanup(t *testing.T) {
 	}
 }
 
-func TestPictureRefusesReleasedPhoneTextOverflow(t *testing.T) {
-	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+func pictureTestBatchArgs(t *testing.T, root, source, body string) []string {
+	t.Helper()
 	args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle,
-		"--kind", "question", "--body", strings.Repeat("x", 2700)}
+		"--kind", "question", "--body", body}
 	for i := 0; i < picture.MaxCount; i++ {
 		path := pictureTestSource(t, source, fmt.Sprintf("%d.png", i), pictureTestBytes(t, "png", 1, 1))
 		args = append(args, "--picture", path)
 	}
+	return args
+}
+
+func TestPictureRefusesReleasedPhoneTextOverflow(t *testing.T) {
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+	args := pictureTestBatchArgs(t, root, source, strings.Repeat("x", 2700))
 	before := snapshotTreeDigest(t, root)
 	err := runSend(args)
 	assertPictureQueueRefusal(t, err, "phone_text", root, before)
 	if !strings.Contains(err.Error(), "3500") {
 		t.Fatalf("phone limit error does not name 3500 bytes: %v", err)
 	}
+}
+
+func TestPictureDecisionPhoneTextBound(t *testing.T) {
+	const decision = `{"decision":{"options":[{"label":"Yes","summary":"Use it"},{"label":"No","summary":"Stop"}],"recommended":"Yes","why":"Safer","blocking":false}}`
+	t.Run("overbound decision refuses", func(t *testing.T) {
+		root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+		args := append(pictureTestBatchArgs(t, root, source, strings.Repeat("x", 2550)), "--subject", "Pick", "--context", decision)
+		before := snapshotTreeDigest(t, root)
+		err := runSend(args)
+		assertPictureQueueRefusal(t, err, "phone_text", root, before)
+	})
+	t.Run("same body without decision sends", func(t *testing.T) {
+		root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+		if err := runSend(pictureTestBatchArgs(t, root, source, strings.Repeat("x", 2550))); err != nil {
+			t.Fatalf("no-decision body rule regressed: %v", err)
+		}
+	})
+	t.Run("fitting decision sends", func(t *testing.T) {
+		root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+		args := append(pictureTestBatchArgs(t, root, source, "Choose"), "--subject", "Pick", "--context", decision)
+		if err := runSend(args); err != nil {
+			t.Fatalf("fitting decision refused: %v", err)
+		}
+	})
 }
 
 func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {

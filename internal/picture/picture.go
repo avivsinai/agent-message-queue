@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -185,16 +186,51 @@ func Store(root *fsq.DeliveryRoot, sender, messageID string, pictures []Picture)
 
 // ValidatePhoneBody enforces the released phone reader's body limit before
 // Store creates a queue file. The body includes every generated picture line.
-func ValidatePhoneBody(messageID, body string, pictures []Picture) error {
+func ValidatePhoneBody(messageID, subject string, context map[string]any, body string, pictures []Picture) error {
 	refs, err := makeRefs(messageID, pictures)
 	if err != nil {
 		return err
 	}
-	size := len(strings.TrimSpace(AppendBody(body, refs)))
+	size := releasedPhoneTextBytes(subject, context, AppendBody(body, refs))
 	if size > MaxPhoneBodyBytes {
 		return refuse("phone_text", size)
 	}
 	return nil
+}
+
+// releasedPhoneTextBytes bounds the unredacted question text built by the
+// released phone mirror. With a decision, the whole text must fit or that
+// reader drops the answer buttons.
+// SHORTCUT: the 480-byte label reserve can refuse about 450 bytes more than
+// main needs with a short label. Use exact sizing when the label is known at
+// send time.
+func releasedPhoneTextBytes(subject string, context map[string]any, body string) int {
+	body = strings.TrimSpace(body)
+	decision, ok, err := format.ParseDecision(context)
+	if err != nil || !ok {
+		return len(body)
+	}
+	// A 120-code-point label can use four bytes per code point. "decided:"
+	// is longer than "asks:". The two pairs of newlines surround the body.
+	size := 4*120 + len(" decided:") + 2 + len(body) + 2 + len("Options:\n")
+	if subject != "" {
+		size += 1 + len(subject)
+	}
+	for i, option := range decision.Options {
+		size += len(fmt.Sprintf("%d. %s", i+1, option.Label))
+		if option.Summary != "" {
+			size += 2 + len(option.Summary)
+		}
+		size++
+	}
+	if decision.Recommended != "" {
+		size += len("Recommended: \n") + len(decision.Recommended)
+	}
+	if decision.Why != "" {
+		size += len("Why: \n") + len(decision.Why)
+	}
+	// Sixty-four bytes bound either deadline form and its newline.
+	return size + 64 + len("Reply in this thread with a number or option label.")
 }
 
 // AppendBody appends generated picture references to a message body.
