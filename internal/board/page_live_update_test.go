@@ -115,7 +115,7 @@ function inboxView(rows) {
   return node;
 }
 const inbox = inboxView([row]), nextInbox = inboxView([inboxRow("question-1"), inboxRow("question-2")]);
-const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-1", ["Different"])]);
+const thirdInbox = inboxView([toolRow("tool-old"), inboxRow("question-1", ["Different"]), inboxRow("question-2")]);
 const fourthInbox = inboxView([toolRow("tool-new"), inboxRow("question-2")]);
 const fifthInbox = inboxView([toolRow("tool-new-2"), inboxRow("question-2")]);
 currentViews.push(inbox);
@@ -123,10 +123,10 @@ newView.dataset.writeToken = "new-token";
 const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
-const nextModel = {generation:2, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextModel = {generation:2, answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
-  body:{dataset:{defaultView:"flow", answerHoldMs:"20000"}}, documentElement:{},
+  body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
   querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
@@ -199,7 +199,7 @@ const context = {
   fetch(url){
     fetches.push(url);
     if (url === "pane.json") {
-      const respond = () => ({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
+      const respond = () => ({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, answer_hold_ms:nextModel.answerHoldMs, sources:[]});}});
       return paneGate ? paneGate.then(respond) : Promise.resolve(respond());
     }
     if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
@@ -266,6 +266,11 @@ vm.runInContext(SOURCE, context);
   holdPending = false;
   await holdEnd();
   assert.strictEqual(fetches.length, 7, "the last hold end did not resume polling");
+  nextModel.answerHoldMs = 25000;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(document.body.dataset.answerHoldMs, "25000", "a config-only hold change did not reach the page");
+  assert.strictEqual(fetches.length, 9, "same-generation hold change did not refresh");
   nextModel.generation = 5;
   let releasePane;
   paneGate = new Promise(function(resolve){releasePane = resolve;});
@@ -274,10 +279,11 @@ vm.runInContext(SOURCE, context);
   releasePane(); paneGate = null;
   await pendingCheck;
   assert.strictEqual(currentViews[1], thirdInbox, "a poll that started before the hold replaced its card");
-  assert.strictEqual(fetches.length, 9, "the pending hold did not stop the fetched page");
+  assert.strictEqual(fetches.length, 11, "the pending hold did not stop the fetched page");
   holdPending = false;
   delete thirdInbox.rows[1].dataset.reselectRequired;
   thirdInbox.rows[1].dataset.armedOption = "1";
+  thirdInbox.rows[2].dataset.armedOption = "2";
   activeElement = thirdInbox.rows[1];
   nextModel.generation = 6;
   await poll();
@@ -285,12 +291,14 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(currentViews[1], fourthInbox, "the settled card was not removed");
   assert.strictEqual(activeElement, fourthInbox.rows[1], "focus stayed on the removed answered card");
   assert.strictEqual(fourthInbox.rows[1].dataset.reselectRequired, "true", "focus carried an armed answer to another question");
-  assert.strictEqual(fetches.length, 11, "the settled-card update did not finish");
+  assert.strictEqual(fourthInbox.rows[1].dataset.armedOption, "2", "restoring another armed card overrode focus reselection");
+  assert.strictEqual(fetches.length, 13, "the settled-card update did not finish");
   nextModel.generation = 7;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fifthInbox.rows[1].dataset.reselectRequired, "true", "a later update cleared reselection");
-  assert.strictEqual(fetches.length, 13, "the reselection update did not finish");
+  assert.strictEqual(fifthInbox.rows[1].dataset.armedOption, "2", "a later update lost the other armed option");
+  assert.strictEqual(fetches.length, 15, "the reselection update did not finish");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
 	runPageScript(t, harness, string(data))

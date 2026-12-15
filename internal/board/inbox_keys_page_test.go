@@ -20,6 +20,13 @@ func TestAnswerHoldReachesPage(t *testing.T) {
 	if !strings.Contains(pageJS, "holdThenSend") || !strings.Contains(pageCSS, ".answer-hold") {
 		t.Fatal("keyboard assets are not wired into the page")
 	}
+	pane, err := PaneJSON(Model{Config: DefaultConfig()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pane), `"answer_hold_ms":15000`) {
+		t.Fatalf("effective answer hold missing from pane: %s", pane)
+	}
 }
 
 func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
@@ -222,6 +229,17 @@ newRow("");
 key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener");
 
+// A digit on a focused button moves Enter to the armed row option.
+{
+  newRow("");
+  key("1", optionButtons[1]);
+  assert.strictEqual(activeElement, row, "arming did not move focus to the row");
+  key("Enter", activeElement);
+  optionButtons[1].click();
+  tick(15000);
+  assert.strictEqual(sends[sends.length - 1].label, "Allow deploy", "the focused button replaced the armed answer");
+}
+
 // Focused controls keep their native Enter behavior.
 {
   newRow("");
@@ -291,6 +309,15 @@ const beforeReselect = sends.length;
 key("Enter"); tick(15000);
 assert.strictEqual(sends.length, beforeReselect, "a replaced option fell back to the recommendation");
 assert.strictEqual(row.dataset.reselectRequired, "true", "a missing option did not require reselection");
+
+newRow("");
+key("2");
+row.dataset.reselectRequired = "true";
+const beforePriority = sends.length;
+key("Enter"); tick(15000);
+assert.strictEqual(sends.length, beforePriority, "a restored option bypassed reselection");
+key("1"); key("Enter"); tick(15000);
+assert.strictEqual(sends[sends.length - 1].label, "Allow deploy", "a new selection did not send");
 
 newRow("");
 key("Enter");

@@ -1690,10 +1690,9 @@
       var currentInbox = document.getElementById("view-inbox");
       var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
       // A settled card can disappear. Keep keyboard focus at the same position.
+      var nextFocus = null;
       if (focusIndex >= 0 && !document.getElementById(saved.focus) && currentQuestions.length) {
-        var nextFocus = currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)];
-        nextFocus.focus();
-        if (focusArmed) { nextFocus.dataset.reselectRequired = "true"; }
+        nextFocus = currentQuestions[Math.min(focusIndex, currentQuestions.length - 1)];
       }
       restoreAwayControls();
       currentRows.forEach(function (row) {
@@ -1718,6 +1717,10 @@
         row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], [data-gate-action]").forEach(function (node) { node.hidden = false; });
         stale(row);
       });
+      if (nextFocus) {
+        nextFocus.focus();
+        if (focusArmed) { nextFocus.dataset.reselectRequired = "true"; }
+      }
     };
     restoreReplacedInbox();
     window.setInterval(function () { rows().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
@@ -1863,7 +1866,8 @@
       if (publicationError) { stateError(true); stateText(publicationError.detail); return; }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
-      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
+      var holdChanged = typeof model.answer_hold_ms === "number" && model.answer_hold_ms !== Number(document.body.dataset.answerHoldMs);
+      var newer = holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer) { return updateSnapshot(model); }
       stateError(false); stateText("");
     }).catch(function () {

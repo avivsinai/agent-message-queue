@@ -27,6 +27,7 @@
       button.setAttribute("aria-pressed", String(armed));
     });
     delete row.dataset.reselectRequired;
+    row.focus();
     row.dataset.armedOption = String(n);
     status(row, "Option " + n + " armed: " + buttons[n - 1].dataset.option + ". Enter sends.");
     return true;
@@ -127,7 +128,7 @@
     if (/^[1-9]$/.test(key)) {
       if (armOption(row, Number(key))) { event.preventDefault(); }
     } else if (key === "Enter" && event.target === row) {
-      var button = armedOption(row);
+      var button = row.dataset.reselectRequired ? null : armedOption(row);
       if (!button && !row.dataset.reselectRequired && row.dataset.door !== "one-way") {
         button = row.querySelector(".recommended-choice[data-option]");
         if (button && button.hasAttribute("data-deny")) { button = null; }
