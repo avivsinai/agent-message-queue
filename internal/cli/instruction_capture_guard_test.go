@@ -262,7 +262,7 @@ func TestOwnerSendAdvancesTargetSessionEvidenceGeneration(t *testing.T) {
 	}
 }
 
-func TestOwnerSendTakesLowerRootLockFirst(t *testing.T) {
+func TestOwnerSendTakesLocksInOneOrder(t *testing.T) {
 	clearInstructionAgentMarkers(t)
 	setOptionalEnv(t, envMe, "", false)
 	base := t.TempDir()
@@ -283,13 +283,13 @@ func TestOwnerSendTakesLowerRootLockFirst(t *testing.T) {
 		}
 		return result
 	}
-	lower := create("alpha")
-	higher := create("beta")
-	if lower.Path >= higher.Path {
-		t.Fatalf("fixture order: %q >= %q", lower.Path, higher.Path)
+	alpha := create("alpha")
+	beta := create("beta")
+	for _, root := range []string{alpha.Path, beta.Path} {
+		enableInstructionCaptureForCLI(t, root)
 	}
-	enableInstructionCaptureForCLI(t, lower.Path)
-	evidence := writeInstructionCLICapture(t, lower.Path, "lock-order-reference", "lock order evidence\n", time.Now().UTC())
+	alphaEvidence := writeInstructionCLICapture(t, alpha.Path, "lock-order-alpha", "alpha evidence\n", time.Now().UTC())
+	betaEvidence := writeInstructionCLICapture(t, beta.Path, "lock-order-beta", "beta evidence\n", time.Now().UTC())
 	plan := func(root string) string {
 		data, err := os.ReadFile(filepath.Join(root, "agents", "user", ".instruction-capture-generation"))
 		if os.IsNotExist(err) {
@@ -300,24 +300,30 @@ func TestOwnerSendTakesLowerRootLockFirst(t *testing.T) {
 		}
 		return strings.TrimSpace(string(data))
 	}
-	held, err := os.OpenFile(filepath.Join(lower.Path, "agents", "user", ".instruction-capture.lock"), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		t.Fatal(err)
+	sourceAdvanced := func(source, target sessionCreateResult, evidenceID string) bool {
+		t.Helper()
+		held, err := os.OpenFile(filepath.Join(target.Path, "agents", "user", ".instruction-capture.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = held.Close() }()
+		if ok, err := lock.TryLock(held); err != nil || !ok {
+			t.Fatalf("hold target lock: %v %v", ok, err)
+		}
+		before := plan(source.Path)
+		_, sendErr := captureEnvStdout(t, func() error {
+			return runSend([]string{"--root", base, "--from-session", source.Name, "--me", "user", "--to", "user", "--session", target.Name,
+				"--refs", evidenceID, "--body", "owner reference across sessions", "--json"})
+		})
+		if sendErr == nil || !strings.Contains(sendErr.Error(), "busy") {
+			t.Fatalf("send while the target lock is held: %v", sendErr)
+		}
+		return plan(source.Path) != before
 	}
-	defer func() { _ = held.Close() }()
-	if ok, err := lock.TryLock(held); err != nil || !ok {
-		t.Fatalf("hold lower lock: %v %v", ok, err)
-	}
-	before := plan(higher.Path)
-	_, sendErr := captureEnvStdout(t, func() error {
-		return runSend([]string{"--root", base, "--from-session", higher.Name, "--me", "user", "--to", "user", "--session", lower.Name,
-			"--refs", evidence.EventID, "--body", "owner reference across sessions", "--json"})
-	})
-	if sendErr == nil || !strings.Contains(sendErr.Error(), "busy") {
-		t.Fatalf("send while the lower lock is held: %v", sendErr)
-	}
-	if after := plan(higher.Path); after != before {
-		t.Fatalf("higher root lock was taken before the lower one: generation %s -> %s", before, after)
+	betaFirst := sourceAdvanced(beta, alpha, alphaEvidence.EventID)
+	alphaFirst := sourceAdvanced(alpha, beta, betaEvidence.EventID)
+	if betaFirst == alphaFirst {
+		t.Fatalf("lock order changed between directions: beta first=%t, alpha first=%t", betaFirst, alphaFirst)
 	}
 }
 
