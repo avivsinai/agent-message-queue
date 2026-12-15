@@ -305,6 +305,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		result.MarkOwnerIdentityRefusal()
 		return result
 	}
+	if ctx.Err() != nil {
+		return refuse("request ended before dispatch")
+	}
 	return deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
 }
 

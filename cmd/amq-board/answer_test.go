@@ -1172,6 +1172,23 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 		t.Fatalf("expiry after the lock wait: %+v", result)
 	}
 	q.SetSignoffDeadline(time.Time{})
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	keyReads := 0
+	q.SetSignoffGuard(func(context.Context) error {
+		if err := checkLocked(); err != nil {
+			return err
+		}
+		keyReads++
+		if keyReads == 2 {
+			cancel()
+		}
+		return nil
+	})
+	// Maintainer #2549 16:07 UTC: cancellation during the final key read wins before dispatch detaches.
+	if result := submit(cancelCtx, q); keyReads != 2 || !strings.Contains(result.Reason, "request ended before dispatch") || len(f.answers(t)) != 0 {
+		t.Fatalf("cancellation during final key read: reads=%d result=%+v", keyReads, result)
+	}
+	q.SetSignoffGuard(nil)
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
 	}

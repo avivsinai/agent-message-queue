@@ -79,8 +79,8 @@ during the hold; Undo cancels the verified record on the server and sends no
 answer. Verified records expire after 60 seconds. Live refresh keeps an active
 signoff row visible; a removed row or page hide cancels it. The final dispatch checks the current
 question, options, route, one-way mark, and credential. It checks the pinned
-key at owner-lock entry, then rechecks the key and verified-record expiry
-immediately before delivery while still holding that lock.
+key at owner-lock entry, then rechecks the key, verified-record expiry, and
+request cancellation immediately before delivery while still holding that lock.
 Wrong origins, relying parties, assertions, digests, replays, and expired or
 concurrent challenges write nothing. One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
