@@ -270,24 +270,39 @@ func ReadMessageFile(path string) (Message, error) {
 	return ParseMessage(data)
 }
 
+// ReadMessageBytesRoot reads a root-relative message and its exact bytes
+// through the pinned DeliveryRoot. The stat and bounded reader both enforce
+// MaxMessageSize before an oversize body can be allocated.
+func ReadMessageBytesRoot(root *fsq.DeliveryRoot, name string) ([]byte, Message, error) {
+	file, info, err := root.OpenRegularNoFollow(name)
+	if err != nil {
+		return nil, Message{}, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Size() > MaxMessageSize {
+		return nil, Message{}, fmt.Errorf("%w: %d bytes", ErrMessageTooLarge, info.Size())
+	}
+	data, err := io.ReadAll(io.LimitReader(file, MaxMessageSize+1))
+	if err != nil {
+		return nil, Message{}, err
+	}
+	if len(data) > MaxMessageSize {
+		return nil, Message{}, fmt.Errorf("%w: more than %d bytes", ErrMessageTooLarge, MaxMessageSize)
+	}
+	msg, err := ParseMessage(data)
+	if err != nil {
+		return nil, Message{}, err
+	}
+	return data, msg, nil
+}
+
 // ReadMessageFileRoot reads a root-relative message file through the pinned
 // DeliveryRoot (VerifyBase + os.SameFile), refusing symlinks and detecting
 // replacement during open. Use this instead of ReadMessageFile when a pinned
 // root is available, so reads stay attached to the authorized physical root.
 func ReadMessageFileRoot(root *fsq.DeliveryRoot, name string) (Message, error) {
-	file, info, err := root.OpenRegularNoFollow(name)
-	if err != nil {
-		return Message{}, err
-	}
-	defer func() { _ = file.Close() }()
-	if info.Size() > MaxMessageSize {
-		return Message{}, fmt.Errorf("%w: %d bytes", ErrMessageTooLarge, info.Size())
-	}
-	data, err := io.ReadAll(io.LimitReader(file, MaxMessageSize+1))
-	if err != nil {
-		return Message{}, err
-	}
-	return ParseMessage(data)
+	_, msg, err := ReadMessageBytesRoot(root, name)
+	return msg, err
 }
 
 // ReadHeaderFileRoot reads the header of a root-relative message file

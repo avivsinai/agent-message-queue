@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
@@ -20,10 +21,13 @@ func LeaveCallerTmux(t testing.TB) {
 	}
 }
 
-// ClearSessionRouting removes a caller's queue pin before tests resolve
-// temporary roots. Each test that needs a session sets its own environment.
+// ClearSessionRouting removes a caller's queue pins and agent markers before
+// tests resolve temporary roots. Each test that needs a session sets its own environment.
 func ClearSessionRouting() {
 	for _, name := range []string{sessionpin.EnvRoot, sessionpin.EnvRootID, sessionpin.EnvBaseRoot, sessionpin.EnvBaseRootID, sessionpin.EnvSession, "AMQ_GLOBAL_ROOT"} {
+		_ = os.Unsetenv(name)
+	}
+	for _, name := range sessionguard.AgentSessionMarkers() {
 		_ = os.Unsetenv(name)
 	}
 }

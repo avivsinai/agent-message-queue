@@ -240,7 +240,7 @@ func TestRunPutOwnerRequiresUnpinnedOwnerTerminal(t *testing.T) {
 
 func clearAgentSession(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, key := range sessionguard.AgentSessionMarkers() {
 		t.Setenv(key, "")
 	}
 }

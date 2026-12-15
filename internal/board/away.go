@@ -29,6 +29,27 @@ func (p AwayPeriod) end() time.Time { return p.Until }
 // pausedDeadline moves a deadline forward by each away overlap. The time
 // left when away starts resumes at its end. A period that starts after the
 // original deadline cannot revive an already-overdue row.
+
+// awayPausedDecision reports whether an away period extends an answered
+// two-way decision's overrule deadline beyond now. Pruning and away retention
+// use this same predicate so neither can discard the other's live clock.
+func (s Snapshot) awayPausedDecision(m Message, now time.Time) bool {
+	if m.Kind != format.KindDecision || m.From == reservedHuman || !slices.Contains(m.To, reservedHuman) {
+		return false
+	}
+	d, ok, _ := readDecision(m)
+	if !ok || d.Decided == "" || d.IsOneWayDoor() {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, m.Created)
+	if err != nil {
+		return false
+	}
+	deadline := created.Add(decidedWindow(s.Input.Config))
+	paused := pausedDeadline(created, deadline, s.AwayPeriods)
+	return paused.After(deadline) && paused.After(now)
+}
+
 func pausedDeadline(created, deadline time.Time, periods []AwayPeriod) time.Time {
 	if !created.Before(deadline) || len(periods) == 0 {
 		return deadline

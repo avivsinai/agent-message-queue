@@ -74,9 +74,15 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	// PR #2108 review: flags must work both before and after the documented ID.
+	var callErr error
 	stdout, stderr := captureOutput(t, func() error {
-		return runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
+		callErr = runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
+		return nil
 	})
+	// JSON output alone is not success: missing proof must also fail the exit status.
+	if callErr == nil || GetExitCode(callErr) != ExitActionRequired {
+		t.Fatalf("verification exit = %v, stderr = %q", callErr, stderr)
+	}
 	var out struct {
 		Record       instruction.Record       `json:"record"`
 		Verification instruction.Verification `json:"verification"`
@@ -256,6 +262,14 @@ func TestInstructionListStateOpenRejectsActionOnUnpromotedCapture(t *testing.T) 
 	})
 	if strings.TrimSpace(stdout) != "[]" || stderr != "" {
 		t.Fatalf("unpromoted capture became visible: stdout = %q, stderr = %q", stdout, stderr)
+	}
+}
+
+func TestInstructionShowRefusesOwnerFlagFromSeat(t *testing.T) {
+	t.Setenv(envMe, "worker")
+	err := runInstruction([]string{"show", "--root", t.TempDir(), "--me", thread.HumanHandle, "2026-01-02T03-04-05.006Z_pid123_abcd1234", "--json"})
+	if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "refusing to act as reserved owner handle") {
+		t.Fatalf("seat-pinned show error = %v", err)
 	}
 }
 

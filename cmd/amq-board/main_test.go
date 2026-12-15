@@ -192,7 +192,7 @@ var boardOwnerIdentityEnvironment = []string{
 }
 
 func clearOwnerActionTestEnvironment() {
-	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, name := range sessionguard.AgentSessionMarkers() {
 		_ = os.Unsetenv(name)
 	}
 }

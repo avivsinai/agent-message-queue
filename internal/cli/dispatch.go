@@ -321,7 +321,7 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 			return err
 		}
 		m.body = msg.Body
-		out, err := sendOutgoing(m)
+		out, err := sendOutgoingAuthorized(m)
 		if err == nil {
 			id = out.ID
 		}
