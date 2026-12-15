@@ -806,7 +806,7 @@ Owner replies require an unpinned owner terminal outside an agent session, inclu
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both
-paths; a missing message exits 3.
+paths; a missing message exits 3 and names the searched root and handle.
 Use --wait-for drained to block until the recipient ingests the reply,
 mirroring amq send --wait-for.
 
