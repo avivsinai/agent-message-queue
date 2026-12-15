@@ -100,6 +100,9 @@ func (s *Store) Seen(key PatternKey) (Decision, bool, error) {
 // Record applies the first verified owner decision. It never claims that a
 // settings fix, allow, or tool was applied.
 func (s *Store) Record(decision Decision) error {
+	if decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.AutoAllowRule != "" {
+		return ErrInvalidDecision
+	}
 	decision.At = decision.At.UTC().Round(0)
 	if decision.At.After(time.Now().Add(ownerDecisionClockSkew)) {
 		return ErrInvalidDecision
@@ -124,7 +127,8 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 	if record.Decision != nil {
 		existing := *record.Decision
 		existing.At = existing.At.UTC().Round(0)
-		if reflect.DeepEqual(existing, decision) {
+		if existing.Key == decision.Key && existing.Kind == decision.Kind && existing.At.Equal(decision.At) &&
+			reflect.DeepEqual(existing.Proof, decision.Proof) {
 			return false, nil
 		}
 		return false, ErrDecisionExists
@@ -157,7 +161,7 @@ func applyDecision(state *recordedState, key PatternKey, decision Decision) (boo
 
 func validateDecision(decision Decision) error {
 	label, ok := DecisionLabel(decision.Kind)
-	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied {
+	if decision.Key == "" || !ok || decision.At.IsZero() || decision.Applied && decision.AutoAllowRule == "" {
 		return ErrInvalidDecision
 	}
 	switch decision.Proof.Channel {
@@ -167,7 +171,8 @@ func validateDecision(decision Decision) error {
 			return ErrInvalidDecision
 		}
 	case "buzz":
-		if decision.Proof.OptionLabel != label || !validMessageID(decision.Proof.QuestionID) ||
+		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == legacyLabelAllow
+		if !labelOK || !validMessageID(decision.Proof.QuestionID) ||
 			!validDigest(decision.Proof.QuestionDigest) || !validMessageID(decision.Proof.AnswerMessageID) ||
 			!validDigest(decision.Proof.EventID) {
 			return ErrInvalidDecision

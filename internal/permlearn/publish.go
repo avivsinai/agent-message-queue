@@ -84,6 +84,13 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 			record.PhoneClosed = false
 			record.ClosePending = false
 		}
+		if record.Question.AutoAllowRule == "" && !record.Published && len(Offered(Class(record.Event))) > 1 {
+			rule, ruleErr := AutoAllowRule(record.Event)
+			if ruleErr != nil {
+				return false, ruleErr
+			}
+			record.Question.AutoAllowRule = rule
+		}
 		record.SuppressUntil = time.Time{}
 		candidate, err := questionMessage(record, Class(event))
 		if err != nil {
@@ -144,6 +151,9 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	for _, kind := range Offered(class) {
 		label, _ := DecisionLabel(kind)
 		summary := "Remembered only. No settings change now."
+		if kind == KindAllow && question.AutoAllowRule != "" {
+			summary = "Write the exact auto-mode allow rule below after verification."
+		}
 		if kind == KindBlock {
 			summary = "Keep this pattern blocked."
 		}
@@ -154,7 +164,14 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		part = record.Event.Tool
 	}
 	body := "A repeated permission pattern needs a learning decision.\n\nPattern: " + part +
-		"\nRisk: " + string(class) + "\n\nNo settings change now. A later AMQ update can apply remembered choices. The current permission result does not change.\n"
+		"\nRisk: " + string(class) + "\n"
+	if question.AutoAllowRule != "" {
+		body += "\nAuto-mode allow rule: " + question.AutoAllowRule +
+			"\n\nAllow writes this exact rule to user auto-mode settings after verification. Tool and Teach are remembered only. " +
+			"The current permission result does not change.\n"
+	} else {
+		body += "\nNo settings change now. The current permission result does not change.\n"
+	}
 	message := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: question.ID, From: question.From, To: []string{thread.HumanHandle},
 		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
@@ -162,7 +179,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		Context: map[string]any{
 			format.TaskRefKey: question.Thread,
 			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
-				Why: "The choice is remembered without changing settings."},
+				Why: "Allow can write the exact shown auto-mode rule; other choices are remembered without changing settings."},
 		},
 	}, Body: body}
 	return message.Marshal()
@@ -337,7 +354,8 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 	}
 	var kind Kind
 	for _, candidate := range []Kind{KindAllow, KindTool, KindTeach, KindBlock} {
-		if option, _ := DecisionLabel(candidate); option == label {
+		option, _ := DecisionLabel(candidate)
+		if option == label || candidate == KindAllow && label == legacyLabelAllow {
 			kind = candidate
 		}
 	}
@@ -359,6 +377,9 @@ func RecordPhoneDecision(root *fsq.DeliveryRoot, questionID, answerID, eventID, 
 			Channel: "buzz", QuestionID: questionID, QuestionDigest: digest, OptionLabel: label,
 			AnswerMessageID: answerID, EventID: eventID,
 		}}
+		if kind == KindAllow {
+			decision.AutoAllowRule = state.Records[string(key)].Question.AutoAllowRule
+		}
 		if err := validateDecision(decision); err != nil {
 			return false, err
 		}

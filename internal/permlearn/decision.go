@@ -19,10 +19,11 @@ const (
 )
 
 const (
-	LabelAllow = "Allow (remember only)"
-	LabelTool  = "Tool (remember only)"
-	LabelTeach = "Teach (remember only)"
-	LabelBlock = "Keep blocked"
+	LabelAllow       = "Allow and remember"
+	legacyLabelAllow = "Allow (remember only)"
+	LabelTool        = "Tool (remember only)"
+	LabelTeach       = "Teach (remember only)"
+	LabelBlock       = "Keep blocked"
 )
 
 // DecisionLabel is the exact owner-visible label for a learning choice.
@@ -52,14 +53,18 @@ type OwnerProof struct {
 	EventID         string `json:"event_id,omitempty"`
 }
 
-// Decision is the first verified owner answer for one pattern. This recorder
-// never applies a choice, so Applied must remain false.
+// Decision is the first verified owner answer for one pattern. Applied means
+// the exact AutoAllowRule was verified in user settings, not that Claude's
+// classifier was run. RuleAdded records whether AMQ introduced that rule.
 type Decision struct {
-	Key     PatternKey `json:"key"`
-	Kind    Kind       `json:"kind"`
-	At      time.Time  `json:"at"`
-	Proof   OwnerProof `json:"proof"`
-	Applied bool       `json:"applied,omitempty"`
+	Key              PatternKey `json:"key"`
+	Kind             Kind       `json:"kind"`
+	At               time.Time  `json:"at"`
+	Proof            OwnerProof `json:"proof"`
+	AutoAllowRule    string     `json:"auto_allow_rule,omitempty"`
+	RuleAdded        bool       `json:"rule_added,omitempty"`
+	RuleWritePending bool       `json:"rule_write_pending,omitempty"`
+	Applied          bool       `json:"applied,omitempty"`
 }
 
 func validDigest(text string) bool {

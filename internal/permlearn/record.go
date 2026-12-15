@@ -63,6 +63,9 @@ type Question struct {
 	Digest      string    `json:"digest"`
 	Created     time.Time `json:"created"`
 	PublishedAt time.Time `json:"published_at,omitempty"`
+	// AutoAllowRule is the exact owner-visible prose eligible for application.
+	// Questions committed before this field existed remain remembered-only.
+	AutoAllowRule string `json:"auto_allow_rule,omitempty"`
 }
 
 func questionOpen(record recordedPattern) bool {
@@ -247,6 +250,10 @@ func validateRecordedState(state recordedState) error {
 				record.Published && record.Question.PublishedAt.IsZero() || !record.Published && !record.Question.PublishedAt.IsZero() {
 				return fmt.Errorf("invalid permission learning question")
 			}
+			if record.Question.AutoAllowRule != "" &&
+				(!validAutoAllowRule(record.Question.AutoAllowRule) || len(Offered(Class(record.Event))) == 1) {
+				return fmt.Errorf("invalid auto-mode question rule")
+			}
 		} else if record.Published {
 			return fmt.Errorf("published permission pattern has no question")
 		}
@@ -262,6 +269,15 @@ func validateRecordedState(state recordedState) error {
 			}
 			if !kindOffered(record.Event, record.Decision.Kind) {
 				return fmt.Errorf("decision was not offered for this risk class")
+			}
+			decision := record.Decision
+			if decision.AutoAllowRule != "" && (decision.Kind != KindAllow || record.Question == nil ||
+				decision.AutoAllowRule != record.Question.AutoAllowRule) {
+				return fmt.Errorf("auto-mode decision does not match its question")
+			}
+			if decision.AutoAllowRule == "" && (decision.Applied || decision.RuleAdded || decision.RuleWritePending) ||
+				decision.Applied && decision.RuleWritePending {
+				return fmt.Errorf("invalid auto-mode application state")
 			}
 			proof := record.Decision.Proof
 			if proof.Channel == "buzz" && (record.Question == nil || !record.Published || proof.QuestionID != record.Question.ID) {
