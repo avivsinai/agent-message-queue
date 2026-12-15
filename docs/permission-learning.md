@@ -11,9 +11,10 @@ Non-Bash tools use fixed allowlisted shapes. Tool input values are
 analysis-only and are not stored. Unknown tools store no raw input values.
 
 Permission learning asks once about each new pattern and remembers the first verified answer.
-It does **not** apply that answer. It does not add an allow rule, change Claude
-settings, generate a tool, or bypass the current permission check. Every stored
-decision has `applied=false`.
+An allow answer to a question that shows an exact auto-mode rule also writes
+that rule to the owner's user settings and verifies its presence. Tool and
+Teach remain remembered-only. No answer changes the current permission check,
+generates a tool, or bypasses managed policy.
 
 ## Questions and decisions
 
@@ -21,13 +22,54 @@ Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
 owner. Options come from `Offered(Class(event))`:
 
-- `Allow (remember only)`
+- `Allow and remember`
 - `Tool (remember only)`
 - `Teach (remember only)`
 - `Keep blocked`
 
 Hard and unknown classes do not publish allow, tool, or teach choices. They
-remain block-only. The question body says that no settings change occurs now.
+remain block-only. Questions committed before exact auto-mode rules existed
+also remain remembered-only, including their allow answers.
+
+## Auto-mode allow rules
+
+Claude Code documents `autoMode.allow` as an array of prose rules in
+[`~/.claude/settings.json`](https://code.claude.com/docs/en/auto-mode-config#override-the-block-and-allow-rules).
+The [settings documentation](https://code.claude.com/docs/en/settings#settings-files-and-who-they-affect)
+states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. AMQ
+uses that same user path. It never writes project, local, or managed settings.
+
+The question displays the complete prose rule before the owner answers. The
+fixed template names the tool, the stored structurally masked command part,
+and the redacted project label. It does not reconstruct raw tool input.
+Controls and newlines become spaces, backticks are escaped, wildcards and
+shapes over 200 bytes are refused. The signed question digest binds the exact
+rule text.
+
+The owner-side machine agent holds the existing settings lock, preserves every
+unrelated byte, and atomically replaces the file. It adds `$defaults` only
+when it creates the allow list; an existing list keeps its current entries.
+A settings symlink is resolved to one regular target for both reading and
+writing. Before rename, AMQ re-reads and compares the file and retries a
+bounded three times if Claude Code or another writer changed it. Claude Code
+does not take AMQ's lock, so a change after the final comparison is still a
+race; AMQ never claims cross-writer serialization. Invalid, unreadable,
+duplicate-key, or non-object settings are refused without a write and leave
+`applied=false`.
+
+After writing, AMQ re-reads the file and requires the exact rule. Only then
+does it set `applied=true`. This is file verification, not a classifier replay.
+A user allow rule is an exception to soft classifier blocks. It does not
+override managed hard denies or the ordinary permission system. When
+`autoMode.classifyAllShell` is true, `amq permissions show` reports a verified
+Bash rule as suspended instead of applied. To check the live classifier, the
+owner runs `claude auto-mode config`, confirms the effective rule, and then
+runs one approved action in headless auto mode.
+
+Answer recording and settings application share the same three-attempt
+backoff. A settings failure leaves the choice remembered with `applied=false`
+and sends `Choice remembered. Auto-mode rule was not verified.` instead of
+claiming that the answer was not recorded.
 
 Publication commits the question ID, thread, creation time, actor, and content
 digest before delivery. A restart after that commit republishes the same bytes
@@ -77,12 +119,21 @@ amq permissions status --json
 amq permissions list [--json]
 amq permissions show [--json] <key>
 amq permissions decide <key> block
+amq permissions forget <key>
 amq permissions reset
 ```
 
-`decide` and `reset` require an unpinned owner terminal. Agent sessions are
-refused through `ownerproof.GuardWrite`. Identical replays are idempotent and
-conflicting decisions are refused.
+`decide`, `forget`, and `reset` require an unpinned owner terminal. Agent
+sessions are refused through `ownerproof.GuardWrite`. Identical replays are
+idempotent and conflicting decisions are refused.
+
+`amq permissions forget <key>` removes only the exact rule that AMQ added and
+whose text is unchanged. It leaves `$defaults`, lookalike rules, and every
+other setting in place. If the same rule existed before AMQ's answer, forget
+leaves it and says so. A missing exact rule is already forgotten. After
+successful removal or retention, the stored decision has `applied=false`.
+The ownership and write-intent markers also let forget recover a crash between
+the settings write and the state update.
 
 When AMQ and a compatible local workflow are installed, the workflow runs
 `amq permissions status --json`. Exit 0 with `"owns_questions": true` means
@@ -108,9 +159,10 @@ lives under `~/.amq/extensions/permlearn/state.json`. Commands with `AM_ROOT`
 open that authenticated queue root and verify its session pin. Writes use zap
 admission, a bounded lock, and atomic replacement.
 
-Records contain pattern metadata and verified owner proof. They do not contain
-Shape, Reason, raw arguments, signed event bodies, owner keys, or credential
-secrets.
+Records contain pattern metadata, verified owner proof, and the bounded prose
+rule shown in the question. The rule uses the masked structural Part, not
+Shape or raw arguments. Records do not contain Shape, Reason, raw arguments,
+signed event bodies, owner keys, or credential secrets.
 
 The store holds at most 1,000 records and 4 MiB. At capacity, the oldest
 unpublished, undecided pattern is evicted first. A published open question is

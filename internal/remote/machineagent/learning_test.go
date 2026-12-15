@@ -17,6 +17,7 @@ import (
 	amqlock "github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
 type learningMentionPosts struct {
@@ -125,12 +126,58 @@ func TestLearningQuestionSignedAnswerRecordsProof(t *testing.T) {
 		t.Fatalf("decision = %+v", record.Decision)
 	}
 	decision := record.Decision
-	if decision.Kind != permlearn.KindAllow || decision.Applied || decision.Proof.Channel != "buzz" ||
+	if decision.Kind != permlearn.KindAllow || !decision.Applied || !decision.RuleAdded || decision.RuleWritePending ||
+		decision.AutoAllowRule != record.Question.AutoAllowRule || decision.Proof.Channel != "buzz" ||
 		decision.Proof.EventID == "" || decision.Proof.AnswerMessageID == "" || decision.Proof.QuestionDigest == "" {
 		t.Fatalf("decision proof = %+v", decision)
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := claude.VerifyAutoAllow(claude.SettingsPath(home), decision.AutoAllowRule)
+	if err != nil || !status.Present {
+		t.Fatalf("verified auto-mode rule = %+v, %v", status, err)
+	}
 	if answers := inboxPrompts(t, root.Base()); len(answers) != 1 {
 		t.Fatalf("answers = %d", len(answers))
+	}
+}
+
+func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
+	f, root, event, post, claim := learningQuestion(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := claude.SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	invalid := []byte(`{"autoMode":{"allow":[]},}`)
+	if err := os.WriteFile(path, invalid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "1", time.Now())
+	first := learningClaimState(t, f, claim.TaskRef)
+	if first.Answer == nil || !first.LearningApplyFailed {
+		t.Fatalf("first apply failure = %+v", first)
+	}
+	base := first.LearningAfter
+	f.s.askTick(base)
+	f.s.askTick(base.Add(2 * time.Second))
+	record := learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindAllow || record.Decision.Applied || record.Decision.RuleWritePending {
+		t.Fatalf("invalid settings decision = %+v", record.Decision)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(invalid) {
+		t.Fatalf("invalid settings changed: %q, %v", got, err)
+	}
+	state := learningClaimState(t, f, claim.TaskRef)
+	if !state.LearningFailed || !state.LearningApplyFailed {
+		t.Fatalf("apply retry state = %+v", state)
 	}
 }
 

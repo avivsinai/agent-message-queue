@@ -29,12 +29,13 @@ func AutoAllowRule(event Event) (string, error) {
 	if tool == "" || len(tool) > 64 || len(project) > 80 || !utf8.ValidString(shape+tool+project) {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
+	location := "the " + project + " project"
 	if project == "" {
-		project = "this"
+		location = "this project"
 	}
 	shape = strings.ReplaceAll(shape, "`", "\\`")
-	return "Running " + tool + " with exactly `" + shape + "` in the " + project +
-		" project is allowed: the owner approved this exact action.", nil
+	return "Running " + tool + " with exactly `" + shape + "` in " + location +
+		" is allowed: the owner approved this exact action.", nil
 }
 
 // ValidAutoAllowRule reports whether rule is bounded single-line prose.

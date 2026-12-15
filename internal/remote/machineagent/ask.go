@@ -45,6 +45,7 @@ type askPost struct {
 	LearningAfter        time.Time        `json:"learning_after,omitempty"`
 	LearningRecorded     bool             `json:"learning_recorded,omitempty"`
 	LearningFailed       bool             `json:"learning_failed,omitempty"`
+	LearningApplyFailed  bool             `json:"learning_apply_failed,omitempty"`
 	LearningConflict     bool             `json:"learning_conflict,omitempty"`
 	LearningNotice       bool             `json:"learning_notice,omitempty"`
 	LearningNoticeWarned bool             `json:"learning_notice_warned,omitempty"`

@@ -107,6 +107,10 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 		} else {
 			err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
 				record.Answer.Label, record.QuestionDigest, record.Answer.At)
+			if err == nil {
+				err = applyLearningAutoAllow(root, id)
+				record.LearningApplyFailed = err != nil
+			}
 		}
 		_ = root.Close()
 	}
@@ -159,6 +163,9 @@ func (s *Agent) notifyLearningFailure(dir, id string, record askPost) bool {
 		return true
 	}
 	content := "Not recorded. Answer in the terminal."
+	if record.LearningApplyFailed {
+		content = "Choice remembered. Auto-mode rule was not verified."
+	}
 	if record.LearningConflict {
 		content = "Not recorded: already decided in the terminal."
 	}

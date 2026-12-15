@@ -25,6 +25,7 @@ func runPermissions(args []string) error {
 			"list":   "amq permissions list [--json]",
 			"show":   "amq permissions show [--json] <key>",
 			"decide": "amq permissions decide <key> block",
+			"forget": "amq permissions forget <key>",
 			"reset":  "amq permissions reset",
 		}[args[0]]
 		if usage == "" {
@@ -42,6 +43,8 @@ func runPermissions(args []string) error {
 		return runPermissionsShow(args[1:])
 	case "decide":
 		return runPermissionsDecide(args[1:])
+	case "forget":
+		return runPermissionsForget(args[1:])
 	case "reset":
 		return runPermissionsReset(args[1:])
 	default:
@@ -220,6 +223,25 @@ func runPermissionsShow(args []string) error {
 	fmt.Printf("%s\n%s\n%s\n%s\n", record.Key, record.Status, permissionSources(record.Sources), record.Event.Shape)
 	if record.Decision != nil {
 		fmt.Printf("decision: %s at %s by %s\n", record.Decision.Kind, record.Decision.At.UTC().Format(time.RFC3339), record.Decision.Proof.Channel)
+		if record.Decision.AutoAllowRule != "" {
+			fmt.Printf("auto-mode rule: %s\n", record.Decision.AutoAllowRule)
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			status, err := claude.VerifyAutoAllow(claude.SettingsPath(home), record.Decision.AutoAllowRule)
+			if err != nil {
+				return fmt.Errorf("verify auto-mode rule: %w", err)
+			}
+			switch {
+			case !status.Present:
+				fmt.Println("auto-mode: exact rule is not present in user settings")
+			case record.Event.Tool == "Bash" && status.ClassifyAllShell:
+				fmt.Println("auto-mode: exact rule verified; Bash allow is suspended by autoMode.classifyAllShell")
+			default:
+				fmt.Println("auto-mode: exact rule verified in user settings; classifier not run")
+			}
+		}
 	}
 	return nil
 }
@@ -273,6 +295,60 @@ func runPermissionsDecide(args []string) error {
 		return nil
 	}
 	fmt.Printf("Recorded block for %s\n", record.Key)
+	return nil
+}
+
+func runPermissionsForget(args []string) error {
+	if len(args) != 1 {
+		return UsageError("usage: amq permissions forget <key>")
+	}
+	if err := ownerproof.GuardWrite(os.Getenv(envRoot), thread.HumanHandle); err != nil {
+		return err
+	}
+	store, err := openPermissionsStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	key := permlearn.PatternKey(args[0])
+	record, err := store.Show(key)
+	if err != nil {
+		return err
+	}
+	if record.Decision == nil || record.Decision.Kind != permlearn.KindAllow || record.Decision.AutoAllowRule == "" {
+		return fmt.Errorf("%s has no applied auto-mode rule", key)
+	}
+	decision := *record.Decision
+	if !decision.Applied && !decision.RuleWritePending {
+		fmt.Printf("Auto-mode rule already forgotten for %s\n", key)
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	path := claude.SettingsPath(home)
+	if !decision.RuleAdded {
+		if err := store.ForgetAutoAllow(key, decision.AutoAllowRule); err != nil {
+			return err
+		}
+		fmt.Printf("Rule was already present; left unchanged for %s\n", key)
+		return nil
+	}
+	if _, err := claude.RemoveAutoAllow(path, decision.AutoAllowRule); err != nil {
+		return err
+	}
+	status, err := claude.VerifyAutoAllow(path, decision.AutoAllowRule)
+	if err != nil {
+		return err
+	}
+	if status.Present {
+		return fmt.Errorf("auto-mode rule is still present after removal")
+	}
+	if err := store.ForgetAutoAllow(key, decision.AutoAllowRule); err != nil {
+		return err
+	}
+	fmt.Printf("Removed auto-mode rule for %s\n", key)
 	return nil
 }
 

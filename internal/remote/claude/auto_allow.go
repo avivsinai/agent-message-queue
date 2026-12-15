@@ -68,19 +68,10 @@ func ensureAutoAllow(path, rule string, beforeWrite func(added bool) error, befo
 			if present {
 				return nil
 			}
-			if beforeRecheck != nil {
-				if err := beforeRecheck(); err != nil {
-					return err
-				}
-			}
-			current, err := readAutoModeSnapshot(path)
-			if err != nil {
-				return err
-			}
-			if !sameAutoModeSnapshot(snapshot, current) {
+			err = writeAutoModeSnapshot(snapshot, edited, beforeRecheck)
+			if errors.Is(err, errAutoModeSettingsChanged) {
 				continue
 			}
-			_, err = fsq.WriteFileAtomicFollowLinks(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), edited, snapshot.perm)
 			return err
 		}
 		return fmt.Errorf("auto-mode settings changed during every write attempt")
@@ -107,14 +98,10 @@ func RemoveAutoAllow(path, rule string) (removed bool, err error) {
 			if !present {
 				return nil
 			}
-			current, err := readAutoModeSnapshot(path)
-			if err != nil {
-				return err
-			}
-			if !sameAutoModeSnapshot(snapshot, current) {
+			err = writeAutoModeSnapshot(snapshot, edited, nil)
+			if errors.Is(err, errAutoModeSettingsChanged) {
 				continue
 			}
-			_, err = fsq.WriteFileAtomicFollowLinks(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), edited, snapshot.perm)
 			removed = err == nil
 			return err
 		}
@@ -208,6 +195,30 @@ func readAutoModeSnapshot(path string) (autoModeSnapshot, error) {
 	}
 	snapshot.data, snapshot.info, snapshot.perm = data, info, info.Mode().Perm()
 	return snapshot, nil
+}
+
+var errAutoModeSettingsChanged = errors.New("auto-mode settings changed before rename")
+
+func writeAutoModeSnapshot(snapshot autoModeSnapshot, data []byte, beforeRecheck func() error) error {
+	if !json.Valid(data) {
+		return fmt.Errorf("internal error: invalid auto-mode settings edit")
+	}
+	_, err := fsq.WriteFileAtomicFollowLinksChecked(filepath.Dir(snapshot.resolved), filepath.Base(snapshot.resolved), data, snapshot.perm, func() error {
+		if beforeRecheck != nil {
+			if err := beforeRecheck(); err != nil {
+				return err
+			}
+		}
+		current, err := readAutoModeSnapshot(snapshot.path)
+		if err != nil {
+			return err
+		}
+		if !sameAutoModeSnapshot(snapshot, current) {
+			return errAutoModeSettingsChanged
+		}
+		return nil
+	})
+	return err
 }
 
 func sameAutoModeSnapshot(before, after autoModeSnapshot) bool {
@@ -354,8 +365,5 @@ func insertJSONBytes(data []byte, offset int, addition []byte) []byte {
 	edited = append(edited, data[:offset]...)
 	edited = append(edited, addition...)
 	edited = append(edited, data[offset:]...)
-	if !json.Valid(edited) {
-		panic("internal error: invalid settings edit")
-	}
 	return edited
 }

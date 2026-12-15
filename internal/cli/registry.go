@@ -70,6 +70,7 @@ func init() {
 				{Name: "list", Summary: "List permission-learning records"},
 				{Name: "show", Summary: "Show one permission-learning record"},
 				{Name: "decide", Summary: "Record an owner-terminal block decision"},
+				{Name: "forget", Summary: "Remove an AMQ-added auto-mode allow rule"},
 				{Name: "reset", Summary: "Preserve and reset permission-learning state"},
 			},
 		},
