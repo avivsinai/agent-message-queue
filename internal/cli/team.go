@@ -3,12 +3,23 @@ package cli
 import (
 	"errors"
 	"flag"
+	"fmt"
 	iofs "io/fs"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
+
+type teamLifecycleResult struct {
+	Schema      string `json:"schema"`
+	Name        string `json:"name"`
+	Wanted      string `json:"wanted"`
+	RecordState string `json:"record_state"`
+	Outcome     string `json:"outcome"`
+	Reason      string `json:"reason,omitempty"`
+}
 
 func runTeam(args []string) error {
 	if len(args) == 0 || isHelp(args[0]) {
@@ -17,8 +28,12 @@ func runTeam(args []string) error {
 	switch args[0] {
 	case "declare":
 		return runTeamDeclare(args[1:])
+	case "list":
+		return runTeamList(args[1:])
 	case "close":
-		return runTeamClose(args[1:])
+		return runTeamLifecycle("closed", args[1:])
+	case "open":
+		return runTeamLifecycle("open", args[1:])
 	default:
 		return formatUnknownSubcommand("team", args[0])
 	}
@@ -61,54 +76,139 @@ func resolveTeamSession(common *commonFlags, session string) (string, string, er
 	return root, base, nil
 }
 
-func runTeamClose(args []string) error {
-	fs := flag.NewFlagSet("team close", flag.ContinueOnError)
-	common := addCommonFlags(fs)
-	usage := usageWithFlags(fs, "amq team close [options] <session>",
-		"Close a declared team record without touching harnesses or launch state.",
-		"Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.",
-		"A launched record must use amq launch close --session <session>.")
-	if handled, err := parseFlagsAllowPositionals(fs, args, usage); handled || err != nil {
-		return err
-	}
-	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return UsageError("amq team close requires exactly one session name")
-	}
-	session := fs.Arg(0)
-	if err := guardTeamRecordOwner(common.Root, common.Me, "amq team close"); err != nil {
-		return err
-	}
+func resolveTeamRecordBase(common *commonFlags, session string) (string, error) {
 	_, base, err := resolveTeamSession(common, session)
 	if err != nil && GetExitCode(err) == ExitNotFound {
-		// Closing an existing declaration must not require its child folder.
-		// Re-resolve only the base through the same pins and owner context.
-		var root string
-		root, _, err = resolveMailboxRoot(common, "")
-		if err == nil {
-			err = guardMailboxContext("team", root, false, false, common.rootExplicit())
+		root, _, resolveErr := resolveMailboxRoot(common, "")
+		if resolveErr == nil {
+			resolveErr = guardMailboxContext("team", root, false, false, common.rootExplicit())
 		}
-		if err == nil {
-			base, err = sessionBaseRoot(root)
+		if resolveErr == nil {
+			base, resolveErr = sessionBaseRoot(root)
 		}
+		err = resolveErr
 	}
-	if err != nil {
+	return base, err
+}
+
+func runTeamList(args []string) error {
+	fs := flag.NewFlagSet("team list", flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	usage := usageWithFlags(fs, "amq team list [--json]", "List valid and skipped team records without reading mail.")
+	if handled, err := parseFlags(fs, args, usage); err != nil || handled {
 		return err
 	}
-	record, err := team.CloseDeclaredRecord(base, session)
-	if errors.Is(err, iofs.ErrNotExist) {
-		return NotFoundError("team record for session %q not found", session)
+	if fs.NArg() != 0 {
+		return UsageError("team list accepts no positional arguments")
 	}
-	if errors.Is(err, team.ErrRecordExists) || errors.Is(err, team.ErrRecordUnreadable) {
-		return ActionRequiredError("%v", err)
-	}
+	listing, err := team.ReadAll(baseRootOf(resolveRoot(common.Root)))
 	if err != nil {
 		return err
 	}
 	if common.JSON {
+		return writeJSON(os.Stdout, listing)
+	}
+	for _, record := range listing.Teams {
+		if err := writeStdoutLine(record.Name + "\t" + record.State); err != nil {
+			return err
+		}
+	}
+	for _, skipped := range listing.Skipped {
+		if err := writeStdoutLine(skipped.Name + "\tskipped\t" + skipped.Reason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runTeamClose(args []string) error {
+	return runTeamLifecycle("closed", args)
+}
+
+func runTeamLifecycle(want string, args []string) error {
+	operation := "open"
+	if want == "closed" {
+		operation = "close"
+	}
+	fs := flag.NewFlagSet("team "+operation, flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	usage := usageWithFlags(fs, "amq team "+operation+" [options] NAME [--json]",
+		"Change one declared team record's lifecycle state.",
+		"Only an unmarked owner terminal may write.",
+		"Launched teams keep their launch-owned lifecycle; use amq launch close.")
+	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil || handled {
+		return err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return UsageError("team %s requires exactly one NAME", operation)
+	}
+	name := fs.Arg(0)
+	if err := validateSessionName(name); err != nil {
+		return UsageError("team name: %v", err)
+	}
+	result := teamLifecycleResult{Schema: "amq/team-lifecycle/v1", Name: name, Wanted: want, Outcome: "action_required"}
+	finish := func(err error) error {
+		if common.JSON {
+			if writeErr := writeJSON(os.Stdout, result); writeErr != nil {
+				return writeErr
+			}
+		}
+		return err
+	}
+	if err := guardTeamRecordOwner(common.Root, common.Me, "amq team "+operation); err != nil {
+		result.Reason = err.Error()
+		return finish(err)
+	}
+	root, err := resolveTeamRecordBase(common, name)
+	if err != nil {
+		result.Reason = err.Error()
+		return finish(err)
+	}
+	record, err := team.ReadRecord(root, name)
+	if err := teamRecordError(name, err); err != nil {
+		result.Reason = err.Error()
+		return finish(err)
+	}
+	result.RecordState = record.State
+	if record.Origin != team.OriginDeclared {
+		result.Reason = fmt.Sprintf("this team was launched; use amq launch close --session %s", name)
+		return finish(errors.New(result.Reason))
+	}
+	var updated team.Record
+	if want == "closed" {
+		updated, err = team.CloseDeclaredRecord(root, name)
+	} else {
+		updated, err = team.Transition(root, name, want, record.SubjectDigest, time.Now())
+	}
+	if err := teamRecordError(name, err); err != nil {
+		result.Reason = err.Error()
+		return finish(err)
+	}
+	action := "opened"
+	message := "Opened "
+	if want == "closed" {
+		action = "closed"
+		message = "Closed "
+	}
+	if common.JSON {
 		return writeJSON(os.Stdout, map[string]any{
-			"schema": "amq/team-record/v1", "action": "closed", "session": record.Session,
-			"origin": record.Origin, "state": record.State, "created_utc": record.CreatedUTC, "closed_utc": record.ClosedUTC,
+			"schema": "amq/team-lifecycle/v1", "action": action, "session": updated.Session,
+			"origin": updated.Origin, "state": updated.State, "created_utc": updated.CreatedUTC, "closed_utc": updated.ClosedUTC,
 		})
 	}
-	return writeStdoutLine("Closed " + session + ". Declared model history is unchanged.")
+	return writeStdoutLine(message + name + ". Declared model history is unchanged.")
+}
+
+// teamRecordError keeps the record outcomes of the declared close: a missing
+// record is NotFound, an unreadable or conflicting one needs owner action.
+func teamRecordError(name string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, iofs.ErrNotExist):
+		return NotFoundError("team record for session %q not found", name)
+	case errors.Is(err, team.ErrRecordExists), errors.Is(err, team.ErrRecordUnreadable), errors.Is(err, team.ErrRecordConflict):
+		return ActionRequiredError("%v", err)
+	}
+	return err
 }

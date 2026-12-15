@@ -48,7 +48,9 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq team declare](#amq-team-declare)
+- [amq team list](#amq-team-list)
 - [amq team close](#amq-team-close)
+- [amq team open](#amq-team-open)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
 - [amq instruction answer](#amq-instruction-answer)
@@ -311,7 +313,9 @@ amq team - Record existing and managed teams
 
 Subcommands:
   declare  Declare an existing fleet's seats and models
+  list     List valid and skipped team records
   close    Close a declared team record without touching agents
+  open     Open a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -1593,16 +1597,58 @@ Options:
         Working-directory fallback as HANDLE=PATH
 ```
 
+## amq team list
+
+```text
+$ amq team list --help
+Usage:
+  amq team list [--json]
+
+List valid and skipped team records without reading mail.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
 ## amq team close
 
 ```text
 $ amq team close --help
 Usage:
-  amq team close [options] <session>
+  amq team close [options] NAME [--json]
 
-Close a declared team record without touching harnesses or launch state.
-Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
-A launched record must use amq launch close --session <session>.
+Change one declared team record's lifecycle state.
+Only an unmarked owner terminal may write.
+Launched teams keep their launch-owned lifecycle; use amq launch close.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq team open
+
+```text
+$ amq team open --help
+Usage:
+  amq team open [options] NAME [--json]
+
+Change one declared team record's lifecycle state.
+Only an unmarked owner terminal may write.
+Launched teams keep their launch-owned lifecycle; use amq launch close.
 
 Options:
   -json

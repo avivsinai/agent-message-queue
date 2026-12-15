@@ -1,6 +1,7 @@
 package team
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 // readNamedRecord reads only the selected team's record. Other record errors
@@ -143,6 +145,89 @@ func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
 		return fmt.Errorf("%w: session %s has a launch binding that amq launch close cannot retire; declare the fleet in a new session", ErrLaunchBindingExists, session)
 	}
 	return fmt.Errorf("%w: session %s has a validated launch binding; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
+}
+
+// ErrRecordConflict preserves a record whose lifecycle identity changed.
+var ErrRecordConflict = errors.New("team record lifecycle conflict")
+
+// Transition changes only lifecycle fields under the records lock. Unknown
+// schema-1 fields survive so newer producers do not lose data on a rewrite.
+func Transition(rootPath, name, want, subjectDigest string, now time.Time) (Record, error) {
+	if err := validName(name); err != nil {
+		return Record{}, err
+	}
+	if want != "open" && want != "closed" {
+		return Record{}, fmt.Errorf("%w: invalid transition to %s", ErrRecordConflict, want)
+	}
+	if now.IsZero() {
+		return Record{}, errors.New("team lifecycle time is required")
+	}
+	root, err := openBaseRoot(rootPath)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.ReadRegularNoFollow("meta/config.json"); err != nil {
+		return Record{}, fmt.Errorf("team root is not initialized: %w", err)
+	}
+	layer, teams, err := openTeamDirs(root, false)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = layer.Close() }()
+	defer func() { _ = teams.Close() }()
+	var updated Record
+	err = withRecordsLock(teams, func() error {
+		stored, raw, err := readRecordRaw(teams, name+".json")
+		if err != nil {
+			return err
+		}
+		if stored.Origin == OriginLaunched {
+			if err := launchapi.ValidateDigest(subjectDigest); err != nil {
+				return fmt.Errorf("%w: invalid launch subject", ErrRecordConflict)
+			}
+		}
+		if stored.Name != name || stored.SubjectDigest != subjectDigest {
+			return fmt.Errorf("%w: team %s identity changed", ErrRecordConflict, name)
+		}
+		if stored.State == want {
+			updated = stored
+			return nil
+		}
+		updated = stored
+		updated.State = want
+		var document map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &document); err != nil {
+			return err
+		}
+		document["state"], _ = json.Marshal(want)
+		if want == "closed" {
+			updated.ClosedUTC = now.UTC().Truncate(time.Second).Format(time.RFC3339)
+			document["closed_utc"], _ = json.Marshal(updated.ClosedUTC)
+		} else {
+			updated.ClosedUTC = ""
+			delete(document, "closed_utc")
+		}
+		if err := updated.validate(); err != nil {
+			return fmt.Errorf("invalid team record: %w", err)
+		}
+		if err := updated.validateCurrentModels(); err != nil {
+			return fmt.Errorf("invalid team record: %w", err)
+		}
+		data, err := json.MarshalIndent(document, "", "  ")
+		if err != nil {
+			return err
+		}
+		if len(data)+1 > maxRecordBytes {
+			return errors.New("team record exceeds 256 KiB")
+		}
+		_, err = teams.WriteFileAtomic(".", name+".json", append(data, '\n'), 0o600)
+		return err
+	})
+	if err != nil {
+		return Record{}, err
+	}
+	return updated, nil
 }
 
 // CloseDeclaredRecord closes only an unconfirmed declaration. It does not

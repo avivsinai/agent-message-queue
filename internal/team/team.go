@@ -173,23 +173,28 @@ func ReadAll(rootPath string) (ListResult, error) {
 }
 
 func readRecord(teams *fsq.DeliveryRoot, name string) (Record, error) {
+	record, _, err := readRecordRaw(teams, name)
+	return record, err
+}
+
+func readRecordRaw(teams *fsq.DeliveryRoot, name string) (Record, []byte, error) {
 	file, _, err := teams.OpenRegularNoFollow(name)
 	if err != nil {
-		return Record{}, err
+		return Record{}, nil, err
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
 	if err != nil {
-		return Record{}, err
+		return Record{}, nil, err
 	}
 	if len(data) > maxRecordBytes {
-		return Record{}, fmt.Errorf("%w: team record exceeds 256 KiB", ErrRecordUnreadable)
+		return Record{}, nil, fmt.Errorf("%w: team record exceeds 256 KiB", ErrRecordUnreadable)
 	}
 	record, err := decodeRecord(data)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w: %v", ErrRecordUnreadable, err)
+		return Record{}, nil, fmt.Errorf("%w: %v", ErrRecordUnreadable, err)
 	}
-	return record, nil
+	return record, data, nil
 }
 
 func decodeRecord(data []byte) (Record, error) {
