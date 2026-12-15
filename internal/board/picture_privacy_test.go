@@ -85,13 +85,13 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	}
 	for _, summary := range []string{
 		"Choose [image: agents/alice/remote-fi…",
-		"[image: /Users/zz/a",
-		`[image: C:\Users\John…`,
+		"[image: /private/zz/a",
+		`[image: C:\queue\John…`,
 	} {
 		compact := (Snapshot{Messages: map[string]Message{"compact": {
 			Derived: &MessageDerived{Summary: summary},
 		}}}).publicPictureView().Messages["compact"].Derived.Summary
-		if strings.Contains(compact, "[image:") || strings.Contains(compact, "remote-fi") || strings.Contains(compact, "/Users/") || strings.Contains(compact, `C:\Users`) || !strings.Contains(compact, "[picture attached]") {
+		if strings.Contains(compact, "[image:") || strings.Contains(compact, "remote-fi") || strings.Contains(compact, "/private/") || strings.Contains(compact, `C:\queue`) || !strings.Contains(compact, "[picture attached]") {
 			t.Fatalf("compact summary leaked an ambiguous fragment: %q", compact)
 		}
 	}
