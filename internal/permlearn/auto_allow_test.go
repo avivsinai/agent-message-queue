@@ -273,6 +273,23 @@ func TestAutoAllowLongRootStillPublishesRememberOnlyQuestion(t *testing.T) {
 	}
 }
 
+func TestExactAnalysisPrefixRequiresWholeRawSegment(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		exact   bool
+	}{
+		{command: "go test", exact: true},
+		{command: "go test ./..."},
+		{command: "sudo make test"},
+		{command: "git fetch > out"},
+	} {
+		analysis := analyzeCommand("Bash", "", "", tc.command)
+		if got := exactAnalysisPrefix(tc.command, analysis); got != tc.exact {
+			t.Fatalf("command %q prefix exactness = %t", tc.command, got)
+		}
+	}
+}
+
 func TestAutoAllowEligibilityUsesOriginalCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
