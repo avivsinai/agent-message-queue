@@ -110,7 +110,7 @@ posts no option-less copy of a pi prompt beside it.
 
 ## Owner terminal evidence
 
-Pi owner-input capture is [not supported yet](https://github.com/avivsinai/agent-message-queue/issues/2484); ordinary typed input continues to the agent unchanged.
+After the owner enables capture for this exact Pi terminal with `amq instruction configure`, observed TUI input is observed through the existing owner-instruction evidence channel. One fixed sidecar helper, never resolved through `PATH`, consents its exact-binding connection with a metadata-only probe and then signals `ready`. The bridge rechecks its same live generation and native session before writing exact words to that helper’s private stdin. Teardown or rebinding cancels the helper before any later write. Capture is asynchronous and fail-open for Pi input: disabled capture, a missing TUI binding, helper errors, and timeouts leave the input unchanged. Pre-submit refusal saves no evidence; a post-submit timeout has an unknown evidence outcome. Extension input and injected wake text are not observed TUI input.
 
 ## Doorbell guard
 

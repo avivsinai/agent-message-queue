@@ -303,6 +303,9 @@ func TestForgeStateChangesAsk(t *testing.T) {
 		{"gh pr review 42 -ab 'good'", "pr_approve"},
 		{"glab mr -R o/r merge 1", "mr_merge"},
 		{"glab mr --repo=o/r merge 1", "mr_merge"},
+		{"glab -R o/r mr merge 1", "mr_merge"},
+		{"glab --repo o/r mr merge 1", "mr_merge"},
+		{"glab --repo=o/r mr merge 1", "mr_merge"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
