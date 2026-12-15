@@ -269,7 +269,11 @@ func (s Snapshot) prepareCoders(m *Model) {
 			if row.modelDisplay == "" && row.ObservedModel != nil {
 				row.modelDisplay = modelLabelText(row.ObservedModel.Model)
 			}
-			recordFallback = true
+			recordFallback = recordErr == nil
+			continue
+		}
+		if m.UsageState == UsageOff {
+			row.modelDisplay = modelLabelText(row.ModelAlias)
 			continue
 		}
 		row.modelDisplay = DeclaredModelLabel(row.ModelAlias, row.ObservedModel)

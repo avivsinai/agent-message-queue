@@ -680,13 +680,14 @@ a subject and timestamp, never a body. The columns are Coder, Model, Team,
 State and Last message to its team lead. Coders is read-only. Configured Team
 or Floor links stay inside the same page.
 
-Team and Coders HTML and text use the same model label for every lead, coder
+Team member cards and Coders rows use the same model label for every lead, coder
 and consultant. A declaration with no observation shows `<declared> requested ·
 not yet reported`; a matching observation shows the plain declaration; a
 different observation shows `<declared> requested · running <observed>`. An
 observation without a declaration is plain, and neither keeps the existing
-empty presentation. Each value is trimmed, cleaned, and capped at 80 runes
-with an ellipsis. JSON keeps the separate raw `model` and `observed_model`
+empty presentation. Usage-off views show plain declarations because no
+observation will arrive. Each value and the observation detail are trimmed,
+cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw `model` and `observed_model`
 fields without a derived display duplicate. If a team record is unreadable,
 roster models stay plain and the face explains that declaration status is
 unavailable.

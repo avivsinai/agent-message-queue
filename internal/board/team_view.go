@@ -191,7 +191,7 @@ func (s Snapshot) fillTeam(m *Model) {
 				out.Sessions[i].Agents[j].ObservedModel = &observed
 			}
 		}
-		updateSeatModelLabels(&out.Sessions[i])
+		updateSeatModelLabels(&out.Sessions[i], m.UsageState)
 	}
 	m.TeamPage = out
 	m.TeamPage.Org = buildTeamOrg(*m)
@@ -199,10 +199,10 @@ func (s Snapshot) fillTeam(m *Model) {
 
 const teamRecordFallbackNote = "Team record unreadable; showing roster models without declaration status."
 
-func updateSeatModelLabels(page *TeamSessionPage) {
+func updateSeatModelLabels(page *TeamSessionPage, usageState string) {
 	for i := range page.Agents {
 		agent := &page.Agents[i]
-		if page.RecordReadError {
+		if page.RecordReadError || usageState == UsageOff {
 			agent.modelDisplay = modelLabelText(agent.Model)
 			if agent.modelDisplay == "" && agent.ObservedModel != nil {
 				agent.modelDisplay = modelLabelText(agent.ObservedModel.Model)

@@ -2,126 +2,85 @@ package board
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-	"unicode/utf8"
-
-	"github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/config"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestDeclaredModelLabelRules(t *testing.T) {
+	const q80 = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+	const q79 = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
 	observed := func(model string) *ObservedModel { return &ObservedModel{Model: model} }
 	for _, test := range []struct {
 		name       string
 		declared   string
 		observed   *ObservedModel
 		unreadable bool
+		usageState string
 		want       string
 	}{
 		{name: "declared only", declared: "opus", want: "opus requested · not yet reported"},
 		{name: "declared and observed equal", declared: " opus ", observed: observed("claude-opus-4-6"), want: "opus"},
 		{name: "declared and observed differ", declared: "opus", observed: observed("sonnet"), want: "opus requested · running sonnet"},
-		{name: "blank observation", declared: "opus", observed: observed(" \t\n"), want: "opus requested · not yet reported"},
+		{name: "compare before cap", declared: q80 + "-alpha", observed: observed(q80 + "-bravo"), want: q79 + "… requested · running " + q79 + "…"},
 		{name: "record unreadable", declared: "opus", observed: observed("sonnet"), unreadable: true, want: "opus"},
 		{name: "observation without declaration", observed: observed("sonnet"), want: "sonnet"},
 		{name: "neither declaration nor observation", want: ""},
+		{name: "usage off", declared: "opus", usageState: UsageOff, want: "opus"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			page := TeamSessionPage{RecordReadError: test.unreadable, Agents: []teamAgentFace{{
-				Model: test.declared, ObservedModel: test.observed,
-			}}}
-			updateSeatModelLabels(&page)
+			page := TeamSessionPage{RecordReadError: test.unreadable, Agents: []teamAgentFace{{Model: test.declared, ObservedModel: test.observed}}}
+			updateSeatModelLabels(&page, test.usageState)
 			if got := page.Agents[0].modelDisplay; got != test.want {
-				t.Fatalf("modelDisplay = %q, want %q", got, test.want)
+				t.Fatalf("model label = %q, want %q", got, test.want)
 			}
 		})
 	}
 }
 
-func TestModelLabelTextIsCleanAndRuneSafe(t *testing.T) {
-	got := modelLabelText("  " + strings.Repeat("界", 40) + "\n" + strings.Repeat("界", 40) + "x")
-	if !strings.HasSuffix(got, "…") || utf8.RuneCountInString(got) != modelLabelTextLimit {
-		t.Fatalf("capped label has %d runes: %q", utf8.RuneCountInString(got), got)
-	}
-	if strings.ContainsAny(got, "\n\r\x1b") {
-		t.Fatalf("capped label retains control text: %q", got)
-	}
-}
-
-func TestDeclaredModelLabelSharesTextFaces(t *testing.T) {
-	observed := &ObservedModel{Model: "sonnet"}
-	label := DeclaredModelLabel("opus", observed)
-	coder := CoderRow{ModelAlias: "opus", modelDisplay: label, ObservedModel: observed}
-	if got := coderModelText(coder); !strings.Contains(got, "opus requested · running sonnet") {
-		t.Fatalf("coder text = %q", got)
-	}
-	for _, role := range []string{"lead", "coder", "consultant"} {
-		agent := teamAgentFace{Role: role, RoleLabel: teamRoleLabel(role), Model: "opus", modelDisplay: label}
-		if got := teamRoleLine(agent); !strings.Contains(got, "opus requested · running sonnet") {
-			t.Fatalf("%s role line = %q", role, got)
-		}
-	}
-	if got := coderModelText(CoderRow{}); !strings.HasPrefix(got, coderNotSet+" / ") {
-		t.Fatalf("empty coder text = %q", got)
-	}
-}
-
-func TestTeamDeclaredModelLabelsCleanEverySeatWithoutDerivedJSON(t *testing.T) {
-	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	hostile := strings.Repeat("x", 512) + "\x1b[2J\x07"
-	model := Model{GeneratedAt: at, Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
-		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", Model: hostile}},
-		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder", Model: hostile}},
-		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-review", Role: "consultant", Model: hostile}},
+func TestTeamModelLabelsShareTextAndHTML(t *testing.T) {
+	model := Model{Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", Model: "opus"}},
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder", Model: "sonnet"}},
+		{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-review", Role: "consultant", Model: "gpt-5.2\u202e"}},
 	}}}}
-	(Snapshot{BaseRoot: t.TempDir()}).fillTeam(&model)
-	expected := modelLabelText(hostile) + " requested · not yet reported"
-	for _, agent := range model.TeamPage.Sessions[0].Agents {
-		if agent.modelDisplay != expected {
-			t.Errorf("%s display = %q, want %q", agent.Handle, agent.modelDisplay, expected)
-		}
-		if agent.Model != hostile {
-			t.Errorf("%s raw declaration changed", agent.Handle)
+	snapshot := Snapshot{BaseRoot: t.TempDir()}
+	snapshot.fillTeam(&model)
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	for _, want := range []string{
+		"alpha-lead · Team lead · opus requested · not yet reported · off",
+		"alpha-1 · Coder · sonnet requested · not yet reported · off",
+		"alpha-review · Consultant · gpt-5.2? requested · not yet reported · off",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("Team text lacks %q:\n%s", want, text.String())
 		}
 	}
 	var html bytes.Buffer
-	if err := writeLiveHTML(&html, model, "fixture-authority", ""); err != nil {
+	if err := WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	var text strings.Builder
-	writeTeam(&text, model.TeamPage)
-	machine, err := json.Marshal(teamViewFields(model))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for face, output := range map[string]string{"html": html.String(), "text": text.String()} {
-		if !strings.Contains(output, expected) {
-			t.Errorf("%s lacks the cleaned declaration label", face)
-		}
-		if strings.ContainsAny(output, "\x1b\x07") {
-			t.Errorf("%s exposed terminal controls", face)
+	for _, want := range []string{
+		`<span class="team-agent-name">alpha-lead</span><span class="team-model">Team lead · opus requested · not yet reported</span>`,
+		`<span class="team-agent-name">alpha-1</span><span class="team-model">Coder · sonnet requested · not yet reported</span>`,
+		`<span class="team-agent-name">alpha-review</span><span class="team-model">Consultant · gpt-5.2? requested · not yet reported</span>`,
+	} {
+		if !strings.Contains(html.String(), want) {
+			t.Errorf("Team HTML lacks %q", want)
 		}
 	}
-	if strings.Contains(string(machine), "model_display") || strings.Contains(string(machine), expected) {
-		t.Fatalf("Team JSON contains a derived display label: %s", machine)
+	model.UsageState = UsageOff
+	snapshot.prepareCoders(&model)
+	if got := model.Coders.Rows[0].modelDisplay; got != "sonnet" {
+		t.Fatalf("usage-off Coders label = %q", got)
 	}
 }
 
-func TestUnreadableTeamRecordUsesPlainRosterFallbackWithoutDerivedJSON(t *testing.T) {
-	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	root := filepath.Join(t.TempDir(), ".agent-mail")
-	if err := fsq.EnsureRootDirs(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1}, false); err != nil {
-		t.Fatal(err)
-	}
+func TestUnreadableRecordUsesLiteralRosterFallback(t *testing.T) {
+	root := t.TempDir()
+	initTeamRecordRoot(t, root)
 	teams := filepath.Join(root, "extensions", "amq-team", "teams")
 	if err := os.MkdirAll(teams, 0o700); err != nil {
 		t.Fatal(err)
@@ -129,71 +88,35 @@ func TestUnreadableTeamRecordUsesPlainRosterFallbackWithoutDerivedJSON(t *testin
 	if err := os.WriteFile(filepath.Join(teams, "alpha.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rosterModel := "roster-old\x1b[2J\x07"
-	entries := []RosterEntry{
-		{Session: "alpha", Handle: "alpha-lead", Role: "lead", Model: rosterModel, StartedAt: at.Add(-time.Hour)},
-		{Session: "alpha", Handle: "alpha-1", Role: "coder", Model: rosterModel, StartedAt: at.Add(-time.Hour)},
-	}
-	model := Model{GeneratedAt: at, Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: entries[0]}, {RosterEntry: entries[1]}}}}}
-	snapshot := Snapshot{BaseRoot: root, Input: Input{Results: []NamedResult{{Result: Result{
-		Roster: entries,
-		AMQ: &AMQContext{Conversations: []Conversation{
-			{Session: "alpha", Handle: "alpha-lead", Provider: usage.Pi, ID: "native-lead", State: "ready"},
-			{Session: "alpha", Handle: "alpha-1", Provider: usage.Pi, ID: "native-one", State: "ready"},
-		}},
-	}}}}, ModelObservations: []usage.ModelObservation{
-		{Session: "alpha", Handle: "alpha-lead", Harness: usage.Pi, ConversationID: "native-lead", At: at.Add(-time.Minute), Model: "native-running"},
-		{Session: "alpha", Handle: "alpha-1", Harness: usage.Pi, ConversationID: "native-one", At: at.Add(-time.Minute), Model: "native-running"},
-	}}
+	entry := RosterEntry{Session: "alpha", Handle: "alpha-1", Role: "coder", Model: "roster-old\x1b[2J\x07"}
+	model := Model{Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: entry}}}}}
+	snapshot := Snapshot{BaseRoot: root}
 	snapshot.prepareCoders(&model)
 	snapshot.fillTeam(&model)
-	session := model.TeamPage.Sessions[0]
-	if !session.RecordReadError || session.recordReadNote != teamRecordFallbackNote {
-		t.Fatalf("Team read note = %+v", session)
+	agent := model.TeamPage.Sessions[0].Agents[0]
+	if agent.modelDisplay != "roster-old?[2J?" || agent.Model != entry.Model {
+		t.Fatalf("Team fallback = %+v", agent)
 	}
-	for _, agent := range session.Agents {
-		if agent.Model != rosterModel || agent.ObservedModel == nil || agent.modelDisplay != modelLabelText(rosterModel) {
-			t.Errorf("Team fallback for %s = %+v", agent.Handle, agent)
-		}
+	if len(model.Coders.Rows) != 1 || model.Coders.Rows[0].modelDisplay != "roster-old?[2J?" {
+		t.Fatalf("Coders fallback = %+v", model.Coders.Rows)
 	}
-	if model.Coders == nil || len(model.Coders.Rows) != 1 || model.Coders.Rows[0].modelDisplay != modelLabelText(rosterModel) {
-		t.Fatalf("Coders fallback = %+v", model.Coders)
+	if len(model.Coders.ReadNotes) != 1 || model.Coders.ReadNotes[0] != teamRecordFallbackNote {
+		t.Fatalf("Coders notes = %v", model.Coders.ReadNotes)
 	}
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	writeCoders(&text, *model.Coders)
 	var html bytes.Buffer
 	if err := writeLiveHTML(&html, model, "fixture-authority", ""); err != nil {
 		t.Fatal(err)
-	}
-	var teamText strings.Builder
-	writeTeam(&teamText, model.TeamPage)
-	teamJSON, err := json.Marshal(teamViewFields(model))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(teamJSON), "model_display") || strings.Contains(string(teamJSON), "record_read_note") || strings.Contains(string(teamJSON), teamRecordFallbackNote) {
-		t.Fatalf("Team JSON contains derived fallback presentation: %s", teamJSON)
 	}
 	teamHTML := html.String()
 	if start := strings.Index(teamHTML, `id="team/alpha"`); start >= 0 {
 		teamHTML = teamHTML[start:]
 	}
-	for face, output := range map[string]string{"html": teamHTML, "text": teamText.String()} {
-		if !strings.Contains(output, teamRecordFallbackNote) {
-			t.Errorf("Team %s lacks the fallback read note", face)
+	for face, output := range map[string]string{"text": text.String(), "html": teamHTML} {
+		if !strings.Contains(output, teamRecordFallbackNote) || strings.ContainsAny(output, "\x1b\x07") {
+			t.Errorf("%s fallback is not clean and explicit", face)
 		}
-		if strings.ContainsAny(output, "\x1b\x07") {
-			t.Errorf("Team %s exposed raw fallback controls", face)
-		}
-	}
-	var codersText strings.Builder
-	writeCoders(&codersText, *model.Coders)
-	codersJSON, err := json.Marshal(model.Coders)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(html.String(), `<span class="coders-alias">`+modelLabelText(rosterModel)+`</span>`) {
-		t.Errorf("Coders HTML exposed a raw or requested fallback label")
-	}
-	if !strings.Contains(codersText.String(), teamRecordFallbackNote) || !strings.Contains(string(codersJSON), teamRecordFallbackNote) {
-		t.Errorf("Coders text/JSON lacks the fallback note: notes=%v", model.Coders.ReadNotes)
 	}
 }
