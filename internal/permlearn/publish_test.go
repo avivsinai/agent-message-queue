@@ -603,7 +603,7 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("labels = %v", labels)
 	}
-	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
+	if message.Header.Context[format.TaskRefKey] != strings.TrimPrefix(record.Question.Thread, "permlearn/") {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])
 	}
 	hard := recordedEvent(t, "hard")

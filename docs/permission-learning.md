@@ -19,7 +19,9 @@ decision has `applied=false`.
 
 Queue-backed sessions publish a normal AMQ question. The decision-question
 flow renders its phone buttons and verifies the signed answer. Every phone question mentions the
-owner. Options come from `Offered(Class(event))`:
+owner. The thread keeps the `permlearn/` prefix and 64-hex digest.
+`context.task_ref` carries only that digest, within the board's 64-codepoint
+limit. Options come from `Offered(Class(event))`:
 
 - `Allow (remember only)`
 - `Tool (remember only)`

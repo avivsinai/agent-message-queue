@@ -161,7 +161,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		Thread: question.Thread, Subject: "Permission learning: " + string(class), Created: question.Created.UTC().Format(time.RFC3339Nano),
 		Kind: format.KindQuestion, Priority: format.PriorityNormal, Notify: format.NotifyWake, Labels: []string{"permlearn"},
 		Context: map[string]any{
-			format.TaskRefKey: question.Thread,
+			format.TaskRefKey: strings.TrimPrefix(question.Thread, "permlearn/"),
 			format.DecisionKey: format.Decision{Options: options, Recommended: LabelBlock, Blocking: false, Door: format.DoorTwoWay,
 				Why: "The choice is remembered without changing settings."},
 		},
