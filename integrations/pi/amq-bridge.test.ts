@@ -8,6 +8,13 @@ import * as path from "node:path";
 import { mock, test } from "node:test";
 import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, URGENT_STEER_LINE, registerAmqBridge } from "./amq-bridge.ts";
 
+// Pi can run without the TUI package, but approval layout tests need it.
+try {
+	import.meta.resolve("@earendil-works/pi-tui");
+} catch (cause) {
+	throw new Error("Pi approval tests require @earendil-works/pi-tui. Run npm ci --legacy-peer-deps --ignore-scripts from the repository root.", { cause });
+}
+
 mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
 	assert.equal(command, "amq");
 	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
