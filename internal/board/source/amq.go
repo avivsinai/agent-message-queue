@@ -378,7 +378,7 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 			State: projection.Lifecycle.State, Created: projection.Record.Created,
 			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
 			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
-			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode,
+			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode, Promises: projection.Lifecycle.Promises,
 		}
 		if row.Type == "" {
 			row.Type = projection.Record.Type

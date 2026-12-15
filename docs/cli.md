@@ -56,6 +56,7 @@ options not repeated here.
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
 - [amq instruction supersede](#amq-instruction-supersede)
+- [amq instruction promise](#amq-instruction-promise)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -481,6 +482,7 @@ Subcommands:
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
   supersede  Link an instruction successor through the unpinned owner terminal
+  promise    List promises and record doer due-time changes
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -1851,6 +1853,21 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -successor string
         Existing promoted successor instruction ID
+```
+
+## amq instruction promise
+
+```text
+$ amq instruction promise --help
+Usage:
+  amq instruction promise list [--instruction <id>] [--all] --json
+  amq instruction promise add <instruction-id> --expected <current-id> --text <text> --due <RFC3339> [--trigger <text>] --json
+  amq instruction promise redate <instruction-id> <number> --expected <current-id> --due <RFC3339> --reason <text> [--escalation <question-id>] --json
+  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text>] --json
+
+List shows open promises by default. Promise text stays at the owner instruction boundary.
+The reader release returns action required for add, re-date and close without writing.
+From the third re-date, --escalation names the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID.
 ```
 
 ## amq thread open

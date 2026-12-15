@@ -1243,6 +1243,11 @@ but their notification history is retained until the incident resolves.
   unpromoted, resolved, conflicted, future, and invalid-time records do not
   raise this problem. Plain owner mail keeps the existing `reply_overdue` and
   `news_overdue` rules.
+- `promise_overdue`: an open promise on a promoted instruction has reached its
+  due time. `PROMISE OVERDUE` shows only the instruction ID, promise number and
+  due time; promise text and re-date reasons stay in the owner-only instruction
+  view. The incident key is instruction ID, promise number and due. A re-date
+  produces one new notice, and a future re-date or close clears the problem.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.
