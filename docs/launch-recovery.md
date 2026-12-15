@@ -107,8 +107,12 @@ removal. Both Apply creation paths validate it under that lock and return
 The existing-child Apply path validates the same reservation before launch.
 Ordinary `AcquireLease` also validates it under the launch interlock, so direct
 reconcile and seat operations keep the fence without a surviving child fact.
-The shared team launch preflight checks the same reservation for read-only
-prepare, dry-run, resume, and board creation paths.
+It resolves the canonical child name and compares its physical identity with
+the pinned root, so a symlink alias cannot select another reservation name.
+The shared team launch preflight checks the same reservation for dry-run,
+resume, and board creation paths. Direct `launchapi.Prepare` checks it in the
+launch package and returns `session_declared` without provider execution or
+filesystem mutation.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

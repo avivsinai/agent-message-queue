@@ -93,7 +93,9 @@ so an oversized record leaves no fact, reservation, or team record. Ordinary
 child fact or team record is missing after a failed publication. The shared
 `CheckLaunchAllowed` preflight reads the same base reservation for plain
 launch, public prepare, resume and dry-run, and board owner actions. Public Apply checks the reservation before publishing a
-replacement child and before launching into an existing child.
+replacement child and before launching into an existing child. Declaration
+recommends `amq launch close` only for a valid binding whose backend and agent
+resources make it closable. Other binding state requires a new session.
 `CheckLaunchAllowed` refuses both open and closed declared records because
 this record model has no new-generation field. It does not adopt a declared
 record or remap its seats. Declared records point to the launch-owned,
