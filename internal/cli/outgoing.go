@@ -163,6 +163,47 @@ func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver
 	return deliverAt(0)
 }
 
+func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
+	type evidenceRoot struct {
+		root   *fsq.DeliveryRoot
+		refs   []string
+		source bool
+	}
+	var roots []evidenceRoot
+	add := func(root *fsq.DeliveryRoot, refs []string, source bool) {
+		if root == nil {
+			return
+		}
+		index := slices.IndexFunc(roots, func(current evidenceRoot) bool {
+			return os.SameFile(current.root.FileInfo(), root.FileInfo())
+		})
+		if index < 0 {
+			roots = append(roots, evidenceRoot{root: root, refs: slices.Clone(refs), source: source})
+			return
+		}
+		roots[index].refs = append(roots[index].refs, refs...)
+		roots[index].source = roots[index].source || source
+	}
+	add(m.sourceFS, nil, true)
+	if m.deliveryFS != nil && slices.Contains(m.recipients, thread.HumanHandle) {
+		add(m.deliveryFS, m.refs, false)
+	}
+	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.root.Base(), b.root.Base()) })
+	var lockAt func(int) error
+	lockAt = func(index int) error {
+		if index == len(roots) {
+			return send()
+		}
+		current := roots[index]
+		next := func() error { return lockAt(index + 1) }
+		if current.source {
+			return instruction.WithOwnerEvidenceLock(current.root, next)
+		}
+		return instruction.WithOwnerEvidenceReferenceLock(current.root, current.refs, next)
+	}
+	return lockAt(0)
+}
+
 func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	var out outgoingOutcome
 	send := func() error {
@@ -174,7 +215,7 @@ func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 		err := deliverWithOwnerReferenceLock(m, func(outgoingMessage) error { return send() })
 		return out, err
 	}
-	err := instruction.WithOwnerEvidenceLock(m.sourceFS, send)
+	err := withOwnerSendEvidenceLocks(m, send)
 	return out, err
 }
 

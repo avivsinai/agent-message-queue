@@ -205,6 +205,80 @@ func TestAgentReferenceToCaptureAdvancesEvidenceGeneration(t *testing.T) {
 	}
 }
 
+func TestOwnerSendAdvancesTargetSessionEvidenceGeneration(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	base := t.TempDir()
+	if err := runInit([]string{"--root", base, "--agents", "user"}); err != nil {
+		t.Fatal(err)
+	}
+	create := func(name string) sessionCreateResult {
+		t.Helper()
+		output, err := captureEnvStdout(t, func() error {
+			return runSessionCreate([]string{"--root", base, "--json", name})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result sessionCreateResult
+		if err := json.Unmarshal([]byte(output), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	target := create("target")
+	source := create("source")
+	enableInstructionCaptureForCLI(t, target.Path)
+	evidence := writeInstructionCLICapture(t, target.Path, "cross-session-owner-reference", "preserve target evidence\n", time.Now().UTC())
+	generationPath := filepath.Join(target.Path, "agents", "user", ".instruction-capture-generation")
+	readPlan := func() int {
+		t.Helper()
+		data, err := os.ReadFile(generationPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) != 2 {
+			t.Fatalf("generation = %q", data)
+		}
+		plan, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	before := readPlan()
+	runSendJSONForTest(t, "--root", base, "--from-session", source.Name, "--me", "user", "--to", "user", "--session", target.Name,
+		"--refs", evidence.EventID, "--body", "owner reference to target evidence", "--json")
+	if after := readPlan(); after != before+1 {
+		t.Fatalf("target evidence plan = %d, want %d", after, before+1)
+	}
+}
+
+func TestOwnerSendSameRootEvidenceLockDoesNotDeadlock(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "user"}); err != nil {
+		t.Fatal(err)
+	}
+	enableInstructionCaptureForCLI(t, root)
+	evidence := writeInstructionCLICapture(t, root, "same-root-owner-reference", "preserve same-root evidence\n", time.Now().UTC())
+	done := make(chan error, 1)
+	go func() {
+		done <- runSend([]string{"--root", root, "--me", "user", "--to", "user", "--allow-self", "--refs", evidence.EventID,
+			"--body", "same-root owner reference", "--json"})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("same-root owner send deadlocked on the evidence lock")
+	}
+}
+
 func TestHandoffUserNoticeAdvancesEvidenceGeneration(t *testing.T) {
 	clearInstructionAgentMarkers(t)
 	setOptionalEnv(t, envMe, "", false)
