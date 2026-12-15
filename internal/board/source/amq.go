@@ -357,7 +357,7 @@ func instructionListArgv(envData []byte) []string {
 	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
 		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
 	}
-	return append(argv, "--me", reservedHuman, "--state", "open", "--json")
+	return append(argv, "--me", reservedHuman, "--json")
 }
 
 func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
@@ -367,6 +367,11 @@ func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
 	}
 	rows := make([]board.OwnerInstruction, 0, len(projections))
 	for _, projection := range projections {
+		if projection.ErrorCode == "" && projection.Lifecycle.State == instruction.StateUnpromoted && projection.Lifecycle.PromotionID == "" {
+			rows = append(rows, board.OwnerInstruction{Root: projection.Record.Namespace, ID: projection.Record.MessageID,
+				Type: projection.Lifecycle.Type, State: projection.Lifecycle.State, Created: projection.Record.Created})
+			continue
+		}
 		if projection.ErrorCode == "" && (projection.Lifecycle.State != instruction.StateOpen || projection.Lifecycle.PromotionID == "") {
 			continue
 		}
@@ -1101,7 +1106,7 @@ func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot strin
 		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
 			continue
 		}
-		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--state", "open", "--json"}
+		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--json"}
 		out, err := env.Run.Run(ctx, env.Dir, argv)
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))

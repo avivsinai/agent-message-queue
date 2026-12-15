@@ -1241,8 +1241,11 @@ but their notification history is retained until the incident resolves.
   refs contain the instruction ID or promotion ID. Other seats, session roots,
   queues and todos without those refs do not reset it. Standing orders, plain legacy owner mail,
   unpromoted, resolved, conflicted, future, and invalid-time records do not
-  raise this problem. Plain owner mail keeps the existing `reply_overdue` and
-  `news_overdue` rules.
+  raise this 24-hour problem. Plain owner mail keeps the existing `reply_overdue` and
+  `news_overdue` rules. Separately, captured owner messages left unpromoted for
+  at least 15 minutes produce one `instruction_overdue` line with the count and
+  oldest age: `N owner messages not recorded`. Promotion removes a capture from
+  this count. The line never includes the captured words.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.

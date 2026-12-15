@@ -332,8 +332,12 @@ identity is unchanged. A recent file is always read, so same-size,
 same-mtime replacement cannot hide a new promotion. Platforms without a
 kernel change time always read. Empty and legacy-only roots write no derived
 files. The board runs this command only when its held publication contains
-lifecycle evidence. Every pass, idle watch passes included, runs it, so a
-recovered or replaced source shows on the next pass. An unreadable source uses
+capture or lifecycle evidence. Every pass, idle watch passes included, runs it, so a
+recovered or replaced source shows on the next pass. The default all-records
+response lets the Floor count captures left unpromoted for at least 15 minutes
+and show the oldest age. Only capture metadata is retained for this count;
+captured words and promotion authority are not added to the public view.
+Promoted records do not count as unrecorded. An unreadable source uses
 the existing not-read state and never retains stale open rows. No mailbox message
 is modified. Only candidate records get the fail-closed lifecycle projection.
 

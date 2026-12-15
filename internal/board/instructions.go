@@ -11,10 +11,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
-const ownerInstructionOverdueAfter = 24 * time.Hour
+const (
+	ownerInstructionOverdueAfter = 24 * time.Hour
+	ownerUnrecordedAfter         = 15 * time.Minute
+)
 
 // HasInstructionLifecycle reports whether the held publication contains an
-// action that can make an owner instruction visible. Captures alone cannot.
+// owner capture or an action that can make an owner instruction visible.
 func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
 	found := false
 	s.HistoryRange(func(message Message) bool {
@@ -29,7 +32,7 @@ func (s Snapshot) HasInstructionLifecycle(ctx context.Context) bool {
 			}
 			message = full
 		}
-		if hasInstructionLifecycle(message) {
+		if hasInstructionEvidence(message) {
 			found = true
 			return false
 		}
@@ -43,9 +46,13 @@ func hasInstructionLifecycle(message Message) bool {
 	return found
 }
 
+func hasInstructionEvidence(message Message) bool {
+	return message.Thread == instruction.CaptureThread && message.Kind == format.KindEvent
+}
+
 func HasInstructionLifecycleMessages(messages []Message) bool {
 	for _, message := range messages {
-		if hasInstructionLifecycle(message) {
+		if hasInstructionEvidence(message) {
 			return true
 		}
 	}
@@ -161,6 +168,9 @@ func buildInstructionPage(m Model) instructionViewPage {
 		return page
 	}
 	for _, instruction := range m.Instructions {
+		if ownerMessageUnrecorded(instruction) {
+			continue
+		}
 		display := instruction
 		display.ID = clean(display.ID)
 		display.Type = clean(display.Type)
@@ -192,13 +202,30 @@ func buildInstructionPage(m Model) instructionViewPage {
 	return page
 }
 
+func ownerMessageUnrecorded(row OwnerInstruction) bool {
+	return row.State == "unpromoted" && row.PromotionID == "" && row.ErrorCode == ""
+}
+
+func promotedOwnerInstructions(rows []OwnerInstruction) []OwnerInstruction {
+	out := make([]OwnerInstruction, 0, len(rows))
+	for _, row := range rows {
+		if !ownerMessageUnrecorded(row) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 func writeInstructions(b *strings.Builder, m Model) {
 	if !m.InstructionsRead {
 		b.WriteString("Owner instructions not read.\n")
 		return
 	}
-	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(m.Instructions))
+	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(promotedOwnerInstructions(m.Instructions)))
 	for _, instruction := range m.Instructions {
+		if ownerMessageUnrecorded(instruction) {
+			continue
+		}
 		fmt.Fprintf(b, "\n%s [%s/%s]", clean(instruction.ID), clean(instruction.Type), clean(instruction.State))
 		if ownerInstructionIsOverdue(instruction, m.GeneratedAt) {
 			b.WriteString(" [overdue]")
@@ -228,7 +255,21 @@ func writeInstructions(b *strings.Builder, m Model) {
 
 func ownerInstructionProblems(m Model, now time.Time) []Problem {
 	var problems []Problem
+	unrecorded := 0
+	var oldest time.Duration
 	for _, instruction := range m.Instructions {
+		if ownerMessageUnrecorded(instruction) {
+			created, err := time.Parse(time.RFC3339Nano, instruction.Created)
+			if err == nil {
+				age := now.Sub(created)
+				if age >= ownerUnrecordedAfter {
+					unrecorded++
+					if age > oldest {
+						oldest = age
+					}
+				}
+			}
+		}
 		if !ownerInstructionIsOverdue(instruction, now) {
 			continue
 		}
@@ -241,6 +282,10 @@ func ownerInstructionProblems(m Model, now time.Time) []Problem {
 				clean(instruction.ID), now.Sub(clock).Round(time.Second)),
 		}
 		problems = append(problems, problem)
+	}
+	if unrecorded > 0 {
+		problems = append(problems, Problem{Kind: ProblemInstructionOverdue, Request: "unrecorded-owner-messages",
+			Text: fmt.Sprintf("%d owner messages not recorded for at least 15 minutes; oldest %s. Promote the captured owner words to an instruction or decision.", unrecorded, oldest.Round(time.Second))})
 	}
 	return problems
 }

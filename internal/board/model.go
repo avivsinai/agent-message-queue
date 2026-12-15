@@ -155,7 +155,7 @@ type Model struct {
 	// named; the door_without_go rule drops exactly these.
 	AnsweredDoors map[string]bool `json:"-"`
 	withdrawnPRs  map[string]bool
-	// Instructions are promoted owner records and their read-only lifecycle.
+	// Instructions are owner lifecycle rows plus word-free unpromoted capture metadata.
 	Instructions     []OwnerInstruction `json:"instructions"`
 	InstructionsRead bool               `json:"instructions_read"`
 	// Inbox is what waits on the owner; Needs you counts its items.
