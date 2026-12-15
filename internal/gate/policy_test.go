@@ -508,6 +508,13 @@ func TestDecisionBoundsOpaqueCommands(t *testing.T) {
 	}
 }
 
+func TestSubagentModelPolicyIsClaudeOnly(t *testing.T) {
+	facts := Facts{Harness: "pi", Cwd: "/workspace/seat", OwnerChannel: "terminal", ToolName: "Agent", ToolInput: json.RawMessage(`{"prompt":"x"}`)}
+	if result, err := Decide(Policy{Enabled: true, RequireSubagentModel: true}, facts); err != nil || result.Decision != Allow {
+		t.Fatalf("pi Agent = %+v, %v; want allow", result, err)
+	}
+}
+
 func TestDecisionKeepsOrdinaryCallsQuiet(t *testing.T) {
 	commands := []string{
 		"go test ./...", "go build ./cmd/amq", "go vet ./...", "make test",
