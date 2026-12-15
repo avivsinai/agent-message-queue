@@ -87,6 +87,13 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
   undo.listeners.click();
   if (await pending !== null || refreshed.answers.length !== 0 || refreshed.cancels.length !== 1) { throw new Error("Undo after refresh posted an answer or missed cancel"); }
 
+  var detached = fixture();
+  flow = amqSignoffFlow(detached.deps);
+  pending = flow(row, {action: "answer", item: "item", option: "go"}, function () {});
+  await flush();
+  amqSignoffPreserveRows({querySelectorAll() { return [row]; }}, {querySelectorAll() { return []; }});
+  if (await pending !== null || detached.answers.length !== 0 || detached.cancels.length !== 1) { throw new Error("detached row did not cancel without an answer"); }
+
   var hidden = fixture();
   flow = amqSignoffFlow(hidden.deps);
   pending = flow(row, {action: "answer", item: "item", option: "go"}, function () {});
