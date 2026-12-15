@@ -19,6 +19,16 @@ func TestStrictJSONDuplicateKeyReturnsTypedCode(t *testing.T) {
 	}
 }
 
+func TestStrictJSONAllowsCaseDistinctKeys(t *testing.T) {
+	var decoded map[string]map[string]int
+	if err := decodeStrictJSON([]byte(`{"outer":{"Key":1,"key":2}}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded["outer"]) != 2 || decoded["outer"]["Key"] != 1 || decoded["outer"]["key"] != 2 {
+		t.Fatalf("case-distinct keys were not preserved: %#v", decoded)
+	}
+}
+
 // Regression for issue #595: an unbounded-depth document OOM-killed the
 // process. The structural scan must fail closed with a typed code at the
 // first depth over the limit.

@@ -8,6 +8,13 @@ import * as path from "node:path";
 import { mock, test } from "node:test";
 import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, URGENT_STEER_LINE, registerAmqBridge } from "./amq-bridge.ts";
 
+// Pi can run without the TUI package, but approval layout tests need it.
+try {
+	import.meta.resolve("@earendil-works/pi-tui");
+} catch (cause) {
+	throw new Error("Pi approval tests require @earendil-works/pi-tui. Run npm ci --legacy-peer-deps --ignore-scripts from the repository root.", { cause });
+}
+
 mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
 	assert.equal(command, "amq");
 	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
@@ -30,6 +37,7 @@ type CaptureFixture = {
 	kills: number;
 	ready?: () => void;
 	delayReady?: boolean;
+	readyDelivered?: () => void;
 };
 const captureFixtures = new Map<string, CaptureFixture>();
 const captureHelper = path.join(import.meta.dirname, "amq-remote");
@@ -57,11 +65,17 @@ mock.method(childProcess, "execFile", (
 			stdout: { on(name: string, listener: (chunk: Buffer) => void) { listeners.set(name, listener); return this; } },
 			unref() {},
 		} as unknown as childProcess.ChildProcess;
+		let signaled = false;
 		const signalReady = () => {
+			if (signaled) return;
+			signaled = true;
 			if (!input.consent) return void queueMicrotask(() => callback(null, "refused\n", ""));
 			listeners.get("data")?.(Buffer.from("ready\n"));
 		};
-		input.ready = () => queueMicrotask(signalReady);
+		input.ready = () => queueMicrotask(() => {
+			signalReady();
+			input.readyDelivered?.();
+		});
 		queueMicrotask(() => { if (input.consent && !input.delayReady) signalReady(); });
 		return child;
 	}
@@ -747,9 +761,13 @@ test("teardown before delayed consent writes no words to the helper", async () =
 		await h.waitFor(() => fixture.calls.length === 1);
 		assert.equal(fixture.calls.length, 1);
 		await h.done();
+		let delivered!: () => void;
+		const readyDelivered = new Promise<void>((resolve) => { delivered = resolve; });
+		fixture.readyDelivered = delivered;
 		fixture.ready?.();
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await readyDelivered;
 		assert.deepEqual(fixture.words, []);
+		assert.ok(fixture.kills >= 1);
 	} finally {
 		captureFixtures.delete("pi-session-1");
 	}

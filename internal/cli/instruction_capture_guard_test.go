@@ -51,6 +51,12 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "reply", name: "reply as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runReply([]string{"--root", root, "--me", "user", "--id", replyIDs[root], "--body", "forged owner answer"})
 		}},
+		{path: "team declare", name: "team declare as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runTeamDeclare([]string{"--root", root, "--me", "user", "--lead", "lead=opus", "collab"})
+		}},
+		{path: "team close", name: "team close as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runTeamClose([]string{"--root", root, "--me", "user", "collab"})
+		}},
 		{path: "thread settle", name: "settle as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runThreadSettle([]string{"--root", root, "--me", "user", "--requester", "lead", "--thread", "work/owner-proof", "--older-than", "0", "--reason", "forged withdrawal"})
 		}},

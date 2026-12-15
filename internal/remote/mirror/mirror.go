@@ -787,8 +787,9 @@ func marker(dir, name string) bool {
 }
 
 // switchedFile holds when the decision that set the current switch was
-// made (RFC 3339). Without it an off marker dates the switch, else no
-// decision was made. switchLockFile serializes the switch.
+// made (RFC 3339). Without it an off marker holds the decision it fenced;
+// legacy empty off markers use their modification time. switchLockFile
+// serializes the switch.
 const (
 	switchedFile   = "switched"
 	switchLockFile = switchedFile + ".lock"
@@ -847,12 +848,17 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 		if err != nil {
 			return err
 		}
-		// Fence older decisions before a markerless binding can expose on.
-		// Once on is already visible, keep it visible: only the decision
-		// timestamp needs rewriting. A protective off here would let a
-		// concurrent mirror tick end the running turn and drop queued events.
+		// Publish the stamped protective off atomically before any marker
+		// cleanup or decision rewrite. No failure can leave an empty marker
+		// whose filesystem mtime predates this attempted decision.
 		if mode != ModeOn || ModeOf(dir) != ModeOn {
-			if err := writeMode(dir, ModeOff); err != nil {
+			if _, err := fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), offFile), stamp, 0o600); err != nil {
+				return err
+			}
+			if err := writeMarker(dir, onFile, false); err != nil {
+				return err
+			}
+			if err := writeMarker(dir, legacyPeopleFile, false); err != nil {
 				return err
 			}
 		}
@@ -875,26 +881,41 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 	return applied, err
 }
 
-// switchedAt is when the current switch was decided. With no switchedFile
-// it is the off marker's time when the mirror is off, and zero when it is
-// on. A switchedFile that cannot be read or parsed is an error: no
-// decision may be dated before it.
+// switchedAt returns the later valid decision recorded by the switch and
+// protective off. Failed replacements can leave either record older than the
+// other. Empty legacy off markers use mtime only when no switch record
+// survives. Invalid records fail closed.
 func switchedAt(dir string) (time.Time, error) {
-	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
-	if errors.Is(err, os.ErrNotExist) {
-		if fi, err := os.Lstat(filepath.Join(dir, offFile)); err == nil && fi.Mode().IsRegular() {
-			return fi.ModTime(), nil
+	switchRaw, switchErr := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, switchedFile), 64)
+	if switchErr != nil && !errors.Is(switchErr, os.ErrNotExist) {
+		return time.Time{}, fmt.Errorf("mirror switch time: %w", switchErr)
+	}
+	offRaw, offErr := fsq.ReadRegularNoFollowBounded(filepath.Join(dir, offFile), 64)
+	if offErr != nil && !errors.Is(offErr, os.ErrNotExist) {
+		return time.Time{}, fmt.Errorf("mirror switch fence: %w", offErr)
+	}
+	var switchTime, offTime time.Time
+	if switchErr == nil {
+		if err := switchTime.UnmarshalText(bytes.TrimSpace(switchRaw)); err != nil {
+			return time.Time{}, fmt.Errorf("mirror switch time: %w", err)
 		}
-		return time.Time{}, nil
 	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("mirror switch time: %w", err)
+	switch {
+	case offErr == nil && len(offRaw) != 0:
+		if err := offTime.UnmarshalText(bytes.TrimSpace(offRaw)); err != nil {
+			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
+		}
+	case offErr == nil && switchErr != nil:
+		fi, err := os.Lstat(filepath.Join(dir, offFile))
+		if err != nil {
+			return time.Time{}, fmt.Errorf("mirror switch fence: %w", err)
+		}
+		offTime = fi.ModTime()
 	}
-	var at time.Time
-	if err := at.UnmarshalText(bytes.TrimSpace(raw)); err != nil {
-		return time.Time{}, fmt.Errorf("mirror switch time: %w", err)
+	if offTime.After(switchTime) {
+		return offTime, nil
 	}
-	return at, nil
+	return switchTime, nil
 }
 
 func writeMode(dir string, mode Mode) error {

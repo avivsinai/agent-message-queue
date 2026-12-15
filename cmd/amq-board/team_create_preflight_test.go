@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -108,6 +109,40 @@ func TestTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T) {
 				t.Fatalf("collision launched or sent: apply=%d Mission=%d", applyCalls, missionCalls)
 			}
 		})
+	}
+}
+
+func TestTeamCreateRefusesBaseReservationBeforeMutation(t *testing.T) {
+	f, q, request, _ := realTeamRecoveryFixture(t)
+	identity, err := fsq.SnapshotDeliveryRoot(f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := fsq.OpenDeliveryRoot(f.base, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteDeclaredReservation(base, request.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	applyCalls := 0
+	operations := newTeamTestOperations(t, f.base, false, &applyCalls)
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	want := "session " + request.Name + " is reserved by a declared team; launch into a new session"
+	if result.Indeterminate || result.Reason != want || result.ID != "" {
+		t.Fatalf("base reservation result = %+v", result)
+	}
+	if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
+		t.Fatalf("base reservation reserved an action: found=%t, error=%v", found, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, request.Name)); !os.IsNotExist(err) {
+		t.Fatalf("base reservation created a session: %v", err)
+	}
+	if applyCalls != 0 {
+		t.Fatalf("base reservation called Apply %d times", applyCalls)
 	}
 }
 

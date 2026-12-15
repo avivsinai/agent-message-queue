@@ -50,6 +50,8 @@ type ApplyDependencies struct {
 	AMQPath           string
 	GateWarningOutput io.Writer
 	CrashHook         func(string) error
+	// Preflight runs under the session lease before roster or launch mutation.
+	Preflight func() error
 }
 
 type ApplyResult struct {
@@ -73,6 +75,7 @@ type ApplyResult struct {
 }
 
 var beforeApplySessionPublishForTest func()
+var beforeAcquireExistingApplyLeaseForTest func() error
 var beforeApplyAuthorizeApplyForTest func()
 var beforeApplyReconcileForTest func()
 var openPrepareTargetForApply = openPrepareTarget
@@ -120,8 +123,17 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	if state.baseRoot == nil {
 		return applyMissingBaseRoot(ctx, request, dependencies, state)
 	}
+	if state.sessionRoot != nil {
+		if refusal, refused := applyDeclaredReservationRefusal(state.baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
+			return refusal, nil
+		}
+	}
 	if state.sessionRoot == nil {
 		err = WithSessionCreationLock(state.baseRoot, state.target.Session, func() error {
+			if refusal, refused := applyDeclaredReservationRefusal(state.baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
+				result = refusal
+				return nil
+			}
 			result, err = applyUnderAuthority(ctx, request, dependencies, state, nil)
 			return err
 		})
@@ -145,8 +157,18 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 			nonce = binding.LaunchNonce
 		}
 	}
+	if beforeAcquireExistingApplyLeaseForTest != nil {
+		if err := beforeAcquireExistingApplyLeaseForTest(); err != nil {
+			return ApplyResult{}, err
+		}
+	}
 	lease, err := acquireExistingApplyLease(state, nonce)
 	if err != nil {
+		if message, declared := declaredReservationPublicMessage(err); declared {
+			result := applyActionResult(PrepareResult{SubjectSchema: request.Prepare.SubjectSchema}, "session_declared")
+			result.FailureDetail = message
+			return result, nil
+		}
 		current, prepareErr := Prepare(ctx, request.Prepare, dependencies.PrepareDependencies)
 		if prepareErr != nil {
 			return ApplyResult{}, prepareErr
@@ -154,6 +176,11 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 		return applyActionResult(current, "launch_lease_unavailable"), nil
 	}
 	defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+	if dependencies.Preflight != nil {
+		if err := dependencies.Preflight(); err != nil {
+			return ApplyResult{}, err
+		}
+	}
 	return applyUnderAuthority(ctx, request, dependencies, state, lease)
 }
 
@@ -258,7 +285,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			if err := initializeApplySession(staging, handles); err != nil {
 				return err
 			}
-			stagedLease, err = AcquireLease(staging, "")
+			stagedLease, err = acquireLeaseWithPreflight(staging, "", dependencies.Preflight)
 			if err == nil && beforeApplySessionPublishForTest != nil {
 				beforeApplySessionPublishForTest()
 			}
@@ -429,6 +456,10 @@ func applyMissingBaseRoot(ctx context.Context, request ApplyRequest, dependencie
 		}
 	}
 	err = WithSessionCreationLock(baseRoot, state.target.Session, func() error {
+		if refusal, refused := applyDeclaredReservationRefusal(baseRoot, state.target.Session, request.Prepare.SubjectSchema); refused {
+			result = refusal
+			return nil
+		}
 		result, err = applyPreparedUnderAuthority(ctx, request, dependencies, state, nil, prepared, decisions)
 		return err
 	})
@@ -852,6 +883,17 @@ func WithSessionCreationLock(base *fsq.DeliveryRoot, session string, operation f
 	}
 	defer func() { returnErr = errors.Join(returnErr, lock.Unlock(file)) }()
 	return operation()
+}
+
+func applyDeclaredReservationRefusal(base *fsq.DeliveryRoot, session string, subjectSchema int) (ApplyResult, bool) {
+	if err := CheckDeclaredReservation(base, session); err != nil {
+		// The public result names the typed cause only, like the declared-fact
+		// refusal: the raw diagnostic can hold local paths and file content.
+		result := applyActionResult(PrepareResult{SubjectSchema: subjectSchema}, "session_declared")
+		result.FailureDetail = declaredReservationPublicText(session)
+		return result, true
+	}
+	return ApplyResult{}, false
 }
 
 func acquireExistingApplyLease(state *prepareTargetState, nonce string) (*Lease, error) {

@@ -561,9 +561,9 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 	}
 
 	// Acquire session lease and sorted handle locks across all bound handles.
-	lease, err := AcquireLease(req.Root, seatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	leaseReleased := false
@@ -930,7 +930,7 @@ func publishCmuxSeatReplacement(req SeatReplaceRequest, pinned *cmuxPinnedSessio
 
 	publish, err := acquireExecutionLease(req.Root, op.SeatNonce)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1412,9 +1412,9 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 
 func rollbackCmuxIntentUnderLease(req SeatReplaceRequest, pinned *cmuxPinnedSession, journal LaunchJournal, siblingSurfaces []string, oldSurfaceID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.SeatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1471,9 +1471,9 @@ func rollbackCmuxIntentUnderLease(req SeatReplaceRequest, pinned *cmuxPinnedSess
 
 func enterCmuxSettlingAbsentFromMutated(req SeatReplaceRequest, pinned *cmuxPinnedSession, journal LaunchJournal, disposition string, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.SeatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -1670,9 +1670,9 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		return r
 	}
 
-	lease, err := AcquireLease(req.Root, op.SeatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -2022,7 +2022,7 @@ func removeCmuxSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceR
 
 	lease, err := AcquireLease(req.Root, targetRev)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {
@@ -2303,7 +2303,7 @@ func finalizeRemoveCmuxSeatUnderLease(req SeatRemoveRequest, pinned *cmuxPinnedS
 	op := journal.SeatOp
 	lease, err := AcquireLease(req.Root, op.TargetRevision)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
 	}
 	defer func() {

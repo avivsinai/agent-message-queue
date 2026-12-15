@@ -1036,10 +1036,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		closeRemoteDialog();
 		stopWaiting();
 		if (bridge) {
-		for (const child of bridge.captureObservers) child.kill();
-		bridge.captureObservers.clear();
-	}
-	stop(bridge, event.reason);
+			for (const child of bridge.captureObservers) child.kill();
+			bridge.captureObservers.clear();
+		}
+		stop(bridge, event.reason);
 		// A claimed doorbell never crosses a session boundary: a claim whose
 		// acceptance never arrived waits for the wake's deadline, and a new
 		// generation cannot service its predecessor's request.
