@@ -777,6 +777,24 @@ func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
+		if r.Message.Kind == format.KindQuestion && !r.Ruling {
+			ownerIsOnlyOpenRecipient := false
+			for _, obligation := range obligations[key] {
+				if !obligation.Open() {
+					continue
+				}
+				if obligation.Owner.Handle != reservedHuman {
+					ownerIsOnlyOpenRecipient = false
+					break
+				}
+				ownerIsOnlyOpenRecipient = true
+			}
+			if ownerIsOnlyOpenRecipient {
+				if created, dated := messageTime(r.Message); dated {
+					r.ReplyBy = pausedDeadline(created, r.ReplyBy, x.s.AwayPeriods)
+				}
+			}
+		}
 		var mergedReview bool
 		r.SettleReason, mergedReview = settledRequestReason(x, r, mergedIdx)
 		unresolved := olderRequestUnresolved(obligations[key])
