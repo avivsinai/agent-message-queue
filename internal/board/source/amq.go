@@ -85,14 +85,19 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			argv = append(argv, "--max-age", a.MaxAge)
 		}
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
-		if env.HasInstructionLifecycle {
+		if env.HasInstructionLifecycle && !env.ReuseOwnerInstructions {
 			c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
-		} else {
+		} else if !env.HasInstructionLifecycle {
 			c.InstructionList = []byte("[]")
 		}
 	}
 	c.ObservedAt = env.Now()
-	return BuildAMQ(c)
+	res := BuildAMQ(c)
+	if env.HasInstructionLifecycle && env.ReuseOwnerInstructions {
+		res.Instructions = slices.Clone(env.HeldOwnerInstructions)
+		res.InstructionsRead = env.HeldOwnerInstructionsRead
+	}
+	return res
 }
 
 // Close previews are independent session reads. Bound their fan-out so one

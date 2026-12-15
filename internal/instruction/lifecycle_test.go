@@ -269,6 +269,9 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.sameSize && tc.sameMTime {
+				time.Sleep(1100 * time.Millisecond)
+			}
 			projections, err := ProjectOpen(root)
 			if err != nil || len(projections) != 0 {
 				t.Fatalf("initial projections = %#v, %v", projections, err)
@@ -282,6 +285,9 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 				if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.sameSize && tc.sameMTime {
+				time.Sleep(1100 * time.Millisecond)
 			}
 			projections, err = ProjectOpen(root)
 			if err != nil || len(projections) != 1 || projections[0].Lifecycle.PromotionID != legacyID {

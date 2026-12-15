@@ -421,11 +421,12 @@ func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) 
 	return history, nil
 }
 
-// scanInstructionHistoryForOpen reads every current header before using
-// lifecycle evidence. File size and mtime cannot prove that a replacement is
-// unchanged, so no cached negative flag can hide a new promotion.
+// scanInstructionHistoryForOpen reuses headers only for one settled device,
+// inode and ctime identity. Recent or replaced files are always read.
 func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, bool, error) {
 	history := newInstructionHistory()
+	cache := loadInstructionHeaderCache(root)
+	seen := map[string]bool{}
 	found := false
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
@@ -441,27 +442,45 @@ func scanInstructionHistoryForOpen(root *fsq.DeliveryRoot) (instructionHistory, 
 			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
 				continue
 			}
+			cacheKey := filepath.Join(string(leaf), name)
+			seen[cacheKey] = true
 			path := filepath.Join(dir, name)
-			header, err := format.ReadHeaderFileRoot(root, path)
+			version, stable, err := root.FileVersion(path)
 			if err != nil {
-				return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				return instructionHistory{}, false, fmt.Errorf("stat owner instruction history %s: %w", name, err)
 			}
-			history.headers[path] = header
-			_, lifecycle := header.Context[LifecycleContext]
-			if !lifecycle && !slices.Contains(header.Labels, "standing-order-withdrawn") {
+			flags, cached := cache.Entries[cacheKey]
+			if cached {
+				previous, complete := fsq.FileVersionFromFields(flags.File)
+				cached = complete && stable && previous == version
+			}
+			if !cached {
+				header, err := format.ReadHeaderFileRoot(root, path)
+				if err != nil {
+					return instructionHistory{}, false, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				history.headers[path] = header
+				_, lifecycle := header.Context[LifecycleContext]
+				_, capture := header.Context[CaptureContext]
+				flags = instructionHeaderFlags{Lifecycle: lifecycle || slices.Contains(header.Labels, "standing-order-withdrawn"),
+					Capture: capture, File: version.Fields()}
+				cache.put(cacheKey, flags)
+			}
+			if !flags.Lifecycle {
 				continue
 			}
 			history.files[path] = true
 			if err := history.readUserFile(root, leaf, name); err != nil {
 				return instructionHistory{}, false, err
 			}
-			if lifecycle {
+			if _, lifecycle := history.headers[path].Context[LifecycleContext]; lifecycle {
 				found = true
 			}
 		}
 	}
 	rebuildInstructionMessages(&history)
 	rebuildInstructionErrors(&history)
+	cache.save(root.Base(), seen)
 	return history, found, nil
 }
 

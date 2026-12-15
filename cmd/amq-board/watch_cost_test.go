@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +236,33 @@ func TestWatchPromotionRefreshesOnceAndIdlePassStaysQuiet(t *testing.T) {
 	}
 	if count, read := instructions(second); count != 1 || !read {
 		t.Fatalf("idle pass instructions = %d, read = %v", count, read)
+	}
+}
+
+func TestWatchIdlePassReusesOwnerInstructionRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the child counter is a shell wrapper")
+	}
+	run := watchInstructionRun(t, "1")
+	runner := run.env.Run.(execRunner)
+	original := runner.amqExe
+	count := filepath.Join(t.TempDir(), "instruction-list-count")
+	wrapper := filepath.Join(t.TempDir(), "amq-wrapper")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = instruction ] && [ \"$2\" = list ]; then printf x >> %q; fi\nexec %q \"$@\"\n", count, original)
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner.amqExe = wrapper
+	run.env.Run = runner
+	if _, err := run.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(count)
+	if err != nil || len(data) != 1 {
+		t.Fatalf("instruction list calls after first and idle passes = %q, %v; want one", data, err)
 	}
 }
 

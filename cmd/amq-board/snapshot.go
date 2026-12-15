@@ -406,21 +406,38 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		r.lifecycleHas, r.lifecycleGen = state.HasInstructionLifecycle(ctx), state.Generation
 	}
 	sourceEnv.HasInstructionLifecycle = r.lifecycleHas
+	var historyResult board.Result
+	var historyMessages []board.Message
+	var historyEvidence [][]byte
+	var historyReceipts map[string]board.AnswerReceipt
+	var historyObserved *board.ObservedHistory
+	if r.watch {
+		historyResult, historyMessages, historyEvidence, historyReceipts, historyObserved = r.history.Read(ctx, env, store.BaseRoot, state.Pruned, state.Generation, state)
+		if len(historyMessages) == 0 {
+			for _, result := range state.Input.Results {
+				if result.Name == "amq" {
+					sourceEnv.ReuseOwnerInstructions = true
+					sourceEnv.HeldOwnerInstructions = result.Result.Instructions
+					sourceEnv.HeldOwnerInstructionsRead = result.Result.InstructionsRead
+					break
+				}
+			}
+		}
+	}
 	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
 	if r.watch {
-		h, m, e, receipts, observed := r.history.Read(ctx, env, store.BaseRoot, state.Pruned, state.Generation, state)
 		results := acquisition.Input.Results[:0]
 		for _, result := range acquisition.Input.Results {
 			if result.Name != "amq-history" {
 				results = append(results, result)
 			}
 		}
-		acquisition.Input.Results = append(results, board.NamedResult{Name: "amq-history", Result: h})
-		acquisition.Messages, acquisition.Evidence, acquisition.AnswerReceipts, acquisition.Observed = m, e, receipts, observed
+		acquisition.Input.Results = append(results, board.NamedResult{Name: "amq-history", Result: historyResult})
+		acquisition.Messages, acquisition.Evidence, acquisition.AnswerReceipts, acquisition.Observed = historyMessages, historyEvidence, historyReceipts, historyObserved
 	} else {
 		acquisition = refreshHistory(ctx, env, store, state, acquisition)
 	}
