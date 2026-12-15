@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -311,6 +312,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 }
 
 func cleanTeamMessageText(text string) string {
+	text = picture.RedactBody(text)
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	lines := strings.Split(text, "\n")

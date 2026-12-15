@@ -4,10 +4,6 @@ package picture
 
 import "errors"
 
-func sourceSize(string, string) (int, error) {
-	return 0, refuse("platform", 1)
-}
-
 func readSource(string, string) ([]byte, error) {
 	return nil, refuse("platform", 1)
 }

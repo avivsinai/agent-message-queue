@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/picture"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // publicRootRef hides an absolute machine-local queue root. An already opaque
@@ -176,6 +179,11 @@ func (s Snapshot) MessageForPublicKey(key string) (Message, bool) {
 // actions are built from private facts before this projection and route
 // through the project session rather than a printed queue root.
 func publicMessage(message Message, labelKey []byte) Message {
+	message.Body = picture.RedactBody(message.Body)
+	message.Context = picture.PublicContext(message.Context)
+	if message.Derived != nil {
+		message.Derived = derivedFromEntry(thread.Entry{Subject: message.Subject, Body: message.Body, Refs: message.Refs})
+	}
 	message.Namespace = publicMessageNamespace(message.Namespace, labelKey)
 	message.Key = publicMessageKey(message.Key, labelKey)
 	message.Root = publicRootRef(message.Root, labelKey)
@@ -348,6 +356,7 @@ func publicMessageReferences(model *Model) {
 	rewrite(model.Historical)
 	rewrite(model.Forge)
 	for i := range model.Inbox.Items {
+		model.Inbox.Items[i].Summary = picture.RedactBody(model.Inbox.Items[i].Summary)
 		if model.Inbox.Items[i].messageKey == "" {
 			model.Inbox.Items[i].messageKey = model.Inbox.Items[i].ID
 		}
@@ -363,15 +372,20 @@ func publicMessageReferences(model *Model) {
 		}
 	}
 	for i := range model.Inbox.Answered {
+		model.Inbox.Answered[i].Answer = picture.RedactBody(model.Inbox.Answered[i].Answer)
 		model.Inbox.Answered[i].ID = publicMessageKey(model.Inbox.Answered[i].ID, model.labelKey)
 	}
 	for i := range model.Inbox.Decided {
+		model.Inbox.Decided[i].Summary = picture.RedactBody(model.Inbox.Decided[i].Summary)
+		model.Inbox.Decided[i].Replied = picture.RedactBody(model.Inbox.Decided[i].Replied)
 		if model.Inbox.Decided[i].messageKey == "" {
 			model.Inbox.Decided[i].messageKey = model.Inbox.Decided[i].ID
 		}
 		model.Inbox.Decided[i].ID = publicMessageKey(model.Inbox.Decided[i].ID, model.labelKey)
 	}
 	for i := range model.Decisions.Records {
+		model.Decisions.Records[i].Text = picture.RedactBody(model.Decisions.Records[i].Text)
+		model.Decisions.Records[i].Summary = picture.RedactBody(model.Decisions.Records[i].Summary)
 		if model.Decisions.Records[i].messageKey == "" {
 			model.Decisions.Records[i].messageKey = model.Decisions.Records[i].ID
 		}
@@ -381,6 +395,7 @@ func publicMessageReferences(model *Model) {
 		model.Asks[i].Key = publicMessageKey(model.Asks[i].Key, model.labelKey)
 	}
 	for i := range model.Orders {
+		model.Orders[i].Body = picture.RedactBody(model.Orders[i].Body)
 		model.Orders[i].Key = publicMessageKey(model.Orders[i].Key, model.labelKey)
 	}
 	for _, requests := range [][]Request{model.Requests.Recent, model.Requests.Older, model.Requests.Undated} {

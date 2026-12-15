@@ -144,13 +144,13 @@ func TestStoreRollbackRemovesOnlyNewFiles(t *testing.T) {
 
 func TestAuthorizeRecipientPolicy(t *testing.T) {
 	queue := t.TempDir()
-	for _, handle := range []string{"claude", "kimi", "unknown", "missing"} {
+	for _, handle := range []string{"claude", "blocked", "unknown", "missing"} {
 		if err := fsq.EnsureAgentDirs(queue, handle); err != nil {
 			t.Fatal(err)
 		}
 	}
 	root := openPictureRoot(t, queue)
-	for handle, model := range map[string]string{"claude": "anthropic/claude-sonnet-4-5", "kimi": "moonshotai/kimi-k2", "unknown": "mystery-model"} {
+	for handle, model := range map[string]string{"claude": "anthropic/claude-sonnet-4-5", "blocked": "unsupported-model", "unknown": "mystery-model"} {
 		rec := agentidentity.New(handle, "pi", "", time.Now())
 		rec.Launch = &agentidentity.LaunchFacts{Model: model}
 		if err := agentidentity.Publish(root, rec); err != nil {
@@ -167,8 +167,8 @@ func TestAuthorizeRecipientPolicy(t *testing.T) {
 		{"owner", "user", raw, "", nil, 0},
 		{"known family", "claude", raw, "", root, 0},
 		{"attachment known family", "claude", "", "", root, 1},
-		{"kimi raw", "kimi", raw, "recipient_kimi", root, 0},
-		{"kimi attachment", "kimi", "", "recipient_kimi", root, 1},
+		{"unsupported raw", "blocked", raw, "recipient_unknown", root, 0},
+		{"unsupported attachment", "blocked", "", "recipient_unknown", root, 1},
 		{"unknown model", "unknown", raw, "recipient_unknown", root, 0},
 		{"missing identity", "missing", raw, "recipient_unknown", root, 0},
 		{"unresolved remote", "host/agent", raw, "recipient_unknown", nil, 0},

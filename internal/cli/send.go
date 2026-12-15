@@ -99,6 +99,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
+		"Owner questions accept repeatable --picture paths below the current directory: PNG, JPEG or WebP, 4 MiB each, 6 pictures and 24 MiB total, 40 megapixels. Windows refuses with code=platform.",
 		"Owner writes require an unpinned owner terminal outside an agent session.",
 		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",

@@ -3,20 +3,155 @@
 package cli
 
 import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
-func TestPictureRollbackAfterMessageWrites(t *testing.T) {
+func TestPictureSendReply(t *testing.T) {
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+	first := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 2, 3))
+	second := pictureTestSource(t, source, "two.png", pictureTestBytes(t, "png", 4, 5))
+	sent := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", "Choose a layout", "--picture", first, "--picture", second, "--json")
+	id := sent["id"].(string)
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := picture.References(message.Body)
+	if len(refs) != 2 || strings.Contains(message.Body, source) || picture.ContextCount(message.Header.Context) != 2 {
+		t.Fatalf("picture message body/context = %q / %#v", message.Body, message.Header.Context)
+	}
+	for i, ref := range refs {
+		if !strings.Contains(ref.Name, id+"_"+fmt.Sprint(i)+"_") {
+			t.Fatalf("stored name %q lacks message id and index %d", ref.Name, i)
+		}
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(ref.Path)))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("stored picture mode = %v, err=%v", info.Mode(), err)
+		}
+	}
+	third := pictureTestSource(t, source, "reply.jpg", pictureTestBytes(t, "jpeg", 6, 7))
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runReply([]string{"--root", root, "--me", "alice", "--id", id, "--body", "More detail", "--picture", third, "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply map[string]any
+	if err := json.Unmarshal([]byte(stdout), &reply); err != nil {
+		t.Fatal(err)
+	}
+	replyMessage, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), reply["id"].(string)+".md"))
+	if err != nil || len(picture.References(replyMessage.Body)) != 1 {
+		t.Fatalf("reply pictures = %q, err=%v", replyMessage.Body, err)
+	}
+}
+
+func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		failDir   func(string) string
-		wantInbox bool
+		name, code           string
+		paths                func(*testing.T, string) []string
+		nonQuestion, session bool
 	}{
-		{"inbox", func(root string) string { return fsq.AgentInboxNew(root, reservedHumanHandle) }, false},
-		{"outbox", func(root string) string { return fsq.AgentOutboxSent(root, "alice") }, true},
+		{"wrong extension", "extension", func(t *testing.T, source string) []string {
+			return []string{pictureTestSource(t, source, "wrong.jpg", pictureTestBytes(t, "png", 1, 1))}
+		}, false, false},
+		{"svg", "type", func(t *testing.T, source string) []string {
+			return []string{pictureTestSource(t, source, "vector.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))}
+		}, false, false},
+		{"symlink", "source_type", func(t *testing.T, source string) []string {
+			target := pictureTestSource(t, source, "target.png", pictureTestBytes(t, "png", 1, 1))
+			link := filepath.Join(source, "link.png")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			return []string{link}
+		}, false, false},
+		{"escape", "path_escape", func(t *testing.T, source string) []string {
+			outside := t.TempDir()
+			return []string{pictureTestSource(t, outside, "outside.png", pictureTestBytes(t, "png", 1, 1))}
+		}, false, false},
+		{"hard link", "hard_link", func(t *testing.T, source string) []string {
+			target := pictureTestSource(t, source, "target.png", pictureTestBytes(t, "png", 1, 1))
+			link := filepath.Join(source, "hard.png")
+			if err := os.Link(target, link); err != nil {
+				t.Skipf("hard link unavailable: %v", err)
+			}
+			return []string{link}
+		}, false, false},
+		{"oversize", "file_size", func(t *testing.T, source string) []string {
+			return []string{pictureTestSource(t, source, "large.png", make([]byte, picture.MaxFileBytes+1))}
+		}, false, false},
+		{"count", "count", func(t *testing.T, source string) []string {
+			var paths []string
+			for i := 0; i <= picture.MaxCount; i++ {
+				paths = append(paths, pictureTestSource(t, source, fmt.Sprintf("%d.png", i), pictureTestBytes(t, "png", 1, 1)))
+			}
+			return paths
+		}, false, false},
+		{"pixels", "pixels", func(t *testing.T, source string) []string {
+			data := pictureTestBytes(t, "png", 1, 1)
+			binary.BigEndian.PutUint32(data[16:20], 7000)
+			binary.BigEndian.PutUint32(data[20:24], 6000)
+			binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
+			return []string{pictureTestSource(t, source, "huge.png", data)}
+		}, false, false},
+		{"non-question", "owner_question", func(t *testing.T, source string) []string {
+			return []string{pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))}
+		}, true, false},
+		{"another session", "owner_question", func(t *testing.T, source string) []string {
+			return []string{pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))}
+		}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+			paths := tc.paths(t, source)
+			kind := "question"
+			if tc.nonQuestion {
+				kind = "status"
+			}
+			args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle, "--kind", kind, "--body", "Pick"}
+			if tc.session {
+				base := filepath.Join(t.TempDir(), "custom-mail")
+				ensureSendSessionAgent(t, filepath.Join(base, "cto"), "alice")
+				ensureSendSessionAgent(t, filepath.Join(base, "qa"), reservedHumanHandle)
+				root = base
+				args = []string{"--root", root, "--from-session", "cto", "--session", "qa", "--me", "alice", "--to", reservedHumanHandle, "--kind", "question", "--body", "Pick"}
+			}
+			for _, path := range paths {
+				args = append(args, "--picture", path)
+			}
+			before := snapshotTreeDigest(t, root)
+			err := runSend(args)
+			assertPictureQueueRefusal(t, err, tc.code, root, before)
+			for _, secret := range []string{source, filepath.Base(paths[0]), "<svg"} {
+				if secret != "" && strings.Contains(err.Error(), secret) {
+					t.Fatalf("error leaked %q: %v", secret, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPictureRollbackOnlyBeforeInboxCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		failDir               func(string) string
+		wantInbox, wantStored bool
+	}{
+		{"uncommitted inbox rolls back", func(root string) string { return fsq.AgentInboxNew(root, reservedHumanHandle) }, false, false},
+		{"outbox failure keeps committed pictures", func(root string) string { return fsq.AgentOutboxSent(root, "alice") }, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
@@ -32,8 +167,11 @@ func TestPictureRollbackAfterMessageWrites(t *testing.T) {
 				t.Fatal("inbox send succeeded despite blocked message write")
 			}
 			entries, readErr := os.ReadDir(fsq.AgentRemoteFiles(root, "alice"))
-			if readErr != nil || len(entries) != 0 {
-				t.Fatalf("stored pictures after rollback = %v, err=%v", entries, readErr)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.wantStored != (len(entries) == 1) {
+				t.Fatalf("stored pictures = %v, want one=%t (send err=%v)", entries, tc.wantStored, err)
 			}
 			inboxEntries, readErr := os.ReadDir(fsq.AgentInboxNew(root, reservedHumanHandle))
 			if readErr != nil {

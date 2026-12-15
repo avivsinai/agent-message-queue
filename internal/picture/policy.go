@@ -93,10 +93,6 @@ func Authorize(root *fsq.DeliveryRoot, handle, body string, attachments int) err
 	if model == "" {
 		return refuse("recipient_unknown", count)
 	}
-	// Check the complete provider-qualified ID, never the destination handle.
-	if strings.Contains(model, "kimi") || strings.Contains(model, "moonshot") {
-		return refuse("recipient_kimi", count)
-	}
 	if !imageCapableFamily(model) {
 		return refuse("recipient_unknown", count)
 	}

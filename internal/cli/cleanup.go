@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -609,6 +609,11 @@ func parseByteSize(s string) (int64, error) {
 	return n << shift, nil
 }
 
+// imageReference is the prompt line that hands a fetched remote file to an
+// agent. Retention keeps every historical form; strict policy parsing lives
+// in the picture package.
+var imageReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
+
 // historyMessageDirs are the mailbox directories that hold message files:
 // unread mail first, then read mail and sent copies.
 func historyMessageDirs(root, agent string) []string {
@@ -676,8 +681,8 @@ func referencedRemoteFiles(root string, open map[string]bool) (map[string]bool, 
 				if err != nil {
 					continue // kept as unparsable; it names nothing readable
 				}
-				for _, ref := range picture.References(msg.Body) {
-					names[ref.Name] = true
+				for _, match := range imageReference.FindAllStringSubmatch(msg.Body, -1) {
+					names[filepath.Base(match[1])] = true
 				}
 			}
 		}

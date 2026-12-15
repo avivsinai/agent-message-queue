@@ -2,10 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/binary"
-	"encoding/json"
-	"fmt"
-	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -16,9 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
 const pictureTestRaw = "[image: agents/alice/remote-files/2026-01-01T00-00-00.000Z_pid1_a_0_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png]"
@@ -75,195 +69,85 @@ func assertPictureQueueRefusal(t *testing.T, err error, code, root string, befor
 	}
 }
 
-func TestPictureSendReplyAndCleanupRetention(t *testing.T) {
-	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
-	first := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 2, 3))
-	second := pictureTestSource(t, source, "two.png", pictureTestBytes(t, "png", 4, 5))
-	sent := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", reservedHumanHandle,
-		"--kind", "question", "--body", "Choose a layout", "--picture", first, "--picture", second, "--json")
-	id := sent["id"].(string)
-	messagePath := filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), id+".md")
-	message, err := format.ReadMessageFile(messagePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refs := picture.References(message.Body)
-	if len(refs) != 2 || strings.Contains(message.Body, source) || picture.ContextCount(message.Header.Context) != 2 {
-		t.Fatalf("picture message body/context = %q / %#v", message.Body, message.Header.Context)
-	}
-	for i, ref := range refs {
-		if !strings.Contains(ref.Name, id+"_"+fmt.Sprint(i)+"_") {
-			t.Fatalf("stored name %q lacks message id and index %d", ref.Name, i)
-		}
-		path := filepath.Join(root, filepath.FromSlash(ref.Path))
-		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("stored picture mode = %v, err=%v", info.Mode(), err)
-		}
-		old := time.Now().Add(-2 * time.Hour)
-		if err := os.Chtimes(path, old, old); err != nil {
-			t.Fatal(err)
-		}
-	}
-	third := pictureTestSource(t, source, "reply.jpg", pictureTestBytes(t, "jpeg", 6, 7))
-	stdout, _, err := captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", root, "--me", "alice", "--id", id, "--body", "More detail", "--picture", third, "--json"})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reply map[string]any
-	if err := json.Unmarshal([]byte(stdout), &reply); err != nil {
-		t.Fatal(err)
-	}
-	replyMessage, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), reply["id"].(string)+".md"))
-	if err != nil || len(picture.References(replyMessage.Body)) != 1 {
-		t.Fatalf("reply pictures = %q, err=%v", replyMessage.Body, err)
-	}
-	if _, _, err := captureEnvOutput(t, func() error {
-		return runCleanup([]string{"--root", root, "--history-older-than", "1h", "--yes"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, ref := range refs {
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(ref.Path))); err != nil {
-			t.Fatalf("unread question picture removed: %v", err)
-		}
-	}
-}
-
-func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
+func TestPicturePolicyWiring(t *testing.T) {
 	for _, tc := range []struct {
-		name, code string
-		paths      func(*testing.T, string) []string
+		name, command, model, body, code string
 	}{
-		{"wrong extension", "extension", func(t *testing.T, source string) []string {
-			return []string{pictureTestSource(t, source, "wrong.jpg", pictureTestBytes(t, "png", 1, 1))}
-		}},
-		{"svg", "type", func(t *testing.T, source string) []string {
-			return []string{pictureTestSource(t, source, "vector.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))}
-		}},
-		{"symlink", "source_type", func(t *testing.T, source string) []string {
-			target := pictureTestSource(t, source, "target.png", pictureTestBytes(t, "png", 1, 1))
-			link := filepath.Join(source, "link.png")
-			if err := os.Symlink(target, link); err != nil {
-				t.Skipf("symlink unavailable: %v", err)
-			}
-			return []string{link}
-		}},
-		{"escape", "path_escape", func(t *testing.T, source string) []string {
-			outside := t.TempDir()
-			return []string{pictureTestSource(t, outside, "outside.png", pictureTestBytes(t, "png", 1, 1))}
-		}},
-		{"hard link", "hard_link", func(t *testing.T, source string) []string {
-			target := pictureTestSource(t, source, "target.png", pictureTestBytes(t, "png", 1, 1))
-			link := filepath.Join(source, "hard.png")
-			if err := os.Link(target, link); err != nil {
-				t.Skipf("hard link unavailable: %v", err)
-			}
-			return []string{link}
-		}},
-		{"oversize", "file_size", func(t *testing.T, source string) []string {
-			return []string{pictureTestSource(t, source, "large.png", make([]byte, picture.MaxFileBytes+1))}
-		}},
-		{"count", "count", func(t *testing.T, source string) []string {
-			var paths []string
-			for i := 0; i <= picture.MaxCount; i++ {
-				paths = append(paths, pictureTestSource(t, source, fmt.Sprintf("%d.png", i), pictureTestBytes(t, "png", 1, 1)))
-			}
-			return paths
-		}},
-		{"total", "total_size", func(t *testing.T, source string) []string {
-			data := pictureTestBytes(t, "png", 1, 1)
-			data = append(data, make([]byte, picture.MaxFileBytes-len(data))...)
-			var paths []string
-			for i := 0; i <= picture.MaxCount; i++ {
-				paths = append(paths, pictureTestSource(t, source, fmt.Sprintf("%d.png", i), data))
-			}
-			return paths
-		}},
-		{"pixels", "pixels", func(t *testing.T, source string) []string {
-			data := pictureTestBytes(t, "png", 1, 1)
-			binary.BigEndian.PutUint32(data[16:20], 7000)
-			binary.BigEndian.PutUint32(data[20:24], 6000)
-			binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
-			return []string{pictureTestSource(t, source, "huge.png", data)}
-		}},
+		{"send attachment unsupported", "send", "unsupported-model", "", "recipient_unknown"},
+		{"send raw unsupported", "send", "unsupported-model", pictureTestRaw, "recipient_unknown"},
+		{"send attachment unknown", "send", "mystery-model", "", "recipient_unknown"},
+		{"send raw unknown", "send", "mystery-model", pictureTestRaw, "recipient_unknown"},
+		{"reply attachment unsupported", "reply", "unsupported-model", "", "recipient_unknown"},
+		{"reply attachment unknown", "reply", "mystery-model", "", "recipient_unknown"},
+		{"host raw", "host", "", pictureTestRaw, "recipient_unknown"},
+		{"handoff raw", "handoff", "unsupported-model", pictureTestRaw, "recipient_unknown"},
+		{"text-only control", "send", "mystery-model", "ordinary text", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
-			paths := tc.paths(t, source)
-			before := snapshotTreeDigest(t, root)
-			args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle, "--kind", "question", "--body", "Pick"}
-			for _, path := range paths {
-				args = append(args, "--picture", path)
+			root, source := pictureTestSetup(t, "alice", "destination", reservedHumanHandle)
+			if tc.command != "host" {
+				pictureTestIdentity(t, root, "destination", tc.model)
 			}
-			err := runSend(args)
-			assertPictureQueueRefusal(t, err, tc.code, root, before)
-			for _, secret := range []string{source, filepath.Base(paths[0]), "vector.svg", "<svg"} {
-				if secret != "" && strings.Contains(err.Error(), secret) {
-					t.Fatalf("error leaked %q: %v", secret, err)
+			if tc.command == "host" {
+				if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "bridge", "host-id"), []byte("box\n"), 0o600); err != nil {
+					t.Fatal(err)
 				}
 			}
-		})
-	}
-}
-
-func TestPictureRecipientRefusalsLeaveQueueUnchanged(t *testing.T) {
-	for _, tc := range []struct {
-		name, model, code string
-	}{
-		{"kimi", "moonshotai/kimi-k2", "recipient_kimi"},
-		{"unknown", "mystery-model", "recipient_unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, raw := range []bool{false, true} {
-				t.Run(fmt.Sprintf("raw=%t", raw), func(t *testing.T) {
-					root, source := pictureTestSetup(t, "alice", "destination", reservedHumanHandle)
-					pictureTestIdentity(t, root, "destination", tc.model)
-					body := "text only"
-					args := []string{"--root", root, "--me", "alice", "--to", "destination", "--body", body}
-					if raw {
-						args[7] = pictureTestRaw
-					} else {
-						path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
-						args = append(args, "--picture", path)
-					}
-					before := snapshotTreeDigest(t, root)
-					err := runSend(args)
-					assertPictureQueueRefusal(t, err, tc.code, root, before)
-					if tc.name == "unknown" && !raw {
-						if err := runSend([]string{"--root", root, "--me", "alice", "--to", "destination", "--body", "ordinary text"}); err != nil {
-							t.Fatalf("text-only control refused: %v", err)
-						}
-					}
-				})
+			if tc.command == "handoff" {
+				if err := writeHandoffFixtureQueue(t, root, []string{"alice", "destination", "requester"}); err != nil {
+					t.Fatal(err)
+				}
+				request := handoffSend(t, root, "requester", "alice", "todo", "work")
+				beforeInbox := inboxCount(t, root, "destination")
+				beforeOutbox := len(mustReadDir(t, fsq.AgentOutboxSent(root, "alice")))
+				err := runHandoff([]string{"--root", root, "--me", "alice", "--id", request, "--to", "destination",
+					"--commit", handoffTestCommit, "--body", tc.body})
+				if err == nil || !strings.Contains(err.Error(), "code="+tc.code) {
+					t.Fatalf("handoff error = %v, want %s", err, tc.code)
+				}
+				if inboxCount(t, root, "destination") != beforeInbox || len(mustReadDir(t, fsq.AgentOutboxSent(root, "alice"))) != beforeOutbox {
+					t.Fatal("refused handoff delivered a review or notice")
+				}
+				return
 			}
+			attachment := tc.body == ""
+			args := []string{"--root", root, "--me", "alice", "--body", tc.body}
+			if attachment {
+				args[5] = "question"
+			}
+			var opener string
+			switch tc.command {
+			case "send", "host":
+				destination := "destination"
+				if tc.command == "host" {
+					destination = "mac/destination"
+				}
+				args = append(args, "--to", destination)
+			case "reply":
+				opener = runSendJSONForTest(t, "--root", root, "--me", "destination", "--to", "alice", "--kind", "question", "--body", "question", "--json")["id"].(string)
+				args = append(args, "--id", opener)
+			}
+			if attachment {
+				path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
+				args = append(args, "--picture", path)
+			}
+			before := snapshotTreeDigest(t, root)
+			var err error
+			if tc.command == "reply" {
+				err = runReply(args)
+			} else {
+				err = runSend(args)
+			}
+			if tc.code == "" {
+				if err != nil {
+					t.Fatalf("text-only send refused: %v", err)
+				}
+				return
+			}
+			assertPictureQueueRefusal(t, err, tc.code, root, before)
 		})
 	}
-}
-
-func TestPictureReplyRecipientRefusalLeavesQueueUnchanged(t *testing.T) {
-	for _, tc := range []struct{ model, code string }{{"kimi-k2", "recipient_kimi"}, {"mystery-model", "recipient_unknown"}} {
-		root, source := pictureTestSetup(t, "alice", "destination")
-		pictureTestIdentity(t, root, "destination", tc.model)
-		opener := runSendJSONForTest(t, "--root", root, "--me", "destination", "--to", "alice", "--kind", "question", "--body", "question", "--json")
-		path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
-		before := snapshotTreeDigest(t, root)
-		err := runReply([]string{"--root", root, "--me", "alice", "--id", opener["id"].(string), "--body", "answer", "--picture", path})
-		assertPictureQueueRefusal(t, err, tc.code, root, before)
-	}
-}
-
-func TestPictureRawBridgeRefusalLeavesQueueUnchanged(t *testing.T) {
-	root, _ := pictureTestSetup(t, "alice")
-	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "bridge", "host-id"), []byte("box\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotTreeDigest(t, root)
-	err := runSend([]string{"--root", root, "--me", "alice", "--to", "mac/destination", "--body", pictureTestRaw})
-	assertPictureQueueRefusal(t, err, "recipient_unknown", root, before)
 }

@@ -67,17 +67,6 @@ type Ref struct {
 // before Store creates any queue file.
 func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 	if len(paths) > MaxCount {
-		total := 0
-		for _, source := range paths {
-			size, err := sourceSize(sourceRoot, source)
-			if err != nil {
-				return nil, err
-			}
-			total += size
-			if total > MaxMessageBytes {
-				return nil, refuse("total_size", len(paths))
-			}
-		}
 		return nil, refuse("count", len(paths))
 	}
 	pictures := make([]Picture, 0, len(paths))

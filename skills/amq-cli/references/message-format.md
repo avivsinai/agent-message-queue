@@ -41,7 +41,7 @@ Field notes:
 - `notify`: optional (`wake` or `passive`). Missing or empty uses normal wake eligibility. Passive mail stays readable and drains normally, but never starts or extends a turn. Sends refuse urgent plus passive, and stored urgent messages remain eligible. A reply chooses its own intent. A follow-up or news notice carries the intent the sender chose with `--reminder-notify`.
 - `kind`: optional; one of the kinds below.
 - `labels`: optional list of tags for filtering.
-- `context`: optional JSON object for structured metadata. `context.pictures` is reserved for `--picture`; each entry has a queue-relative `ref`, `sha256`, `mime`, `width`, and `height`. The body has one `[image: agents/<handle>/remote-files/<name>]` line per picture. Neither place contains source paths or picture bytes. Public projections replace body references with `[picture attached]` and omit `context.pictures`.
+- `context`: optional JSON object for structured metadata. `context.pictures` is reserved for `--picture`; each entry has a queue-relative `ref`, `sha256`, `mime`, `width`, and `height`. The body has one `[image: agents/<handle>/remote-files/<name>]` line per picture. Neither place contains source paths or picture bytes. Public render boundaries replace body references with `[picture attached]` and omit `context.pictures`; stored evidence remains unchanged for compatible upgrade and downgrade reads.
 - `reply_by`: optional RFC 3339 UTC time, to the second, by which the sender expects a reply; advisory; set by a send or reply with `--follow-up`.
 - `news_by`: optional RFC 3339 UTC time, to the second, by which the sender expects the recipient's first reply about this request; advisory; set by a send or reply with `--news-within`.
 

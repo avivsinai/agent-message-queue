@@ -36,26 +36,6 @@ func sourceName(sourceRoot, source string) (string, error) {
 	return name, nil
 }
 
-func sourceSize(sourceRoot, source string) (int, error) {
-	name, err := sourceName(sourceRoot, source)
-	if err != nil {
-		return 0, err
-	}
-	root, err := os.OpenRoot(sourceRoot)
-	if err != nil {
-		return 0, refuse("source_root", 1)
-	}
-	defer func() { _ = root.Close() }()
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() {
-		return 0, refuse("source_type", 1)
-	}
-	if info.Size() > MaxFileBytes {
-		return 0, refuse("file_size", 1)
-	}
-	return int(info.Size()), nil
-}
-
 func readSource(sourceRoot, source string) ([]byte, error) {
 	name, err := sourceName(sourceRoot, source)
 	if err != nil {
@@ -73,7 +53,7 @@ func readSource(sourceRoot, source string) ([]byte, error) {
 	if before.Size() > MaxFileBytes {
 		return nil, refuse("file_size", 1)
 	}
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, refuse("source_type", 1)
 	}
@@ -106,8 +86,8 @@ func dimensions(mime string, data []byte) (int, int, error) {
 	return webPDimensions(data)
 }
 
-// webPDimensions reads only the VP8, VP8L, or VP8X header. PR 1 does not
-// decode pixels; LP8 owns the bounded rendering decode.
+// webPDimensions reads only the VP8, VP8L, or VP8X header. This reader
+// does not decode pixels.
 func webPDimensions(data []byte) (int, int, error) {
 	if len(data) < 30 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
 		return 0, 0, errInvalidWebP

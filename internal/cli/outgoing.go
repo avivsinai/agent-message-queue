@@ -218,9 +218,6 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 
 func sendOutgoingAuthorized(m outgoingMessage) (outgoingOutcome, error) {
 	var out outgoingOutcome
-	if err := authorizeOutgoingBody(m, m.body); err != nil {
-		return out, err
-	}
 	send := func() error {
 		var err error
 		out, err = sendOutgoing(m)
@@ -269,6 +266,9 @@ func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 // or delivered with indeterminate durability; a silent message returns
 // after the outbox copy, with no clocks.
 func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
+	if err := authorizeOutgoingBody(m, m.body); err != nil {
+		return o, err
+	}
 	if m.admission == nil {
 		return o, errors.New("sendOutgoing: admission handle is required")
 	}
@@ -295,7 +295,8 @@ func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 	var storedPictures []picture.Ref
 	keepPictures := false
 	defer func() {
-		if len(storedPictures) > 0 && !keepPictures {
+		var committed *fsq.CommittedDurabilityError
+		if len(storedPictures) > 0 && !keepPictures && !errors.As(resultErr, &committed) {
 			if err := picture.Rollback(m.sourceFS, storedPictures); err != nil {
 				resultErr = joinOutcomeErr(resultErr, err)
 			}
@@ -402,6 +403,7 @@ func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 				}
 				return o, reportDeliveryError(id, err)
 			}
+			keepPictures = true
 		}
 	} else if m.targetHost != "" {
 		if err := m.sourceFS.VerifyBase(); err != nil {
@@ -419,6 +421,7 @@ func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 		if _, err := fsq.DeliverToInboxes(m.deliveryFS, m.recipients, filename, data); err != nil {
 			return o, reportDeliveryError(id, err)
 		}
+		keepPictures = true
 	}
 
 	// Best-effort presence touch.
@@ -431,7 +434,6 @@ func sendOutgoing(m outgoingMessage) (o outgoingOutcome, resultErr error) {
 	if _, err := m.sourceFS.WriteFileAtomic(outboxDir, filename, data, 0o600); err != nil {
 		o.OutboxErr = err
 	}
-	keepPictures = o.OutboxErr == nil
 	if m.silent {
 		return o, nil
 	}
