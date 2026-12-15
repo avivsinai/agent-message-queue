@@ -245,6 +245,54 @@ func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
 	}
 }
 
+func TestGateHookSubagentModelPolicy(t *testing.T) {
+	required := `{"enabled":true,"require_subagent_model":true}`
+	tests := []struct {
+		name, policy, tool, input, mode, want string
+	}{
+		{name: "Agent requires a model", policy: required, tool: "Agent", input: `{"prompt":"research"}`, want: "deny"},
+		{name: "Task requires a model", policy: required, tool: "Task", input: `{"prompt":"research"}`, want: "deny"},
+		{name: "no prompt mode still denies", policy: required, tool: "Agent", input: `{"prompt":"research"}`, mode: "bypassPermissions", want: "deny"},
+		{name: "Agent accepts a model", policy: required, tool: "Agent", input: `{"prompt":"research","model":"sonnet"}`, want: "allow"},
+		{name: "Task accepts a model", policy: required, tool: "Task", input: `{"prompt":"research","model":"sonnet"}`, want: "allow"},
+		{name: "fork inherits the parent model", policy: required, tool: "Agent", input: `{"prompt":"research","subagent_type":"fork"}`, want: "allow"},
+		{name: "policy is opt in", policy: `{"enabled":true}`, tool: "Task", input: `{"prompt":"research"}`, want: "allow"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			enableGateForTest(t, home)
+			if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte(tc.policy), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mode := tc.mode
+			if mode == "" {
+				mode = "default"
+			}
+			payload := `{"hook_event_name":"PreToolUse","session_id":"fixture-session","permission_mode":` + mustJSON(mode) + `,"cwd":` + mustJSON(cwd) +
+				`,"tool_use_id":"toolu_fixture","tool_name":` + mustJSON(tc.tool) + `,"tool_input":` + tc.input + `}`
+			var output bytes.Buffer
+			if code := RunGateHook(home, strings.NewReader(payload), &output); code != 0 {
+				t.Fatalf("exit = %d", code)
+			}
+			if tc.want == "allow" {
+				if output.Len() != 0 {
+					t.Fatalf("decision output = %q; want ordinary allow", output.String())
+				}
+				return
+			}
+			_, decision, reason := gateResponse(t, output.String())
+			if decision != tc.want || reason != "name a model for this subagent (model field)" {
+				t.Fatalf("decision = %q, reason = %q", decision, reason)
+			}
+			requests := pendingGateRequests(t, home)
+			if len(requests) != 1 || requests[0].Action != "subagent_model_required" || requests[0].Status != "denied" {
+				t.Fatalf("requests = %+v; want denied model-required audit", requests)
+			}
+		})
+	}
+}
+
 func TestGateHookEmptyBashCommandKeepsInvalidInputAudit(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)

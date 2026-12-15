@@ -34,6 +34,9 @@ func (e *Engine) Authorize(call Call, now time.Time) (Authorization, error) {
 	if !call.Policy.Enabled || call.Match.Decision == gate.Allow {
 		return ordinary(call.Match), nil
 	}
+	if call.Match.NoOwnerApproval {
+		return e.store.denyInvalid(call, now)
+	}
 	if e.store != nil && call.Match.Action != "" && (call.Match.Decision == gate.Ask || call.Match.Decision == gate.Deny) {
 		if _, _, _, err := fingerprintParts(call.Policy, call.Actor, e.store.scope, call.Facts); err == nil && validID(call.ToolCallID) {
 			return e.store.Prepare(call, now)
