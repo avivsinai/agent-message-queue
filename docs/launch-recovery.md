@@ -573,8 +573,16 @@ A seat qualifies when its tab holds exactly the bound panes, its pane reports
 that its program exited, its ticket names that pane, tab and generation, its
 recorded process is proven gone, its saved conversation is the authorized
 resume, and its wake is absent or provably stale. Only Pi and Claude Code
-seats recover; another adapter refuses with `runtime conversation evidence
-unavailable for <adapter>`. Recovery stops at the first refusal, keeping
+seats recover. If the Pi bridge has no report for the saved conversation,
+launch leaves the pane in place and prints the bridge installation instructions.
+A shutdown report counts for this check. The replacement must still confirm
+the conversation through its own live bridge.
+Other adapters refuse with `runtime conversation evidence unavailable for <adapter>`.
+For an exited Codex seat, the refusal also prints
+`amq launch seat replace --root <session-root> --handle <seat>` in the terminal
+and in the JSON `remedy` field. Run it from the project directory outside the
+target session to start a fresh conversation in that seat.
+Recovery stops at the first refusal, keeping
 earlier completed seats as `recovered` (code `0`), marking the refused seat
 `action_required` (code `6`), and marking exited seats not yet attempted
 `not_attempted`; live seats read `unchanged`.
