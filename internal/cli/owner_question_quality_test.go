@@ -49,6 +49,7 @@ func TestSendOwnerQuestionGuidancePolicy(t *testing.T) {
 		name         string
 		recipient    string
 		policy       *bool
+		kind         string
 		context      string
 		wantField    string
 		wantPriority string
@@ -58,13 +59,18 @@ func TestSendOwnerQuestionGuidancePolicy(t *testing.T) {
 		{name: "non owner question remains compatible", recipient: "other", policy: new(true), context: withoutGuidance},
 		{name: "owner question needs guidance", recipient: "user", policy: new(true), context: withoutGuidance, wantField: "context.decision.recommended"},
 		{name: "complete owner question is delivered", recipient: "user", policy: new(true), context: ownerQuestionGuidance, wantPriority: format.PriorityNormal},
+		{name: "other owner kinds remain compatible", recipient: "user", kind: "status", policy: new(true), context: withoutGuidance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ownerQuestionQualityRoot(t)
 			if tc.policy != nil {
 				setOwnerQuestionGuidancePolicy(t, root, *tc.policy)
 			}
-			err := runSend([]string{"--root", root, "--me", "lead", "--to", tc.recipient, "--kind", "question", "--subject", "Choose a scope", "--body", "Pick one.", "--context", tc.context})
+			kind := tc.kind
+			if kind == "" {
+				kind = "question"
+			}
+			err := runSend([]string{"--root", root, "--me", "lead", "--to", tc.recipient, "--kind", kind, "--subject", "Choose a scope", "--body", "Pick one.", "--context", tc.context})
 			if tc.wantField == "" {
 				if err != nil {
 					t.Fatalf("send failed: %v", err)
@@ -98,9 +104,27 @@ func TestSendOwnerQuestionGuidancePolicy(t *testing.T) {
 	}
 }
 
-func TestReplyOwnerQuestionGuidancePolicy(t *testing.T) {
+func TestSendOwnerQuestionGuidanceRejectsWrongPolicyType(t *testing.T) {
 	root := ownerQuestionQualityRoot(t)
 	setOwnerQuestionGuidancePolicy(t, root, true)
+	path := filepath.Join(root, "meta", "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), `"require_guidance":true`, `"require_guidance":"true"`, 1))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = runSend([]string{"--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--subject", "Choose", "--body", "Pick one.", "--context", ownerQuestionGuidance})
+	want := "owner_questions.require_guidance in meta/config.json must be true or false"
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "cannot unmarshal") {
+		t.Fatalf("wrong policy type error = %v, want plain %q", err, want)
+	}
+}
+
+func deliverOwnerGuidanceOriginal(t *testing.T, root string) string {
+	t.Helper()
 	now := time.Now()
 	id, err := format.NewMessageID(now)
 	if err != nil {
@@ -118,14 +142,51 @@ func TestReplyOwnerQuestionGuidancePolicy(t *testing.T) {
 	if _, err := deliverToInboxesForTest(t, root, []string{"lead"}, id+".md", data); err != nil {
 		t.Fatal(err)
 	}
+	return id
+}
+
+func TestReplyOwnerQuestionGuidancePolicy(t *testing.T) {
+	root := ownerQuestionQualityRoot(t)
+	setOwnerQuestionGuidancePolicy(t, root, true)
+	id := deliverOwnerGuidanceOriginal(t, root)
 	missingWhy := strings.Replace(ownerQuestionGuidance, `,"why":"it fixes the reported case"`, "", 1)
 	args := []string{"--root", root, "--me", "lead", "--id", id, "--kind", "question", "--body", "Choose", "--context", missingWhy}
-	err = runReply(args)
+	err := runReply(args)
 	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "context.decision.why") {
 		t.Fatalf("reply error = %v (exit %d), want a usage error naming context.decision.why", err, GetExitCode(err))
 	}
 	args[len(args)-1] = ownerQuestionGuidance
 	if err := runReply(args); err != nil {
 		t.Fatalf("complete owner question reply failed: %v", err)
+	}
+}
+
+func TestOwnerQuestionGuidanceUsesBaseConfigForSession(t *testing.T) {
+	for _, operation := range []string{"send", "reply"} {
+		t.Run(operation, func(t *testing.T) {
+			base := filepath.Join(t.TempDir(), ".agent-mail")
+			if err := runInit([]string{"--root", base, "--agents", "lead,user,other"}); err != nil {
+				t.Fatal(err)
+			}
+			setOwnerQuestionGuidancePolicy(t, base, true)
+			session := filepath.Join(base, "collab")
+			if err := runInit([]string{"--root", session, "--agents", "lead,user,other"}); err != nil {
+				t.Fatal(err)
+			}
+			missingWhy := strings.Replace(ownerQuestionGuidance, `,"why":"it fixes the reported case"`, "", 1)
+			var err error
+			wantField := "context.decision.recommended"
+			if operation == "send" {
+				missingRecommendation := strings.Replace(missingWhy, `"recommended":"Small",`, "", 1)
+				err = runSend([]string{"--root", session, "--me", "lead", "--to", "user", "--kind", "question", "--subject", "Choose", "--body", "Pick one.", "--context", missingRecommendation})
+			} else {
+				id := deliverOwnerGuidanceOriginal(t, session)
+				err = runReply([]string{"--root", session, "--me", "lead", "--id", id, "--kind", "question", "--body", "Choose", "--context", missingWhy})
+				wantField = "context.decision.why"
+			}
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), wantField) {
+				t.Fatalf("session %s error = %v (exit %d), want base-policy refusal naming %s", operation, err, GetExitCode(err), wantField)
+			}
+		})
 	}
 }

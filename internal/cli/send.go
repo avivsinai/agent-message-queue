@@ -562,7 +562,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	if err := validateDecisionEnvelope(context, kind, labels, priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
-	if err := validateOwnerQuestionGuidance(deliveryFS, kind, recipients, context); err != nil {
+	if err := validateOwnerQuestionGuidance(configFS, kind, recipients, context); err != nil {
 		return err
 	}
 

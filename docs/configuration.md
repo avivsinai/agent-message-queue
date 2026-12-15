@@ -121,9 +121,10 @@ The setting is off when absent or false. When enabled, `send` and `reply`
 refuse an owner-directed `--kind question` unless `context.decision` has 2 to
 6 options, at least one non-empty pro and con for every option, a
 `recommended` option, and a non-empty `why`. The refusal is a usage error
-that names the missing field, and no message is written. Questions to other
-recipients and other message kinds are unchanged. Priority keeps its normal
-default and the existing `--priority` flag.
+that names the missing field, and no message is written. A session with a base
+config uses the base queue's setting. Questions to other recipients and other
+message kinds are unchanged. Priority keeps its normal default and the
+existing `--priority` flag.
 
 This is a write-side policy only. It does not change decision parsing, so
 existing messages without the extra guidance remain readable.

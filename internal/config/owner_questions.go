@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -25,7 +24,7 @@ func OwnerQuestionGuidanceRequired(root *fsq.DeliveryRoot) (bool, error) {
 		} `json:"owner_questions"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return false, fmt.Errorf("decode owner question policy: %w", err)
+		return false, errors.New("owner_questions.require_guidance in meta/config.json must be true or false")
 	}
 	return config.OwnerQuestions != nil && config.OwnerQuestions.RequireGuidance, nil
 }
