@@ -111,6 +111,7 @@ type Snapshot struct {
 	HostID            string                       `json:"host_id"`
 	Generation        uint64                       `json:"generation"`
 	PublishedAt       time.Time                    `json:"published_at"`
+	AwayPeriods       []AwayPeriod                 `json:"away_periods,omitempty"`
 	Input             Input                        `json:"input"`
 	Usage             *UsageView                   `json:"usage,omitempty"`
 	// ModelObservations are internal native evidence. The public Model copies
@@ -674,6 +675,7 @@ func (s Store) readUnlocked(ctx context.Context) (Snapshot, document, error) {
 
 // acquisitionCopy isolates the maps changed by a normal source commit.
 func (s Snapshot) acquisitionCopy() Snapshot {
+	s.AwayPeriods = slices.Clone(s.AwayPeriods)
 	s.Messages = maps.Clone(s.Messages)
 	s.Observations = maps.Clone(s.Observations)
 	// Mail-only watch passes reuse the already hydrated tasks. Copy both
@@ -946,6 +948,9 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 			verified = maps.Clone(state.Messages)
 		}
 		if err = change(&state); err != nil {
+			return err
+		}
+		if err = state.retainAwayPeriods(ctx, time.Now().UTC()); err != nil {
 			return err
 		}
 		if err = state.validateIdentityRecords(); err != nil {
@@ -2595,6 +2600,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	buildFlow(&m, forge, input, measurements)
 	attachCardReviewVerdicts(&m)
 	addRadarFlowCards(&m, now)
+	for i := range m.Asks {
+		if m.Asks[i].Human && m.Asks[i].Kind == "question" && !m.Asks[i].Ruling {
+			m.Asks[i].ReplyBy = pausedDeadline(m.Asks[i].Opened, m.Asks[i].ReplyBy, s.AwayPeriods)
+		}
+	}
 	buildFloor(&m, measurements["amq"], cfg, now, s.NotifierHandle)
 	s.attachOpenReviews(&m)
 	s.attachAMQPRReviews(&m)

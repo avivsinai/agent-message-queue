@@ -33,6 +33,10 @@ type pageInbox struct {
 	Decided        []pageDecided
 	DecidedWindow  string
 	DecidedMore    []pageDecided
+	AwayUntil      string
+	AwayID         string
+	AwayUntilAt    string
+	DecidedAway    []pageDecided
 	Mail           []pageMail
 	// OldMail is the unread mail older than the mail split age, folded to
 	// one line; MaxAge names that age.
@@ -237,11 +241,24 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	// The newest rows are open; the rest of the window sit in one closed
 	// disclosure, so the page holds every row of the window and stays short.
 	p.DecidedWindow = decidedWindowFor(inbox)
-	shownDecided := inbox.Decided[:min(len(inbox.Decided), decidedViewLimit)]
+	if inbox.AwayUntil != nil {
+		p.AwayUntil = clockWords(*inbox.AwayUntil)
+		p.AwayID = inbox.awayID
+		p.AwayUntilAt = inbox.AwayUntil.Format(time.RFC3339Nano)
+	}
+	regularDecided := make([]DecidedRecord, 0, len(inbox.Decided))
+	for _, rec := range inbox.Decided {
+		if rec.Away {
+			p.DecidedAway = append(p.DecidedAway, buildDecidedPage(rec, now))
+		} else {
+			regularDecided = append(regularDecided, rec)
+		}
+	}
+	shownDecided := regularDecided[:min(len(regularDecided), decidedViewLimit)]
 	for _, rec := range shownDecided {
 		p.Decided = append(p.Decided, buildDecidedPage(rec, now))
 	}
-	for _, rec := range inbox.Decided[len(p.Decided):] {
+	for _, rec := range regularDecided[len(p.Decided):] {
 		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
 	if n := len(inbox.Items); n > 0 {
