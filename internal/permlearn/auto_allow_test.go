@@ -56,7 +56,7 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, err := AutoAllowForQuestion(root, record.Question.ID)
-	if err != nil || !pending.Pending || !!pending.Added || pending.Verified {
+	if err != nil || !pending.Pending || pending.Added || pending.Verified {
 		t.Fatalf("pending state = %+v, %v", pending, err)
 	}
 	// A retry after the settings write finds the rule present. Ownership is still only pending.
