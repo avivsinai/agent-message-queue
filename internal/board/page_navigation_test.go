@@ -173,7 +173,7 @@ func runPageScript(t *testing.T, harness, block string) {
 	harness = strings.Replace(harness, "SOURCE", strconv.Quote(block), 1)
 	// Large live-view harnesses exceed the Linux argv limit. Node reads the
 	// script from stdin, so adding a regression does not move that limit.
-	cmd := exec.Command(node)
+	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("page navigation script: %v\n%s", err, out)

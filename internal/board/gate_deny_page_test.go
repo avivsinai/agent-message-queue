@@ -36,7 +36,7 @@ const row = {dataset:{toolApproval:requestID},
   querySelectorAll(){return [];}};
 const button = {dataset:{gateAction:"gate.deny"}, disabled:false, textContent:"Deny this tool call",
   setAttribute(){}, removeAttribute(){}, closest(s){return s === "[data-gate-action]" ? this : s === "[data-tool-approval]" ? row : null;}};
-const inbox = {dataset:{writeToken:"t"}};
+const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}};
 const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn);}, querySelectorAll(){return [row];}};
 let failed = true;
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
@@ -63,7 +63,8 @@ vm.createContext(context);
   if (row.dataset.delivery !== "sent" || !actions.hidden) throw new Error("accepted denial did not close its controls");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
-	cmd := exec.Command(node, "-e", harness)
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("tool-denial confirmation behavior: %v\n%s", err, out)
 	}

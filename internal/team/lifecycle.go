@@ -145,6 +145,51 @@ func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
 	return fmt.Errorf("%w: session %s has a validated launch binding; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
 }
 
+// OpenDeclaredRecord reopens a closed declaration under the records lock. It
+// changes only state and closure time and keeps unknown schema-1 fields.
+func OpenDeclaredRecord(rootPath, session string) (Record, error) {
+	if err := validName(session); err != nil {
+		return Record{}, err
+	}
+	root, err := openBaseRoot(rootPath)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.ReadRegularNoFollow("meta/config.json"); err != nil {
+		return Record{}, fmt.Errorf("team root is not initialized: %w", err)
+	}
+	layer, teams, err := openTeamDirs(root, false)
+	if err != nil {
+		return Record{}, err
+	}
+	err = withRecordsLock(teams, func() error {
+		stored, _, err := readRecordRaw(teams, session+".json")
+		if err != nil {
+			return err
+		}
+		if stored.Name != session {
+			return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
+		}
+		if stored.Origin != OriginDeclared {
+			return fmt.Errorf("this team was launched; use amq session resume %s", session)
+		}
+		return nil
+	})
+	closeErr := errors.Join(layer.Close(), teams.Close())
+	if err != nil {
+		return Record{}, errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		return Record{}, closeErr
+	}
+	record := Record{Name: session, Session: session, Origin: OriginDeclared, State: "open"}
+	if err := writeRecordIntent(root, record, true); err != nil {
+		return Record{}, err
+	}
+	return readNamedRecord(root, session)
+}
+
 // CloseDeclaredRecord closes only an unconfirmed declaration. It does not
 // touch harnesses or launch state, and never changes its model history.
 func CloseDeclaredRecord(rootPath, session string) (Record, error) {

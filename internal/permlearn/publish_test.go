@@ -649,6 +649,21 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 		decision.Recommended != LabelBlock || decision.Why != "The choice is remembered without changing settings." {
 		t.Fatalf("published decision = %+v", decision)
 	}
+	wire, err := json.Marshal(message.Header.Context[format.DecisionKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published struct {
+		Options []map[string]json.RawMessage `json:"options"`
+	}
+	if err := json.Unmarshal(wire, &published); err != nil {
+		t.Fatal(err)
+	}
+	for i, option := range published.Options {
+		if _, exists := option["effect"]; exists {
+			t.Fatalf("published option %d emits effect: %s", i, wire)
+		}
+	}
 	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])
 	}
