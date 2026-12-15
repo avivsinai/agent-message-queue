@@ -30,8 +30,8 @@ var (
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS
-	pageJS  = basePageJS + "\n" + teamJS + "\n" + teamOrgJS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS + "\n" + inboxCSS
+	pageJS  = basePageJS + "\n" + teamJS + "\n" + teamOrgJS + "\n" + inboxJS
 )
 
 var pageTemplate = sync.OnceValue(loadPageTemplate)
@@ -128,6 +128,7 @@ type pageData struct {
 	WriteToken               string
 	AnswerLimit              string
 	AnswerNotice             string
+	AnswerHoldMS             int64
 	OwnerSendMaxBytes        int
 	Model                    pageModel
 	Stale                    bool
@@ -455,6 +456,7 @@ func buildPage(m Model, regenerate string) pageData {
 	project := projectLabel(m.Project, m.Dir)
 	p := pageData{
 		AnswerLimit:       answerTextLimit(),
+		AnswerHoldMS:      int64(m.Config.AnswerHold / time.Millisecond),
 		OwnerSendMaxBytes: answerTextMaxBytes,
 		Model:             buildPageModel(m),
 		Stale:             m.Stale,

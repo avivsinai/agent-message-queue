@@ -400,6 +400,29 @@ A request with no answer command says why (for example, the requester's
 project is missing from the configured peers). A past reply-by time is
 marked overdue. A bead shows its `bd show` command.
 
+With live answer controls, the focused Inbox card supports these keys:
+
+| Key | Action |
+| --- | --- |
+| `j`, `k`, or arrow keys | Move between cards. |
+| `1`–`9` | Arm an option. A digit never sends by itself. |
+| `Enter` | Send the armed option. On an ordinary question with nothing armed, send the recommendation. A one-way door, a denial, or an option without `effect: allow` requires an explicit digit. |
+| `e` | Open an answer in your own words. |
+| `z` or `Esc` | Cancel a held answer before it sends. |
+| `?` | Show the key summary. Keys never act inside a text field. |
+
+Answers wait for `answer_hold` (default 15 s) before the page posts them.
+The hold names the answer, including a denial. Until it expires, nothing is
+sent, and Undo needs no retract message. Snapshot replacement waits so the
+hold stays visible; owner-instruction overlays still clear on the next poll. Live updates preserve an unchanged armed option; a changed
+option requires reselection and never falls back to the recommendation.
+Focusing a control clears the armed option. When focus moves because the focused card left, the next card needs a digit before Enter sends.
+Hiding the page flushes a hold with a typed `allow` effect once with
+`keepalive`; one-way-door, denial, missing-effect, and unknown-effect holds
+cancel instead. New holds use the latest
+`answer_hold` after a live update.
+Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
+
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
 ("read by `<handle>` at `<time>`" or "delivered, not read yet"). A question
@@ -1826,8 +1849,9 @@ Native acquisition does not use model inference.
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
-`3m`), `shipped_window` (default `7d`), `obligation_max_age`
-(default 14 d), `decided_window` (default 24 h), and user-only
+`3m`), `shipped_window` (default `7d`), `answer_hold` (default `15s`,
+`0s` sends at once), `obligation_max_age` (default 14 d),
+`decided_window` (default 24 h), and user-only
 `usage`. Sync and serve reload configuration; a refused edit keeps
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.

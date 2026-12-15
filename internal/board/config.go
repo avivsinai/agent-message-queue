@@ -90,6 +90,7 @@ type rawConfig struct {
 	ReadyGrace       *string           `json:"ready_grace"`
 	ShippedWindow    *string           `json:"shipped_window"`
 	DialogWait       *string           `json:"dialog_wait"`
+	AnswerHold       *string           `json:"answer_hold"`
 	ObligationMaxAge *string           `json:"obligation_max_age"`
 	DecidedWindow    *string           `json:"decided_window"`
 	OwnerAudit       *rawOwnerAudit    `json:"owner_audit"`
@@ -411,6 +412,13 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	setDuration("ready_grace", raw.ReadyGrace, &cfg.Board.ReadyGrace)
 	setDuration("shipped_window", raw.ShippedWindow, &cfg.Board.ShippedWindow)
 	setDuration("dialog_wait", raw.DialogWait, &cfg.Board.DialogWait)
+	if v := raw.AnswerHold; v != nil {
+		if d, err := ParseDuration(*v); err != nil || d < 0 || d > 10*time.Minute {
+			warn("%s: answer_hold %q is not a duration from 0s to 10m; ignored", path, *v)
+		} else {
+			cfg.Board.AnswerHold = d
+		}
+	}
 	if v := raw.ObligationMaxAge; v != nil {
 		if _, err := ParseDuration(*v); err != nil {
 			warn("%s: obligation_max_age %q is not a duration; ignored", path, *v)
