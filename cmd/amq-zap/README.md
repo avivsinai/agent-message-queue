@@ -261,6 +261,80 @@ and the same journal. A new allocation with a different identity cannot
 continue a move: the pinned Noise handshake refuses a remote key that
 does not match the stored pin.
 
+#### Prepare a destination volume from a scheduler job
+
+When an orchestrator (not the operator) starts the destination, put the
+checkout, the queue root, the control directory and the AMQ home on one
+durable volume. The orchestrator mounts that volume on whatever node it
+picks; the operator pairs once and later reschedules reuse the same
+pairing.
+
+**Bootstrap (one job, one mount):**
+
+Run the full bootstrap in a single job on a single mount before any
+rescheduling. The slot registration writes the gate marker and the slot
+record together on one mount; resuming an interrupted registration on a
+different node fails because the device number in the stored token does
+not match. If the bootstrap was interrupted, re-run it on the same node
+before you reschedule.
+
+Mount the same volume; never copy it. A copy gets new inodes and the
+slot returns `SLOT_MOVED`. The identity check
+(`internal/fsq/tree_identity.go:69-77`) compares platform and inode,
+ignoring the device number that a remount changes.
+
+```sh
+# On the volume, as the bootstrap job:
+volume=/mnt/zap-vol
+workspace="$volume/workspace"
+root="$workspace/.agent-mail"
+control="$volume/control/demo"
+amq_home="$volume/amq-home"
+
+# 1. Clone the anchor at the commit that holds .amq/zap.json.
+git clone --no-checkout "$origin" "$workspace"
+git -C "$workspace" checkout "$commit" -- .
+
+# 2. Create the empty queue root and bridge identity.
+amq init --root "$root" --agents builder
+
+# 3. Create the control directory and register the slot.
+mkdir -p "$control"
+AMQ_HOME="$amq_home" amq-zap slot add \
+  --root "$root" --env proj --workspace "$workspace" \
+  --control "$control" --peer-host-id "$peer_host_id"
+
+# Idempotent: check before registering.
+AMQ_HOME="$amq_home" amq-zap slot list --json
+```
+
+A second run of `amq-zap slot add` with the same arguments refuses with
+`SLOT_EXISTS` (exit 6). Check before registering with `amq-zap slot list
+--json` to make the bootstrap idempotent.
+
+**First start:** the operator pairs through the wrapper command (see
+above), once. The pairing and the slot are on the volume.
+
+**Reschedule:** the orchestrator mounts the volume on another node. The
+slot, the gate, the bridge identity and the dial record all survive:
+every stored-vs-live identity comparison on the zap path ignores the
+device number (`SamePersistedTreeIdentity`). No new pairing is needed.
+
+After a reschedule, verify the slot and the plan:
+
+```sh
+AMQ_HOME="$amq_home" amq-zap slot list
+# SLOT_MOVED means the root identity changed (the volume was copied,
+# not mounted). Re-register from scratch.
+
+amq-zap plan proj --to hostb
+```
+
+**One writer:** the scheduler must never mount the volume in two running
+jobs. If it does, the gate refuses a second admission on a closed gate
+with `ZAP_GATE_CLOSED` and the transfer journal refuses a concurrent
+transaction with `TX_IN_FLIGHT`.
+
 ### Hand off work and stop writers
 
 On the current owner, have each seat save its files and send itself a
