@@ -22,6 +22,7 @@ func TestQueueCommandsRespectPause(t *testing.T) {
 		{"init", runInit, []string{"--root", "CHILD", "--agents", "alice"}},
 		{"session", runSessionCreate, []string{"--root", "ROOT", "late"}},
 		{"send", runSend, []string{"--root", "ROOT", "--me", "bob", "--to", "alice", "--body", "hello"}},
+		{"instruction configure", runInstructionConfigure, []string{"--root", "ROOT", "--seat", "alice", "--harness", "claude", "--native-session", "sess", "--target-id", "target", "--instance", "instance", "--enable", "--json"}},
 		{"read", runRead, []string{"--root", "ROOT", "--me", "bob", "--id", "ID"}},
 		{"drain", runDrain, []string{"--root", "ROOT", "--me", "bob", "--for-turn"}},
 		{"monitor", runMonitor, []string{"--root", "ROOT", "--me", "bob", "--timeout", "1s"}},

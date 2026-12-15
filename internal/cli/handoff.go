@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -384,28 +385,34 @@ func runHandoff(args []string) error {
 				h.Release()
 			}
 		}()
-		if !os.SameFile(sourceFS.FileInfo(), m1.sourceFS.FileInfo()) || (m2.sourceFS != nil && !os.SameFile(sourceFS.FileInfo(), m2.sourceFS.FileInfo())) {
-			return ContextMismatchError("handoff source changed")
-		}
-		release, err := lockHandoffs(sourceFS, me)
-		if err != nil {
-			return err
-		}
-		defer release()
-		// A concurrent retry may have recorded a different automatic selection
-		// while the routes were being planned. Never deliver to a stale choice.
-		if initialSelector.reviewer.Handle == "" {
-			if err := initialSelector.resolveReviewer(sourceFS, authority, mine.Session); err != nil {
+		deliverAuthorized := func() error {
+			if !os.SameFile(sourceFS.FileInfo(), m1.sourceFS.FileInfo()) || (m2.sourceFS != nil && !os.SameFile(sourceFS.FileInfo(), m2.sourceFS.FileInfo())) {
+				return ContextMismatchError("handoff source changed")
+			}
+			release, err := lockHandoffs(sourceFS, me)
+			if err != nil {
 				return err
 			}
-			if initialSelector.reviewer != reviewer {
-				return ActionRequiredError("handoff reviewer changed; retry the handoff")
+			defer release()
+			// A concurrent retry may have recorded a different automatic selection
+			// while the routes were being planned. Never deliver to a stale choice.
+			if initialSelector.reviewer.Handle == "" {
+				if err := initialSelector.resolveReviewer(sourceFS, authority, mine.Session); err != nil {
+					return err
+				}
+				if initialSelector.reviewer != reviewer {
+					return ActionRequiredError("handoff reviewer changed; retry the handoff")
+				}
 			}
+			m1.admission, m2.admission = handles[0], handles[0]
+			ran = true
+			h.handOff(m1, m2)
+			return nil
 		}
-		m1.admission, m2.admission = handles[0], handles[0]
-		ran = true
-		h.handOff(m1, m2)
-		return nil
+		if m1.me == thread.HumanHandle {
+			return instruction.WithOwnerEvidenceLock(m1.sourceFS, deliverAuthorized)
+		}
+		return deliverHandoffWithOwnerReferenceLock(m1, m2, deliverAuthorized)
 	}
 	err = planSendStep(leg1Args, nil, false, true, func(m1 outgoingMessage) error {
 		if len(leg2Args) == 0 {

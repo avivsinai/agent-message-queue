@@ -163,6 +163,7 @@ func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
 
 func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	for _, agent := range []string{"user", "lead"} {
 		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
@@ -185,6 +186,7 @@ func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
 
 func TestReviewDispositionCLIRefusesAgentsAndOtherKinds(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	for _, agent := range []string{"user", "lead"} {
 		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
