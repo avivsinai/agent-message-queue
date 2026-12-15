@@ -21,7 +21,10 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	if err != nil {
 		return err
 	}
-	path := claude.SettingsPath(home)
+	path, err := claude.AutoModeSettingsPath(home)
+	if err != nil {
+		return err
+	}
 	if _, err := claude.EnsureAutoAllow(path, application.Rule, func(added bool) error {
 		return permlearn.BeginAutoAllow(root, application.Key, application.Rule, added)
 	}); err != nil {

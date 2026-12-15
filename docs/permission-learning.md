@@ -37,7 +37,8 @@ Claude Code documents `autoMode.allow` as an array of prose rules in
 [`~/.claude/settings.json`](https://code.claude.com/docs/en/auto-mode-config#override-the-block-and-allow-rules).
 The [settings documentation](https://code.claude.com/docs/en/settings#settings-files-and-who-they-affect)
 states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. AMQ
-uses that same user path. It never writes project, local, or managed settings.
+uses that same user path. A relative `CLAUDE_CONFIG_DIR` is refused. AMQ never
+writes project, local, or managed settings.
 
 The question displays the complete prose rule before the owner answers. The
 fixed template names the tool, the stored structurally masked command part,

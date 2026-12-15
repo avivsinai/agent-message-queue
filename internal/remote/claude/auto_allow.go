@@ -20,6 +20,17 @@ const (
 	autoModeWriteAttempts    = 3
 )
 
+// AutoModeSettingsPath returns the documented user settings path. A relative
+// CLAUDE_CONFIG_DIR is refused so it cannot redirect an owner write into a
+// repository or another working-directory file.
+func AutoModeSettingsPath(home string) (string, error) {
+	path := SettingsPath(home)
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path for auto-mode writes")
+	}
+	return path, nil
+}
+
 // AutoAllowStatus describes the user file only. Present does not claim that
 // Claude's classifier ran or that a managed rule cannot block the action.
 type AutoAllowStatus struct {

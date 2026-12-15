@@ -20,6 +20,13 @@ func writeAutoAllowFixture(t *testing.T, path, text string) {
 	}
 }
 
+func TestAutoModeSettingsPathRefusesRelativeConfig(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join("repository", ".claude"))
+	if _, err := AutoModeSettingsPath(t.TempDir()); err == nil {
+		t.Fatal("relative config directory was accepted")
+	}
+}
+
 func TestEnsureAutoAllowPreservesOtherBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := "{\n  \"model\":  \"keep-me\",\n  \"autoMode\": {\n    \"allow\": [\"$defaults\"],\n    \"soft_deny\": [\"Never do that\"]\n  },\n  \"env\": {\"A\":\"B\"}\n}"

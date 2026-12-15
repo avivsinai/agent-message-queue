@@ -229,7 +229,11 @@ func runPermissionsShow(args []string) error {
 			if err != nil {
 				return err
 			}
-			status, err := claude.VerifyAutoAllow(claude.SettingsPath(home), record.Decision.AutoAllowRule)
+			path, err := claude.AutoModeSettingsPath(home)
+			if err != nil {
+				return err
+			}
+			status, err := claude.VerifyAutoAllow(path, record.Decision.AutoAllowRule)
 			if err != nil {
 				return fmt.Errorf("verify auto-mode rule: %w", err)
 			}
@@ -327,7 +331,10 @@ func runPermissionsForget(args []string) error {
 	if err != nil {
 		return err
 	}
-	path := claude.SettingsPath(home)
+	path, err := claude.AutoModeSettingsPath(home)
+	if err != nil {
+		return err
+	}
 	if !decision.RuleAdded {
 		if err := store.ForgetAutoAllow(key, decision.AutoAllowRule); err != nil {
 			return err
