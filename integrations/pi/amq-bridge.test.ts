@@ -38,6 +38,9 @@ type CaptureFixture = {
 	ready?: () => void;
 	delayReady?: boolean;
 	readyDelivered?: () => void;
+	fragmentReady?: boolean;
+	readyPrefix?: () => void;
+	finishReady?: () => void;
 };
 const captureFixtures = new Map<string, CaptureFixture>();
 const captureHelper = path.join(import.meta.dirname, "amq-remote");
@@ -53,6 +56,7 @@ mock.method(childProcess, "execFile", (
 		input.calls.push({ args: [...args], options });
 		const listeners = new Map<string, (chunk: Buffer) => void>();
 		const emit = (line: string) => listeners.get("data")?.(Buffer.from(`${line}\n`));
+		const emitChunk = (chunk: string) => listeners.get("data")?.(Buffer.from(chunk));
 		const finish = (error: Error | null = null) => callback(error, error ? "" : input.consent ? `ready\n${input.result ?? "saved"}\n` : "refused\n", "");
 		const child = {
 			on() { return this; },
@@ -62,8 +66,11 @@ mock.method(childProcess, "execFile", (
 				end(body: string) {
 					input.words.push(body);
 					queueMicrotask(() => {
-						if (!input.error) emit(input.result ?? "saved");
-						finish(input.error);
+						if (!input.error) {
+							const result = input.result ?? "saved";
+							emitChunk(result.slice(0, 2));
+							queueMicrotask(() => { emitChunk(result.slice(2) + "\n"); finish(input.error); });
+						} else finish(input.error);
 					});
 				},
 			},
@@ -74,7 +81,16 @@ mock.method(childProcess, "execFile", (
 		const signalReady = () => {
 			if (signaled) return;
 			signaled = true;
-			if (!input.consent) return void queueMicrotask(() => { emit("refused"); finish(); });
+			if (!input.consent) return void queueMicrotask(() => {
+				emitChunk("ref");
+				queueMicrotask(() => { emitChunk("used\n"); finish(); });
+			});
+			if (input.fragmentReady) {
+				emitChunk("re");
+				input.readyPrefix?.();
+				input.finishReady = () => queueMicrotask(() => emitChunk("ady\n"));
+				return;
+			}
 			emit("ready");
 		};
 		input.ready = () => queueMicrotask(() => {
@@ -707,13 +723,18 @@ test("a request file becomes a pi follow-up with a receipt and a terminal event"
 
 test("observed TUI input is observed asynchronously without changing the event", async () => {
 	const h = harness();
-	captureFixtures.set("pi-session-1", { calls: [], words: [], kills: 0, consent: true });
+	const fixture: CaptureFixture = { calls: [], words: [], kills: 0, consent: true, fragmentReady: true };
+	const prefix = new Promise<void>((resolve) => { fixture.readyPrefix = resolve; });
+	captureFixtures.set("pi-session-1", fixture);
 	await h.start();
 	try {
 		await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
 		await h.emit("input", { text: "extension text", source: "extension", images: [] });
-		const fixture = captureFixtures.get("pi-session-1");
-		for (let i = 0; i < 20 && fixture?.words.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+		await prefix;
+		assert.deepEqual(fixture.words, [], "the readiness prefix releases no words");
+		assert.equal(fixture.calls.length, 1);
+		fixture.finishReady?.();
+		await h.waitFor(() => fixture.words.length === 1);
 		assert.deepEqual(fixture?.words, ["owner instruction"]);
 		assert.equal(fixture?.calls.length, 1);
 		assert.equal(fixture?.calls[0]?.args.includes("--probe"), false);
@@ -819,8 +840,6 @@ setImmediate(() => {
   });
 });`);
 		let calls = 0;
-		let ready = false;
-		let earlyWords = "";
 		let finish: () => void = () => {};
 		const completion = new Promise<void>((resolve) => { finish = resolve; });
 		t.mock.method(childProcess, "execFile", (
@@ -834,19 +853,12 @@ setImmediate(() => {
 				callback(error, stdout, stderr);
 				finish();
 			});
-			child.stdout?.on("data", (chunk: Buffer) => {
-				if (String(chunk) === "ready\n") ready = true;
-			});
-			child.stdin?.on("data", (chunk: Buffer) => {
-				if (!ready) earlyWords += String(chunk);
-			});
 			return child;
 		});
 		try {
 			await h.emit("input", { text: "owner instruction", source: "interactive", images: [] });
 			await completion;
 			assert.equal(calls, 1, "the expected real helper invocation arrived");
-			assert.equal(earlyWords, "", "no words precede the readiness newline");
 			assert.deepEqual(h.notices, []);
 		} finally {
 			await h.done();
