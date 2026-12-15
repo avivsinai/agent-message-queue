@@ -60,6 +60,7 @@ type OwnerItem struct {
 // OwnerOption is one option of a decision.
 type OwnerOption struct {
 	Label   string   `json:"label"`
+	Effect  string   `json:"effect,omitempty"`
 	Summary string   `json:"summary,omitempty"`
 	Pros    []string `json:"pros,omitempty"`
 	Cons    []string `json:"cons,omitempty"`

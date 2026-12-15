@@ -92,6 +92,22 @@ func TestDecisionSummaryControlIsWriteOnly(t *testing.T) {
 	}
 }
 
+func TestDecisionEffectValidationIsWriteOnly(t *testing.T) {
+	for _, effect := range []string{"", DecisionEffectAllow, DecisionEffectDeny, "ALLOW"} {
+		raw := `{"decision":{"options":[{"label":"On","effect":"` + effect + `"},{"label":"Off"}],"blocking":true}}`
+		var context map[string]any
+		if err := json.Unmarshal([]byte(raw), &context); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := ParseDecision(context); !ok || err != nil {
+			t.Fatalf("read effect %q: ok %t, %v", effect, ok, err)
+		}
+		if err := ValidateDecisionForWrite(context); err == nil || err.Error() != "context.decision.options[0].effect: unknown field" {
+			t.Fatalf("write effect %q: %v", effect, err)
+		}
+	}
+}
+
 // A decision record with decided on a one-way door is refused at read: an
 // agent cannot decide a one-way door, and the writer refuses it before
 // delivery.
