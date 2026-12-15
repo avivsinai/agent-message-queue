@@ -47,7 +47,7 @@ const (
 )
 
 // SHORTCUT: withdrawn-resolution writer gate; enable after deployed readers decode resolve state=withdrawn.
-var WithdrawnResolveWritesEnabled = false
+const WithdrawnResolveWritesEnabled = false
 
 var (
 	ErrConflict      = errors.New("owner instruction lifecycle conflict")
@@ -790,6 +790,9 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 				lifecycle.Assignee = action.Actor
 			}
 		case ActionResolve:
+			if action.State == StateWithdrawn && action.Channel != ChannelOwnerTerminal {
+				return Lifecycle{}, fmt.Errorf("%w: only the owner can withdraw an instruction", ErrUnauthorized)
+			}
 			if lifecycle.State != StateOpen || action.ExpectedID != lifecycle.CurrentID || lifecycle.ResolutionID != "" {
 				return Lifecycle{}, fmt.Errorf("%w: stale or divergent resolution", ErrConflict)
 			}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const ownerInstructionOverdueAfter = 24 * time.Hour
@@ -161,10 +162,11 @@ func cleanInstructionWords(s string) string {
 
 type instructionPageRow struct {
 	OwnerInstruction
-	Title  string
-	Age    string
-	Clock  string
-	CanAct bool
+	Title    string
+	Age      string
+	Clock    string
+	CanAct   bool
+	CanAgain bool
 }
 
 type instructionViewPage struct {
@@ -190,6 +192,7 @@ func buildInstructionPage(m Model) instructionViewPage {
 		display.Overdue = ownerInstructionIsOverdue(instruction, m.GeneratedAt)
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words))),
 			CanAct: instruction.State == "open" && instruction.ErrorCode == "" && instruction.CurrentID != ""}
+		row.CanAgain = row.CanAct && instruction.Assignee != "" && instruction.Assignee != thread.HumanHandle
 		if row.Title == "" {
 			row.Title = display.ID
 		}

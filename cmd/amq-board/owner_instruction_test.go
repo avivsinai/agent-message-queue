@@ -18,6 +18,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+// Ask again never attempts a self-send for an owner-assigned instruction.
+func TestOwnerInstructionAgainRefusesOwnerAssignee(t *testing.T) {
+	q := board.AnswerRequest{Action: board.ActionInstructionAgain, ActionID: ownerSendTestID("A-232323232323"), Item: "capture-1", Expect: "promote-1"}
+	_, reason := ownerInstructionActionSpec(q.Action).plan(board.Store{BaseRoot: t.TempDir()}, q, board.Model{InstructionsRead: true,
+		Instructions: []board.OwnerInstruction{{ID: q.Item, State: instruction.StateOpen, CurrentID: q.Expect, Assignee: thread.HumanHandle, Words: "words"}}})
+	if reason == "" {
+		t.Fatal("owner-assigned Ask again was not refused")
+	}
+}
+
 // The owner buttons reuse real resolve/send writes, while gated Drop creates no journal or lifecycle record.
 func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
@@ -120,6 +130,22 @@ func TestOwnerInstructionActionsRealCLI(t *testing.T) {
 	replay := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, done, matches)
 	if !replay.OK || !replay.Replayed || replay.ID != doneResult.ID {
 		t.Fatalf("done replay = %+v", replay)
+	}
+	beforeStale := boardOwnerTreeDigest(t, root)
+	for _, tc := range []struct {
+		action, id string
+	}{{board.ActionInstructionDone, "A-212121212121"}, {board.ActionInstructionAgain, "A-222222222222"}} {
+		q := board.AnswerRequest{Action: tc.action, ActionID: ownerSendTestID(tc.id), Item: id, Expect: promoted.CurrentID}
+		result := submitOwnerInstructionAction(t.Context(), fixture.store, fixture.env, state, q, matches)
+		if result.OK || result.Indeterminate || result.Reason != "instruction changed or is unavailable; refresh before acting" {
+			t.Fatalf("live stale %s = %+v", tc.action, result)
+		}
+		if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || found {
+			t.Fatalf("live stale %s wrote owner action: found=%v err=%v", tc.action, found, err)
+		}
+	}
+	if after := boardOwnerTreeDigest(t, root); after != beforeStale {
+		t.Fatal("live stale actions changed the queue")
 	}
 	shownRaw := fixture.run("instruction", "show", id, "--root", root, "--me", "user", "--json")
 	shown, err := instructionLifecycleJSON(shownRaw)

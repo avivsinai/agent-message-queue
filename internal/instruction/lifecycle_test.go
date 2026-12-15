@@ -482,11 +482,22 @@ func TestLifecycleWithdrawnResolutionWriterGate(t *testing.T) {
 	if err != nil || unchanged.State != StateOpen || unchanged.CurrentID != promoted.CurrentID {
 		t.Fatalf("gated withdrawn apply changed lifecycle = %#v, %v", unchanged, err)
 	}
-	WithdrawnResolveWritesEnabled = true
-	t.Cleanup(func() { WithdrawnResolveWritesEnabled = false })
-	_, withdrawn, err := Apply(root, action)
+	writeActionHistory(t, root, action)
+	_, withdrawn, err := Project(root, "", input.EventID)
 	if err != nil || withdrawn.State != StateWithdrawn || withdrawn.ResolutionID != action.MessageID || withdrawn.Actor != thread.HumanHandle {
-		t.Fatalf("enabled withdrawn apply = %#v, %v", withdrawn, err)
+		t.Fatalf("owner-written withdrawn history = %#v, %v", withdrawn, err)
+	}
+}
+
+// Reader validation refuses an agent-written withdrawal even if a caller bypasses the CLI.
+func TestLifecycleWithdrawnResolutionRequiresOwnerChannel(t *testing.T) {
+	root, input, _, promoted := promotedFixture(t, "lead", "coder")
+	action := newTestAction(ActionResolve, "coder", input.EventID)
+	action.State = StateWithdrawn
+	action.ExpectedID = promoted.CurrentID
+	writeActionHistory(t, root, action)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("agent-written withdrawal error = %v", err)
 	}
 }
 

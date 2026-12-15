@@ -78,9 +78,10 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			{ID: "done-1", Type: "decision", State: "done", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker-b", Words: "Use the safe option.", Reason: "Evidence is attached."},
 			{ID: "ghost\nFAKE-ROW [instruction/open]", Type: "instruction", State: "deviated", Created: now.Add(-time.Hour).Format(time.RFC3339), Assignee: "worker\rforged", Words: hostile, Reason: hostile},
 			{ID: "standing-1", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-standing", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Words: "Keep the standing rule."},
+			{ID: "owner-open", Type: "standing_order", State: "open", Created: now.Add(-time.Hour).Format(time.RFC3339), PromotionID: "promote-owner", CurrentID: "promote-owner", PromotedAt: now.Add(-time.Hour).Format(time.RFC3339), Assignee: thread.HumanHandle, Words: "Owner assigned row."},
 		},
 	}}}})
-	if len(m.Instructions) != 4 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
+	if len(m.Instructions) != 5 || !m.Instructions[0].Overdue || m.Instructions[1].Overdue {
 		t.Fatalf("built instructions = %#v", m.Instructions)
 	}
 	var view *ViewSpec
@@ -145,9 +146,13 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 			t.Errorf("owner HTML lacks %s for the current open row", action)
 		}
 	}
+	if !strings.Contains(ownerHTML.String(), `data-write-token="owner-token"`) {
+		t.Fatal("instructions-only owner page lacks its write-token binding")
+	}
 	if strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.done" data-item="done-1"`) ||
-		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="standing-1"`) {
-		t.Fatal("terminal or unassigned row contains an invalid instruction action")
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="standing-1"`) ||
+		strings.Contains(ownerHTML.String(), `data-dispatch-form="instruction.again" data-item="owner-open"`) {
+		t.Fatal("terminal, unassigned, or self-assigned row contains an invalid instruction action")
 	}
 }
 

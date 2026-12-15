@@ -9,6 +9,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func ownerInstructionShowArgv(id string) []string {
+	return []string{"amq", "instruction", "show", id, "--me", thread.HumanHandle, "--json"}
+}
+
 func submitOwnerInstructionAction(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	if q.Action == board.ActionInstructionDrop && !instruction.WithdrawnResolveWritesEnabled {
 		return board.AnswerResult{ActionID: q.ActionID, Item: q.Item, Reason: instruction.WithdrawnResolveWritesDisabledMessage}
@@ -61,8 +65,8 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 				return plan, "update first: the instruction is not the selected current open row"
 			}
 			if action == board.ActionInstructionAgain {
-				if selected.Assignee == "" || selected.Words == "" {
-					return plan, "instruction has no assignee or exact words to send"
+				if selected.Assignee == "" || selected.Assignee == thread.HumanHandle || selected.Words == "" {
+					return plan, "instruction has no agent assignee and exact words to send"
 				}
 				plan = ownerSendActionPlan(store.BaseRoot, "", selected.Assignee, "todo", selected.Words)
 				plan.argv = append(plan.argv, "--refs", selected.ID)
@@ -77,11 +81,23 @@ func ownerInstructionActionSpec(action string) ownerActionSpec {
 			return plan, ""
 		},
 		preReserve: func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
-			if action != board.ActionInstructionAgain {
-				return ""
+			if action == board.ActionInstructionAgain {
+				send := board.AnswerRequest{Action: board.ActionSendHandle, Handle: plan.recipient, Kind: "todo", Text: plan.stdin}
+				if reason := ownerSendSpec().preReserve(ctx, store, model, pinned, plan, send); reason != "" {
+					return reason
+				}
 			}
-			send := board.AnswerRequest{Action: board.ActionSendHandle, Handle: plan.recipient, Kind: "todo", Text: plan.stdin}
-			return ownerSendSpec().preReserve(ctx, store, model, pinned, plan, send)
+			raw, err := execPinnedOwnerAMQ(ctx, pinned, pinned.Dir, ownerInstructionShowArgv(q.Item), nil)
+			var report map[string]json.RawMessage
+			var record instruction.Record
+			var lifecycle instruction.Lifecycle
+			valid := err == nil && json.Unmarshal(raw, &report) == nil &&
+				json.Unmarshal(report["record"], &record) == nil && json.Unmarshal(report["lifecycle"], &lifecycle) == nil
+			if !valid || record.MessageID != q.Item || lifecycle.State != instruction.StateOpen || lifecycle.CurrentID != q.Expect ||
+				action == board.ActionInstructionAgain && (lifecycle.Assignee != plan.recipient || record.Words != plan.stdin) {
+				return "instruction changed or is unavailable; refresh before acting"
+			}
+			return ""
 		},
 		execute: func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
 			if action != board.ActionInstructionAgain {
