@@ -582,8 +582,8 @@ func TestPruneKeepsParkedInboxSingletonWithoutOwnerOutboxProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, err := PruneCaptures(root, input.ObservedAt, false)
-	if err == nil || len(paths) != 0 {
-		t.Fatalf("parked inbox-only cleanup = %v, %v", paths, err)
+	if err == nil || !strings.Contains(err.Error(), inbox) || len(paths) != 0 {
+		t.Fatalf("parked inbox-only cleanup = %v, %v; want copy path %s", paths, err, inbox)
 	}
 	if _, err := root.Stat(inbox); err != nil {
 		t.Fatalf("parked inbox-only evidence is gone: %v", err)
@@ -619,6 +619,33 @@ func TestPruneRejectsFilenameHeaderIDMismatch(t *testing.T) {
 	for _, path := range []string{visible, mismatch} {
 		if _, err := root.Stat(path); err != nil {
 			t.Fatalf("filename/header mismatch group lost %s: %v", path, err)
+		}
+	}
+}
+
+func TestPruneDoesNotUseOutboxFileNamedForAnotherRecord(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 1
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "header-record", input.ObservedAt.Add(-time.Hour))
+	sent := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	misnamed := filepath.Join(sent, "other-file-name.md")
+	if err := root.RenameNoReplace(filepath.Join(sent, "header-record.md"), misnamed); err != nil {
+		t.Fatal(err)
+	}
+	parked := filepath.Join(sent, pruneStagePrefix+"header-record.md.conflict-0123456789abcdef")
+	if _, err := root.WriteFileAtomic(sent, filepath.Base(parked), readPruneBytes(t, root, misnamed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := PruneCaptures(root, input.ObservedAt, false)
+	if len(paths) != 0 {
+		t.Fatalf("a file named for another record became the canonical source: %v, %v", paths, err)
+	}
+	for _, path := range []string{misnamed, parked} {
+		if _, err := root.Stat(path); err != nil {
+			t.Fatalf("misnamed canonical group lost %s: %v", path, err)
 		}
 	}
 }

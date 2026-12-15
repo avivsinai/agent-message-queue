@@ -269,7 +269,7 @@ func selectPruneConflicts(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Ti
 		if verified, ok := verifiedByID[record.MessageID]; ok {
 			expected = verified
 		} else {
-			expected.verificationErr = fmt.Errorf("retention group %s has no verified owner-outbox source", record.MessageID)
+			expected.verificationErr = fmt.Errorf("retention group %s has no verified owner-outbox source for copy %s", record.MessageID, path)
 		}
 		expected.id, expected.path = record.MessageID, path
 		readable = append(readable, expected)

@@ -691,7 +691,7 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		// message, not merely its own header and a same-shaped body.
 		verified, ok := verifiedByID[f.id]
 		if !ok {
-			f.verificationErr = errors.Join(f.verificationErr, fmt.Errorf("retention group %s has no verified owner-outbox source", f.id))
+			f.verificationErr = errors.Join(f.verificationErr, fmt.Errorf("retention group %s has no verified owner-outbox source for copy %s", f.id, f.path))
 		} else {
 			f.header = verified.header
 			f.words = verified.words
