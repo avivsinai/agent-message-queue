@@ -9,11 +9,12 @@ import (
 
 // AutoAllowState is the durable settings-write state for one verified answer.
 type AutoAllowState struct {
-	Key      PatternKey
-	Rule     string
-	Added    bool
-	Pending  bool
-	Verified bool
+	Key       PatternKey
+	Rule      string
+	Added     bool
+	Pending   bool
+	Verified  bool
+	Forgotten bool
 }
 
 // AutoAllowForQuestion returns the rule bound to a recorded allow answer. An
@@ -35,7 +36,7 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 			return AutoAllowState{}, nil
 		}
 		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, Added: decision.RuleAdded,
-			Pending: decision.RuleWritePending, Verified: decision.Applied}, nil
+			Pending: decision.RuleWritePending, Verified: decision.Applied, Forgotten: decision.AutoAllowForgotten}, nil
 	}
 	return AutoAllowState{}, fs.ErrNotExist
 }
@@ -45,6 +46,9 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 // write preserves a true ownership marker when a retry finds the rule present.
 func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added bool) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
+		if decision.AutoAllowForgotten {
+			return ErrDecisionExists
+		}
 		if decision.Applied {
 			return nil
 		}
@@ -60,6 +64,9 @@ func BeginAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string, added b
 // written settings contain its exact text.
 func FinishAutoAllow(root *fsq.DeliveryRoot, key PatternKey, rule string) error {
 	return changeAutoAllow(root, key, rule, func(decision *Decision) error {
+		if decision.AutoAllowForgotten {
+			return ErrDecisionExists
+		}
 		if !decision.RuleWritePending && !decision.Applied {
 			return fmt.Errorf("auto-mode rule has no recorded write intent")
 		}
@@ -75,6 +82,7 @@ func (s *Store) ForgetAutoAllow(key PatternKey, rule string) error {
 	return changeAutoAllow(s.root, key, rule, func(decision *Decision) error {
 		decision.Applied = false
 		decision.RuleWritePending = false
+		decision.AutoAllowForgotten = true
 		return nil
 	})
 }

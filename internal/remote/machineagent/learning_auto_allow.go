@@ -14,7 +14,7 @@ import (
 // classifier; the live classifier check remains an explicit owner operation.
 func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	application, err := permlearn.AutoAllowForQuestion(root, questionID)
-	if err != nil || application.Rule == "" || application.Verified {
+	if err != nil || application.Rule == "" || application.Verified || application.Forgotten {
 		return err
 	}
 	home, err := os.UserHomeDir()

@@ -77,8 +77,14 @@ func TestAutoAllowStateSurvivesAnswerRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	forgotten, err := AutoAllowForQuestion(root, record.Question.ID)
-	if err != nil || forgotten.Verified || forgotten.Pending || !forgotten.Added {
+	if err != nil || forgotten.Verified || forgotten.Pending || !forgotten.Added || !forgotten.Forgotten {
 		t.Fatalf("forgotten state = %+v, %v", forgotten, err)
+	}
+	if err := BeginAutoAllow(root, record.Key, rule, true); err == nil {
+		t.Fatal("a delayed answer retry reopened a forgotten rule")
+	}
+	if err := FinishAutoAllow(root, record.Key, rule); err == nil {
+		t.Fatal("a delayed verification marked a forgotten rule applied")
 	}
 }
 

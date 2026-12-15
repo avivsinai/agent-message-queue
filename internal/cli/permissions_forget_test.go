@@ -76,7 +76,7 @@ func TestPermissionsForgetRemovesOnlyOwnedExactRule(t *testing.T) {
 	store := permissionOpenStore(t, home)
 	defer func() { _ = store.Close() }()
 	after, err := store.Show(record.Key)
-	if err != nil || after.Decision.Applied || after.Decision.RuleWritePending {
+	if err != nil || after.Decision.Applied || after.Decision.RuleWritePending || !after.Decision.AutoAllowForgotten {
 		t.Fatalf("forgotten decision = %+v, %v", after.Decision, err)
 	}
 }

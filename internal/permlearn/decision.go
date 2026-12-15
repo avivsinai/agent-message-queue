@@ -57,14 +57,15 @@ type OwnerProof struct {
 // the exact AutoAllowRule was verified in user settings, not that Claude's
 // classifier was run. RuleAdded records whether AMQ introduced that rule.
 type Decision struct {
-	Key              PatternKey `json:"key"`
-	Kind             Kind       `json:"kind"`
-	At               time.Time  `json:"at"`
-	Proof            OwnerProof `json:"proof"`
-	AutoAllowRule    string     `json:"auto_allow_rule,omitempty"`
-	RuleAdded        bool       `json:"rule_added,omitempty"`
-	RuleWritePending bool       `json:"rule_write_pending,omitempty"`
-	Applied          bool       `json:"applied,omitempty"`
+	Key                PatternKey `json:"key"`
+	Kind               Kind       `json:"kind"`
+	At                 time.Time  `json:"at"`
+	Proof              OwnerProof `json:"proof"`
+	AutoAllowRule      string     `json:"auto_allow_rule,omitempty"`
+	RuleAdded          bool       `json:"rule_added,omitempty"`
+	RuleWritePending   bool       `json:"rule_write_pending,omitempty"`
+	Applied            bool       `json:"applied,omitempty"`
+	AutoAllowForgotten bool       `json:"auto_allow_forgotten,omitempty"`
 }
 
 func validDigest(text string) bool {
