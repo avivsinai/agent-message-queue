@@ -165,6 +165,9 @@ func (s Snapshot) fillTeam(m *Model) {
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 			closed: record.closed, sessionLaunchView: launchView,
 		}
+		if record.unreadable {
+			page.RecordReadNote = teamRecordFallbackNote
+		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
 		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
@@ -188,9 +191,26 @@ func (s Snapshot) fillTeam(m *Model) {
 				out.Sessions[i].Agents[j].ObservedModel = &observed
 			}
 		}
+		updateSeatModelLabels(&out.Sessions[i])
 	}
 	m.TeamPage = out
 	m.TeamPage.Org = buildTeamOrg(*m)
+}
+
+const teamRecordFallbackNote = "Team record unreadable; showing roster models without declaration status."
+
+func updateSeatModelLabels(page *TeamSessionPage) {
+	for i := range page.Agents {
+		agent := &page.Agents[i]
+		if page.RecordReadError {
+			agent.ModelDisplay = modelLabelText(agent.Model)
+			if agent.ModelDisplay == "" && agent.ObservedModel != nil {
+				agent.ModelDisplay = modelLabelText(agent.ObservedModel.Model)
+			}
+			continue
+		}
+		agent.ModelDisplay = DeclaredModelLabel(agent.Model, agent.ObservedModel)
+	}
 }
 
 func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {

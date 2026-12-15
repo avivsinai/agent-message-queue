@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -77,9 +78,44 @@ func (s Snapshot) ObservedModel(seat usage.RosterKey, at time.Time) (ObservedMod
 	return ObservedModel{Model: model, Source: "native_observation", At: latest.UTC()}, true
 }
 
+const modelLabelTextLimit = 80
+
+func cleanModelLabel(value string) string {
+	return clean(strings.TrimSpace(value))
+}
+
+func modelLabelText(value string) string {
+	value = cleanModelLabel(value)
+	runes := []rune(value)
+	if len(runes) <= modelLabelTextLimit {
+		return value
+	}
+	return string(runes[:modelLabelTextLimit-1]) + "…"
+}
+
+// DeclaredModelLabel distinguishes owner intent from the latest native model
+// observation. Raw declaration and observation fields remain unchanged.
+func DeclaredModelLabel(declared string, observed *ObservedModel) string {
+	declared = cleanModelLabel(declared)
+	observedModel := ""
+	if observed != nil {
+		observedModel = cleanModelLabel(observed.Model)
+	}
+	if declared == "" {
+		return modelLabelText(observedModel)
+	}
+	if observedModel == "" {
+		return modelLabelText(declared) + " requested · not yet reported"
+	}
+	if SameModel(declared, observedModel) {
+		return modelLabelText(declared)
+	}
+	return modelLabelText(declared) + " requested · running " + modelLabelText(observedModel)
+}
+
 func observedModelText(observed *ObservedModel) string {
 	if observed == nil || observed.Model == "" {
 		return ""
 	}
-	return "observed " + observed.Model + " · " + observed.Source + " · " + observed.At.Local().Format("2006-01-02 15:04:05 MST")
+	return "observed " + modelLabelText(observed.Model) + " · " + observed.Source + " · " + observed.At.Local().Format("2006-01-02 15:04:05 MST")
 }

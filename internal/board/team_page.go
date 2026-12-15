@@ -44,6 +44,7 @@ type TeamSessionPage struct {
 	Repo            string           `json:"repo,omitempty"`
 	Created         string           `json:"created,omitempty"`
 	RecordReadError bool             `json:"record_read_error,omitempty"`
+	RecordReadNote  string           `json:"-"`
 	QuestionErrors  []string         `json:"question_errors,omitempty"`
 	ThreadErrors    []string         `json:"thread_errors,omitempty"`
 	PresenceErrors  []string         `json:"presence_errors,omitempty"`
@@ -66,6 +67,7 @@ type teamAgentFace struct {
 	RoleLabel     string                 `json:"-"`
 	Directory     string                 `json:"cwd"`
 	Model         string                 `json:"model"`
+	ModelDisplay  string                 `json:"-"`
 	Harness       string                 `json:"harness,omitempty"`
 	State         string                 `json:"state"`
 	StateWord     string                 `json:"-"`
@@ -194,17 +196,23 @@ func teamAgentStateWord(agent teamAgentFace) string {
 }
 
 func teamRoleLine(agent teamAgentFace) string {
-	if agent.RoleLabel == "Coder" && agent.Model != "" {
-		model := agent.Model
+	label := agent.ModelDisplay
+	if label == "" && agent.Model != "" {
+		label = modelLabelText(agent.Model)
+	}
+	if label == "" {
+		return agent.RoleLabel
+	}
+	if agent.RoleLabel == "Coder" && label == agent.Model {
+		model := label
 		if slash := strings.LastIndex(model, "/"); slash >= 0 {
 			model = model[slash+1:]
 		}
-		if model != agent.Model {
-			return "Coder · " + model + " (" + agent.Model + ")"
+		if model != label {
+			return "Coder · " + model + " (" + label + ")"
 		}
-		return "Coder · " + model
 	}
-	return agent.RoleLabel
+	return agent.RoleLabel + " · " + label
 }
 
 func teamAskLine(questions []TeamOwnerQuestion) string {
@@ -233,7 +241,11 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
 		if session.RecordReadError {
-			b.WriteString("  record unreadable.\n")
+			note := session.RecordReadNote
+			if note == "" {
+				note = "record unreadable."
+			}
+			b.WriteString("  " + clean(note) + "\n")
 		}
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
 		for _, detail := range session.QuestionErrors {
