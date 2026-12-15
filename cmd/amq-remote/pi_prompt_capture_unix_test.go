@@ -97,8 +97,8 @@ func newPiCaptureFixture(t *testing.T, enabled bool) *piCaptureFixture {
 		t.Fatal(err)
 	}
 	logs := &captureTestLog{}
-	handler := promptHandlerWithOwnerCapture(ep, rootPath, "lead", logs)
-	binding := ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, "lead")
+	handler := promptHandlerWithOwnerCapture(ep, rootPath, []string{"lead"}, logs)
+	binding := ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, []string{"lead"}, logs)
 	server.SetCaptureBinding(binding)
 	server.SetPromptHandler(handler)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -43,6 +43,14 @@ link commands. It defaults to `AM_ROOT` and must be absolute. A missing or
 relative root is exit 2. A link command without `--root` finds its link in the
 machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 
+## Owner capture seats
+
+`serve` and `up` accept repeated `--capture-seat SEAT` flags. Only those seats'
+enabled instruction-capture configurations can receive native prompt evidence.
+The default is the endpoint's `--me` handle. Use the endpoint's own `remote`
+handle and list capture seats explicitly. Running with `--me lead` makes the
+endpoint import lead's mailbox, including ordinary mail.
+
 ## Commands
 
 ```text

@@ -210,8 +210,8 @@ to refresh the granted tool profiles and the default profile.
   needs the baseline a process captures at start; restart it.
   `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start.
 - Identity is the exception. A value bound into a lock, a target, or resume
-  state is fixed for the life of the process: `--me`, `--root`, `--harness`,
-  `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
+  state is fixed for the life of the process: `--me`, `--root`, `--capture-seat`,
+  `--harness`, `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
   `--interrupt-cmd`, `--retry-until`, and `--no-self-upgrade`. Changing it live
   would let a running process disagree with the claim that other processes
   verify, so it needs a restart through the owning terminal or supervisor.

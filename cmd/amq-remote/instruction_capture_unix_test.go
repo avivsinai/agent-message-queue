@@ -116,8 +116,8 @@ func newVerifiedPromptFixture(t *testing.T) *verifiedPromptFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := promptHandlerWithOwnerCapture(ep, rootPath, "lead", &fixture.logs)
-	binding := ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, "lead")
+	handler := promptHandlerWithOwnerCapture(ep, rootPath, []string{"lead"}, &fixture.logs)
+	binding := ownerCaptureBinding(ep.NativePromptLocatorValid, rootPath, []string{"lead"}, &fixture.logs)
 	server.SetCaptureBinding(func(req ipc.PromptRequest) bool {
 		ok := binding(req)
 		fixture.bindingChecks <- struct{}{}

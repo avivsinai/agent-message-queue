@@ -47,6 +47,20 @@ conflicting, unknown, or unreadable settings are not silently treated as off.
 The setting is re-read for each native input. `--disable` stops new evidence at
 the next input without changing the saved binding or retention settings.
 
+The endpoint selects capture only from seats named by repeated
+`--capture-seat` flags on `amq-remote serve` or `amq-remote up`. The default is
+the endpoint's own `--me` handle. Run the endpoint under its own `remote`
+handle and name each owner-facing seat explicitly:
+
+```sh
+amq-remote up --root /path/to/queue --me remote \
+  --capture-seat lead --capture-seat team-lead
+```
+
+Do not set `--me` to a real seat such as `lead`: the endpoint imports that
+handle's command mailbox and would consume ordinary mail sent to the seat.
+An enabled configuration in an unlisted seat is not a capture candidate.
+
 Claude Code prompts use only the live endpoint's in-process
 `UserPromptSubmit` handler. The channel binding proves the seat and root, not
 a separate human process. Configuration is owner-only and rejects an agent

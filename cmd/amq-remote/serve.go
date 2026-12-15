@@ -51,6 +51,7 @@ const (
 // "flag redefined" on every up invocation.
 type serveFlags struct {
 	me            *string
+	captureSeats  *multiStringFlag
 	useFake       *bool
 	codexSocket   *string
 	codexThread   *string
@@ -64,8 +65,11 @@ type serveFlags struct {
 // their pointers. meDefault differs per command: serve defaults the endpoint
 // handle to amqio.DefaultHandle, up to its own supervisor default.
 func defineServeFlags(fs *flag.FlagSet, meDefault string) serveFlags {
+	var captureSeats multiStringFlag
+	fs.Var(&captureSeats, "capture-seat", "seat whose enabled capture configuration may be used (repeatable; default --me)")
 	return serveFlags{
 		me:            fs.String("me", meDefault, "endpoint mailbox handle in the root"),
+		captureSeats:  &captureSeats,
 		useFake:       fs.Bool("fake", false, "register the deterministic fake runtime as target 'fake' (sugar: appends to manifest)"),
 		codexSocket:   fs.String("codex-socket", "", "unix socket of the running Codex app-server daemon; attaches its loaded threads (sugar: appends to manifest)"),
 		codexThread:   fs.String("codex-thread", "", "attach only this Codex thread id (with --codex-socket)"),
@@ -123,6 +127,10 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	}
 	if *poll <= 0 {
 		return serveStop(protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--poll must be positive (got %s)", *poll))
+	}
+	captureSeats, err := resolveCaptureSeats(*sf.captureSeats, *me)
+	if err != nil {
+		return serveStop(protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err))
 	}
 	stateDir, err := c.stateDir()
 	if err != nil {
@@ -250,8 +258,8 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	server.SetActivityHandler(activity.MirrorHandler(ep))
 	// A Claude Code session's prompt hook reports each prompt here and takes
 	// the text of the granted request whose stub raised it.
-	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, *me, stderr))
-	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, c.root, *me))
+	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, captureSeats, stderr))
+	server.SetCaptureBinding(ownerCaptureBinding(ep.NativePromptLocatorValid, c.root, captureSeats, stderr))
 	ep.SetBindingChangedHandler(server.RevokeCaptureBindings)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -604,9 +612,9 @@ func promptHandler(ep *core.Endpoint) ipc.PromptHandler {
 // promptHandlerWithOwnerCapture preserves promptHandler's reply even when
 // observation is disabled, refused, or fails. The report has already proved
 // its terminal to the endpoint before any owner evidence can be stored.
-func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr io.Writer) ipc.PromptHandler {
-	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seat, stderr)
-	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, seat)
+func promptHandlerWithOwnerCapture(ep *core.Endpoint, root string, seats []string, stderr io.Writer) ipc.PromptHandler {
+	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seats, stderr)
+	bound := ownerCaptureBinding(ep.NativePromptLocatorValid, root, seats, stderr)
 	handler := withOwnerCapture(promptHandler(ep), func(req ipc.PromptRequest) { capture(req) })
 	return func(req ipc.PromptRequest) ipc.PromptReply {
 		// Pi owns the consented channel and waits for its definite capture
