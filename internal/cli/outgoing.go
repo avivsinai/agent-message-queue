@@ -335,6 +335,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		}
 	}()
 	if len(m.pictures) > 0 {
+		if err := picture.ValidatePhoneBody(id, m.body, m.pictures); err != nil {
+			return o, UsageError("%v; released phone readers limit question text to 3500 bytes", err)
+		}
 		refs, err := picture.Store(m.sourceFS, m.me, id, m.pictures)
 		if err != nil {
 			return o, UsageError("%v", err)
@@ -345,13 +348,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 			context = map[string]any{}
 		}
 		context[picture.ContextKey] = refs
-		if body != "" {
-			if !strings.HasSuffix(body, "\n") {
-				body += "\n"
-			}
-			body += "\n"
-		}
-		body += picture.BodyLines(refs)
+		body = picture.AppendBody(body, refs)
 		// A crash before the message commit can leave unreferenced files;
 		// ordinary history retention removes them later.
 	}

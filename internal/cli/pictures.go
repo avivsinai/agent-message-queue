@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
@@ -72,6 +73,13 @@ func preparePictures(m outgoingMessage, originalKind, body string, paths []strin
 	pictures, err := picture.Validate(workingDirectory, paths)
 	if err != nil {
 		return nil, UsageError("%v", err)
+	}
+	phoneID, err := format.NewMessageID(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if err := picture.ValidatePhoneBody(phoneID, body, pictures); err != nil {
+		return nil, UsageError("%v; released phone readers limit question text to 3500 bytes", err)
 	}
 	return pictures, nil
 }

@@ -119,7 +119,7 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(refs) != 2 || strings.Contains(BodyLines(refs), dir) || strings.Count(BodyLines(refs), "[image: agents/alice/remote-files/") != 2 {
+	if len(refs) != 2 || strings.Contains(BodyLines(refs), dir) || strings.Count(BodyLines(refs), "[image: agents/user/remote-files/") != 2 {
 		t.Fatalf("refs or body lines invalid: %#v %q", refs, BodyLines(refs))
 	}
 	for i, ref := range refs {

@@ -59,6 +59,44 @@ func TestPictureSendReply(t *testing.T) {
 	}
 }
 
+func TestPictureSurvivesSenderMailboxCleanup(t *testing.T) {
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+	path := pictureTestSource(t, source, "one.png", pictureTestBytes(t, "png", 1, 1))
+	sent := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", "Pick", "--picture", path, "--json")
+	id := sent["id"].(string)
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := picture.References(message.Body)
+	if len(refs) != 1 || refs[0].Handle != reservedHumanHandle {
+		t.Fatalf("picture references = %#v", refs)
+	}
+	if err := runCleanup([]string{"--mailbox", "alice", "--root", root, "--yes"}); err != nil {
+		t.Fatalf("sender cleanup refused: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(refs[0].Path))); err != nil {
+		t.Fatalf("sender cleanup removed the owner's picture: %v", err)
+	}
+}
+
+func TestPictureRefusesReleasedPhoneTextOverflow(t *testing.T) {
+	root, source := pictureTestSetup(t, "alice", reservedHumanHandle)
+	args := []string{"--root", root, "--me", "alice", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", strings.Repeat("x", 2700)}
+	for i := 0; i < picture.MaxCount; i++ {
+		path := pictureTestSource(t, source, fmt.Sprintf("%d.png", i), pictureTestBytes(t, "png", 1, 1))
+		args = append(args, "--picture", path)
+	}
+	before := snapshotTreeDigest(t, root)
+	err := runSend(args)
+	assertPictureQueueRefusal(t, err, "phone_text", root, before)
+	if !strings.Contains(err.Error(), "3500") {
+		t.Fatalf("phone limit error does not name 3500 bytes: %v", err)
+	}
+}
+
 func TestPictureInputRefusalsLeaveQueueUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name, code  string
@@ -179,7 +217,7 @@ func TestPictureRollbackOnlyBeforeInboxCommit(t *testing.T) {
 			if err == nil && !tc.wantInbox {
 				t.Fatal("inbox send succeeded despite blocked message write")
 			}
-			entries, readErr := os.ReadDir(fsq.AgentRemoteFiles(root, "alice"))
+			entries, readErr := os.ReadDir(fsq.AgentRemoteFiles(root, reservedHumanHandle))
 			if readErr != nil {
 				t.Fatal(readErr)
 			}

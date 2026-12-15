@@ -12,15 +12,17 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
-	MaxFileBytes    = 4 << 20
-	MaxMessageBytes = 24 << 20
-	MaxCount        = 6
-	MaxPixels       = 40_000_000
-	MaxDecodedBytes = 32 << 20
-	ContextKey      = "pictures"
+	MaxFileBytes      = 4 << 20
+	MaxMessageBytes   = 24 << 20
+	MaxCount          = 6
+	MaxPixels         = 40_000_000
+	MaxDecodedBytes   = 32 << 20
+	MaxPhoneBodyBytes = 3500
+	ContextKey        = "pictures"
 )
 
 // Refusal contains only a fixed reason code and a count. Source paths, file
@@ -60,8 +62,8 @@ type Ref struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 
-	name   string
-	sender string
+	name    string
+	mailbox string
 }
 
 // Validate reads each source exactly once and validates the whole batch
@@ -123,46 +125,87 @@ func matchingExtension(source, storedExt string) bool {
 	return ext == storedExt
 }
 
-// Store writes validated pictures below the sender's remote-files directory.
+func makeRefs(messageID string, pictures []Picture) ([]Ref, error) {
+	if err := fsq.ValidateMessageFilename(messageID + ".md"); err != nil {
+		return nil, refuse("store_identity", len(pictures))
+	}
+	refs := make([]Ref, 0, len(pictures))
+	for i, picture := range pictures {
+		ext := extensionForMIME(picture.MIME)
+		if ext == "" || len(picture.Bytes) == 0 || len(picture.SHA256) != 64 {
+			return nil, refuse("store_input", len(pictures))
+		}
+		name := fmt.Sprintf("%s_%d_%s.%s", messageID, i, picture.SHA256, ext)
+		refs = append(refs, Ref{
+			Ref: path.Join("agents", thread.HumanHandle, "remote-files", name), SHA256: picture.SHA256,
+			MIME: picture.MIME, Width: picture.Width, Height: picture.Height, name: name, mailbox: thread.HumanHandle,
+		})
+	}
+	return refs, nil
+}
+
+// Store writes validated pictures below the owner's remote-files directory.
+// Released cleanup cannot remove them through the sender's mailbox, and it
+// refuses to remove the owner's mailbox while the question is unread.
 // On failure it removes only files created by this call.
 func Store(root *fsq.DeliveryRoot, sender, messageID string, pictures []Picture) ([]Ref, error) {
 	if len(pictures) == 0 {
 		return nil, nil
 	}
-	if err := fsq.ValidateHandle(sender); err != nil || fsq.ValidateMessageFilename(messageID+".md") != nil {
+	if err := fsq.ValidateHandle(sender); err != nil {
 		return nil, refuse("store_identity", len(pictures))
 	}
-	dir := filepath.Join("agents", sender, "remote-files")
-	refs := make([]Ref, 0, len(pictures))
+	refs, err := makeRefs(messageID, pictures)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join("agents", thread.HumanHandle, "remote-files")
+	written := make([]Ref, 0, len(refs))
 	rollback := func(primary error) error {
-		if err := removeRefs(root, refs); err != nil {
-			return refuse("rollback", len(refs))
+		if err := removeRefs(root, written); err != nil {
+			return refuse("rollback", len(written))
 		}
 		return primary
 	}
-	for i, picture := range pictures {
-		ext := extensionForMIME(picture.MIME)
-		if ext == "" || len(picture.Bytes) == 0 || len(picture.SHA256) != 64 {
-			return nil, rollback(refuse("store_input", len(pictures)))
-		}
-		name := fmt.Sprintf("%s_%d_%s.%s", messageID, i, picture.SHA256, ext)
-		ref := Ref{
-			Ref: path.Join("agents", sender, "remote-files", name), SHA256: picture.SHA256,
-			MIME: picture.MIME, Width: picture.Width, Height: picture.Height, name: name, sender: sender,
-		}
-		if _, err := root.WriteFileExclusive(dir, name, picture.Bytes, 0o600); err != nil {
+	for i, ref := range refs {
+		if _, err := root.WriteFileExclusive(dir, ref.name, pictures[i].Bytes, 0o600); err != nil {
 			var committed *fsq.CommittedDurabilityError
 			if errors.As(err, &committed) {
-				refs = append(refs, ref)
+				written = append(written, ref)
 			}
 			return nil, rollback(refuse("store_write", len(pictures)))
 		}
-		refs = append(refs, ref)
+		written = append(written, ref)
 	}
 	if err := root.SyncDirChain(dir); err != nil {
 		return nil, rollback(refuse("store_sync", len(pictures)))
 	}
 	return refs, nil
+}
+
+// ValidatePhoneBody enforces the released phone reader's body limit before
+// Store creates a queue file. The body includes every generated picture line.
+func ValidatePhoneBody(messageID, body string, pictures []Picture) error {
+	refs, err := makeRefs(messageID, pictures)
+	if err != nil {
+		return err
+	}
+	size := len(strings.TrimSpace(AppendBody(body, refs)))
+	if size > MaxPhoneBodyBytes {
+		return refuse("phone_text", size)
+	}
+	return nil
+}
+
+// AppendBody appends generated picture references to a message body.
+func AppendBody(body string, refs []Ref) string {
+	if body != "" {
+		if !strings.HasSuffix(body, "\n") {
+			body += "\n"
+		}
+		body += "\n"
+	}
+	return body + BodyLines(refs)
 }
 
 // Rollback removes only files created by Store for this send.
@@ -173,8 +216,8 @@ func Rollback(root *fsq.DeliveryRoot, refs []Ref) error {
 func removeRefs(root *fsq.DeliveryRoot, refs []Ref) error {
 	failed := 0
 	for _, ref := range refs {
-		expected := path.Join("agents", ref.sender, "remote-files", ref.name)
-		if ref.name == "" || ref.sender == "" || ref.Ref != expected {
+		expected := path.Join("agents", ref.mailbox, "remote-files", ref.name)
+		if ref.name == "" || ref.mailbox == "" || ref.Ref != expected {
 			failed++
 			continue
 		}
