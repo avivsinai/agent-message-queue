@@ -152,8 +152,12 @@ type pageOption struct {
 	DialogOption   int
 	Label, Summary string
 	Recommended    bool
-	Why            string
-	Pros, Cons     []string
+	// Effect decides pagehide delivery. Empty and unknown values cancel.
+	Effect string
+	// Deny makes keyboard Enter require a digit for denial or an unknown effect.
+	Deny       bool
+	Why        string
+	Pros, Cons []string
 }
 
 type pageButton struct{ Label, Command string }
@@ -418,7 +422,12 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if it.dialog != nil && i < len(it.dialog.OptionNumbers) {
 			dialogOption = it.dialog.OptionNumbers[i]
 		}
-		po := pageOption{DialogOption: dialogOption, Label: clean(o.Label), Summary: clean(o.Summary), Recommended: o.Label == it.Recommended}
+		label := clean(o.Label)
+		effect := o.Effect
+		if effect != format.DecisionEffectAllow && effect != format.DecisionEffectDeny {
+			effect = ""
+		}
+		po := pageOption{DialogOption: dialogOption, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}

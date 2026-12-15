@@ -48,6 +48,13 @@ const (
 	DoorOneWay = "one-way"
 )
 
+// Decision effects tell interactive clients whether an answer is a denial.
+// Other and empty effects are unknown and must not enable destructive flushing.
+const (
+	DecisionEffectAllow = "allow"
+	DecisionEffectDeny  = "deny"
+)
+
 // Decision is one decision a question asks for: its options, the option the
 // sender recommends, whether work waits on it, and what happens if the
 // answer comes later. Door names what the decision changes (two-way can be
@@ -73,6 +80,7 @@ func (d Decision) IsOneWayDoor() bool { return d.Door == DoorOneWay }
 // DecisionOption is one answer the owner can give.
 type DecisionOption struct {
 	Label   string   `json:"label"`
+	Effect  string   `json:"effect,omitempty"`
 	Summary string   `json:"summary,omitempty"`
 	Pros    []string `json:"pros,omitempty"`
 	Cons    []string `json:"cons,omitempty"`
@@ -131,6 +139,7 @@ var decisionContractKeys = map[string]string{
 // the JSON type each must have.
 var decisionOptionContractKeys = map[string]string{
 	"label":   "text",
+	"effect":  "text",
 	"summary": "text",
 	"pros":    "text-list",
 	"cons":    "text-list",
@@ -513,6 +522,14 @@ func ValidateDecisionForWrite(context map[string]any) error {
 	decision, ok, err := ParseDecision(context)
 	if err != nil || !ok {
 		return err
+	}
+	// Released readers refuse an unknown option key. Writers keep effect off
+	// until those readers accept it, so this refusal matches theirs.
+	options, _ := context[DecisionKey].(map[string]any)["options"].([]any)
+	for i, raw := range options {
+		if _, present := raw.(map[string]any)["effect"]; present {
+			return fmt.Errorf("%s.options[%d].effect: unknown field", decisionContextPath, i)
+		}
 	}
 	for i, option := range decision.Options {
 		if strings.ContainsFunc(option.Summary, IsControl) {
