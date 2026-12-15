@@ -2219,13 +2219,16 @@ An interrupted publication leaves `write-pending`. Run `amq-board recover`
 from the project directory. It validates the marker and published files under
 the publication lock, then prints the planned recovery without changing files.
 Run `amq-board recover --yes` to apply that plan; add `--json` for machine
-output. An unknown marker, unreadable file, or journal that does not continue
-the snapshot refuses unchanged with the reason.
+output. The plan names whether the journal is kept, truncated or removed.
+An unknown marker, unreadable file, invalid identity, or journal that does
+not continue the snapshot refuses unchanged with a typed reason.
 
-For `journal append pending`, recovery removes only the trailing partial line.
-For `new base pending: generation N`, it removes the old journal only when the
-snapshot already has generation N. For `durability uncertain`, it synchronizes
-the directory before removing the marker.
+For `journal append pending`, recovery accepts a verified missing, empty or
+complete journal and removes only a trailing partial line. For
+`new base pending: generation N`, it removes the old journal only when the
+snapshot already has generation N. For `durability uncertain`, it validates
+the retained publication and synchronizes the directory before removing the
+marker.
 
 To restore the recovery copy, copy `snapshot.backup.json` to `snapshot.json`
 and `snapshot.backup.journal.jsonl` to `journal.jsonl` (or remove

@@ -42,13 +42,18 @@ func runRecover(args []string, stdin io.Reader, stdout io.Writer) int {
 				if *asJSON {
 					err = json.NewEncoder(stdout).Encode(result)
 				} else {
-					_, err = fmt.Fprintf(stdout, "publication recovery: %s (%s)\n", result.Marker, map[bool]string{true: "applied", false: "dry run; rerun with --yes"}[*apply])
+					_, err = fmt.Fprintf(stdout, "publication recovery: %s; journal %s (%s)\n", result.Marker, result.JournalAction, map[bool]string{true: "applied", false: "dry run; rerun with --yes"}[*apply])
 				}
 			}
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board recover:", err)
+		var refusal *board.RecoveryRefusal
+		if *asJSON && errors.As(err, &refusal) {
+			_ = json.NewEncoder(stdout).Encode(map[string]string{"error": "recovery_refused", "reason": refusal.Reason})
+		} else {
+			fmt.Fprintln(os.Stderr, "amq-board recover:", err)
+		}
 		return exitcode.GetExitCode(err)
 	}
 	return 0
