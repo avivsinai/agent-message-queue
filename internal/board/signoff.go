@@ -453,12 +453,9 @@ func (l *Live) handleSignoffCancel(w http.ResponseWriter, r *http.Request, host 
 		}
 		return
 	}
-	var body struct {
-		Nonce string `json:"nonce"`
-	}
+	var body map[string]string
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil || body.Nonce == "" {
+	if err := decoder.Decode(&body); err != nil || len(body) != 1 || body["nonce"] == "" {
 		writeSignoffError(w, http.StatusBadRequest, "invalid signoff cancellation")
 		return
 	}
@@ -467,7 +464,7 @@ func (l *Live) handleSignoffCancel(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	l.signoffMu.Lock()
-	delete(l.signoff.entries, body.Nonce)
+	delete(l.signoff.entries, body["nonce"])
 	l.signoffMu.Unlock()
 	_ = json.NewEncoder(w).Encode(map[string]bool{"cancelled": true})
 }
