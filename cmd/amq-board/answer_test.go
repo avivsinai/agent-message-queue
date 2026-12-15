@@ -1097,17 +1097,19 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a named option") || len(f.answers(t)) != 0 {
 		t.Fatalf("free-text one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
 	}
-	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later", SignoffCredential: "credential"}
-	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, q.SignoffCredential)
+	q := board.AnswerRequest{Action: "answer", Item: f.model.Inbox.Items[0].ID, Option: "Later"}
+	q.SetSignoffProof("", "credential")
+	_, credential := q.SignoffProof()
+	digest, oneWay, err := board.OneWayAnswerDigest(q, f.model.Inbox, credential)
 	if err != nil || !oneWay {
 		t.Fatalf("digest = %q, %v, %v", digest, oneWay, err)
 	}
 	submit := ownerAnswer(t.Context(), f.store, f.env)
-	q.SignoffDigest = "stale-digest"
+	q.SetSignoffProof("stale-digest", credential)
 	if result := submit(t.Context(), q); result.ID != "" || !strings.Contains(result.Reason, "changed after the passkey challenge") || len(f.answers(t)) != 0 {
 		t.Fatalf("stale signed answer: %+v", result)
 	}
-	q.SignoffDigest = digest
+	q.SetSignoffProof(digest, credential)
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
 	}

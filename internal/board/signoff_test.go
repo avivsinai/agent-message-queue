@@ -58,10 +58,10 @@ func (f *signoffFixture) count() int {
 }
 
 type signoffIssued struct {
-	Nonce        string `json:"nonce"`
-	Challenge    string `json:"challenge"`
-	CredentialID string `json:"credential_id"`
-	RPID         string `json:"rp_id"`
+	Nonce        string
+	Challenge    string
+	CredentialID string
+	RPID         string
 }
 
 func signoffPOST(live *Live, path string, wire signoffWire, host, origin, token string) *httptest.ResponseRecorder {

@@ -51,10 +51,20 @@ type AnswerRequest struct {
 	Labels                                      []string        `json:",omitempty"`
 	// Payload is strict action-owned JSON, never provider argv or a path.
 	Payload string
-	// Signoff fields are server-only proof bindings. Browser decoding never
-	// sets them, and they never enter public JSON.
-	SignoffDigest     string `json:"-"`
-	SignoffCredential string `json:"-"`
+	// Signoff fields are server-only proof bindings. Browser decoding and
+	// JSON marshaling cannot set or expose them.
+	signoffDigest     string
+	signoffCredential string
+}
+
+// SetSignoffProof attaches the consumed challenge's action and credential.
+func (q *AnswerRequest) SetSignoffProof(digest, credential string) {
+	q.signoffDigest, q.signoffCredential = digest, credential
+}
+
+// SignoffProof returns the server-only proof bindings.
+func (q AnswerRequest) SignoffProof() (digest, credential string) {
+	return q.signoffDigest, q.signoffCredential
 }
 
 type AnswerResult struct {

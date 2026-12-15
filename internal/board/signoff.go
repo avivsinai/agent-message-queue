@@ -36,12 +36,13 @@ func SignoffChallenge(item, option, bodyDigest, nonce string) []byte {
 	return hash.Sum(nil)
 }
 
+// signoffDigestDocument is internal hashing input, never a public face.
 type signoffDigestDocument struct {
-	Request      AnswerRequest `json:"request"`
-	Question     QuestionPlan  `json:"question"`
-	Door         string        `json:"door"`
-	Options      []OwnerOption `json:"options"`
-	CredentialID string        `json:"credential_id"`
+	Request      AnswerRequest
+	Question     QuestionPlan
+	Door         string
+	Options      []OwnerOption
+	CredentialID string
 }
 
 // OneWayAnswerDigest binds the current question snapshot to the requested
@@ -112,15 +113,17 @@ func (l *Live) SetSignoffKey(key *passkey.Key) {
 	l.signoff.key = key
 }
 
+// signoffWire carries public action identifiers and request-only WebAuthn
+// assertion data. Assertions and signatures are never journaled or published.
 type signoffWire struct {
-	Action        string `json:"action"`
-	Item          string `json:"item"`
-	Option        string `json:"option"`
-	Nonce         string `json:"nonce,omitempty"`
-	CredentialID  string `json:"credential_id,omitempty"`
-	ClientData    string `json:"client_data_json,omitempty"`
-	Authenticator string `json:"authenticator_data,omitempty"`
-	Signature     string `json:"signature,omitempty"`
+	Action        string
+	Item          string
+	Option        string
+	Nonce         string
+	CredentialID  string
+	ClientData    string
+	Authenticator string
+	Signature     string
 }
 
 func (wire signoffWire) request() AnswerRequest {
@@ -288,8 +291,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	q := wire.request()
-	q.SignoffDigest = digest
-	q.SignoffCredential = entry.credential
+	q.SetSignoffProof(digest, entry.credential)
 	result := l.Submit(r.Context(), q)
 	if result.ID != "" && !result.Indeterminate && l.Logf != nil {
 		fingerprint, _ := passkey.Fingerprint(entry.key)

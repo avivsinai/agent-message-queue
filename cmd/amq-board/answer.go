@@ -212,18 +212,19 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
 	if q.Action == "answer" {
-		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, q.SignoffCredential)
+		signedDigest, signedCredential := q.SignoffProof()
+		digest, oneWay, err := board.OneWayAnswerDigest(q, model.Inbox, signedCredential)
 		if err != nil {
 			return refuse(err.Error())
 		}
 		if oneWay {
-			if q.SignoffDigest == "" {
+			if signedDigest == "" {
 				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
 			}
-			if subtle.ConstantTimeCompare([]byte(digest), []byte(q.SignoffDigest)) != 1 {
+			if subtle.ConstantTimeCompare([]byte(digest), []byte(signedDigest)) != 1 {
 				return refuse("the question or its options changed after the passkey challenge")
 			}
-		} else if q.SignoffDigest != "" || q.SignoffCredential != "" {
+		} else if signedDigest != "" || signedCredential != "" {
 			return refuse("passkey proof does not match an ordinary answer")
 		}
 	}
