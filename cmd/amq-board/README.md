@@ -411,6 +411,47 @@ one reply; the overrule reaches the decider as an open todo. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
 
+### Away periods
+
+The owner-only **Away until** control records a pause in the published
+snapshot. Every period has a required `Until` and requires both
+`start <= now < until <= now + 14 days` and `until - start <= 14 days`.
+Both limits apply to backdated starts. It refuses overlapping or second
+active periods and retains at most 64 ordered periods. Each period receives a
+server-assigned identifier. Before a new period reaches the cap, safe
+retention removes ended periods that no open clock needs. If all 64 periods
+are still needed, the start is refused until older owner questions are
+answered or their overrule windows close.
+There is no agent or CLI route. Start and return use the same fresh-login and
+owner-proof checks as answers; every marked agent session gets the fixed 403
+before a lock or write. A failed write leaves the old period unchanged.
+
+For each away overlap, the time left at its start resumes at its `Until`.
+Overlapping and back-to-back periods extend the moving deadline without
+double-counting. A backdated start before the original deadline can take an
+already-overdue owner question out of overdue; a period that starts after the
+original deadline cannot revive it. Agent work, notifications, and delivery
+do not pause. A Requests row for a question that also goes to an agent moves
+only while the owner is its only open recipient, so a live agent deadline
+never moves. Rulings keep their default time because the agent still acts at
+the message deadline. Message `reply_by` values and Buzz text stay unchanged,
+so the phone keeps the original deadline and every owner question keeps its
+phone mention.
+
+**I am back** ends only the active period whose server identifier the
+control rendered. A stale or identity-less return cannot end a replacement,
+even when the replacement reuses the same dates.
+`Decided while you were away` then lists lead and standing-order agent
+decisions created inside a
+period. A row leaves when its paused overrule window expires; an owner reply
+stays marked as answered. Restart and offline reads use the same snapshot.
+Retention drops an ended period only when it overlaps neither an open
+non-ruling owner question's creation-to-paused-deadline interval nor a
+decision still inside its paused window. Dismissed open questions still count.
+Questions without `reply_by` do not retain periods. An incremental Watch
+commit holds only changed messages, so it drops no period; the next full
+board write applies the rule.
+
 `older_obligations` folds unresolved obligations from before
 `obligation_max_age` without adding them to the current items or headline.
 It names the configured window, owner questions with their existing answer
