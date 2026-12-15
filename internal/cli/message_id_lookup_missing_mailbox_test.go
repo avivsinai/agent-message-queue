@@ -1,6 +1,13 @@
 package cli
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
 
 // Regression: #849, a handle with no mailbox reaches the
 // header-ID scan in reply (reply has no requireMailboxDeliveryRoot guard).
@@ -45,5 +52,51 @@ func TestHeaderIDLookupWithMissingMailboxIsNotFound(t *testing.T) {
 				t.Fatalf("missing mailbox must exit 3, got %d: %v", code, err)
 			}
 		})
+	}
+}
+
+// Regression agent-message-queue-xh9k: a reply from the wrong pinned
+// session or acting handle omitted the searched identity from its refusal.
+func TestReplyNotFoundNamesSearchedRootAndHandle(t *testing.T) {
+	const id = "2026-12-09T00-10-45.080Z_pid82077_b180f5f9"
+	parent := t.TempDir()
+	searchRoot := sessionRoot(t, parent, "search", "alice", "bob")
+	messageRoot := sessionRoot(t, parent, "message", "alice", "bob")
+	data, err := (format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{"alice"},
+		Thread: "p2p/alice__bob", Subject: "Original", Created: "2026-12-09T00:10:45Z",
+		Kind: format.KindTodo,
+	}, Body: "Work item."}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	filename := id + ".md"
+	if _, err := deliverToInboxForTest(t, messageRoot, "alice", filename, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(
+		filepath.Join(messageRoot, "agents", "alice", "inbox", "new", filename),
+		filepath.Join(messageRoot, "agents", "alice", "inbox", "cur", filename),
+	); err != nil {
+		t.Fatal(err)
+	}
+	pinSendSessionForTest(t, filepath.Dir(searchRoot), searchRoot, "search")
+	t.Setenv(envMe, "bob")
+	_, _, err = captureEnvOutput(t, func() error {
+		return runReply([]string{"--me", "alice", "--id", id, "--body", "Done"})
+	})
+	if GetExitCode(err) != ExitNotFound {
+		t.Fatalf("wrong session and handle: %v", err)
+	}
+	for _, want := range []string{id, "root " + searchRoot, `handle "alice"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), messageRoot) {
+		t.Errorf("searched wrong message root: %v", err)
+	}
+	if inboxCount(t, messageRoot, "bob") != 0 || inboxCount(t, searchRoot, "bob") != 0 {
+		t.Fatal("failed lookup delivered a reply")
 	}
 }
