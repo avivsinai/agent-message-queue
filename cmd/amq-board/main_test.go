@@ -38,6 +38,7 @@ var testLabelKey = bytes.Repeat([]byte{0x5a}, 32)
 // historyFixtureEnv carries the base_root for the empty-history enumerator the
 // watch fixture runs via the shared test binary (see TestMain).
 const historyFixtureEnv = "AMQ_BOARD_TEST_HISTORY_FIXTURE"
+const historyInstructionEnv = "AMQ_BOARD_TEST_HISTORY_INSTRUCTION"
 
 // The CLI owns .amqrc resolution for both a quiet check and a notify pass;
 // Check stays pure and its default claim remedy remains backward-compatible.
@@ -196,6 +197,44 @@ func clearOwnerActionTestEnvironment() {
 	}
 }
 
+func serveInstructionHistoryFixture(root string) {
+	if len(os.Args) > 2 && os.Args[1] == "instruction" && os.Args[2] == "list" {
+		fmt.Print(`[{"record":{"message_id":"capture-1","type":"instruction","words":"watch order","created":"2026-01-02T03:04:05Z"},"lifecycle":{"type":"instruction","state":"open","current_id":"promote-1","promotion_id":"promote-1","promoted_at":"2026-01-02T03:04:05Z","assignee":"coder"}}]`)
+		return
+	}
+	if len(os.Args) < 2 {
+		return
+	}
+	switch os.Args[1] {
+	case "env":
+		fmt.Printf("{\"base_root\":%q}\n", root)
+	case "session":
+		fmt.Print("{\"sessions\":[]}\n")
+	case "who":
+		fmt.Print("[]\n")
+	case "thread":
+		if len(os.Args) < 3 {
+			return
+		}
+		switch os.Args[2] {
+		case "open":
+			fmt.Print("{\"schema\":\"amq/thread-open/v1\"}\n")
+		case "list":
+			if os.Getenv(historyInstructionEnv) == "2" {
+				fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
+				return
+			}
+			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[{\"thread_id\":\"owner-instructions\",\"roots\":[{\"root\":%q,\"session\":\"\",\"agents\":[\"lead\",\"user\"],\"message_ids\":[\"promote-1\"]}]}],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root, root)
+		case "--id":
+			if os.Getenv(historyInstructionEnv) == "2" {
+				fmt.Print("[]\n")
+				return
+			}
+			fmt.Print(`[{"id":"promote-1","thread":"owner-instructions","from":"lead","to":["user"],"kind":"event","created":"2026-01-02T03:04:05Z","refs":["capture-1"],"context":{"instruction_lifecycle":{"schema":1,"operation":"promote","actor":"lead","channel":"agent_session","instruction_id":"capture-1","kind":"instruction","assignee":"coder"}}}]`)
+		}
+	}
+}
+
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
@@ -261,9 +300,12 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	if root, ok := os.LookupEnv(historyFixtureEnv); ok {
-		// Empty-history fixture: a parallel test runs the shared binary as its
-		// history enumerator instead of writing a 0o700 script (ETXTBSY race).
-		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
+		// The shared binary avoids ETXTBSY races from parallel watch tests.
+		if os.Getenv(historyInstructionEnv) != "" {
+			serveInstructionHistoryFixture(root)
+		} else {
+			fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
+		}
 		os.Exit(0)
 	}
 	// This fake CLI is an ordinary selected test in a child process. Its parent

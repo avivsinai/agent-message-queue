@@ -830,7 +830,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
-			"requests": "shown", "orders": "Publish weekly digest", "projects": "Publish privacy checks",
+			"requests": "shown", "orders": "Publish weekly digest", "instructions": "instructions", "projects": "Publish privacy checks",
 			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
 			"next": "Unclaimed task", "newteam": "No configured repositories",
 		}

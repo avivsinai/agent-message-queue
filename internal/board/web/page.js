@@ -1727,7 +1727,8 @@
       var nextModel = nextModelElement && JSON.parse(nextModelElement.textContent);
       if (!nextModel || nextModel.generation !== expected.generation ||
           (nextModel.published_at || nextModel.generated_at) !== (expected.published_at || expected.generated_at) ||
-          (nextModel.confirmed_at || null) !== (expected.confirmed_at || null)) {
+          (nextModel.confirmed_at || null) !== (expected.confirmed_at || null) ||
+          (nextModel.overlay_revision || null) !== (expected.overlay_revision || null)) {
         throw new Error("page generation changed");
       }
       var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
@@ -1794,6 +1795,7 @@
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
     snapshot = page.model;
+    ownerOverlayCleared = false;
     document.title = page.document.title;
     secondary = document.querySelector(".secondary-nav");
     timeNode = document.querySelector(".mast-gen time");
@@ -1818,6 +1820,12 @@
     stateError(false);
     stateText("");
   }
+  var ownerOverlayCleared = false;
+  function clearOwnerOverlay() {
+    ownerOverlayCleared = true;
+    var section = document.getElementById("view-instructions");
+    if (section) { section.textContent = "Owner instructions not read."; }
+  }
   function updateSnapshot(model) {
     stateError(false); stateText("Updating snapshot…");
     return freshPage(model).then(function (page) { applyFreshPage(page, model); });
@@ -1832,10 +1840,17 @@
     }).then(function (model) {
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
-      if (publicationError) { stateError(true); stateText(publicationError.detail); return; }
+      var overlayChanged = ownerOverlayCleared || (model.overlay_revision || null) !== (snapshot.overlay_revision || null);
+      if (overlayChanged) { clearOwnerOverlay(); }
+      if (publicationError) {
+        if (overlayChanged) {
+          return updateSnapshot(model).then(function () { stateError(true); stateText(publicationError.detail); });
+        }
+        stateError(true); stateText(publicationError.detail); return;
+      }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
-      var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
+      var newer = overlayChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer) { return updateSnapshot(model); }
       stateError(false); stateText("");
     }).catch(function () {

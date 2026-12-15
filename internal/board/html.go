@@ -194,6 +194,7 @@ type pageModel struct {
 	PublishedAt time.Time         `json:"published_at,omitempty"`
 	ConfirmedAt time.Time         `json:"confirmed_at,omitzero"`
 	Generation  uint64            `json:"generation,omitempty"`
+	Overlay     string            `json:"overlay_revision,omitempty"`
 	Redirects   map[string]string `json:"redirects"`
 	Catalogue   []pageTask        `json:"catalogue"`
 }
@@ -246,7 +247,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster), TeamOrg: m.TeamPage.Org, Inbox: buildPageOwnerInbox(m.Inbox, m.GeneratedAt)}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Overlay: m.OverlayRevision, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster), TeamOrg: m.TeamPage.Org, Inbox: buildPageOwnerInbox(m.Inbox, m.GeneratedAt)}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true

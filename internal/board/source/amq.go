@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -52,19 +53,21 @@ func (AMQ) Discover(env board.Env) (bool, string) {
 
 // AMQCapture is the raw output of every AMQ command one read runs.
 type AMQCapture struct {
-	Env          []byte
-	EnvErr       error
-	SessionList  []byte
-	SessionErr   error
-	Who          []byte
-	WhoErr       error
-	Doctor       map[string][]byte // session name -> doctor --ops --json
-	DoctorErr    map[string]error
-	ClosePreview map[string][]byte // session name -> launch close --dry-run --json
-	CloseErr     map[string]error
-	ThreadOpen   []byte
-	ThreadErr    error
-	ObservedAt   time.Time
+	Env             []byte
+	EnvErr          error
+	SessionList     []byte
+	SessionErr      error
+	Who             []byte
+	WhoErr          error
+	Doctor          map[string][]byte // session name -> doctor --ops --json
+	DoctorErr       map[string]error
+	ClosePreview    map[string][]byte // session name -> launch close --dry-run --json
+	CloseErr        map[string]error
+	ThreadOpen      []byte
+	ThreadErr       error
+	InstructionList []byte
+	InstructionErr  error
+	ObservedAt      time.Time
 }
 
 func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
@@ -82,6 +85,11 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			argv = append(argv, "--max-age", a.MaxAge)
 		}
 		c.ThreadOpen, c.ThreadErr = env.Run.Run(ctx, env.Dir, argv)
+		if env.HasInstructionLifecycle {
+			c.InstructionList, c.InstructionErr = env.Run.Run(ctx, env.Dir, instructionListArgv(c.Env))
+		} else {
+			c.InstructionList = []byte("[]")
+		}
 	}
 	c.ObservedAt = env.Now()
 	return BuildAMQ(c)
@@ -329,7 +337,58 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		return res
 	}
 	res.Items, res.Coverage, res.Version = items, cov, version
+	if c.InstructionErr != nil {
+		log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", c.InstructionErr))
+	}
+	if c.InstructionErr == nil && c.InstructionList != nil {
+		res.Instructions, err = readInstructionList(c.InstructionList)
+		if err == nil {
+			res.InstructionsRead = true
+		}
+	}
 	return res
+}
+
+func instructionListArgv(envData []byte) []string {
+	var env struct {
+		BaseRoot string `json:"base_root"`
+	}
+	argv := []string{"amq", "instruction", "list"}
+	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
+		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
+	}
+	return append(argv, "--me", reservedHuman, "--state", "open", "--json")
+}
+
+func readInstructionList(data []byte) ([]board.OwnerInstruction, error) {
+	var projections []instruction.Projection
+	if err := json.Unmarshal(data, &projections); err != nil {
+		return nil, err
+	}
+	rows := make([]board.OwnerInstruction, 0, len(projections))
+	for _, projection := range projections {
+		if projection.ErrorCode == "" && (projection.Lifecycle.State != instruction.StateOpen || projection.Lifecycle.PromotionID == "") {
+			continue
+		}
+		if projection.ErrorCode != "" && projection.Lifecycle.PromotionID == "" {
+			continue
+		}
+		row := board.OwnerInstruction{
+			Root: projection.Record.Namespace, ID: projection.Record.MessageID, Type: projection.Lifecycle.Type,
+			State: projection.Lifecycle.State, Created: projection.Record.Created,
+			PromotionID: projection.Lifecycle.PromotionID, CurrentID: projection.Lifecycle.CurrentID, PromotedAt: projection.Lifecycle.PromotedAt,
+			Assignee: projection.Lifecycle.Assignee, Words: projection.Record.Words,
+			Reason: projection.Lifecycle.Reason, ErrorCode: projection.ErrorCode,
+		}
+		if row.Type == "" {
+			row.Type = projection.Record.Type
+		}
+		if row.ErrorCode != "" {
+			row.State = "error"
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
@@ -1033,4 +1092,27 @@ func CheckDecisionNotAnswered(ctx context.Context, env board.Env, plan board.Que
 		return errors.New("the decision's current state could not be verified")
 	}
 	return nil
+}
+
+// RefreshOwnerInstructions reads orders brought by the current history pass
+// after the ordinary AMQ source read already ran without lifecycle evidence.
+func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot string, results []board.NamedResult) {
+	for i := range results {
+		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
+			continue
+		}
+		argv := []string{"amq", "instruction", "list", "--root", baseRoot, "--ignore-session-pin", "--me", reservedHuman, "--state", "open", "--json"}
+		out, err := env.Run.Run(ctx, env.Dir, argv)
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
+			results[i].Result.InstructionsRead = false
+			return
+		}
+		rows, err := readInstructionList(out)
+		if err != nil {
+			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
+		}
+		results[i].Result.Instructions, results[i].Result.InstructionsRead = rows, err == nil
+		return
+	}
 }

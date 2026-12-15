@@ -271,6 +271,10 @@ type syncRun struct {
 	usage    boardusage.Reader
 	healthMu sync.Mutex
 	health   *board.NamedResult
+	// lifecycleGen is the generation whose lifecycle answer lifecycleHas
+	// holds. Quiet watch passes reuse it without loading envelopes again.
+	lifecycleGen uint64
+	lifecycleHas bool
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -397,7 +401,12 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return memoProvider{External: e, memo: memo}
 	}
 	projectID := state.ProjectID
-	acquisition := acquireBoard(ctx, store.LabelEnv(newEnv(dir, runner)), cfg, opt)
+	sourceEnv := store.LabelEnv(newEnv(dir, runner))
+	if r.lifecycleGen == 0 || r.lifecycleGen != state.Generation {
+		r.lifecycleHas, r.lifecycleGen = state.HasInstructionLifecycle(ctx), state.Generation
+	}
+	sourceEnv.HasInstructionLifecycle = r.lifecycleHas
+	acquisition := acquireBoard(ctx, sourceEnv, cfg, opt)
 	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
@@ -415,6 +424,10 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	} else {
 		acquisition = refreshHistory(ctx, env, store, state, acquisition)
 	}
+	if !sourceEnv.HasInstructionLifecycle && board.HasInstructionLifecycleMessages(acquisition.Messages) {
+		sourceEnv.HasInstructionLifecycle = true
+		source.RefreshOwnerInstructions(ctx, sourceEnv, store.BaseRoot, acquisition.Input.Results)
+	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
@@ -430,6 +443,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if state.Generation != 0 {
 		r.held = state
+		r.lifecycleHas, r.lifecycleGen = sourceEnv.HasInstructionLifecycle, state.Generation
 		if err != nil {
 			return state, err
 		}

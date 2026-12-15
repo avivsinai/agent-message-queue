@@ -127,12 +127,20 @@ structured identity controls how source records are grouped.
 - Inbox, Home, Flow, Teams, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Cost shows spend and limits. Floor shows the agent seats
-  under More. Decisions, the per-session Teams list, Models, Requests, Standing orders, History, and Sources also sit under More; Agents and
+  under More. Decisions, the per-session Teams list, Models, Requests, Standing orders, Owner instructions, History, and Sources also sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
+
+- Owner instructions lists open, explicitly promoted records, not unclassified
+  captures or plain legacy owner mail. Each read-only row shows exact words,
+  lifecycle, assignee and age. The overdue clock starts at promotion and resets
+  only to newer assignee progress on a request referencing the order; the row says when no
+  such progress is indexed. Open records at least 24 hours past that clock carry
+  an Overdue flag. Conflicted history shows its error code without alerting. A
+  failed optional read says Owner instructions not read and does not degrade AMQ.
 
 ## Evidence on Hand
 
