@@ -48,6 +48,8 @@ type CoderRow struct {
 	Last           *CoderLastMessage      `json:"last"`
 	LastAt         string                 `json:"last_at"`
 	ModelRequest   *CoderModelRequest     `json:"model_request,omitempty"`
+
+	modelDisplay string
 }
 
 // CoderModelRequest reports a saved owner request, never an applied change.
@@ -182,8 +184,15 @@ func coderText(value string) string {
 	return clean(value)
 }
 
+func (row CoderRow) ModelLabel() string {
+	if row.modelDisplay != "" {
+		return row.modelDisplay
+	}
+	return row.ModelAlias
+}
+
 func coderModelText(row CoderRow) string {
-	alias := row.ModelAlias
+	alias := row.ModelLabel()
 	if strings.TrimSpace(alias) == "" {
 		alias = coderNotSet
 	}
@@ -247,11 +256,30 @@ func (s Snapshot) prepareCoders(m *Model) {
 		recordErr = nil
 	}
 	view := readCoders(*m, readTeamWithRecords(m.Roster, m.Stations, m.Usage, "", records), s.Messages)
+	recordFallback := false
 	for i := range view.Rows {
-		key := usage.RosterKey{Session: view.Rows[i].Session, Handle: view.Rows[i].Handle}
+		row := &view.Rows[i]
+		key := usage.RosterKey{Session: row.Session, Handle: row.Handle}
 		if observed, ok := s.ObservedModel(key, m.GeneratedAt); ok {
-			view.Rows[i].ObservedModel = &observed
+			row.ObservedModel = &observed
 		}
+		record, recorded := records[row.Session]
+		if recordErr != nil || recorded && record.unreadable {
+			row.modelDisplay = modelLabelText(row.ModelAlias)
+			if row.modelDisplay == "" && row.ObservedModel != nil {
+				row.modelDisplay = modelLabelText(row.ObservedModel.Model)
+			}
+			recordFallback = recordErr == nil
+			continue
+		}
+		if m.UsageState == UsageOff {
+			row.modelDisplay = modelLabelText(row.ModelAlias)
+			continue
+		}
+		row.modelDisplay = DeclaredModelLabel(row.ModelAlias, row.ObservedModel)
+	}
+	if recordFallback {
+		view.ReadNotes = append(view.ReadNotes, teamRecordFallbackNote)
 	}
 	if recordErr != nil {
 		view.ReadNotes = append(view.ReadNotes, "Team model declarations not read")
