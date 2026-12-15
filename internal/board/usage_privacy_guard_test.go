@@ -245,7 +245,7 @@ func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, 
 		marked[path] = true
 		return path + nativeMarkerSuffix
 	}
-	req := dialog.Request{ID: dialog.NewID(), Harness: mark("OwnerItem.From"), Kind: dialog.HistoryKindQuestion,
+	req := dialog.Request{ID: dialog.NewID(), Harness: "claude", Kind: dialog.HistoryKindQuestion, FreeText: true,
 		Text: mark("OwnerItem.Title"), OpenedAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
 		Options: []dialog.Option{{N: 1, Label: mark("OwnerItem.Options[0].Label")}}}
 	generated := req.OpenedAt.Add(10 * time.Minute)
@@ -256,6 +256,7 @@ func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, 
 	}
 	item := &model.Inbox.Items[0]
 	item.ID, item.Kind = mark("OwnerItem.ID"), mark("OwnerItem.Kind")
+	item.From = mark("OwnerItem.From")
 	item.Summary, item.NoAnswer = mark("OwnerItem.Summary"), mark("OwnerItem.NoAnswer")
 	faces := nativeFaceRenderers(model)
 	out := make(map[string]func() ([]byte, error), len(faces))

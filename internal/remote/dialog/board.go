@@ -36,6 +36,92 @@ func RequestDigest(raw []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// BoardAnswerClass is the only ordinary answer shape a board may draw or write.
+type BoardAnswerClass uint8
+
+const (
+	BoardAnswerTerminal BoardAnswerClass = iota
+	BoardAnswerQuestion
+	BoardAnswerDeny
+)
+
+// ClassifyBoardRequest admits only producer shapes whose answer semantics are
+// known. Drawing and writing both call this function so an unseen or ambiguous
+// request stays terminal-only at both boundaries.
+func ClassifyBoardRequest(req Request) BoardAnswerClass {
+	if External(req) || req.ToolCallID != "" || req.ApprovalRequest != "" || req.Text == "" {
+		return BoardAnswerTerminal
+	}
+	class := BoardAnswerTerminal
+	switch req.Kind {
+	case HistoryKindQuestion:
+		switch {
+		case req.Harness == "claude" && req.Tool == "":
+			class = BoardAnswerQuestion
+		case req.Harness == "codex" && req.Tool == "request_user_input" && !strings.Contains(req.Text, "Reply with one line per question, in order."):
+			class = BoardAnswerQuestion
+		}
+		if !req.FreeText {
+			return BoardAnswerTerminal
+		}
+	case HistoryKindPermission:
+		switch req.Harness {
+		case "claude":
+			if req.Tool != "" {
+				class = BoardAnswerDeny
+			}
+		case "codex":
+			if req.Tool == "exec" || req.Tool == "apply_patch" || req.Tool == "permissions" {
+				class = BoardAnswerDeny
+			}
+		case "acp":
+			class = BoardAnswerDeny
+		}
+		if req.FreeText {
+			return BoardAnswerTerminal
+		}
+	default:
+		return BoardAnswerTerminal
+	}
+	if class == BoardAnswerTerminal {
+		return class
+	}
+	numbers := map[int]bool{}
+	labels := map[string]bool{}
+	denies := 0
+	for _, option := range req.Options {
+		if option.N <= 0 || numbers[option.N] {
+			return BoardAnswerTerminal
+		}
+		numbers[option.N] = true
+		if class == BoardAnswerQuestion {
+			label := boardDisplayLabel(option.Label)
+			if option.Label == "" || label == "" || labels[label] || option.Deny {
+				return BoardAnswerTerminal
+			}
+			labels[label] = true
+		} else if option.Deny {
+			if option.Scope != ScopeOnce {
+				return BoardAnswerTerminal
+			}
+			denies++
+		}
+	}
+	if class == BoardAnswerDeny && denies != 1 {
+		return BoardAnswerTerminal
+	}
+	return class
+}
+
+func boardDisplayLabel(label string) string {
+	return strings.Map(func(r rune) rune {
+		if format.IsControl(r) || format.IsBidiControl(r) || r == '\u200b' || r == '\u2060' || r == '\ufeff' || r >= 0xe0000 && r <= 0xe007f {
+			return '?'
+		}
+		return r
+	}, label)
+}
+
 // WriteBoardAnswer is the only ordinary board-answer seam. The request read,
 // phase checks, digest comparison, option validation, and exclusive create all
 // use the same pinned dialog directory. Permission Allow and every gate or
@@ -91,8 +177,9 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 	if now.IsZero() || req.PID > 0 && !boardPIDAlive(req.PID) || !req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt) {
 		return fmt.Errorf("waiting seam is gone: %w", ErrBoardDialogGone)
 	}
-	if External(req) || req.ToolCallID != "" {
-		return fmt.Errorf("gate or external dialog: %w", ErrBoardApprovalRequired)
+	class := ClassifyBoardRequest(req)
+	if class == BoardAnswerTerminal {
+		return fmt.Errorf("dialog shape is terminal-only: %w", ErrBoardApprovalRequired)
 	}
 
 	selected := Answer{ID: answer.ID, By: ByBoard, At: now.UTC()}
@@ -111,12 +198,12 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 		if chosen == nil {
 			return fmt.Errorf("option %d: %w", answer.Option, ErrBoardNoSuchChoice)
 		}
-		if req.Kind != HistoryKindQuestion && (req.Kind != HistoryKindPermission || !chosen.Deny) {
+		if class == BoardAnswerDeny && (!chosen.Deny || chosen.Scope != ScopeOnce) {
 			return fmt.Errorf("approval-type option: %w", ErrBoardApprovalRequired)
 		}
 		selected.Option = chosen.N
 	case answer.Option == 0 && req.FreeText:
-		if req.Kind != HistoryKindQuestion {
+		if class != BoardAnswerQuestion {
 			return fmt.Errorf("non-question free text: %w", ErrBoardApprovalRequired)
 		}
 		if len(answer.Text) > 64<<10 {
@@ -135,6 +222,9 @@ func WriteBoardAnswer(dir, requestDigest string, answer Answer, now time.Time) e
 	encoded, err := json.Marshal(selected)
 	if err != nil {
 		return err
+	}
+	if len(encoded) > maxFileBytes {
+		return fmt.Errorf("encoded answer exceeds %d bytes: %w", maxFileBytes, ErrBoardNoSuchChoice)
 	}
 	if err := answers.WriteFileWholeExclusive(".", answer.ID+".json", encoded, 0o600); err != nil {
 		if errors.Is(err, os.ErrExist) {

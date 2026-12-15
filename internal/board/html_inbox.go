@@ -26,6 +26,7 @@ func actionButtonLabel(action Action, label string) string {
 type pageInbox struct {
 	Headline, More string
 	GateWarning    string
+	DialogWarning  string
 	Count          int
 	Items          []inboxTemplateItem
 	Older          *pageOlderObligations
@@ -148,6 +149,7 @@ type pageInboxItem struct {
 }
 
 type pageOption struct {
+	DialogOption   int
 	Label, Summary string
 	Recommended    bool
 	Why            string
@@ -215,6 +217,9 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
 	if inbox.ToolApprovalsUnavailable {
 		p.GateWarning = toolApprovalsUnavailableNotice()
+	}
+	if inbox.DialogsUnavailable {
+		p.DialogWarning = "Some agent dialogs could not be read. Healthy cards are shown; any missing prompt must be answered in its terminal."
 	}
 	blocking := 0
 	for i, it := range inbox.Items {
@@ -408,8 +413,12 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			ordered = append(ordered, o)
 		}
 	}
-	for _, o := range ordered {
-		po := pageOption{Label: clean(o.Label), Summary: clean(o.Summary), Recommended: o.Label == it.Recommended}
+	for i, o := range ordered {
+		dialogOption := 0
+		if it.dialog != nil && i < len(it.dialog.OptionNumbers) {
+			dialogOption = it.dialog.OptionNumbers[i]
+		}
+		po := pageOption{DialogOption: dialogOption, Label: clean(o.Label), Summary: clean(o.Summary), Recommended: o.Label == it.Recommended}
 		if po.Recommended {
 			po.Why = clean(it.Why)
 		}

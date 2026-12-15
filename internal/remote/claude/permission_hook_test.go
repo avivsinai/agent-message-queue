@@ -723,6 +723,9 @@ func TestPermissionHookAnswersAQuestionWithTheChosenLabel(t *testing.T) {
 			if req.Tool != "" || !req.FreeText || req.Kind != dialog.HistoryKindQuestion || len(req.Options) != 2 || req.Options[0].Label != "Postgres" || req.Options[1].Label != "SQLite" {
 				t.Fatalf("question request = %+v", req)
 			}
+			if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerQuestion {
+				t.Fatalf("real Claude question is not board-answerable: %+v", req)
+			}
 			if !strings.Contains(req.Text, "Which database?") || !strings.Contains(req.Text, "- Postgres: relational") {
 				t.Fatalf("question text = %q", req.Text)
 			}

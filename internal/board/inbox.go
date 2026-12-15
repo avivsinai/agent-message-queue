@@ -196,6 +196,9 @@ type Inbox struct {
 	// A companion read failure is not zero pending approvals and cannot be
 	// turned into a claim that every known request is shown.
 	ToolApprovalsUnavailable bool `json:"tool_approvals_unavailable,omitempty"`
+	// DialogsUnavailable means at least one dialog source failed; healthy
+	// sibling cards remain visible but the Inbox is not a complete reading.
+	DialogsUnavailable bool `json:"dialogs_unavailable,omitempty"`
 }
 
 // buildInbox fills m.Inbox from the one rule of what waits on the owner: the

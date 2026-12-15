@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
@@ -55,21 +56,22 @@ func openGateApproval(route board.ToolApprovalRoute) (gateApprovalHandle, error)
 // zero-scope request. An AMQ home or a claimed queue handle is not membership.
 type nativeGateBinding struct {
 	name, harness, session string
+	queueSession           string
 }
 
 func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoot) ([]nativeGateBinding, error) {
-	allowedRoots := make(map[string]bool, len(queueRoots)+1)
-	paths := make([]string, 0, len(queueRoots)+1)
-	paths = append(paths, baseRoot)
-	for _, source := range queueRoots {
-		paths = append(paths, source.Path)
+	allowedRoots := make(map[string]string, len(queueRoots)+1)
+	identity, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		return nil, err
 	}
-	for _, path := range paths {
-		identity, err := fsq.StableTreeIdentity(path)
+	allowedRoots[identity] = ""
+	for _, source := range queueRoots {
+		identity, err := fsq.StableTreeIdentity(source.Path)
 		if err != nil {
 			return nil, err
 		}
-		allowedRoots[identity] = true
+		allowedRoots[identity] = source.Scope.QueueSession
 	}
 	available, err := binding.List()
 	if err != nil {
@@ -80,12 +82,16 @@ func nativeGateBindings(baseRoot string, queueRoots []board.ToolApprovalQueueRoo
 		if bound.Carrier != "" && bound.Carrier != binding.CarrierNative || bound.Removed != "" {
 			continue
 		}
+		if bound.Root == "" || filepath.Clean(bound.Root) != bound.Root {
+			continue
+		}
 		rootID, err := fsq.StableTreeIdentity(bound.Root)
-		if err != nil || !allowedRoots[rootID] {
+		queueSession, member := allowedRoots[rootID]
+		if err != nil || !member {
 			continue
 		}
 		if bound.Name != "" && bound.Harness != "" && bound.NativeSession != "" {
-			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession})
+			out = append(out, nativeGateBinding{name: bound.Name, harness: bound.Harness, session: bound.NativeSession, queueSession: queueSession})
 		}
 	}
 	return out, nil

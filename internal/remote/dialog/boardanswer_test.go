@@ -33,8 +33,24 @@ func openBoardAnswerDialog(t *testing.T, dir string, req dialog.Request) string 
 	if req.OpenedAt.IsZero() {
 		req.OpenedAt = time.Now().UTC()
 	}
+	if req.Harness == "" {
+		req.Harness = "claude"
+	}
+	if req.Text == "" {
+		req.Text = "Choose"
+	}
+	if req.Kind == dialog.HistoryKindQuestion {
+		req.FreeText = true
+	}
+	if req.Kind == dialog.HistoryKindPermission && req.Tool == "" {
+		req.Tool = "Bash"
+	}
 	if len(req.Options) == 0 {
-		req.Options = []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No", Deny: true}}
+		if req.Kind == dialog.HistoryKindPermission {
+			req.Options = []dialog.Option{{N: 1, Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}
+		} else {
+			req.Options = []dialog.Option{{N: 1, Label: "Yes"}, {N: 2, Label: "No"}}
+		}
 	}
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)

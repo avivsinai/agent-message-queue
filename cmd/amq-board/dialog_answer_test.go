@@ -32,7 +32,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 	clearAgentSessionForTest(t)
 	base := t.TempDir()
 	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
-	if err := binding.WriteNamed(binding.Binding{Name: "dialog-http", Carrier: binding.CarrierMailbox, Root: base, Handle: "agent", BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
+	if err := binding.WriteNamed(binding.Binding{Name: "dialog-http", Root: base, Target: "claude:http", Harness: "claude", NativeSession: "http-session", BoundAt: "2026-12-15T00:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := dialog.DirFor("dialog-http")
@@ -44,6 +44,7 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		Options: []dialog.Option{{N: 1, Label: "Postgres"}, {N: 2, Label: "SQLite"}}}
 	if kind == dialog.HistoryKindPermission {
 		req.Text = "$ private-tool-input"
+		req.Tool = "Bash"
 		req.FreeText = false
 		req.Options = []dialog.Option{{N: 1, Label: "Allow once", Value: "allow", Scope: dialog.ScopeOnce}, {N: 2, Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}
 	}
@@ -63,6 +64,15 @@ func newDialogHTTPFixture(t *testing.T, kind string) dialogHTTPFixture {
 		t.Fatal(err)
 	}
 	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{BaseRoot: base, Sessions: []board.SessionInfo{}},
+	}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	env := board.Env{Dir: base, Now: func() time.Time { return now }, Run: execRunner{}}
@@ -116,7 +126,7 @@ func requireDialogHTTPNoAnswer(t *testing.T, f dialogHTTPFixture) {
 
 func TestDialogHTTPOrdinaryAnswer(t *testing.T) {
 	f := newDialogHTTPFixture(t, dialog.HistoryKindQuestion)
-	response := f.post(t, f.answerFields("SQLite", ""))
+	response := f.post(t, f.answerFields("2", ""))
 	if response.Code != http.StatusOK {
 		t.Fatalf("ordinary answer = %d %s", response.Code, response.Body.String())
 	}
@@ -129,12 +139,12 @@ func TestDialogHTTPOrdinaryAnswer(t *testing.T) {
 // Board security review: crafted Allow is 403 with no file.
 func TestDialogHTTPPermissionAllowForbiddenAndDenyAllowed(t *testing.T) {
 	f := newDialogHTTPFixture(t, dialog.HistoryKindPermission)
-	response := f.post(t, f.answerFields("Allow once", ""))
+	response := f.post(t, f.answerFields("1", ""))
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("Allow = %d %s; want 403", response.Code, response.Body.String())
 	}
 	requireDialogHTTPNoAnswer(t, f)
-	response = f.post(t, f.answerFields("Deny", ""))
+	response = f.post(t, f.answerFields("2", ""))
 	if response.Code != http.StatusOK {
 		t.Fatalf("Deny = %d %s", response.Code, response.Body.String())
 	}
@@ -170,7 +180,7 @@ func TestDialogHTTPFreeTextLimitAndControls(t *testing.T) {
 
 func TestDialogHTTPStaleDigestWritesNothing(t *testing.T) {
 	f := newDialogHTTPFixture(t, dialog.HistoryKindQuestion)
-	fields := f.answerFields("SQLite", "")
+	fields := f.answerFields("2", "")
 	fields["expect"] = "sha256:" + strings.Repeat("0", 64)
 	if response := f.post(t, fields); response.Code != http.StatusConflict {
 		t.Fatalf("stale digest = %d %s; want 409", response.Code, response.Body.String())

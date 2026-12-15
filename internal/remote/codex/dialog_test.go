@@ -102,6 +102,9 @@ func TestTUIRequestsOpenDialogsAndReplyWithTheAnswer(t *testing.T) {
 	h := newDialogHarness(t, "cx")
 	h.srv.sendServerRequest(t, "7", methodCommandApproval, plainCommandApprovalParams)
 	req := h.opened("")
+	if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerDeny {
+		t.Fatalf("real Codex permission is not one-shot deniable: %+v", req)
+	}
 	if !req.Complete || req.Tool != "exec" || req.Turn != "tui-1" || req.Text != "$ ls\nin /w" {
 		t.Fatalf("published command dialog = %+v", req)
 	}
@@ -122,6 +125,9 @@ func TestTUIRequestsOpenDialogsAndReplyWithTheAnswer(t *testing.T) {
 	h.srv.sendServerRequest(t, "8", methodToolUserInput, `{"threadId":"t1","turnId":"tui-1","itemId":"u1","isBlocking":true,
 		"questions":[{"id":"branch","header":"Branch","question":"Which branch?"}]}`)
 	req = h.opened(req.ID)
+	if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerQuestion {
+		t.Fatalf("real Codex question is not board-answerable: %+v", req)
+	}
 	if !req.FreeText || req.Kind != dialog.HistoryKindQuestion || req.Text != "Branch: Which branch?" {
 		t.Fatalf("dialog = %+v, want the free-text question", req)
 	}
@@ -146,6 +152,9 @@ func TestRejectedAnswerLetsTheOwnerAnswerAgain(t *testing.T) {
 	h.srv.sendServerRequest(t, "9", methodMcpElicitation, `{"threadId":"t1","turnId":"tui-1","serverName":"db","mode":"form","message":"Log in",
 		"requestedSchema":{"type":"object","properties":{"user":{"type":"string"},"pass":{"type":"string"}}}}`)
 	req := h.opened("")
+	if dialog.ClassifyBoardRequest(req) != dialog.BoardAnswerTerminal {
+		t.Fatalf("real MCP form is board-answerable: %+v", req)
+	}
 	h.answer(dialog.Answer{ID: req.ID, Text: "alice"}) // two fields: plain text fits neither
 	h.answer(dialog.Answer{ID: req.ID, Text: `{"user":"alice","pass":"x"}`})
 	if got := h.reply("9"); got != `{"action":"accept","content":{"pass":"x","user":"alice"}}` {
@@ -180,5 +189,19 @@ func TestReusedRequestIDAfterOwnAnswerIsShown(t *testing.T) {
 	h.srv.sendServerRequest(t, "7", methodCommandApproval, `{"threadId":"t1","turnId":"tui-2","itemId":"c2","command":"pwd"}`)
 	if req := h.opened(first.ID); req.Text != "$ pwd" {
 		t.Fatalf("dialog = %+v, want the request that reused id 7", req)
+	}
+}
+
+func TestBoardClassificationRejectsNativeMultiQuestionAndCancel(t *testing.T) {
+	h := newDialogHarness(t, "cx")
+	h.srv.sendServerRequest(t, "20", methodToolUserInput, `{"threadId":"t1","turnId":"tui-1","itemId":"u2","questions":[{"id":"first","question":"First?"},{"id":"second","question":"Second?"}]}`)
+	multi := h.opened("")
+	if dialog.ClassifyBoardRequest(multi) != dialog.BoardAnswerTerminal {
+		t.Fatalf("native multi-question form is board-answerable: %+v", multi)
+	}
+	h.srv.sendServerRequest(t, "21", methodCommandApproval, `{"threadId":"t1","turnId":"tui-1","itemId":"c3","command":"ls","availableDecisions":["accept","cancel"]}`)
+	cancel := h.opened(multi.ID)
+	if dialog.ClassifyBoardRequest(cancel) != dialog.BoardAnswerTerminal {
+		t.Fatalf("cancel-without-decline is board-answerable: %+v", cancel)
 	}
 }

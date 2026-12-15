@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -365,6 +366,8 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	// Stale reflects it on the live view's own clock. A page asks only for
 	// this bounded model and pane; the full JSON is encoded by its own route.
 	MarkStale(&m)
+	// Live overlays own their item array; cached base models are reused.
+	m.Inbox.Items = slices.Clone(m.Inbox.Items)
 	if l.GateApprovals != nil {
 		if err := l.GateApprovals(ctx, &m, l.Now()); err != nil {
 			l.Logf("tool approval read failed: %v", err)
