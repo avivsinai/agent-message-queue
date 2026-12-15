@@ -58,6 +58,7 @@ type AnswerRequest struct {
 	// JSON marshaling cannot set or expose them.
 	signoffDigest     string
 	signoffCredential string
+	signoffGuard      func(context.Context) error
 }
 
 // SetSignoffProof attaches the consumed challenge's action and credential.
@@ -68,6 +69,19 @@ func (q *AnswerRequest) SetSignoffProof(digest, credential string) {
 // SignoffProof returns the server-only proof bindings.
 func (q AnswerRequest) SignoffProof() (digest, credential string) {
 	return q.signoffDigest, q.signoffCredential
+}
+
+// SetSignoffGuard attaches the server-only final key recheck.
+func (q *AnswerRequest) SetSignoffGuard(guard func(context.Context) error) {
+	q.signoffGuard = guard
+}
+
+// CheckSignoffGuard runs the final key recheck inside the owner answer lock.
+func (q AnswerRequest) CheckSignoffGuard(ctx context.Context) error {
+	if q.signoffGuard == nil {
+		return nil
+	}
+	return q.signoffGuard(ctx)
 }
 
 type AnswerResult struct {

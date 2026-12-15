@@ -84,9 +84,12 @@ func signoffPOST(live *Live, path string, wire signoffWire, host, origin, token 
 	req.Header.Set("Origin", origin)
 	req.Header.Set("X-AMQ-Write-Token", token)
 	response := httptest.NewRecorder()
-	if path == "signoff/challenge" {
+	switch path {
+	case "signoff/challenge":
 		live.handleSignoffChallenge(response, req, host)
-	} else {
+	case "signoff/verify":
+		live.handleSignoffVerify(response, req, host)
+	default:
 		live.handleSignoffAnswer(response, req, host)
 	}
 	return response
@@ -114,12 +117,26 @@ func signoffAssertion(private ed25519.PrivateKey, challenge []byte, origin, rpid
 	return base64.RawURLEncoding.EncodeToString(client), base64.RawURLEncoding.EncodeToString(authenticator), base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, signed))
 }
 
-func (f *signoffFixture) answer(issued signoffIssued, option, credential string, private ed25519.PrivateKey, origin, rpid string, flags byte) *httptest.ResponseRecorder {
+func (f *signoffFixture) verify(issued signoffIssued, option, credential string, private ed25519.PrivateKey, origin, rpid string, flags byte) *httptest.ResponseRecorder {
 	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
 	clientData, authData, signature := signoffAssertion(private, challenge, origin, rpid, flags)
 	wire := signoffWire{Action: "answer", Item: "item", Option: option, Nonce: issued.Nonce, CredentialID: credential,
 		ClientData: clientData, Authenticator: authData, Signature: signature}
+	return signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
+}
+
+func (f *signoffFixture) commit(issued signoffIssued, option string) *httptest.ResponseRecorder {
+	wire := signoffWire{Action: "answer", Item: "item", Option: option, Nonce: issued.Nonce}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
+}
+
+func (f *signoffFixture) answer(issued signoffIssued, option, credential string, private ed25519.PrivateKey, origin, rpid string, flags byte) *httptest.ResponseRecorder {
+	response := f.verify(issued, option, credential, private, origin, rpid, flags)
+	if response.Code != http.StatusOK {
+		return response
+	}
+	f.now = f.now.Add(signoffUndoHold)
+	return f.commit(issued, option)
 }
 
 func (f *signoffFixture) issueText(t *testing.T, text string) signoffIssued {
@@ -135,11 +152,21 @@ func (f *signoffFixture) issueText(t *testing.T, text string) signoffIssued {
 	return signoffIssued{Nonce: fields["nonce"], Challenge: fields["challenge"], CredentialID: fields["credential_id"], RPID: fields["rp_id"]}
 }
 
-func (f *signoffFixture) answerText(issued signoffIssued, text string) *httptest.ResponseRecorder {
+func (f *signoffFixture) verifyText(issued signoffIssued, text string) *httptest.ResponseRecorder {
 	challenge, _ := base64.RawURLEncoding.DecodeString(issued.Challenge)
 	clientData, authData, signature := signoffAssertion(f.private, challenge, "http://localhost:1234", "localhost", 0x05)
 	wire := signoffWire{Action: "answer", Item: "item", Text: text, Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
 		ClientData: clientData, Authenticator: authData, Signature: signature}
+	return signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token")
+}
+
+func (f *signoffFixture) answerText(issued signoffIssued, text string) *httptest.ResponseRecorder {
+	response := f.verifyText(issued, text)
+	if response.Code != http.StatusOK {
+		return response
+	}
+	f.now = f.now.Add(signoffUndoHold)
+	wire := signoffWire{Action: "answer", Item: "item", Text: text, Nonce: issued.Nonce}
 	return signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token")
 }
 
@@ -199,12 +226,15 @@ func TestSignoffFailedVerificationConsumesChallenge(t *testing.T) {
 func TestSignoffHoldExpiryReplayAndConcurrentConsume(t *testing.T) {
 	f := newSignoffFixture(t)
 	issued := f.issue(t, "go")
+	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
+		t.Fatalf("verify HTTP %d body=%q", response.Code, response.Body.String())
+	}
 	f.now = f.now.Add(14900 * time.Millisecond)
-	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 0 {
+	if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("early answer HTTP %d submissions=%d", response.Code, f.count())
 	}
 	f.now = f.now.Add(100 * time.Millisecond)
-	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK || f.count() != 1 {
+	if response := f.commit(issued, "go"); response.Code != http.StatusOK || f.count() != 1 {
 		t.Fatalf("answer at hold boundary HTTP %d submissions=%d", response.Code, f.count())
 	}
 	if response := f.answer(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusForbidden || f.count() != 1 {
@@ -220,13 +250,16 @@ func TestSignoffHoldExpiryReplayAndConcurrentConsume(t *testing.T) {
 
 	concurrent := newSignoffFixture(t)
 	issued = concurrent.issue(t, "go")
+	if response := concurrent.verify(issued, "go", concurrent.key.CredentialID, concurrent.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
+		t.Fatalf("concurrent verify HTTP %d", response.Code)
+	}
 	concurrent.now = concurrent.now.Add(15 * time.Second)
 	start := make(chan struct{})
 	responses := make(chan int, 2)
 	for range 2 {
 		go func() {
 			<-start
-			responses <- concurrent.answer(issued, "go", concurrent.key.CredentialID, concurrent.private, "http://localhost:1234", "localhost", 0x05).Code
+			responses <- concurrent.commit(issued, "go").Code
 		}()
 	}
 	close(start)
@@ -241,6 +274,24 @@ func TestSignoffHoldExpiryReplayAndConcurrentConsume(t *testing.T) {
 	}
 	if ok != 1 || refused != 1 || concurrent.count() != 1 {
 		t.Fatalf("concurrent answers: ok=%d refused=%d submissions=%d", ok, refused, concurrent.count())
+	}
+}
+
+func TestSignoffDelayedConfirmationGetsFullServerHold(t *testing.T) {
+	f := newSignoffFixture(t)
+	issued := f.issue(t, "go")
+	// Maintainer #2549: a slow authenticator gets a full post-verification hold.
+	f.now = f.now.Add(50 * time.Second)
+	if response := f.verify(issued, "go", f.key.CredentialID, f.private, "http://localhost:1234", "localhost", 0x05); response.Code != http.StatusOK {
+		t.Fatalf("delayed verify HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	f.now = f.now.Add(14900 * time.Millisecond)
+	if response := f.commit(issued, "go"); response.Code != http.StatusForbidden || f.count() != 0 {
+		t.Fatalf("delayed early answer HTTP %d submissions=%d", response.Code, f.count())
+	}
+	f.now = f.now.Add(100 * time.Millisecond)
+	if response := f.commit(issued, "go"); response.Code != http.StatusOK || f.count() != 1 {
+		t.Fatalf("delayed answer at boundary HTTP %d submissions=%d", response.Code, f.count())
 	}
 }
 
@@ -392,7 +443,7 @@ func TestSignoffAssertionCoversTheActionDigest(t *testing.T) {
 	clientData, authData, signature := signoffAssertion(f.private, other, "http://localhost:1234", "localhost", 0x05)
 	wire := signoffWire{Action: "answer", Item: "item", Option: "go", Nonce: issued.Nonce, CredentialID: f.key.CredentialID,
 		ClientData: clientData, Authenticator: authData, Signature: signature}
-	if response := signoffPOST(f.live, "signoff/answer", wire, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || f.count() != 0 {
+	if response := signoffPOST(f.live, "signoff/verify", wire, "localhost:1234", "http://localhost:1234", "write-token"); response.Code != http.StatusForbidden || f.count() != 0 {
 		t.Fatalf("assertion for another digest: HTTP %d submissions=%d", response.Code, f.count())
 	}
 }

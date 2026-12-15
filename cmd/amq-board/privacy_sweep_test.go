@@ -957,7 +957,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				case "signoff/challenge":
 					method, status = http.MethodPost, http.StatusForbidden
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go"}`)
-				case "signoff/answer":
+				case "signoff/verify", "signoff/answer":
 					method, status = http.MethodPost, http.StatusForbidden
 					body = strings.NewReader(`{"action":"answer","item":"one-way","option":"go","nonce":"nonce","credential_id":"credential"}`)
 				case "refresh":

@@ -30,9 +30,10 @@ global.document = {createElement: function () { return button(); }};
 var controls = button();
 var row = {closest() { return {dataset: {writeToken: "token"}}; }, querySelector() { return controls; }};
 function fixture() {
-  var timers = [], answers = [], reports = [];
+  var timers = [], answers = [], verifications = [], reports = [];
   var deps = {
     fetch: async function (path, options) {
+      if (path === "signoff/verify") { verifications.push(JSON.parse(options.body)); return {ok: true, json: async function () { return {nonce: "nonce"}; }}; }
       if (path === "signoff/answer") { answers.push(JSON.parse(options.body)); return {ok: true, json: async function () { return {id: "receipt"}; }}; }
       return {ok: true, json: async function () { return {nonce: "nonce", challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", credential_id: "Y3JlZGVudGlhbC1vbmU", rp_id: "localhost"}; }};
     },
@@ -43,7 +44,7 @@ function fixture() {
     setTimeout: function (fn, ms) { var timer = {fn: fn, ms: ms, cleared: false}; timers.push(timer); return timer; },
     clearTimeout: function (timer) { timer.cleared = true; }
   };
-  return {deps: deps, timers: timers, answers: answers, reports: reports};
+  return {deps: deps, timers: timers, answers: answers, verifications: verifications, reports: reports};
 }
 async function flush() { for (var index = 0; index < 12; index++) { await Promise.resolve(); } }
 (async function () {
@@ -51,7 +52,7 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
   var flow = amqSignoffFlow(success.deps);
   var pending = flow(row, {action: "answer", item: "item", text: "Ship it"}, function (message) { success.reports.push(message); });
   await flush();
-  if (success.answers.length !== 0 || success.timers.length !== 1 || success.timers[0].ms !== 15000) { throw new Error("answer posted during hold: " + JSON.stringify({answers: success.answers.length, timers: success.timers.length})); }
+  if (success.answers.length !== 0 || success.verifications.length !== 1 || success.timers.length !== 1 || success.timers[0].ms !== 15000) { throw new Error("answer posted during hold: " + JSON.stringify({answers: success.answers.length, verifications: success.verifications.length, timers: success.timers.length})); }
   success.timers[0].fn();
   var signed = await pending;
   if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce" || success.answers[0].text !== "Ship it") { throw new Error("hold did not post exactly once with exact text"); }
@@ -62,7 +63,7 @@ async function flush() { for (var index = 0; index < 12; index++) { await Promis
   await flush();
   var undo = controls.children[controls.children.length - 1];
   undo.listeners.click();
-  if (await pending !== null || undone.answers.length !== 0 || !undone.timers[0].cleared) { throw new Error("Undo posted or left a live timer"); }
+  if (await pending !== null || undone.answers.length !== 0 || undone.verifications.length !== 1 || !undone.timers[0].cleared) { throw new Error("Undo posted or left a live timer"); }
   console.log("signoff hold and Undo passed");
 })().catch(function (err) { console.error(err); process.exit(1); });
 `

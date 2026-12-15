@@ -50,6 +50,11 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 		defer cancel()
 		var result board.AnswerResult
 		err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
+			if err := q.CheckSignoffGuard(ctx); err != nil {
+				result = board.AnswerResult{Reason: err.Error()}
+				result.MarkOwnerIdentityRefusal()
+				return
+			}
 			result = submitAnswer(ctx, store, env, state, q, versionMatches)
 		})
 		if err != nil {

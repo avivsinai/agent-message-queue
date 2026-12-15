@@ -62,6 +62,18 @@ function amqSignoffFlow(deps) {
       authenticator_data: amqSignoffBase64(credential.response.authenticatorData),
       signature: amqSignoffBase64(credential.response.signature)
     };
+    var verification;
+    try {
+      verification = await post("signoff/verify", answer, token);
+    } catch (_) {
+      report("Not sent: the board could not verify the passkey. Use the terminal or phone answer path.", true);
+      return null;
+    }
+    var verified = await verification.json().catch(function () { return null; });
+    if (!verification.ok) {
+      report("Not sent: " + ((verified && verified.reason) || "passkey verification failed") + ".", true);
+      return null;
+    }
     var controls = row.querySelector(".answer-controls");
     var undo = document.createElement("button");
     undo.type = "button";
@@ -82,12 +94,12 @@ function amqSignoffFlow(deps) {
       undo.addEventListener("click", function () { finish(true); }, {once: true});
     });
     if (cancelled) {
-      report("Undone. No answer was sent; the challenge was not consumed.", false);
+      report("Undone. No answer was sent.", false);
       return null;
     }
     report("Sending the signed one-way answer…", false);
     try {
-      var response = await post("signoff/answer", answer, token);
+      var response = await post("signoff/answer", {action: answer.action, item: answer.item, option: answer.option, text: answer.text, nonce: answer.nonce}, token);
       var reply = await response.json().catch(function () { return null; });
       return {response: response, reply: reply};
     } catch (_) {

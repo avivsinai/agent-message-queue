@@ -106,6 +106,8 @@ type signoffEntry struct {
 	digest     string
 	challenge  []byte
 	issuedAt   time.Time
+	consumedAt time.Time
+	verifiedAt time.Time
 	key        passkey.Key
 	credential string
 }
@@ -313,33 +315,131 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 	})
 }
 
+func signoffEntryExpiry(entry signoffEntry) time.Time {
+	since := entry.issuedAt
+	if !entry.consumedAt.IsZero() {
+		since = entry.consumedAt
+	}
+	if !entry.verifiedAt.IsZero() {
+		since = entry.verifiedAt
+	}
+	return since.Add(signoffLifetime)
+}
+
 func (l *Live) sweepSignoff(now time.Time) {
 	for nonce, entry := range l.signoff.entries {
-		if !now.Before(entry.issuedAt.Add(signoffLifetime)) {
+		if !now.Before(signoffEntryExpiry(entry)) {
 			delete(l.signoff.entries, nonce)
 		}
 	}
 }
 
-func (l *Live) consumeSignoff(nonce, digest string, now time.Time) (signoffEntry, error) {
+// beginSignoffVerification consumes the nonce before assertion verification.
+// A verified entry remains only to finish its server-enforced Undo hold.
+func (l *Live) beginSignoffVerification(nonce, digest string, now time.Time) (signoffEntry, error) {
 	l.signoffMu.Lock()
 	defer l.signoffMu.Unlock()
 	entry, ok := l.signoff.entries[nonce]
-	if !ok {
+	if !ok || !entry.consumedAt.IsZero() {
 		return signoffEntry{}, errors.New("passkey challenge is unknown or already used")
 	}
 	if !now.Before(entry.issuedAt.Add(signoffLifetime)) {
 		delete(l.signoff.entries, nonce)
 		return signoffEntry{}, errors.New("passkey challenge expired")
 	}
-	if now.Before(entry.issuedAt.Add(signoffUndoHold)) {
-		return signoffEntry{}, errors.New("the 15-second Undo hold is still active")
-	}
-	delete(l.signoff.entries, nonce)
+	entry.consumedAt = now
+	l.signoff.entries[nonce] = entry
 	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(digest)) != 1 {
+		delete(l.signoff.entries, nonce)
 		return signoffEntry{}, errors.New("the one-way answer changed after the challenge")
 	}
 	return entry, nil
+}
+
+func (l *Live) dropSignoff(nonce string) {
+	l.signoffMu.Lock()
+	delete(l.signoff.entries, nonce)
+	l.signoffMu.Unlock()
+}
+
+func (l *Live) markSignoffVerified(nonce string, now time.Time) error {
+	l.signoffMu.Lock()
+	defer l.signoffMu.Unlock()
+	entry, ok := l.signoff.entries[nonce]
+	if !ok || entry.consumedAt.IsZero() || !entry.verifiedAt.IsZero() {
+		return errors.New("passkey challenge is unknown or already used")
+	}
+	entry.verifiedAt = now
+	l.signoff.entries[nonce] = entry
+	return nil
+}
+
+func (l *Live) completeSignoff(nonce, digest string, now time.Time) (signoffEntry, error) {
+	l.signoffMu.Lock()
+	defer l.signoffMu.Unlock()
+	entry, ok := l.signoff.entries[nonce]
+	if !ok || entry.consumedAt.IsZero() {
+		return signoffEntry{}, errors.New("passkey challenge is unknown or already used")
+	}
+	if entry.verifiedAt.IsZero() {
+		return signoffEntry{}, errors.New("passkey assertion is not verified")
+	}
+	if subtle.ConstantTimeCompare([]byte(entry.digest), []byte(digest)) != 1 {
+		return signoffEntry{}, errors.New("the one-way answer changed after the challenge")
+	}
+	if now.Before(entry.verifiedAt.Add(signoffUndoHold)) {
+		return signoffEntry{}, errors.New("the 15-second Undo hold is still active")
+	}
+	delete(l.signoff.entries, nonce)
+	return entry, nil
+}
+
+func (l *Live) handleSignoffVerify(w http.ResponseWriter, r *http.Request, host string) {
+	if r.Method != http.MethodPost || !l.signoffAuthorized(w, r, host) {
+		if r.Method != http.MethodPost {
+			writeSignoffError(w, http.StatusMethodNotAllowed, "use POST")
+		}
+		return
+	}
+	wire, refused := decodeSignoff(w, r, "invalid signed answer")
+	if refused == "" && (wire.Nonce == "" || wire.CredentialID == "") {
+		refused = "invalid signed answer"
+	}
+	if refused != "" {
+		writeSignoffError(w, http.StatusBadRequest, refused)
+		return
+	}
+	key, refused := l.signoffKey(r.Context())
+	if refused != "" {
+		writeSignoffError(w, http.StatusForbidden, refused)
+		return
+	}
+	digest, err := l.signoffDigest(wire.request(), key.CredentialID)
+	if err != nil {
+		writeSignoffError(w, http.StatusConflict, err.Error())
+		return
+	}
+	entry, err := l.beginSignoffVerification(wire.Nonce, digest, l.Now())
+	if err != nil {
+		writeSignoffError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if wire.CredentialID != entry.credential {
+		l.dropSignoff(wire.Nonce)
+		writeSignoffError(w, http.StatusForbidden, "the assertion used a different credential")
+		return
+	}
+	originOK := func(origin string) bool { return origin == "http://"+host }
+	if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
+		l.dropSignoff(wire.Nonce)
+		writeSignoffError(w, http.StatusForbidden, "passkey verification failed; use the terminal or phone answer path")
+		return
+	}
+	if err := l.markSignoffVerified(wire.Nonce, l.Now()); err != nil {
+		writeSignoffError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"nonce": wire.Nonce})
 }
 
 func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host string) {
@@ -350,7 +450,7 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 	wire, refused := decodeSignoff(w, r, "invalid signed answer")
-	if refused == "" && (wire.Nonce == "" || wire.CredentialID == "") {
+	if refused == "" && wire.Nonce == "" {
 		refused = "invalid signed answer"
 	}
 	if refused != "" {
@@ -370,22 +470,19 @@ func (l *Live) handleSignoffAnswer(w http.ResponseWriter, r *http.Request, host 
 		writeSignoffError(w, http.StatusConflict, err.Error())
 		return
 	}
-	entry, err := l.consumeSignoff(wire.Nonce, digest, l.Now())
+	entry, err := l.completeSignoff(wire.Nonce, digest, l.Now())
 	if err != nil {
 		writeSignoffError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	if wire.CredentialID != entry.credential {
-		writeSignoffError(w, http.StatusForbidden, "the assertion used a different credential")
-		return
-	}
-	originOK := func(origin string) bool { return origin == "http://"+host }
-	if err := passkey.VerifyAssertion(entry.key, entry.challenge, originOK, wire.Authenticator, wire.ClientData, wire.Signature); err != nil {
-		writeSignoffError(w, http.StatusForbidden, "passkey verification failed; use the terminal or phone answer path")
-		return
-	}
 	q := wire.request()
 	q.SetSignoffProof(digest, entry.credential)
+	q.SetSignoffGuard(func(ctx context.Context) error {
+		if _, refused := l.signoffKey(ctx); refused != "" {
+			return errors.New(refused)
+		}
+		return nil
+	})
 	result := l.Submit(r.Context(), q)
 	if result.ID != "" && !result.Indeterminate && l.Logf != nil {
 		fingerprint, _ := passkey.Fingerprint(entry.key)

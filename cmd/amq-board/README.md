@@ -71,9 +71,11 @@ Keychain and decode errors use fixed sanitized classes. Registration and normal
 removal refuse off macOS.
 
 A named option on a one-way-door question needs a passkey assertion and a
-15-second Undo hold. The browser sends no answer during the hold. Undo leaves
-the challenge unused. The server enforces the same hold and checks the current
-question, options, route, one-way mark, and credential again before writing.
+15-second Undo hold. The server verifies the assertion, consumes the challenge,
+and starts the hold after successful verification. The browser sends no answer
+during the hold; Undo sends none. The final dispatch checks the current
+question, options, route, one-way mark, and credential, then rechecks the pinned
+key inside the owner answer lock before writing.
 Wrong origins, relying parties, assertions, digests, replays, and expired or
 concurrent challenges write nothing. One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
