@@ -81,7 +81,7 @@ func validateOwnerDecisionForRequest(proof ownerDecision, request Request) error
 }
 
 func readOwnerDecisionForRequest(request Request) (ownerDecision, error) {
-	proof, err := readOwnerDecisionMode(request.DialogBinding, request.DialogID, request.ID, request.ToolCallID, request.ToolDigest, request.PrivateDecision)
+	proof, err := readOwnerDecisionMode(request.DialogBinding, request.DialogID, request.ID, request.ToolCallID, request.ToolDigest, request.OwnerKeyDigest, request.PrivateDecision)
 	if err == nil && proof.Channel == "board" {
 		proof.OwnerKeyDigest = request.OwnerKeyDigest
 		proof.OwnerChannel = request.OwnerChannel
@@ -110,10 +110,10 @@ func validateOwnerDialogForRequest(dialogRequest dialog.Request, request Request
 }
 
 func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (ownerDecision, error) {
-	return readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, "", false)
+	return readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, "", "", false)
 }
 
-func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, toolDigest string, requirePrivate bool) (ownerDecision, error) {
+func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, toolDigest, ownerKeyDigest string, requirePrivate bool) (ownerDecision, error) {
 	dir, err := dialog.DirRead(bindingName)
 	if err != nil {
 		return ownerDecision{}, err
@@ -185,7 +185,7 @@ func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, toolDig
 			if toolDigest == "" {
 				return ownerDecision{}, fmt.Errorf("%w: board approval has no tool digest", errOwnerEvidenceMismatch)
 			}
-			if err := validateBoardEvidenceDigest(bindingName, dialogID, requestID, toolCallID, request, answer, resolved, toolDigest); err != nil {
+			if err := validateBoardEvidenceDigest(bindingName, dialogID, requestID, toolCallID, request, answer, resolved, toolDigest, ownerKeyDigest); err != nil {
 				return ownerDecision{}, err
 			}
 		}

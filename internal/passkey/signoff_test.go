@@ -32,17 +32,21 @@ func TestVerifyBoardSignoffRequiresVerifiedAssertion(t *testing.T) {
 	signedDigest := "1111111111111111111111111111111111111111111111111111111111111111"
 	toolDigest := "2222222222222222222222222222222222222222222222222222222222222222"
 	originOK := func(origin string) bool { return origin == key.Origin }
-	proof, err := VerifyBoardSignoff(key, challenge, originOK, authData, clientData, signature, "receipt-one", signedDigest, toolDigest)
+	proof, err := VerifyBoardSignoff(key, challenge, originOK, authData, clientData, signature, "request-one", "call-one", "receipt-one", signedDigest, toolDigest)
 	if err != nil {
 		t.Fatal(err)
 	}
+	boundRequest, boundCall := proof.Request()
+	if boundRequest != "request-one" || boundCall != "call-one" {
+		t.Fatalf("proof request = %q %q", boundRequest, boundCall)
+	}
 	receipt, signed, tool, credential, owner := proof.Values()
-	ownerWant, _ := Fingerprint(key)
+	ownerWant := "d87d13e354d737e65ce2a2198239ee4e349ed850696305c186bc8bee4f35cfa8"
 	if receipt != "receipt-one" || signed != signedDigest || tool != toolDigest || credential != key.CredentialID || owner != ownerWant {
 		t.Fatalf("proof values = %q %q %q %q %q", receipt, signed, tool, credential, owner)
 	}
 	badSignature := signature[:len(signature)-2] + "AA"
-	invalid, err := VerifyBoardSignoff(key, challenge, originOK, authData, clientData, badSignature, "receipt-one", signedDigest, toolDigest)
+	invalid, err := VerifyBoardSignoff(key, challenge, originOK, authData, clientData, badSignature, "request-one", "call-one", "receipt-one", signedDigest, toolDigest)
 	if err == nil {
 		t.Fatal("invalid assertion succeeded")
 	}

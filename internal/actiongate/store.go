@@ -98,6 +98,9 @@ const (
 
 var errReadOnly = errors.New("read-only approval check")
 
+// errRollback discards every state change of the transaction and returns the error.
+var errRollback = errors.New("approval state change rolled back")
+
 // The transaction expiry and retention clocks are the caller's transaction
 // clock. This also ensures a board view and a live hook see the same TTL.
 func (s *Store) transaction(now time.Time, apply func(*State) error) error {
@@ -123,6 +126,9 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 		applyErr := apply(&state)
 		if errors.Is(applyErr, errReadOnly) {
 			return nil
+		}
+		if errors.Is(applyErr, errRollback) {
+			return applyErr
 		}
 		state.trim(now.Add(-7 * 24 * time.Hour))
 		saveErr := state.save(s.root)
@@ -681,7 +687,7 @@ func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, 
 	if r.RequestedChannel != "external" && !gate.PermissionModeAsks(r.PermissionMode) {
 		return denyNoPromptApproval(state, r, r.ToolCallID, now)
 	}
-	proof, err := readOwnerDecisionMode(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID, r.ToolDigest, requirePrivate || r.PrivateDecision)
+	proof, err := readOwnerDecisionMode(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID, r.ToolDigest, r.OwnerKeyDigest, requirePrivate || r.PrivateDecision)
 	if err == nil && proof.Channel == "board" {
 		proof.OwnerKeyDigest = r.OwnerKeyDigest
 		proof.OwnerChannel = r.OwnerChannel

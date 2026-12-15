@@ -39,7 +39,7 @@ func boardApprovalProof(t *testing.T, store *Store, id string, call Call, receip
 	signed := append(append([]byte(nil), auth...), clientSum[:]...)
 	proof, err := passkey.VerifyBoardSignoff(key, challenge, func(origin string) bool { return origin == key.Origin },
 		base64.RawURLEncoding.EncodeToString(auth), base64.RawURLEncoding.EncodeToString(client),
-		base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, signed)), receipt, signedDigest, boardToolDigest(t, store, id, testTime))
+		base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, signed)), id, call.ToolCallID, receipt, signedDigest, boardToolDigest(t, store, id, testTime))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func boardApprovalProof(t *testing.T, store *Store, id string, call Call, receip
 func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	store, call, id, dir := pendingBoardRequest(t, false)
 	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
-	// D3: private proof must precede owner state and visible resolution.
+	// Private proof must precede owner state and visible resolution.
 	if err := os.Chmod(filepath.Join(dir, "decisions"), 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +68,29 @@ func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, "decisions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(3*time.Second))
+	if err := os.Chmod(filepath.Join(dir, "resolved"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	blocked, blockedErr := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(3*time.Second))
+	if err := os.Chmod(filepath.Join(dir, "resolved"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if blockedErr == nil || blocked.Decision != gate.Deny {
+		t.Fatalf("blocked visible publish = %+v, %v", blocked, blockedErr)
+	}
+	request, err = store.View(id, testTime.Add(3*time.Second))
+	if err != nil || request.Status != Pending {
+		t.Fatalf("blocked visible publish changed state = %+v, %v", request, err)
+	}
+	privateOnly, _ := store.ResolveOwnerPrivate(id, call.ToolCallID, testTime.Add(3*time.Second))
+	if privateOnly.Decision == gate.Allow {
+		t.Fatalf("private-only resolution after rollback = %+v, %v", privateOnly, err)
+	}
+	first, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(4*time.Second))
 	if err != nil || first.Decision != gate.Allow {
 		t.Fatalf("approval = %+v, %v", first, err)
 	}
-	request, err = store.View(id, testTime.Add(3*time.Second))
+	request, err = store.View(id, testTime.Add(4*time.Second))
 	if err != nil || request.Status != Approved || request.EvidenceChannel != "board" || request.OwnerProofBy != dialog.ByBoard || request.OwnerChannel != "board" || !request.PrivateDecision {
 		t.Fatalf("board approval state = %+v, %v", request, err)
 	}
@@ -80,17 +98,17 @@ func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	if err != nil || answer == nil || visible == nil || visible.Outcome != dialog.OutcomeAllowed {
 		t.Fatalf("board approval evidence = %+v %+v, %v", answer, visible, err)
 	}
-	if answer.Event != strings.Repeat("1", 64) || answer.DocumentDigest != boardProofDigest(request.DialogBinding, request.DialogID, id, call.ToolCallID, dialog.OutcomeAllowed, "board-approval-receipt", request.ToolDigest) {
+	if answer.Event != strings.Repeat("1", 64) || answer.DocumentDigest != boardApprovalProofDigest(request.DialogBinding, request.DialogID, id, call.ToolCallID, "board-approval-receipt", request.ToolDigest, request.OwnerKeyDigest) {
 		t.Fatalf("approval digest bindings = %+v", answer)
 	}
-	// D3: exact replay is read-only and returns the original reservation.
+	// Exact replay is read-only and returns the original reservation.
 	rootBefore := actionGateTreeDigest(t, store.root.Base())
 	dialogBefore := actionGateTreeDigest(t, dir)
-	replayed, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(4*time.Second))
+	replayed, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(5*time.Second))
 	if err != nil || !reflect.DeepEqual(replayed, first) {
 		t.Fatalf("exact replay = %+v, %v; first = %+v", replayed, err, first)
 	}
-	resolved, err := store.ResolveOwner(id, call.ToolCallID, testTime.Add(4*time.Second))
+	resolved, err := store.ResolveOwner(id, call.ToolCallID, testTime.Add(5*time.Second))
 	if err != nil || !reflect.DeepEqual(resolved, first) {
 		t.Fatalf("resolver replay = %+v, %v; first = %+v", resolved, err, first)
 	}
@@ -109,15 +127,37 @@ func TestRecordBoardApprovalPrivateBeforeStateAndExactReplay(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "decisions", request.DialogID+".json"), corrupt, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(5*time.Second)); err == nil {
+	if _, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(6*time.Second)); err == nil {
 		t.Fatal("replay with corrupt private proof succeeded")
+	}
+}
+
+func TestBoardApprovalOwnerKeyStateCannotRewriteProof(t *testing.T) {
+	store, call, id, _ := pendingBoardRequest(t, false)
+	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
+	if _, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := load(store.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := state.Requests[id]
+	request.OwnerKeyDigest = strings.Repeat("2", 64)
+	state.Requests[id] = request
+	if err := state.save(store.root); err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := store.ResolveOwner(id, call.ToolCallID, testTime.Add(3*time.Second))
+	if auth.Decision == gate.Allow {
+		t.Fatalf("owner-key state rewrite = %+v, %v", auth, err)
 	}
 }
 
 func TestRecordBoardApprovalConcurrentReplay(t *testing.T) {
 	store, call, id, dir := pendingBoardRequest(t, false)
 	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
-	// D3: concurrent consumers produce one answer and one private decision.
+	// Concurrent consumers produce one answer and one private decision.
 	start := make(chan struct{})
 	results := make([]Authorization, 2)
 	errs := make([]error, 2)
@@ -153,6 +193,45 @@ func TestRecordBoardApprovalConcurrentReplay(t *testing.T) {
 	}
 }
 
+func TestRecordBoardApprovalSignoffCannotApproveAnotherRequest(t *testing.T) {
+	store, call, id, dir := pendingBoardRequest(t, false)
+	secondCall := call
+	secondCall.ToolCallID = "tool-2"
+	secondCall.Facts.Session = "session-2"
+	second, err := store.Prepare(secondCall, testTime.Add(time.Second))
+	if err != nil || second.Decision != gate.Ask {
+		t.Fatalf("second request = %+v, %v", second, err)
+	}
+	secondDir, err := dialog.DirFor("other-board-binding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondRequest := dialog.Request{ID: dialog.NewID(), Harness: secondCall.Facts.Harness, Session: secondCall.Facts.Session,
+		Tool: secondCall.Facts.ToolName, ApprovalRequest: second.RequestID, ToolCallID: secondCall.ToolCallID,
+		Text: "Review exact tool input", OpenedAt: testTime.Add(time.Second), Complete: true,
+		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 3, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+	if err := dialog.Open(secondDir, secondRequest); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BindDialog(second.RequestID, secondCall.ToolCallID, "other-board-binding", secondRequest, secondCall.Facts.ToolInput, testTime.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	proof := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("1", 64))
+	if _, err := store.RecordBoardApproval(id, call.ToolCallID, proof, testTime.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rootBefore := actionGateTreeDigest(t, store.root.Base())
+	dialogBefore := actionGateTreeDigest(t, dir)
+	secondDialogBefore := actionGateTreeDigest(t, secondDir)
+	auth, err := store.RecordBoardApproval(second.RequestID, secondCall.ToolCallID, proof, testTime.Add(3*time.Second))
+	if err == nil || auth.Decision != gate.Deny {
+		t.Fatalf("cross-request approval = %+v, %v", auth, err)
+	}
+	if actionGateTreeDigest(t, store.root.Base()) != rootBefore || actionGateTreeDigest(t, dir) != dialogBefore || actionGateTreeDigest(t, secondDir) != secondDialogBefore {
+		t.Fatal("cross-request approval wrote evidence")
+	}
+}
+
 func TestRecordBoardApprovalConflictsWriteNothing(t *testing.T) {
 	t.Run("changed signed digest", func(t *testing.T) {
 		store, call, id, dir := pendingBoardRequest(t, false)
@@ -164,7 +243,7 @@ func TestRecordBoardApprovalConflictsWriteNothing(t *testing.T) {
 		dialogBefore := actionGateTreeDigest(t, dir)
 		changed := boardApprovalProof(t, store, id, call, "board-approval-receipt", strings.Repeat("2", 64))
 		auth, err := store.RecordBoardApproval(id, call.ToolCallID, changed, testTime.Add(3*time.Second))
-		// D3: conflicting evidence after approval is a read-only typed conflict.
+		// Conflicting evidence after approval is a read-only typed conflict.
 		if !errors.Is(err, ErrBoardDecisionConflict) || auth.Decision != gate.Deny {
 			t.Fatalf("changed signed digest = %+v, %v", auth, err)
 		}
