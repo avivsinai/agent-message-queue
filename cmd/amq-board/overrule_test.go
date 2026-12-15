@@ -16,7 +16,11 @@ import (
 
 func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string, home ...string) ([]byte, error) {
 	t.Helper()
-	exe := buildAnswerCLI(t)
+	return runPrintedCommandWithCLI(t, buildAnswerCLI(t), command, dir, poisonRoot, stdin, home...)
+}
+
+func runPrintedCommandWithCLI(t *testing.T, exe, command, dir, poisonRoot, stdin string, home ...string) ([]byte, error) {
+	t.Helper()
 	// The shared binary is already named amq; put its directory on PATH rather
 	// than writing a wrapper script, which races concurrent fork/exec (ETXTBSY).
 	binDir := filepath.Dir(exe)

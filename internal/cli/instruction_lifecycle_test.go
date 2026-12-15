@@ -113,6 +113,16 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("agent acceptance error = %v", err)
 	}
 	setOptionalEnv(t, envMe, "", false)
+	if _, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json"); err == nil ||
+		!strings.Contains(err.Error(), instruction.AcceptWritesDisabledMessage) {
+		t.Fatalf("gated acceptance error = %v", err)
+	}
+	unchanged, err := call("show", input.EventID, "--root", root, "--json")
+	if err != nil || unchanged.Lifecycle.CurrentID != deviated.Lifecycle.CurrentID || unchanged.Lifecycle.AcceptedID != "" {
+		t.Fatalf("gated acceptance wrote lifecycle = %#v, %v", unchanged.Lifecycle, err)
+	}
+	instruction.AcceptWritesEnabled = true
+	t.Cleanup(func() { instruction.AcceptWritesEnabled = false })
 	accepted, err := call("accept", input.EventID, "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, "--json")
 	if err != nil || accepted.Lifecycle.State != instruction.StateDeviated || accepted.Lifecycle.AcceptedID != accepted.ActionID ||
 		accepted.Lifecycle.ResolutionID != deviated.Lifecycle.CurrentID || accepted.Channel != instruction.ChannelOwnerTerminal ||

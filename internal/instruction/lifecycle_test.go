@@ -630,7 +630,23 @@ func TestLifecycleDeviationRequiresReason(t *testing.T) {
 	}
 }
 
+// Released readers must understand acceptance while its writer remains disabled.
+func TestLifecycleReadsAcceptWithWriterDisabled(t *testing.T) {
+	action := newTestAction(ActionAccept, thread.HumanHandle, "capture-1")
+	action.ExpectedID = "deviation-1"
+	message, err := actionMessage(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeAction(message, message.Header.Context[LifecycleContext])
+	if err != nil || decoded.Operation != ActionAccept || decoded.ExpectedID != action.ExpectedID {
+		t.Fatalf("decoded accept = %#v, %v", decoded, err)
+	}
+}
+
 func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
+	AcceptWritesEnabled = true
+	t.Cleanup(func() { AcceptWritesEnabled = false })
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	resolution := newTestAction(ActionResolve, "coder", input.EventID)
 	resolution.ExpectedID, resolution.State = current.CurrentID, StateDeviated

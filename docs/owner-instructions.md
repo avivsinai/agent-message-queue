@@ -287,7 +287,13 @@ An unpinned owner terminal can resolve any current instruction. There is no
 reassignment command. Receipts and ordinary status replies do not resolve an
 instruction.
 
-The owner can accept the exact current deviation without erasing its reason:
+This release reads acceptance history. Accepting turns on in a later release,
+after deployed readers understand the operation and journal fields. Until then
+the CLI and board action refuse with `instruction acceptance turns on in a
+later release; nothing was written`, before writing lifecycle or journal data.
+
+When enabled, the owner can accept the exact current deviation without erasing
+its reason:
 
 ```sh
 amq instruction accept <event-id> --me user --root <root> --expected <deviation-id> --json
@@ -301,7 +307,8 @@ state `deviated` and retains `resolution_id` and `reason`. It grants no
 execution permission. The Owner instructions board retains deviated rows,
 shows their acceptance, and offers the action only while `accepted_id` is
 empty. Its HTTP action uses the same owner-proof guard, exact expected ID,
-and durable owner-action journal as other board mutations.
+and durable owner-action journal as other board mutations once the writer is
+enabled.
 
 For the board's overdue clock, dispatch the order with a direct reference:
 

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +37,21 @@ func instructionAcceptState(t *testing.T, fixture *answerFixture, row board.Owne
 		}
 	}
 	return state
+}
+
+// Accept routes stay read-only until released readers understand the new records.
+func TestOwnerInstructionAcceptWriterWaitsForReaders(t *testing.T) {
+	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state := instructionAcceptState(t, fixture, board.OwnerInstruction{ID: "capture-1", Type: instruction.TypeInstruction,
+		State: instruction.StateDeviated, CurrentID: "deviation-1", Reason: "Verified subset"})
+	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: ownerSendTestID("A-171717171717"), Item: "capture-1", Expect: "deviation-1"}
+	result := submitOwnerInstructionAccept(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
+	if result.OK || result.Indeterminate || result.Reason != instruction.AcceptWritesDisabledMessage {
+		t.Fatalf("gated board acceptance = %+v", result)
+	}
+	if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || found {
+		t.Fatalf("gated board acceptance wrote owner action: found=%v err=%v", found, err)
+	}
 }
 
 func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
@@ -121,8 +139,47 @@ func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
 	}
 }
 
+func buildAcceptAnswerCLI(t *testing.T) string {
+	t.Helper()
+	sourcePath, err := filepath.Abs(filepath.Join("..", "amq", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = bytes.Replace(source, []byte("\"github.com/avivsinai/agent-message-queue/internal/cli\""),
+		[]byte("\"github.com/avivsinai/agent-message-queue/internal/cli\"\n\t\"github.com/avivsinai/agent-message-queue/internal/instruction\""), 1)
+	source = bytes.Replace(source, []byte("err := cli.Run"), []byte("instruction.AcceptWritesEnabled = true\n\terr := cli.Run"), 1)
+	dir := t.TempDir()
+	replacement := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(replacement, source, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{sourcePath: replacement}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlayPath := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(overlayPath, overlay, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "amq")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-overlay", overlayPath, "-o", exe, "../amq")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build accept-enabled CLI: %v: %s", err, output)
+	}
+	return exe
+}
+
 func TestOwnerInstructionSourceViewAcceptRealCLI(t *testing.T) {
-	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	cli := buildAcceptAnswerCLI(t)
+	t.Setenv("PATH", filepath.Dir(cli)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fixture := newAnswerFixture(t, cli, "")
 	root := fixture.store.BaseRoot
 	const id = "capture-owner-accept-e2e"
 	words := "Implement the verified subset and report the difference.\n"
@@ -216,7 +273,7 @@ func TestOwnerInstructionSourceViewAcceptRealCLI(t *testing.T) {
 	// The copied owner-terminal command must establish its own identity and
 	// project route with AM_ME unset. It now reaches the lifecycle and reports
 	// the existing acceptance rather than failing before command dispatch.
-	copyOut, copyErr := runPrintedCommand(t, acceptCopy, fixture.projectDir, filepath.Join(fixture.projectDir, "wrong-queue"), "", fixture.home)
+	copyOut, copyErr := runPrintedCommandWithCLI(t, cli, acceptCopy, fixture.projectDir, filepath.Join(fixture.projectDir, "wrong-queue"), "", fixture.home)
 	if copyErr == nil || !strings.Contains(string(copyOut), "repeat_accept") || strings.Contains(string(copyOut), "--me is required") {
 		t.Fatalf("copied accept command: error=%v output=%s command=%s", copyErr, copyOut, acceptCopy)
 	}

@@ -138,6 +138,8 @@ structured identity controls how source records are grouped.
   unclassified captures or plain legacy owner mail. Each row shows exact words,
   lifecycle, assignee and age. Deviated rows retain their reason and acceptance;
   only an unaccepted current deviation offers Accept this deviation and its copy
+  once the writer is enabled in a later release; this release reads acceptance
+  history and refuses both writers before lifecycle or journal writes
   command. The live action binds the exact expected ID and owner-action journal.
   The overdue clock starts at promotion and resets only to newer assignee
   progress on a request referencing the order; the row says when no such progress

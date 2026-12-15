@@ -140,7 +140,8 @@ func runInstructionAccept(args []string) error {
 	usage := usageWithFlags(fs, "amq instruction accept <instruction-id> --expected <deviation-id> --json [options]",
 		"Accept the exact current deviation through the unpinned owner terminal.",
 		"Only a deviated instruction can be accepted. --expected refuses stale or repeat acceptance.",
-		"Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.")
+		"Acceptance records the owner's decision; it does not change the deviation reason or grant execution permission.",
+		"This release reads acceptance history; the writer turns on in a later release and currently refuses before writing.")
 	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
 	if err != nil {
 		return err
