@@ -799,9 +799,11 @@ launch fact returns `action_required` with reason `launch_lease_unavailable`;
 the public result does not include the internal fact diagnostic or remedy.
 When a closed declaration's child is absent, a durable base-root reservation
 returns `action_required` with reason `session_declared` before any replacement
-child is published. Direct Prepare returns `unsupported` with reason
-`session_declared` for the same reservation, with or without the child, before
-provider execution or filesystem mutation.
+child is published. A reservation published after the early check and found
+by `AcquireLease` keeps `session_declared` and the same fixed FailureDetail;
+other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
+`unsupported` with reason `session_declared` for the same reservation, with or
+without the child, before provider execution or filesystem mutation.
 
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes
