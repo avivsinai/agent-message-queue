@@ -87,6 +87,12 @@ func TestPrunedDecisionAndSurvivingReplyKeepAwayPeriod(t *testing.T) {
 	}}
 	overlaid := indexed
 	overlaid.Messages = map[string]Message{overlayDecision.Key: overlayDecision}
+	if err := overlaid.retainAwayPeriods(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if len(overlaid.AwayPeriods) != 1 {
+		t.Fatalf("overlaid decision lost its away period before indexed pruning: %+v", overlaid.AwayPeriods)
+	}
 	overlaidHistory := newMockWatchHistory(base, nil)
 	changed, err := overlaid.pruneWithHistory(ctx, metadataOnlyHistory{overlaidHistory}, 1<<30, func(Message) int { return 2 })
 	if err != nil {
