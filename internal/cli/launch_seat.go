@@ -194,6 +194,9 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		return r, nil
 	}
 
+	if err := guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), session); err != nil {
+		return launch.SeatReplaceResult{}, err
+	}
 	declPath, present, err := findProjectLaunchJSONPath()
 	if err != nil {
 		return launch.SeatReplaceResult{}, err
@@ -264,19 +267,22 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 			}
 			return launch.ParseProjectConfig(declPath, data)
 		},
-		Adapters:          adapters,
-		Backends:          launchBackends(),
-		TrustStore:        trust,
-		HostIdentity:      launchHostIdentity(host),
-		Generation:        generation,
-		DryRun:            dry,
-		Stop:              stop,
-		Wait:              wait,
-		AbandonFailed:     abandonFailed,
-		DeclarationPath:   declPath,
-		KeepConversation:  keepConversation,
-		Model:             model,
-		ModelEdit:         originalEdit,
+		Adapters:         adapters,
+		Backends:         launchBackends(),
+		TrustStore:       trust,
+		HostIdentity:     launchHostIdentity(host),
+		Generation:       generation,
+		DryRun:           dry,
+		Stop:             stop,
+		Wait:             wait,
+		AbandonFailed:    abandonFailed,
+		DeclarationPath:  declPath,
+		KeepConversation: keepConversation,
+		Model:            model,
+		ModelEdit:        originalEdit,
+		Preflight: func() error {
+			return guardDeclaredTeamLaunch(filepath.Dir(pinned.Base()), session)
+		},
 		CheckCaller:       checkSeatReplaceCaller,
 		CheckTargetVacant: checkSeatReplaceTargetVacant,
 		PlanStopSeats:     planStopCloseSeats,
