@@ -148,11 +148,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 		if kind == KindBlock {
 			summary = "Keep this pattern blocked."
 		}
-		effect := format.DecisionEffectAllow
-		if kind == KindBlock {
-			effect = format.DecisionEffectDeny
-		}
-		options = append(options, format.DecisionOption{Label: label, Effect: effect, Summary: summary})
+		options = append(options, format.DecisionOption{Label: label, Summary: summary})
 	}
 	part := record.Event.Part
 	if part == "" {

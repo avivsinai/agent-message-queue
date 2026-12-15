@@ -1,6 +1,7 @@
 package permlearn
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -596,18 +597,27 @@ func TestPublishButtonsAndHardClasses(t *testing.T) {
 		t.Fatalf("decision = %+v, %t, %v", decision, ok, err)
 	}
 	labels := []string{}
-	effects := []string{}
 	for _, option := range decision.Options {
 		labels = append(labels, option.Label)
-		effects = append(effects, option.Effect)
 	}
 	want := []string{LabelAllow, LabelTool, LabelTeach, LabelBlock}
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("labels = %v", labels)
 	}
-	wantEffects := []string{format.DecisionEffectAllow, format.DecisionEffectAllow, format.DecisionEffectAllow, format.DecisionEffectDeny}
-	if !reflect.DeepEqual(effects, wantEffects) {
-		t.Fatalf("effects = %v", effects)
+	wire, err := json.Marshal(message.Header.Context[format.DecisionKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published struct {
+		Options []map[string]json.RawMessage `json:"options"`
+	}
+	if err := json.Unmarshal(wire, &published); err != nil {
+		t.Fatal(err)
+	}
+	for i, option := range published.Options {
+		if _, exists := option["effect"]; exists {
+			t.Fatalf("published option %d emits effect: %s", i, wire)
+		}
 	}
 	if message.Header.Context[format.TaskRefKey] != record.Question.Thread {
 		t.Fatalf("task ref = %v", message.Header.Context[format.TaskRefKey])

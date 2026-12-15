@@ -242,7 +242,7 @@ assert.strictEqual(sends.length, 4, "pagehide sent a typed denial with a non-Den
 newRow("");
 optionButtons[0].dataset.effect = "";
 key("1"); key("Enter"); pagehide(); tick(15000);
-assert.strictEqual(sends.length, 4, "pagehide flushed an unknown effect");
+assert.strictEqual(sends.length, 4, "pagehide flushed a missing effect");
 
 // Replacing the view keeps the persistent content listener alive.
 inbox = {dataset:{writeToken:"token"}, querySelectorAll(){return this.rows;},

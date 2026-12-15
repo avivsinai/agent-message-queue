@@ -227,8 +227,8 @@ command per option:
 ```json
 {"decision": {
   "options": [
-    {"label": "Opt-in", "effect": "allow", "summary": "Off unless the user turns it on.", "pros": ["no surprise for current users"], "cons": ["few will find it"]},
-    {"label": "On by default", "effect": "allow", "summary": "On for every wake.", "pros": ["protects everyone"], "cons": ["changes behaviour for current users"]}
+    {"label": "Opt-in", "summary": "Off unless the user turns it on.", "pros": ["no surprise for current users"], "cons": ["few will find it"]},
+    {"label": "On by default", "summary": "On for every wake.", "pros": ["protects everyone"], "cons": ["changes behaviour for current users"]}
   ],
   "recommended": "Opt-in",
   "why": "The opt-in lane keeps the user in control and still covers every wake.",
@@ -238,14 +238,14 @@ command per option:
 ```
 
 Send it with `amq send --to user --kind question --subject "..." --body @file
---context @decision.json`. An option may carry `effect: "allow"` or
-`effect: "deny"`. The board uses this typed effect, not the visible label,
-to decide whether hiding the page may flush a held answer. An allow hold
-flushes once with `keepalive`; a deny, missing, or unknown effect cancels
-without a POST. One-way-door holds always cancel. Readers without `effect`
-support refuse it as an unknown option field; upgrade older boards, remote
-agents, and CLIs before publishing typed options to them
-([#2550](https://github.com/avivsinai/agent-message-queue/pull/2550)).
+--context @decision.json`. Readers accept an optional `effect: "allow"` or
+`effect: "deny"` from this release. Writers do not emit it yet; a later
+change turns the writer on after deployed readers accept it. The board uses
+a received effect, not the visible label, to decide whether hiding the page
+may flush a held answer. An allow hold flushes once with `keepalive`; a
+deny, missing, or unknown effect cancels without a POST. One-way-door holds
+always cancel. Readers without `effect` support refuse it as an unknown
+option field ([#2550](https://github.com/avivsinai/agent-message-queue/pull/2550)).
 
 `send` and `reply` refuse, as a usage error that
 names the field, a decision that is not an object with 2 to 6 options, an option that is
