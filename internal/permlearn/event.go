@@ -28,6 +28,8 @@ type Event struct {
 	Denied      bool      `json:"denied"`
 	Risk        RiskClass `json:"risk"`
 	Part        string    `json:"part"`
+	// ActionExact records Shape == Part without retaining display text.
+	ActionExact bool `json:"action_exact,omitempty"`
 }
 
 // Parse converts one Claude hook payload into an Event. now is explicit so

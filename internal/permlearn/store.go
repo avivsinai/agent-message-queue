@@ -172,10 +172,10 @@ func validateDecision(decision Decision) error {
 			return ErrInvalidDecision
 		}
 	case "buzz":
-		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == legacyLabelAllow ||
+		labelOK := decision.Proof.OptionLabel == label || decision.Kind == KindAllow && decision.Proof.OptionLabel == LabelAllow ||
 			decision.Kind == KindBlock && decision.Proof.OptionLabel == legacyLabelBlock
 		if decision.Kind == KindWrite {
-			labelOK = decision.AutoAllowRule != "" && decision.Proof.OptionLabel == WriteDecisionLabel(decision.AutoAllowRule)
+			labelOK = decision.AutoAllowRule != "" && decision.Proof.OptionLabel == WriteDecisionLabel()
 		}
 		if !labelOK || !validMessageID(decision.Proof.QuestionID) ||
 			!validDigest(decision.Proof.QuestionDigest) || !validMessageID(decision.Proof.AnswerMessageID) ||

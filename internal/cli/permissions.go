@@ -335,7 +335,7 @@ func runPermissionsForget(args []string) error {
 	defer func() { _ = registry.Close() }()
 	reference := store.SettingsRuleReferenceForStore(key)
 	reason := permlearn.AutoAllowForgetNone
-	removed, err := claude.CommitAutoAllowForget(record.Question.SettingsPath, decision.AutoAllowRule, func() (bool, error) {
+	removed, err := claude.CommitAutoAllowForgetAt(record.Question.SettingsPath, record.Question.SettingsVia, decision.AutoAllowRule, func() (bool, error) {
 		current, err := store.Show(key)
 		if err != nil {
 			return false, err

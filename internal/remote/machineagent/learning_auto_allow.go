@@ -27,7 +27,7 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	}
 	defer func() { _ = registry.Close() }()
 	reference := permlearn.SettingsRuleReference(root, application.Key)
-	added, err := claude.EnsureAutoAllow(application.SettingsPath, application.Rule, func(added bool) error {
+	added, err := claude.EnsureAutoAllowAt(application.SettingsPath, application.SettingsVia, application.Rule, func(added bool) error {
 		if err := registry.BeginSettingsRuleWrite(application.SettingsPath, application.Rule, reference); err != nil {
 			return err
 		}
@@ -36,7 +36,7 @@ func applyLearningAutoAllow(root *fsq.DeliveryRoot, questionID string) error {
 	if err != nil {
 		return err
 	}
-	status, err := claude.VerifyAutoAllow(application.SettingsPath, application.Rule)
+	status, err := claude.VerifyAutoAllowAt(application.SettingsPath, application.SettingsVia, application.Rule)
 	if err != nil {
 		return err
 	}

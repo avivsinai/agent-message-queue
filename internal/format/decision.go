@@ -19,20 +19,25 @@ import (
 // question to the owner.
 const DecisionKey = "decision"
 
+// DecisionSettingsConsentSummaryPrefix marks the one option whose signed text
+// must carry an exact rule and final settings identity.
+const DecisionSettingsConsentSummaryPrefix = "Remember and write this user-wide rule: "
+
 // Limits of a decision object. Every limit counts Unicode code points, so a
 // combining sequence or an emoji can use several.
 const (
-	decisionMinOptions  = 2
-	decisionMaxOptions  = 6
-	decisionLabelMax    = 40
-	decisionSummaryMax  = 8192 // full-path settings consent includes the exact rule and scope
-	decisionPointsMax   = 5
-	decisionPointMax    = 120
-	decisionIfLaterMax  = 200
-	decisionWhyMax      = 300
-	decisionUndoMax     = 200
-	decisionTaskRefMax  = 64
-	decisionContextPath = "context." + DecisionKey
+	decisionMinOptions        = 2
+	decisionMaxOptions        = 6
+	decisionLabelMax          = 40
+	decisionSummaryMax        = 200
+	decisionConsentSummaryMax = 2300
+	decisionPointsMax         = 5
+	decisionPointMax          = 120
+	decisionIfLaterMax        = 200
+	decisionWhyMax            = 300
+	decisionUndoMax           = 200
+	decisionTaskRefMax        = 64
+	decisionContextPath       = "context." + DecisionKey
 )
 
 // TaskRefKey is the header context key that names the task a question or a
@@ -535,6 +540,10 @@ func (d Decision) validate() error {
 	folded := map[string]bool{}
 	for i, o := range d.Options {
 		field := fmt.Sprintf("%s.options[%d]", decisionContextPath, i)
+		summaryMax := decisionSummaryMax
+		if strings.HasPrefix(o.Summary, DecisionSettingsConsentSummaryPrefix) {
+			summaryMax = decisionConsentSummaryMax
+		}
 		switch {
 		case strings.TrimSpace(o.Label) == "":
 			return fmt.Errorf("%s.label: empty", field)
@@ -554,8 +563,8 @@ func (d Decision) validate() error {
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
 		case folded[strings.ToLower(o.Label)]:
 			return fmt.Errorf("%s.label: %q repeats an earlier label", field, o.Label)
-		case utf8.RuneCountInString(o.Summary) > decisionSummaryMax:
-			return fmt.Errorf("%s.summary: longer than %d code points", field, decisionSummaryMax)
+		case utf8.RuneCountInString(o.Summary) > summaryMax:
+			return fmt.Errorf("%s.summary: longer than %d code points", field, summaryMax)
 		}
 		labels[o.Label] = true
 		folded[strings.ToLower(o.Label)] = true

@@ -79,7 +79,7 @@ func permissionPhoneBinding(t *testing.T, root, actor string) {
 
 func permissionTestEvent(t *testing.T) permlearn.Event {
 	t.Helper()
-	event, err := permlearn.ParseAtRoot([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"/work/project","tool_input":{"command":"go test ./..."}}`), permissionTestTime(), "/work/project")
+	event, err := permlearn.ParseAtRoot([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"/work/project","tool_input":{"command":"go test"}}`), permissionTestTime(), "/work/project")
 	if err != nil {
 		t.Fatal(err)
 	}

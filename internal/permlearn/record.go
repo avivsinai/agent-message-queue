@@ -66,9 +66,11 @@ type Question struct {
 	// AutoAllowRule is the exact owner-visible prose eligible for application.
 	// Questions committed before this field existed remain remembered-only.
 	AutoAllowRule string `json:"auto_allow_rule,omitempty"`
-	// SettingsPath is the absolute user-settings path visible to the Claude
-	// session that published the question. Apply and forget never rediscover it.
+	// SettingsPath is the verified final target visible to the owner. SettingsVia
+	// records the original settings.json link when it differs. Apply and forget
+	// resolve that link again and refuse any target change.
 	SettingsPath string `json:"settings_path,omitempty"`
+	SettingsVia  string `json:"settings_via,omitempty"`
 }
 
 func questionOpen(record recordedPattern) bool {
@@ -166,14 +168,18 @@ func RecordEvent(root *fsq.DeliveryRoot, event Event) ([]PatternKey, error) {
 	key := string(Key(event))
 	var evicted []PatternKey
 	sizeEvicted, err := updateRecordedState(root, PatternKey(key), func(state *recordedState) (bool, error) {
+		event.ActionExact = autoAllowText(event.Shape) == autoAllowText(event.Part)
 		event.Shape, event.Reason = "", ""
 		source := SourcePrompt
 		if event.Denied {
 			source = SourceDenied
 		}
 		record, exists := state.Records[key]
+		if exists {
+			event.ActionExact = event.ActionExact && record.Event.ActionExact
+		}
 		if exists && len(state.Records) < maxRecordedPatterns && record.Event.Shape == "" && record.Event.Reason == "" &&
-			containsSource(record.Sources, source) && event.At.UTC().Sub(record.LastSeen) < repeatWriteInterval {
+			record.Event.ActionExact == event.ActionExact && containsSource(record.Sources, source) && event.At.UTC().Sub(record.LastSeen) < repeatWriteInterval {
 			return false, nil
 		}
 		if !exists {
@@ -253,11 +259,12 @@ func validateRecordedState(state recordedState) error {
 				record.Published && record.Question.PublishedAt.IsZero() || !record.Published && !record.Question.PublishedAt.IsZero() {
 				return fmt.Errorf("invalid permission learning question")
 			}
-			if record.Question.SettingsPath != "" && !ValidAutoAllowSettingsPath(record.Question.SettingsPath) {
+			if record.Question.SettingsPath != "" && !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) ||
+				record.Question.AutoAllowRule == "" && (record.Question.SettingsPath != "" || record.Question.SettingsVia != "") {
 				return fmt.Errorf("invalid auto-mode settings path")
 			}
 			if record.Question.AutoAllowRule != "" &&
-				(!ValidAutoAllowRule(record.Question.AutoAllowRule) || !ValidAutoAllowSettingsPath(record.Question.SettingsPath) || len(Offered(Class(record.Event))) == 1) {
+				(!ValidAutoAllowRule(record.Question.AutoAllowRule) || !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) || len(Offered(Class(record.Event))) == 1) {
 				return fmt.Errorf("invalid auto-mode question rule")
 			}
 		} else if record.Published {
@@ -277,8 +284,8 @@ func validateRecordedState(state recordedState) error {
 				return fmt.Errorf("decision was not offered for this risk class")
 			}
 			decision := record.Decision
-			if decision.AutoAllowRule != "" && (decision.Kind != KindWrite || decision.Proof.OptionLabel != WriteDecisionLabel(decision.AutoAllowRule) || record.Question == nil ||
-				decision.AutoAllowRule != record.Question.AutoAllowRule || !ValidAutoAllowSettingsPath(record.Question.SettingsPath)) {
+			if decision.AutoAllowRule != "" && (decision.Kind != KindWrite || decision.Proof.OptionLabel != WriteDecisionLabel() || record.Question == nil ||
+				decision.AutoAllowRule != record.Question.AutoAllowRule || !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia)) {
 				return fmt.Errorf("auto-mode decision does not match its question")
 			}
 			if decision.AutoAllowRule == "" && (decision.Applied || decision.RuleAdded || decision.RuleWritePending || decision.AutoAllowForgotten) ||

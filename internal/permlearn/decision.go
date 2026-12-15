@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -21,13 +22,12 @@ const (
 )
 
 const (
-	LabelAllow       = "Allow and remember" // legacy remember-only answer
-	legacyLabelAllow = "Allow (remember only)"
+	LabelAllow       = "Allow (remember only)" // legacy remember-only answer
 	LabelTool        = "Tool (remember only)"
 	LabelTeach       = "Teach (remember only)"
 	LabelRemember    = "Remember only"
 	LabelWrite       = "Remember and write user rule"
-	LabelWritePrefix = "Remember and write this user-wide rule: "
+	LabelWritePrefix = format.DecisionSettingsConsentSummaryPrefix
 	LabelBlock       = "Deny"
 	legacyLabelBlock = "Keep blocked"
 )
@@ -38,7 +38,7 @@ func DecisionLabel(kind Kind) (string, bool) {
 	case KindRemember:
 		return LabelRemember, true
 	case KindWrite:
-		return LabelWritePrefix, true
+		return LabelWrite, true
 	case KindAllow:
 		return LabelAllow, true
 	case KindTool:
@@ -53,7 +53,7 @@ func DecisionLabel(kind Kind) (string, bool) {
 }
 
 // WriteDecisionLabel is the exact explicit settings-consent option.
-func WriteDecisionLabel(_ string) string {
+func WriteDecisionLabel() string {
 	return LabelWrite
 }
 
@@ -63,8 +63,12 @@ func WriteDecisionSummary(question *Question) string {
 	if question == nil {
 		return ""
 	}
-	return LabelWritePrefix + question.AutoAllowRule + ". User-wide, persistent classifier prose in " +
-		question.SettingsPath + "; not an enforced project boundary."
+	via := ""
+	if question.SettingsVia != "" {
+		via = " via " + question.SettingsVia
+	}
+	return LabelWritePrefix + question.AutoAllowRule + " User-wide, persistent classifier prose in " +
+		question.SettingsPath + via + "; not an enforced project boundary."
 }
 
 // OwnerProof records how the owner decided without retaining signed bytes or

@@ -50,7 +50,7 @@ func recordedPayload(t *testing.T, cwd string) []byte {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
-		"tool_input": map[string]any{"command": "go test ./..."},
+		"tool_input": map[string]any{"command": "go test"},
 	})
 	if err != nil {
 		t.Fatal(err)

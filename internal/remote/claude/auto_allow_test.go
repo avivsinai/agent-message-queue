@@ -93,6 +93,40 @@ func TestAutoAllowSymlinkUsesSameTarget(t *testing.T) {
 	}
 }
 
+func TestConsentedSettingsTargetMustRemainFixed(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.json"), filepath.Join(dir, "second.json")
+	link := filepath.Join(dir, "settings.json")
+	writeAutoAllowFixture(t, first, `{}`)
+	writeAutoAllowFixture(t, second, `{}`)
+	if err := os.Symlink(first, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	final, via, err := autoModeSettingsLocation(link)
+	if err != nil || final != first || via != link {
+		t.Fatalf("settings identity = %q, %q, %v", final, via, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if _, err := EnsureAutoAllowAt(final, via, testAutoAllowRule, func(bool) error { called = true; return nil }); err == nil || called {
+		t.Fatalf("moved-link apply = %v, callback = %t", err, called)
+	}
+	if _, err := CommitAutoAllowForgetAt(final, via, testAutoAllowRule, func() (bool, error) { called = true; return true, nil }, nil); err == nil || called {
+		t.Fatalf("moved-link forget = %v, callback = %t", err, called)
+	}
+	for _, path := range []string{first, second} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != `{}` {
+			t.Fatalf("target %s changed: %q, %v", path, data, err)
+		}
+	}
+}
+
 func TestEnsureAutoAllowRetriesExternalWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeAutoAllowFixture(t, path, `{"model":"before","autoMode":{"allow":[]}}`)

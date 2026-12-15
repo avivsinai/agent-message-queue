@@ -75,6 +75,11 @@ func learningClaimState(t *testing.T, f *standaloneFixture, taskRef string) askP
 }
 
 func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, permlearn.Event, nostr.Event, askPost) {
+	t.Setenv("HOME", canonicalTempDir(t))
+	return learningQuestionInHome(t, nil)
+}
+
+func learningQuestionInHome(t *testing.T, setupSettings func(home string)) (*standaloneFixture, *fsq.DeliveryRoot, permlearn.Event, nostr.Event, askPost) {
 	f := standalone(t)
 	binding := liveSession(t, "alpha")
 	activeChannel(t, f.s, binding, machineChanA)
@@ -105,7 +110,14 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	if err := os.MkdirAll(filepath.Dir(claude.SettingsPath(home)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := permlearn.Publish(root, binding.Handle, event, now, claude.SettingsPath(home)); err != nil {
+	if setupSettings != nil {
+		setupSettings(home)
+	}
+	settingsPath, settingsVia, err := claude.AutoModeSettingsLocation(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := permlearn.PublishWithSettings(root, binding.Handle, event, now, settingsPath, settingsVia); err != nil {
 		t.Fatal(err)
 	}
 	f.s.askTick(now)
@@ -128,39 +140,29 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	return f, root, event, messages[0], claim
 }
 
-func TestLearningRememberOnlyDefaultWritesNothing(t *testing.T) {
-	f, root, event, post, claim := learningQuestion(t)
-	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "1", time.Now())
-	record := learningRecord(t, root, event)
-	decision := record.Decision
-	if decision == nil || decision.Kind != permlearn.KindRemember || decision.Applied || decision.RuleAdded ||
-		decision.RuleWritePending || decision.AutoAllowRule != "" {
-		t.Fatalf("remember-only decision = %+v", decision)
-	}
-	if state := learningClaimState(t, f, claim.TaskRef); state.LearningApplyFailed {
-		t.Fatalf("remember-only state = %+v", state)
-	}
-	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
-		t.Fatalf("default wrote settings: %v", err)
-	}
-}
-
-func TestLearningDenyWritesNothing(t *testing.T) {
-	f, root, event, post, claim := learningQuestion(t)
-	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "3", time.Now())
-	record := learningRecord(t, root, event)
-	decision := record.Decision
-	if decision == nil || decision.Kind != permlearn.KindBlock || decision.Applied || decision.RuleAdded ||
-		decision.RuleWritePending || decision.AutoAllowRule != "" {
-		t.Fatalf("deny decision = %+v", decision)
-	}
-	if state := learningClaimState(t, f, claim.TaskRef); state.LearningApplyFailed {
-		t.Fatalf("deny state = %+v", state)
-	}
-	if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
-		t.Fatalf("deny wrote settings: %v", err)
+func TestLearningNonWriteAnswersLeaveSettingsUntouched(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		kind   permlearn.Kind
+	}{{name: "remember only", answer: "1", kind: permlearn.KindRemember}, {name: "deny", answer: "3", kind: permlearn.KindBlock}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, root, event, post, claim := learningQuestion(t)
+			startAskOwner(t, f)
+			replyToDecisionPost(t, f, post, tc.answer, time.Now())
+			record := learningRecord(t, root, event)
+			decision := record.Decision
+			if decision == nil || decision.Kind != tc.kind || decision.Applied || decision.RuleAdded ||
+				decision.RuleWritePending || decision.AutoAllowRule != "" {
+				t.Fatalf("non-write decision = %+v", decision)
+			}
+			if state := learningClaimState(t, f, claim.TaskRef); state.LearningApplyFailed {
+				t.Fatalf("non-write state = %+v", state)
+			}
+			if _, err := os.Stat(record.Question.SettingsPath); !os.IsNotExist(err) {
+				t.Fatalf("non-write answer changed settings: %v", err)
+			}
+		})
 	}
 }
 

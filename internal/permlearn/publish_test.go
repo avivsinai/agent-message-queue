@@ -30,7 +30,7 @@ func publishForTest(root *fsq.DeliveryRoot, actor string, event Event, now time.
 }
 
 func prepareQuestionForTest(root *fsq.DeliveryRoot, actor string, event Event, now time.Time) (Question, []byte, bool, error) {
-	return prepareQuestion(root, actor, event, now, testQuestionSettingsPath())
+	return prepareQuestion(root, actor, event, now, testQuestionSettingsPath(), "")
 }
 
 func questionFiles(t *testing.T, root *fsq.DeliveryRoot) []string {

@@ -95,7 +95,7 @@ func (r *SettingsRuleRegistry) read() (settingsRuleState, error) {
 		return settingsRuleState{}, fmt.Errorf("invalid settings rule registry")
 	}
 	for key, entry := range state.Rules {
-		if entry == nil || !ValidAutoAllowSettingsPath(entry.SettingsPath) || !ValidAutoAllowRule(entry.Rule) ||
+		if entry == nil || !ValidAutoAllowFinalSettingsPath(entry.SettingsPath) || !ValidAutoAllowRule(entry.Rule) ||
 			entry.References == nil || settingsRuleKey(entry.SettingsPath, entry.Rule) != key {
 			return settingsRuleState{}, fmt.Errorf("invalid settings rule registry entry")
 		}

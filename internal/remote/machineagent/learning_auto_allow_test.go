@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
 func setLearningStoredPath(t *testing.T, root *fsq.DeliveryRoot, event permlearn.Event, path string) {
@@ -53,6 +54,66 @@ func TestLearningApplyUsesStoredPathNotServiceEnv(t *testing.T) {
 	inDefault, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
 	if !record.Decision.Applied || !strings.Contains(string(inSession), "rg --count") || strings.Contains(string(inDefault), "rg --count") {
 		t.Fatal("apply did not use the stored path")
+	}
+}
+
+func TestLearningApplyRefusesMovedSettingsTarget(t *testing.T) {
+	t.Setenv("HOME", canonicalTempDir(t))
+	var firstPath, secondPath, linkPath string
+	f, root, event, post, claim := learningQuestionInHome(t, func(home string) {
+		firstDir, secondDir := filepath.Join(home, "first"), filepath.Join(home, "second")
+		for _, dir := range []string{firstDir, secondDir} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		firstPath, secondPath = filepath.Join(firstDir, "settings.json"), filepath.Join(secondDir, "settings.json")
+		for _, path := range []string{firstPath, secondPath} {
+			if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		linkPath = claude.SettingsPath(home)
+		if err := os.Symlink(firstPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+	})
+	record := learningRecord(t, root, event)
+	if record.Question.SettingsPath != firstPath || record.Question.SettingsVia != linkPath {
+		t.Fatalf("consented settings identity = %+v", record.Question)
+	}
+	for _, visible := range []string{firstPath, "via " + linkPath} {
+		if !strings.Contains(post.Content, visible) {
+			t.Fatalf("signed question omitted %q", visible)
+		}
+	}
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secondPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	startAskOwner(t, f)
+	replyToDecisionPost(t, f, post, "2", time.Now())
+	if state := learningClaimState(t, f, claim.TaskRef); state.Answer == nil || !state.LearningApplyFailed {
+		t.Fatalf("moved-target state = %+v", state)
+	}
+	record = learningRecord(t, root, event)
+	if record.Decision == nil || record.Decision.Applied {
+		t.Fatalf("moved-target decision = %+v", record.Decision)
+	}
+	for _, path := range []string{firstPath, secondPath} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != `{}` {
+			t.Fatalf("target %s changed: %q, %v", path, data, err)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".amq", "extensions", "permlearn", "settings-rules.json")); !os.IsNotExist(err) {
+		t.Fatalf("moved target changed registry: %v", err)
 	}
 }
 

@@ -16,6 +16,7 @@ type AutoAllowState struct {
 	Key          PatternKey
 	Rule         string
 	SettingsPath string
+	SettingsVia  string
 	Added        bool
 	Pending      bool
 	Verified     bool
@@ -43,14 +44,14 @@ func AutoAllowForQuestion(root *fsq.DeliveryRoot, questionID string) (AutoAllowS
 		if err := verifyDeliveredAutoAllowQuestion(root, record); err != nil {
 			return AutoAllowState{}, err
 		}
-		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, SettingsPath: record.Question.SettingsPath, Added: decision.RuleAdded,
+		return AutoAllowState{Key: record.Key, Rule: decision.AutoAllowRule, SettingsPath: record.Question.SettingsPath, SettingsVia: record.Question.SettingsVia, Added: decision.RuleAdded,
 			Pending: decision.RuleWritePending, Verified: decision.Applied, Forgotten: decision.AutoAllowForgotten}, nil
 	}
 	return AutoAllowState{}, fs.ErrNotExist
 }
 
 func verifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record recordedPattern) error {
-	if !ValidAutoAllowSettingsPath(record.Question.SettingsPath) {
+	if !ValidAutoAllowQuestionSettings(record.Question.SettingsPath, record.Question.SettingsVia) {
 		return ErrInvalidDecision
 	}
 	name := record.Question.ID + ".md"
@@ -61,7 +62,8 @@ func verifyDeliveredAutoAllowQuestion(root *fsq.DeliveryRoot, record recordedPat
 		}
 		digest := sha256.Sum256(data)
 		if hex.EncodeToString(digest[:]) != record.Question.Digest ||
-			!strings.Contains(string(data), "User settings file: "+record.Question.SettingsPath+"\n") {
+			!strings.Contains(string(data), "User settings file: "+record.Question.SettingsPath+"\n") ||
+			record.Question.SettingsVia != "" && !strings.Contains(string(data), "via "+record.Question.SettingsVia+"\n") {
 			return ErrInvalidDecision
 		}
 		return nil

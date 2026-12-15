@@ -77,13 +77,14 @@ func TestSettingsRuleRegistryPreservesPendingAndPreexisting(t *testing.T) {
 		t.Fatalf("pending write authorized removal: %v %v", remove, err)
 	}
 	preexisting := SettingsRuleReference(root, "preexisting")
-	if err := registry.BeginSettingsRuleWrite(path, rule, preexisting); err != nil {
+	preexistingPath := filepath.Join(t.TempDir(), "settings.json")
+	if err := registry.BeginSettingsRuleWrite(preexistingPath, rule, preexisting); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.FinishSettingsRuleWrite(path, rule, preexisting, false); err != nil {
+	if err := registry.FinishSettingsRuleWrite(preexistingPath, rule, preexisting, false); err != nil {
 		t.Fatal(err)
 	}
-	remove, _, err = registry.SettingsRuleForgetAction(path, rule, preexisting)
+	remove, _, err = registry.SettingsRuleForgetAction(preexistingPath, rule, preexisting)
 	if err != nil || remove {
 		t.Fatalf("pre-existing rule authorized removal: %v %v", remove, err)
 	}

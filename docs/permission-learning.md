@@ -35,6 +35,9 @@ The write option is absent when the approved action has no faithful bounded
 shape. Hard and unknown classes do not publish write choices. They remain
 block-only. Questions committed before this consent flow existed remain
 remembered-only, including their legacy Allow, Tool, and Teach answers.
+Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
+`<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
+through their normal renderers.
 
 ## Auto-mode allow rules
 
@@ -42,25 +45,36 @@ Claude Code documents `autoMode.allow` as an array of prose rules in
 [`~/.claude/settings.json`](https://code.claude.com/docs/en/auto-mode-config#override-the-block-and-allow-rules).
 The [settings documentation](https://code.claude.com/docs/en/settings#find-or-create-your-settings-files)
 states that `CLAUDE_CONFIG_DIR` moves the user configuration directory. The
-Claude hook records its clean, absolute `settings.json` path in the visible
-question. Apply, show, forget, and reset use only that stored path, not the
-login service or terminal environment. Apply re-verifies the delivered
-question bytes, committed digest, and visible path before writing. A relative
+Claude hook resolves the full final settings target and records it in the
+visible question. When the original `settings.json` is a link, the question
+also shows `via <link>`. Apply and forget resolve that link again under the
+final target's lock and refuse a moved or broken target without changing
+settings or the registry. Apply, show, forget, and reset use only the stored
+identity, not the login service or terminal environment. Apply re-verifies
+the delivered question bytes, committed digest, and visible identity before
+writing. A relative
 `CLAUDE_CONFIG_DIR` produces a remembered-only question. AMQ never writes
 project, local, or managed settings.
 
 The question displays the complete prose rule before the owner answers. The
-fixed template names the tool, the stored structurally masked command part,
-and the canonical full project path. It does not reconstruct raw tool input.
-Controls and newlines become spaces, backticks are escaped, wildcards and
-shapes over 200 bytes are refused. An empty, wildcard, masked, or unbounded
-shape produces no write option. Tool names must match
+fixed template names the tool, the exact normalized action, and the canonical
+full project path. It does not reconstruct raw tool input. A boolean records
+whether the full sanitized shape equaled the selected part; display text is
+still cleared before storage. Argument-bearing commands such as `kill 1234`
+and `go test ./...` therefore produce no exact-action rule. Controls and
+newlines become spaces, backticks are escaped, wildcards and shapes over 200
+bytes are refused. Empty, wildcard, masked, unbounded, partial, or oversized
+shapes produce no write option but still allow a record-only question. Tool
+names must match
 `^[A-Za-z0-9_-]{1,64}$`; the project path must be clean and absolute. Unsafe
 names produce a remembered-only question. The signed question digest binds
 the exact rule text. Approving in one full path does not approve another
 repository with the same folder name. The user settings file and the learning
-record therefore contain that local path. Symlink aliases of the same
-settings file count as one shared destination. One AMQ-home registry keyed by
+record therefore contain that local path. Settings paths are bounded to 512
+bytes, rules to 1024 bytes, and the signed consent summary to 2300 codepoints,
+keeping the phone option list below its transport cap. Symlink aliases of the
+same final settings target count as one shared destination; a link that moves
+after consent is not such an alias. One AMQ-home registry keyed by
 that canonical final settings identity tracks write intent and verified AMQ
 ownership across every queue root. A queue record alone is not proof that no
 other live queue uses the rule.
@@ -68,8 +82,8 @@ other live queue uses the rule.
 The owner-side machine agent holds the existing settings lock, preserves every
 unrelated byte, and atomically replaces the file. It adds `$defaults` only
 when it creates the allow list; an existing list keeps its current entries.
-A settings symlink is resolved to one regular target for both reading and
-writing. Before rename, AMQ re-reads and compares the file and retries a
+A settings symlink is resolved to one regular target for publication, reading,
+and writing. Before rename, AMQ re-reads and compares the file and retries a
 bounded three times if Claude Code or another writer changed it. Claude Code
 does not take AMQ's lock, so a change after the final comparison is still a
 race; AMQ never claims cross-writer serialization. Invalid, unreadable,

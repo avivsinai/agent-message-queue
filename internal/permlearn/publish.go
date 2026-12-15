@@ -28,14 +28,19 @@ const (
 // SHORTCUT: this adds one full-state read and lock (bounded at 1,000 records
 // and 4 MiB) after RecordEvent; merge those transactions if hook latency matters.
 func Publish(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath string) error {
-	question, data, ok, err := prepareQuestion(root, actor, event, now, settingsPath)
+	return PublishWithSettings(root, actor, event, now, settingsPath, "")
+}
+
+// PublishWithSettings binds the final target and, when present, its original link.
+func PublishWithSettings(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath, settingsVia string) error {
+	question, data, ok, err := prepareQuestion(root, actor, event, now, settingsPath, settingsVia)
 	if err != nil || !ok {
 		return err
 	}
 	return publishPrepared(root, question, data, now)
 }
 
-func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath string) (Question, []byte, bool, error) {
+func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time.Time, settingsPath, settingsVia string) (Question, []byte, bool, error) {
 	if root == nil || fsq.ValidateHandle(actor) != nil || now.IsZero() {
 		return Question{}, nil, false, fmt.Errorf("permission learning publisher is unavailable")
 	}
@@ -95,9 +100,13 @@ func prepareQuestion(root *fsq.DeliveryRoot, actor string, event Event, now time
 				bindRule = known && !exists
 			}
 			if bindRule {
-				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && ValidAutoAllowSettingsPath(settingsPath) {
+				if rule, ruleErr := AutoAllowRule(record.Event); ruleErr == nil && ValidAutoAllowQuestionSettings(settingsPath, settingsVia) {
 					record.Question.AutoAllowRule = rule
 					record.Question.SettingsPath = filepath.Clean(settingsPath)
+					record.Question.SettingsVia = filepath.Clean(settingsVia)
+					if settingsVia == "" {
+						record.Question.SettingsVia = ""
+					}
 				}
 			}
 		}
@@ -152,6 +161,13 @@ func markQuestionCloseDelivered(root *fsq.DeliveryRoot, questionID string) error
 	return err
 }
 
+func settingsViaText(question *Question) string {
+	if question != nil && question.SettingsVia != "" {
+		return "\nvia " + question.SettingsVia
+	}
+	return ""
+}
+
 func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	question := record.Question
 	if question == nil {
@@ -161,7 +177,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	if len(Offered(class)) > 1 {
 		options = append(options, format.DecisionOption{Label: LabelRemember, Summary: "Default. Record the choice and write no settings."})
 		if question.AutoAllowRule != "" {
-			options = append(options, format.DecisionOption{Label: WriteDecisionLabel(question.AutoAllowRule),
+			options = append(options, format.DecisionOption{Label: WriteDecisionLabel(),
 				Summary: WriteDecisionSummary(question)})
 		}
 	}
@@ -176,6 +192,7 @@ func questionMessage(record recordedPattern, class RiskClass) ([]byte, error) {
 	if question.AutoAllowRule != "" {
 		body += "\nProposed auto-mode rule: " + question.AutoAllowRule +
 			"\nUser settings file: " + question.SettingsPath +
+			settingsViaText(question) +
 			"\n\nOnly the explicit Remember and write option writes this exact rule. It is user-wide, persistent classifier prose, " +
 			"not an enforced project boundary. Ordinary permissions and managed denies still apply. The current permission result does not change.\n"
 	}
@@ -351,7 +368,7 @@ func suppressQuestion(root *fsq.DeliveryRoot, questionID string, now time.Time, 
 }
 
 func decisionKindForLabel(question *Question, label string) (Kind, bool) {
-	if question != nil && question.AutoAllowRule != "" && label == WriteDecisionLabel(question.AutoAllowRule) {
+	if question != nil && question.AutoAllowRule != "" && label == WriteDecisionLabel() {
 		return KindWrite, true
 	}
 	switch label {
@@ -359,7 +376,7 @@ func decisionKindForLabel(question *Question, label string) (Kind, bool) {
 		return KindRemember, true
 	case LabelBlock, legacyLabelBlock:
 		return KindBlock, true
-	case LabelAllow, legacyLabelAllow:
+	case LabelAllow:
 		return KindAllow, true
 	case LabelTool:
 		return KindTool, true

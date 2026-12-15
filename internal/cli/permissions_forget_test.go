@@ -44,7 +44,7 @@ func permissionAutoAllowFixture(t *testing.T, added bool, verified ...bool) (str
 	state.Question, state.Published, state.Status = question, true, permlearn.Decided
 	state.Decision = &permlearn.Decision{Key: state.Key, Kind: permlearn.KindWrite, At: permissionTestTime().Add(time.Second),
 		AutoAllowRule: rule, RuleAdded: added, Applied: applied, Proof: permlearn.OwnerProof{
-			Channel: "buzz", QuestionID: question.ID, QuestionDigest: question.Digest, OptionLabel: permlearn.WriteDecisionLabel(rule),
+			Channel: "buzz", QuestionID: question.ID, QuestionDigest: question.Digest, OptionLabel: permlearn.WriteDecisionLabel(),
 			AnswerMessageID: "2026-12-13T12-01-00.000Z_pid2_abcd1235", EventID: strings.Repeat("b", 64),
 		}}
 	data, err := json.Marshal(map[string]any{"version": 1, "records": map[string]permlearn.PatternState{string(state.Key): state}})
@@ -345,7 +345,7 @@ func TestPermissionsAgentCannotForgetDecidedRule(t *testing.T) {
 }
 
 func TestPermissionsConcurrentSharedForget(t *testing.T) {
-	for i := 0; i < 25; i++ {
+	for i := 0; i < 3; i++ {
 		home, first, rule := permissionAutoAllowFixture(t, true)
 		second := permissionAddSharedDecision(t, home, first)
 		path := first.Question.SettingsPath

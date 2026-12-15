@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	maxAutoAllowShapeBytes = 200
-	maxAutoAllowRuleBytes  = 1024
+	maxAutoAllowShapeBytes        = 200
+	maxAutoAllowRuleBytes         = 1024
+	maxAutoAllowSettingsPathBytes = 512
 )
 
 var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -22,7 +23,8 @@ var autoAllowToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // raw tool input is never reconstructed.
 func AutoAllowRule(event Event) (string, error) {
 	shape := autoAllowText(event.Part)
-	if shape == "" || len(shape) > maxAutoAllowShapeBytes || strings.ContainsAny(shape, "*?") {
+	if shape == "" || len(shape) > maxAutoAllowShapeBytes || strings.ContainsAny(shape, "*?") ||
+		event.Shape != "" && autoAllowText(event.Shape) != shape || event.Shape == "" && !event.ActionExact {
 		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
 	}
 	tool := autoAllowText(event.Tool)
@@ -33,15 +35,34 @@ func AutoAllowRule(event Event) (string, error) {
 	}
 	shape = strings.ReplaceAll(shape, "`", "\\`")
 	projectRoot = strings.ReplaceAll(projectRoot, "`", "\\`")
-	return "Running " + tool + " with exactly `" + shape + "` in project `" + projectRoot + "`" +
-		" is allowed: the owner approved this exact action.", nil
+	rule := "Running " + tool + " with exactly `" + shape + "` in project `" + projectRoot + "`" +
+		" is allowed: the owner approved this exact action."
+	if !ValidAutoAllowRule(rule) {
+		return "", fmt.Errorf("permission pattern cannot make a bounded auto-mode rule")
+	}
+	return rule, nil
 }
 
 // ValidAutoAllowSettingsPath is the only accepted stored user-settings shape.
 // The delivered-question digest provides the binding to the owner-visible path.
 func ValidAutoAllowSettingsPath(path string) bool {
-	return filepath.IsAbs(path) && filepath.Clean(path) == path && filepath.Base(path) == "settings.json" &&
-		strings.IndexFunc(path, unicode.IsControl) < 0
+	return ValidAutoAllowFinalSettingsPath(path) && filepath.Base(path) == "settings.json"
+}
+
+// ValidAutoAllowFinalSettingsPath accepts a verified symlink target while
+// keeping the complete signed consent text below the phone's option-list cap.
+func ValidAutoAllowFinalSettingsPath(path string) bool {
+	return len(path) <= maxAutoAllowSettingsPathBytes && filepath.IsAbs(path) && filepath.Clean(path) == path &&
+		strings.IndexFunc(path, unicode.IsControl) < 0 && utf8.ValidString(path)
+}
+
+// ValidAutoAllowQuestionSettings binds an optional original settings.json link
+// to its final target. Without a link, the stored path must itself be settings.json.
+func ValidAutoAllowQuestionSettings(path, via string) bool {
+	if via != "" {
+		return ValidAutoAllowSettingsPath(via) && ValidAutoAllowFinalSettingsPath(path)
+	}
+	return ValidAutoAllowSettingsPath(path)
 }
 
 func canonicalAutoAllowSettingsPath(path string) string {
