@@ -1127,56 +1127,37 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if result := submit(t.Context(), q); !strings.Contains(result.Reason, "passkey was revoked") || len(f.answers(t)) != 0 {
 		t.Fatalf("revocation inside owner lock: %+v", result)
 	}
-	guardCalls := 0
+	// Maintainer #2549 12:07 UTC: the final key and deadline checks run after
+	// the state check. The fake clock counts reads; the freshness check is the
+	// first read, so a final check moved earlier sees the old key and time.
+	initial := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	deadline := initial.Add(time.Minute)
+	var reads atomic.Int32
+	clockEnv := f.env
+	clockEnv.Now = func() time.Time {
+		if reads.Add(1) == 1 {
+			return initial
+		}
+		return deadline
+	}
+	clockSubmit := ownerAnswer(t.Context(), f.store, clockEnv)
 	q.SetSignoffGuard(func(context.Context) error {
 		if err := checkLocked(); err != nil {
 			return err
 		}
-		guardCalls++
-		if guardCalls == 1 {
+		if reads.Load() == 0 {
 			return nil
 		}
 		return fmt.Errorf("the registered passkey changed during preflight")
 	})
-	// Maintainer #2549 12:07 UTC: replacement after the entry check is caught before delivery.
-	if result := submit(t.Context(), q); guardCalls != 2 || !strings.Contains(result.Reason, "changed during preflight") || len(f.answers(t)) != 0 {
-		t.Fatalf("replacement during preflight: calls=%d result=%+v", guardCalls, result)
+	if result := clockSubmit(t.Context(), q); !strings.Contains(result.Reason, "changed during preflight") || len(f.answers(t)) != 0 {
+		t.Fatalf("replacement during preflight: %+v", result)
 	}
 	q.SetSignoffGuard(nil)
-	initial := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	deadline := initial.Add(time.Minute)
 	q.SetSignoffDeadline(deadline)
-	var clock atomic.Int64
-	clock.Store(initial.UnixNano())
-	expiringEnv := f.env
-	expiringEnv.Now = func() time.Time { return time.Unix(0, clock.Load()) }
-	expiringSubmit := ownerAnswer(t.Context(), f.store, expiringEnv)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	locked := make(chan struct{})
-	release := make(chan struct{})
-	lockDone := make(chan error, 1)
-	go func() {
-		lockDone <- f.store.WithAnswerSnapshot(ctx, func(board.Snapshot) {
-			close(locked)
-			<-release
-		})
-	}()
-	<-locked
-	started := make(chan struct{})
-	submitted := make(chan board.AnswerResult, 1)
-	go func() {
-		close(started)
-		submitted <- expiringSubmit(ctx, q)
-	}()
-	<-started
-	clock.Store(deadline.UnixNano())
-	close(release)
-	if result := <-submitted; !strings.Contains(result.Reason, "passkey challenge expired") || len(f.answers(t)) != 0 {
-		t.Fatalf("expiry while waiting for owner lock: %+v", result)
-	}
-	if err := <-lockDone; err != nil {
-		t.Fatal(err)
+	reads.Store(0)
+	if result := clockSubmit(t.Context(), q); !strings.Contains(result.Reason, "passkey challenge expired") || len(f.answers(t)) != 0 {
+		t.Fatalf("expiry after the lock wait: %+v", result)
 	}
 	q.SetSignoffDeadline(time.Time{})
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {

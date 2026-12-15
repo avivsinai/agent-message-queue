@@ -303,6 +303,11 @@ func TestSignoffDelayedConfirmationGetsFullServerHold(t *testing.T) {
 	if response := f.commit(issued, "go"); response.Code != http.StatusOK || f.count() != 1 {
 		t.Fatalf("delayed answer at boundary HTTP %d submissions=%d", response.Code, f.count())
 	}
+	// Maintainer #2549 12:07 UTC: final dispatch carries the verified deadline.
+	q := f.submissions[0]
+	if q.CheckSignoffDeadline(time.Date(2026, 12, 15, 1, 1, 49, 0, time.UTC)) != nil || q.CheckSignoffDeadline(time.Date(2026, 12, 15, 1, 1, 50, 0, time.UTC)) == nil {
+		t.Fatal("final dispatch lost the verified deadline")
+	}
 }
 
 func TestSignoffVerifiedChallengeExpires(t *testing.T) {
