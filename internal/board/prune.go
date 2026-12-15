@@ -772,9 +772,15 @@ func (o *ObligationState) projectWithHistoryAt(ctx context.Context, s Snapshot, 
 	project := s.configuredProject()
 	prunedFP := fingerprintPrunedIDs(s.PrunedIDs)
 	cutoffWidened := o.initialized && !o.maxCutoff.IsZero() && (cutoff.IsZero() || cutoff.Before(o.maxCutoff))
-	if o.initialized && !cutoffWidened && s.Generation != 0 && s.Generation == o.lastGen &&
-		s.publication != (publicationIdentity{}) && s.publication == o.lastPub && project == o.project &&
-		s.PrunedBefore.Equal(o.prunedBefore) && prunedFP == o.prunedDigest {
+	warm := o.initialized && !cutoffWidened && project == o.project &&
+		s.PrunedBefore.Equal(o.prunedBefore) && prunedFP == o.prunedDigest
+	// Reloading after another writer publishes builds a fresh index. A warm
+	// reducer discovers links on dirty threads and never needs its cold map.
+	if warm && s.watch != nil {
+		s.watch.cold.take()
+	}
+	if warm && s.Generation != 0 && s.Generation == o.lastGen &&
+		s.publication != (publicationIdentity{}) && s.publication == o.lastPub {
 		open, asks, openWork, mergedReviews, answered, withdrawn := o.emit(s, cfg, now, cutoff)
 		return open, asks, openWork, mergedReviews, answered, withdrawn, nil
 	}
