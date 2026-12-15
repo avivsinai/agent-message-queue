@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -100,7 +102,9 @@ func TestOwnerInstructionAcceptJournalAndRecovery(t *testing.T) {
 			return json.Marshal(map[string]any{"record": map[string]any{"message_id": "capture-1"},
 				"lifecycle": map[string]any{"state": instruction.StateDeviated, "resolution_id": "deviation-1"}})
 		}, func(context.Context) bool { return true })
-	if !notAccepted.Indeterminate || notAccepted.OK {
+	if !notAccepted.Indeterminate || notAccepted.OK ||
+		!strings.Contains(notAccepted.CheckThread, "amq instruction show capture-1 --me user --json") ||
+		strings.Contains(notAccepted.CheckThread, "owner-instructions --include-body") {
 		t.Fatalf("unaccepted recovery = %+v", notAccepted)
 	}
 }
@@ -171,6 +175,20 @@ func TestOwnerInstructionSourceViewAcceptRealCLI(t *testing.T) {
 		t.Fatalf("view rows = %#v", fields["instructions"])
 	}
 
+	var text strings.Builder
+	if err := board.WriteViewText(&text, projection, "instructions"); err != nil {
+		t.Fatal(err)
+	}
+	acceptCopy := ""
+	for _, line := range strings.Split(text.String(), "\n") {
+		if strings.Contains(line, "amq instruction accept") {
+			acceptCopy = strings.TrimSpace(line)
+		}
+	}
+	if acceptCopy == "" {
+		t.Fatal("owner instruction text omitted its accept command")
+	}
+
 	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: ownerSendTestID("A-141414141414"),
 		Item: rows[0].ID, Expect: rows[0].CurrentID}
 	result := runOwnerAction(t.Context(), fixture.store, fixture.env, state, q, ownerInstructionAcceptSpec(), func(context.Context) bool { return true })
@@ -182,6 +200,37 @@ func TestOwnerInstructionSourceViewAcceptRealCLI(t *testing.T) {
 	if err := json.Unmarshal(shownRaw, &shown); err != nil || shown.Lifecycle.AcceptedID != result.ID ||
 		shown.Lifecycle.ResolutionID != deviated.Lifecycle.CurrentID || shown.Lifecycle.Reason != "Verified subset" {
 		t.Fatalf("accepted show = %#v, %v", shown, err)
+	}
+	// The copied owner-terminal command must establish its own identity and
+	// project route with AM_ME unset. It now reaches the lifecycle and reports
+	// the existing acceptance rather than failing before command dispatch.
+	copyOut, copyErr := runPrintedCommand(t, acceptCopy, fixture.projectDir, filepath.Join(fixture.projectDir, "wrong-queue"), "", fixture.home)
+	if copyErr == nil || !strings.Contains(string(copyOut), "repeat_accept") || strings.Contains(string(copyOut), "--me is required") {
+		t.Fatalf("copied accept command: error=%v output=%s command=%s", copyErr, copyOut, acceptCopy)
+	}
+}
+
+func TestOwnerInstructionAcceptCLIRefusalsAreTerminal(t *testing.T) {
+	q := board.AnswerRequest{Action: board.ActionInstructionAccept, ActionID: "A-00000000-000000000000", Item: "capture-1", Expect: "deviation-1"}
+	for _, tc := range []struct {
+		name, refusal string
+		code          int
+	}{
+		{name: "stale", refusal: "stale_expected_id", code: exitcode.ExitError},
+		{name: "repeat", refusal: "repeat_accept", code: exitcode.ExitError},
+		{name: "owner proof", refusal: "cli_refusal", code: exitcode.ExitActionRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdErr := exitcode.WithExitCode(tc.code, errors.New("amq: instruction accept refused"))
+			if tc.code == exitcode.ExitError {
+				cmdErr = exitcode.WithExitCode(tc.code, errors.New("amq: conflict: refusal="+tc.refusal))
+			}
+			outcome := interpretOwnerInstructionAccept(q, nil, cmdErr)
+			if !outcome.commit || !outcome.terminal || outcome.state != board.OwnerActionRefused || outcome.result.Indeterminate ||
+				!strings.Contains(outcome.result.Reason, "refusal="+tc.refusal) {
+				t.Fatalf("CLI refusal outcome = %+v", outcome)
+			}
+		})
 	}
 }
 

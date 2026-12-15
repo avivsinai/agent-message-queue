@@ -689,7 +689,7 @@ func TestLifecycleAcceptDeviationOwnerOnlyAndExact(t *testing.T) {
 	accept.ExpectedID = deviated.CurrentID
 	_, accepted, err := Apply(root, accept)
 	if err != nil || accepted.State != StateDeviated || accepted.AcceptedID != accept.MessageID ||
-		accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason {
+		accepted.CurrentID != accept.MessageID || accepted.ResolutionID != resolution.MessageID || accepted.Reason != resolution.Reason || accepted.Actor != "coder" {
 		t.Fatalf("accepted deviation = %#v, %v", accepted, err)
 	}
 	openProjections, err := ProjectOpen(root)

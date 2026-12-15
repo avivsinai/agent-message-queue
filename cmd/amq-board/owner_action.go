@@ -161,7 +161,9 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	uncertainAt := func(root, threadID, reason string) board.AnswerResult {
 		result.Indeterminate = true
 		result.Reason = reason
-		if threadID != "" {
+		if q.Action == board.ActionInstructionAccept {
+			result.CheckThread = board.OwnerInstructionShowCommand(root, q.Session, q.Item)
+		} else if threadID != "" {
 			result.CheckThread = ownerSendThreadCommand(root, q.Session, threadID)
 		}
 		return result

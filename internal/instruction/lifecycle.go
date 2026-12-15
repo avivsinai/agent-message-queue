@@ -821,7 +821,6 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			}
 			lifecycle.CurrentID = action.MessageID
 			lifecycle.AcceptedID = action.MessageID
-			lifecycle.Actor = action.Actor
 		case ActionSupersede:
 			if action.Channel != ChannelOwnerTerminal {
 				return Lifecycle{}, fmt.Errorf("%w: only the owner can supersede", ErrUnauthorized)

@@ -353,9 +353,16 @@ func instructionListArgv(envData []byte) []string {
 	var env struct {
 		BaseRoot string `json:"base_root"`
 	}
+	if json.Unmarshal(envData, &env) == nil {
+		return instructionListRootArgv(env.BaseRoot)
+	}
+	return instructionListRootArgv("")
+}
+
+func instructionListRootArgv(baseRoot string) []string {
 	argv := []string{"amq", "instruction", "list"}
-	if json.Unmarshal(envData, &env) == nil && env.BaseRoot != "" {
-		argv = append(argv, "--root", env.BaseRoot, "--ignore-session-pin")
+	if baseRoot != "" {
+		argv = append(argv, "--root", baseRoot, "--ignore-session-pin")
 	}
 	return append(argv, "--me", reservedHuman, "--state", "open", "--include-deviations", "--json")
 }
@@ -1102,8 +1109,7 @@ func RefreshOwnerInstructions(ctx context.Context, env board.Env, baseRoot strin
 		if results[i].Name != "amq" || results[i].Result.Status != board.StatusOK {
 			continue
 		}
-		envData, _ := json.Marshal(map[string]string{"base_root": baseRoot})
-		out, err := env.Run.Run(ctx, env.Dir, instructionListArgv(envData))
+		out, err := env.Run.Run(ctx, env.Dir, instructionListRootArgv(baseRoot))
 		if err != nil {
 			log.Printf("amq-board: %s", board.PublicCommandDetail("instruction list failed", err))
 			results[i].Result.InstructionsRead = false

@@ -153,14 +153,24 @@ type instructionPageRow struct {
 	AcceptCopy string
 }
 
-type instructionViewPage struct {
-	Read       bool
-	WriteToken string
-	Rows       []instructionPageRow
+func ownerInstructionAcceptCommand(row OwnerInstruction) string {
+	return projectCommand(row.Root, "", reservedHuman, []string{"amq", "instruction", "accept", row.ID,
+		"--expected", row.CurrentID, "--me", reservedHuman, "--json"})
 }
 
-func buildInstructionPage(m Model, writeToken string) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, WriteToken: writeToken, Rows: []instructionPageRow{}}
+// OwnerInstructionShowCommand inspects one owner record without dumping the
+// shared capture thread. The route binds the command to its source project.
+func OwnerInstructionShowCommand(root, session, id string) string {
+	return projectCommand(root, session, reservedHuman, []string{"amq", "instruction", "show", id, "--me", reservedHuman, "--json"})
+}
+
+type instructionViewPage struct {
+	Read bool
+	Rows []instructionPageRow
+}
+
+func buildInstructionPage(m Model) instructionViewPage {
+	page := instructionViewPage{Read: m.InstructionsRead, Rows: []instructionPageRow{}}
 	if !m.InstructionsRead {
 		return page
 	}
@@ -180,7 +190,7 @@ func buildInstructionPage(m Model, writeToken string) instructionViewPage {
 		row := instructionPageRow{OwnerInstruction: display, Title: cleanTitle(clean(firstLine(instruction.Words)))}
 		row.CanAccept = instruction.State == "deviated" && instruction.ErrorCode == "" && instruction.AcceptedID == "" && instruction.CurrentID != ""
 		if row.CanAccept {
-			row.AcceptCopy = newAction("Copy accept command", "amq", "instruction", "accept", instruction.ID, "--expected", instruction.CurrentID, "--json").Command
+			row.AcceptCopy = ownerInstructionAcceptCommand(instruction)
 		}
 		if row.Title == "" {
 			row.Title = display.ID
@@ -207,7 +217,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 		b.WriteString("Owner instructions not read.\n")
 		return
 	}
-	fmt.Fprintf(b, "Owner instructions (%d open promoted)\n", len(m.Instructions))
+	fmt.Fprintf(b, "Owner instructions (%d open or deviated)\n", len(m.Instructions))
 	for _, instruction := range m.Instructions {
 		fmt.Fprintf(b, "\n%s [%s/%s]", clean(instruction.ID), clean(instruction.Type), clean(instruction.State))
 		if ownerInstructionIsOverdue(instruction, m.GeneratedAt) {
@@ -237,7 +247,7 @@ func writeInstructions(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "  deviation accepted: %s\n", clean(instruction.AcceptedID))
 		}
 		if instruction.State == "deviated" && instruction.AcceptedID == "" && instruction.ErrorCode == "" && instruction.CurrentID != "" {
-			fmt.Fprintf(b, "  %s\n", newAction("Copy accept command", "amq", "instruction", "accept", instruction.ID, "--expected", instruction.CurrentID, "--json").Command)
+			fmt.Fprintf(b, "  %s\n", ownerInstructionAcceptCommand(instruction))
 		}
 	}
 }

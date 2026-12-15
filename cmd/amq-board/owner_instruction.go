@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -120,9 +123,6 @@ func ownerInstructionAcceptSpec() ownerActionSpec {
 			raw, err := execCmd(ctx, pinned, pinned.Dir, plan.argv, nil)
 			return interpretOwnerInstructionAccept(q, raw, err)
 		},
-		interpret: func(q board.AnswerRequest, _ ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome {
-			return interpretOwnerInstructionAccept(q, raw, cmdErr)
-		},
 	}
 }
 
@@ -141,5 +141,30 @@ func interpretOwnerInstructionAccept(q board.AnswerRequest, raw []byte, cmdErr e
 		report.Lifecycle.ResolutionID == q.Expect && report.Lifecycle.AcceptedID == report.ActionID {
 		return ownerActionOutcome{result: ownerInstructionAcceptedResult(q, report.ActionID), state: board.OwnerActionDone, terminal: true, commit: true}
 	}
+	if reason := instructionAcceptCLIRefusal(cmdErr); reason != "" {
+		log.Printf("amq-board: instruction-accept action=%s reason=%s diagnostic=%q", q.ActionID, reason, cmdErr)
+		return ownerActionOutcome{
+			result: board.AnswerResult{ActionID: q.ActionID, Item: q.Item, DeviationID: q.Expect,
+				Channel: instruction.ChannelOwnerTerminal, Reason: ownerInstructionRefusal(q, reason)},
+			state: board.OwnerActionRefused, terminal: true, commit: true,
+		}
+	}
 	return ownerActionOutcome{result: board.AnswerResult{ActionID: q.ActionID, Reason: "acceptance is indeterminate; inspect owner instructions before retrying", Indeterminate: true}}
+}
+
+func instructionAcceptCLIRefusal(cmdErr error) string {
+	if cmdErr == nil {
+		return ""
+	}
+	for _, reason := range []string{"stale_expected_id", "repeat_accept", "not_deviated", "agent_channel"} {
+		if strings.Contains(cmdErr.Error(), "refusal="+reason) {
+			return reason
+		}
+	}
+	switch exitcode.GetExitCode(cmdErr) {
+	case exitcode.ExitUsage, exitcode.ExitNotFound, exitcode.ExitContextMismatch, exitcode.ExitActionRequired:
+		return "cli_refusal"
+	default:
+		return ""
+	}
 }
