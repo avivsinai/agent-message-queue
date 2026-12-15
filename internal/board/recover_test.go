@@ -5,17 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func writeRecoveryJournal(contents string) func(*testing.T, Store) {
 	return func(t *testing.T, store Store) {
-		if err := os.WriteFile(filepath.Join(store.Dir, journalName), []byte(contents), 0o600); err != nil {
+		// Replace atomically: os.WriteFile would truncate in place and, when
+		// keepBackup hard-linked the journal, silently rewrite the backup too.
+		if _, err := store.writeFile(journalName, []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -42,6 +46,55 @@ func rewriteRecoverySnapshot(t *testing.T, store Store, change func(map[string]a
 	}
 }
 
+// prepareRecoveryCompaction publishes a journal-backed generation, then runs
+// the real compaction steps through installation of the new base. The marker
+// and old journal remain for recovery.
+func prepareRecoveryCompaction(t *testing.T, store Store, generation uint64) {
+	t.Helper()
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := store.readPendingPublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for state.Generation < generation-1 {
+		state.Usage = &UsageView{HeldSince: time.Unix(int64(state.Generation), 0).UTC()}
+		state.Generation++
+		data, err := snapshotBytes(&state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops, err := diffRaw(previous.base, data, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := json.Marshal(journalRecord{Generation: state.Generation, Ops: ops})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record = append(record, '\n')
+		section := io.NewSectionReader(bytes.NewReader(record), 0, int64(len(record)))
+		if err := store.appendJournal(section); err != nil {
+			t.Fatal(err)
+		}
+		previous = rawPublication{base: previous.base, journal: append(previous.journal, record...)}
+	}
+	if err := store.keepBackup(); err != nil {
+		t.Fatal(err)
+	}
+	state.Usage = &UsageView{HeldSince: time.Unix(int64(state.Generation), 0).UTC()}
+	state.Generation++
+	data, err := snapshotBytes(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writeFile("snapshot.json", append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecoverInterruptedPublications(t *testing.T) {
 	for _, test := range []struct {
 		name           string
@@ -55,10 +108,11 @@ func TestRecoverInterruptedPublications(t *testing.T) {
 		{name: "journal append complete record", marker: "journal append pending\n", wantAction: RecoveryJournalKeep, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n"), wantGeneration: 2},
 		{name: "journal append partial tail", marker: "journal append pending\n", wantAction: RecoveryJournalRemove, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[")},
 		{name: "journal append keeps complete records", marker: "journal append pending\n", wantAction: RecoveryJournalTruncate, prepare: writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n{\"generation\":3,\"ops\":["), wantGeneration: 2},
-		{name: "new base installed", marker: "new base pending: generation 1\n", wantAction: RecoveryJournalRemove, prepare: writeRecoveryJournal("{\"generation\":1,\"ops\":[{\"p\":[\"generation\"],\"v\":1},{\"p\":[\"facts\"],\"v\":{}}]}\n")},
+		{name: "new base installed", marker: "new base pending: generation 2\n", wantAction: RecoveryJournalRemove, prepare: func(t *testing.T, store Store) {
+			prepareRecoveryCompaction(t, store, 2)
+		}, wantGeneration: 2},
 		{name: "new base installed discards older journal", marker: "new base pending: generation 3\n", wantAction: RecoveryJournalRemove, prepare: func(t *testing.T, store Store) {
-			rewriteRecoverySnapshot(t, store, func(snapshot map[string]any) { snapshot["generation"] = 3 })
-			writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n")(t, store)
+			prepareRecoveryCompaction(t, store, 3)
 		}, wantGeneration: 3},
 		{name: "new base not installed", marker: "new base pending: generation 2\n", wantAction: RecoveryJournalKeep},
 		{name: "durability uncertain", marker: "durability uncertain\n", wantAction: RecoveryJournalKeep},
@@ -138,6 +192,7 @@ func TestRecoveryRefusalsKeepTheInterruptedPublicationUnchanged(t *testing.T) {
 		{name: "new base does not discard a newer journal", marker: "new base pending: generation 1\n", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n", reason: "retained_publication_invalid"},
 		{name: "durability uncertain validates snapshot schema", marker: "durability uncertain\n", snapshot: func(snapshot map[string]any) { snapshot["schema"] = "invalid" }, reason: "retained_publication_invalid"},
 		{name: "journal does not continue snapshot", marker: "journal append pending\n", journal: "{\"generation\":3,\"ops\":[]}\n", reason: "retained_publication_invalid"},
+		{name: "new base absent with unrelated retained pair", marker: "new base pending: generation 2\n", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n", reason: "retained_publication_invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store, _ := acquisitionTestStore(t)
@@ -171,6 +226,132 @@ func TestRecoveryRefusalsKeepTheInterruptedPublicationUnchanged(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRecoverRefusesUnprovenObsoleteJournals(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		journal        string
+		matchingBackup bool
+		maskBackupHost bool
+		wantReason     string
+	}{
+		{name: "invalid operation", journal: "{\"generation\":2,\"ops\":[{\"p\":[],\"v\":{}}]}\n", matchingBackup: true},
+		{name: "unrelated valid chain", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n"},
+		// Regression for the #2552 review: a foreign backup base whose host_id
+		// a journal op restores must still fail the base identity check.
+		{name: "journal masks foreign backup host", journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}},{\"p\":[\"host_id\"],\"v\":\"host-test\"}]}\n", matchingBackup: true, maskBackupHost: true, wantReason: "publication_identity"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, _ := acquisitionTestStore(t)
+			prepareRecoveryCompaction(t, store, 3)
+			writeRecoveryJournal(test.journal)(t, store)
+			if test.maskBackupHost {
+				// The retained journal still matches the backup byte for byte;
+				// the replayed state looks local because gen 2 sets host_id
+				// back, so only the base header check catches the foreign base.
+				// Rewrite the backup directly: keepBackup's rename is a no-op
+				// when the backup already links the same base.
+				path := filepath.Join(store.Dir, "snapshot.backup.json")
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var snapshot map[string]any
+				if err := json.Unmarshal(raw, &snapshot); err != nil {
+					t.Fatal(err)
+				}
+				snapshot["host_id"] = "foreign-host"
+				raw, err = json.Marshal(snapshot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.writeFile("snapshot.backup.json", raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.matchingBackup {
+				// keepBackup preserves these same bytes: the new proof must reach
+				// replay and reject the invalid operation, not stop at provenance.
+				if err := os.WriteFile(filepath.Join(store.Dir, backupJournalName), []byte(test.journal), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			marker := []byte("new base pending: generation 3\n")
+			markerPath := filepath.Join(store.Dir, "write-pending")
+			if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			journalBefore, err := os.ReadFile(filepath.Join(store.Dir, journalName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshotBefore, err := os.ReadFile(filepath.Join(store.Dir, "snapshot.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.RecoverPublication(context.Background(), true)
+			wantReason := test.wantReason
+			if wantReason == "" {
+				wantReason = "retained_publication_invalid"
+			}
+			var refusal *RecoveryRefusal
+			if !errors.As(err, &refusal) || refusal.Reason != wantReason {
+				t.Fatalf("refusal = %v, want %s", err, wantReason)
+			}
+			markerAfter, markerErr := os.ReadFile(markerPath)
+			journalAfter, journalErr := os.ReadFile(filepath.Join(store.Dir, journalName))
+			snapshotAfter, snapshotErr := os.ReadFile(filepath.Join(store.Dir, "snapshot.json"))
+			if markerErr != nil || journalErr != nil || snapshotErr != nil || !bytes.Equal(markerAfter, marker) || !bytes.Equal(journalAfter, journalBefore) || !bytes.Equal(snapshotAfter, snapshotBefore) {
+				t.Fatalf("refusal changed files: marker %q (%v), journal %q (%v), snapshot %q (%v)", markerAfter, markerErr, journalAfter, journalErr, snapshotAfter, snapshotErr)
+			}
+		})
+	}
+}
+
+func TestRecoverRefusesUnsafeDirectoryAndChangedIdentity(t *testing.T) {
+	t.Run("unsafe directory", func(t *testing.T) {
+		store, _ := acquisitionTestStore(t)
+		markerPath := filepath.Join(store.Dir, "write-pending")
+		marker := []byte("journal append pending\n")
+		if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		journalPath := filepath.Join(store.Dir, "writer.lock")
+		if err := os.Remove(journalPath); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(store.Dir, "snapshot.json"), journalPath); err != nil {
+			t.Fatal(err)
+		}
+		_, err := store.RecoverPublication(context.Background(), true)
+		var refusal *RecoveryRefusal
+		if !errors.As(err, &refusal) || refusal.Reason != "unsafe_directory" {
+			t.Fatalf("refusal = %v, want unsafe_directory", err)
+		}
+		got, readErr := os.ReadFile(markerPath)
+		if readErr != nil || !bytes.Equal(got, marker) {
+			t.Fatalf("refusal changed marker: %q, %v", got, readErr)
+		}
+	})
+	t.Run("live identity changed", func(t *testing.T) {
+		store, _ := acquisitionTestStore(t)
+		markerPath := filepath.Join(store.Dir, "write-pending")
+		marker := []byte("journal append pending\n")
+		if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store.BaseRootID = "changed-identity"
+		_, err := store.RecoverPublication(context.Background(), true)
+		var refusal *RecoveryRefusal
+		if !errors.As(err, &refusal) || refusal.Reason != "identity_mismatch" {
+			t.Fatalf("refusal = %v, want identity_mismatch", err)
+		}
+		got, readErr := os.ReadFile(markerPath)
+		if readErr != nil || !bytes.Equal(got, marker) {
+			t.Fatalf("refusal changed marker: %q, %v", got, readErr)
+		}
+	})
 }
 
 func TestRecoverFinalSyncFailureRestoresDurabilityMarker(t *testing.T) {
@@ -216,6 +397,44 @@ func TestRecoverFinalSyncFailureRestoresDurabilityMarker(t *testing.T) {
 			marker, readErr := os.ReadFile(markerPath)
 			if readErr != nil || string(marker) != test.wantMarker {
 				t.Fatalf("recovery error = %v; restored marker = %q, %v; want %q", err, marker, readErr, test.wantMarker)
+			}
+		})
+	}
+}
+
+func TestRecoverKeepSyncsRetainedFilesBeforeMarkerRemoval(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		failCall int
+	}{
+		{name: "snapshot sync", failCall: 1},
+		{name: "journal sync", failCall: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, _ := acquisitionTestStore(t)
+			writeRecoveryJournal("{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"facts\"],\"v\":{}}]}\n")(t, store)
+			markerPath := filepath.Join(store.Dir, "write-pending")
+			marker := []byte("durability uncertain\n")
+			if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("file sync failed")
+			calls := 0
+			fsq.SetPackageFileSyncFaultForTest(func() error {
+				calls++
+				if calls == test.failCall {
+					return failure
+				}
+				return nil
+			})
+			t.Cleanup(func() { fsq.SetPackageFileSyncFaultForTest(nil) })
+			_, err := store.RecoverPublication(context.Background(), true)
+			if !errors.Is(err, failure) {
+				t.Fatalf("recovery error = %v after %d sync calls, want injected failure", err, calls)
+			}
+			got, readErr := os.ReadFile(markerPath)
+			if readErr != nil || !bytes.Equal(got, marker) {
+				t.Fatalf("file sync failure changed marker: %q, %v", got, readErr)
 			}
 		})
 	}

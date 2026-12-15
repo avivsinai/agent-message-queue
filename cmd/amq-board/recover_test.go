@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Regression for #2552 review: --json must not turn a recovery refusal into a
-// plain stderr string that a machine caller cannot classify.
 func TestRecoverDryRunApplyAndReadback(t *testing.T) {
 	p := newPrivacySweep(t)
 	marker := []byte("durability uncertain\n")
@@ -43,6 +41,8 @@ func TestRecoverDryRunApplyAndReadback(t *testing.T) {
 	if _, err := p.store.Read(); err != nil {
 		t.Fatalf("recovered store is unreadable: %v", err)
 	}
+	// Regression for #2552 review: --json must not turn a recovery refusal
+	// into a plain stderr string that a machine caller cannot classify.
 	out, code = p.runInput(t, "", "recover", "--json")
 	if code == 0 {
 		t.Fatalf("second recovery succeeded: %s", out)
@@ -53,23 +53,5 @@ func TestRecoverDryRunApplyAndReadback(t *testing.T) {
 	}
 	if err := json.Unmarshal(out, &refusal); err != nil || refusal.Error != "recovery_refused" || refusal.Reason != "not_interrupted" {
 		t.Fatalf("second recovery refusal = %+v, %v: %s", refusal, err, out)
-	}
-}
-
-func TestRecoverJSONRefusalIsStructured(t *testing.T) {
-	p := newPrivacySweep(t)
-	out, code := p.runInput(t, "", "recover", "--json")
-	if code == 0 {
-		t.Fatalf("recover without an interrupted publication succeeded: %s", out)
-	}
-	var refusal struct {
-		Error  string `json:"error"`
-		Reason string `json:"reason"`
-	}
-	if err := json.Unmarshal(out, &refusal); err != nil {
-		t.Fatalf("recover --json refusal is not JSON: %v: %s", err, out)
-	}
-	if refusal.Error != "recovery_refused" || refusal.Reason != "not_interrupted" {
-		t.Fatalf("recover --json refusal = %+v, output %s", refusal, out)
 	}
 }

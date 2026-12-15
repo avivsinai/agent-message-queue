@@ -57,7 +57,13 @@ type recoveryPlan struct {
 // no file; a failed write leaves write-pending for another recovery.
 func (s Store) RecoverPublication(ctx context.Context, apply bool) (Recovery, error) {
 	var result Recovery
+	if err := s.safeDirectory(); err != nil {
+		return result, refuseRecovery("unsafe_directory", err)
+	}
 	err := s.withPublishSwap(ctx, func() error {
+		if err := s.validateIdentity(ctx); err != nil {
+			return refuseRecovery("identity_mismatch", err)
+		}
 		marker, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, "write-pending"), 128)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -136,12 +142,8 @@ func (s Store) recoveryPlan(ctx context.Context, marker []byte) (recoveryPlan, e
 	}
 	if newBasePending && head.Generation == generation {
 		if len(journal) > 0 {
-			lastGeneration, err := retainedJournalGeneration(journal)
-			if err != nil {
-				return recoveryPlan{}, refuseRecovery("retained_publication_invalid", err)
-			}
-			if lastGeneration > head.Generation {
-				return recoveryPlan{}, refuseRecovery("retained_publication_invalid", fmt.Errorf("journal generation %d is newer than installed base generation %d", lastGeneration, head.Generation))
+			if err := s.validateObsoleteJournal(ctx, journal, head.Generation); err != nil {
+				return recoveryPlan{}, err
 			}
 		}
 		plan.journalAction = RecoveryJournalRemove
@@ -151,45 +153,75 @@ func (s Store) recoveryPlan(ctx context.Context, marker []byte) (recoveryPlan, e
 		}
 		return plan, nil
 	}
-	if err := s.validateRecoveredPublication(ctx, rawPublication{base: base, journal: journal}); err != nil {
+	doc, err := s.validatedRecoveryDocument(ctx, rawPublication{base: base, journal: journal})
+	if err != nil {
 		return recoveryPlan{}, err
+	}
+	if newBasePending {
+		// The marker precedes keepBackup and installation, so a missing or
+		// stale backup in this crash window is normal. The retained primary
+		// pair itself must replay to exactly N-1: that is the predecessor the
+		// pending compaction advances, while a newer or unrelated stream
+		// refuses unchanged.
+		if err := requirePredecessorGeneration(doc, generation); err != nil {
+			return recoveryPlan{}, err
+		}
 	}
 	plan.journal = journal
 	return plan, nil
 }
 
-// retainedJournalGeneration parses a superseded base's journal without
-// replaying it onto the newly installed base. Only a journal wholly at or
-// below the installed generation is obsolete; newer data must be preserved.
-func retainedJournalGeneration(journal []byte) (uint64, error) {
-	lastGeneration := uint64(0)
-	for rest := journal; len(rest) > 0; {
-		i := bytes.IndexByte(rest, '\n')
-		if i < 0 {
-			return 0, errors.New("board journal ends in a partial record")
-		}
-		var record journalRecord
-		if err := json.Unmarshal(rest[:i], &record); err != nil {
-			return 0, fmt.Errorf("board journal record unreadable: %w", err)
-		}
-		if record.Generation == 0 || (lastGeneration != 0 && record.Generation != lastGeneration+1) {
-			return 0, fmt.Errorf("board journal generation %d does not follow %d", record.Generation, lastGeneration)
-		}
-		lastGeneration = record.Generation
-		rest = rest[i+1:]
+// requirePredecessorGeneration proves a validated publication is the
+// predecessor of the publication the interrupted compaction meant to install,
+// so clearing the fence cannot expose a newer or unrelated publication.
+func requirePredecessorGeneration(doc document, generation uint64) error {
+	if generation == 0 || doc.generation != generation-1 {
+		return refuseRecovery("retained_publication_invalid", fmt.Errorf("retained pair generation %d does not precede pending base generation %d", doc.generation, generation))
 	}
-	return lastGeneration, nil
+	return nil
+}
+
+// validateObsoleteJournal proves that a retained journal belongs to the
+// predecessor whose compaction installed the new base. The ordinary journal
+// reader validates every operation during the single replay.
+func (s Store) validateObsoleteJournal(ctx context.Context, journal []byte, generation uint64) error {
+	backupBase, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, "snapshot.backup.json"), snapshotLimit)
+	if err != nil {
+		return refuseRecovery("retained_publication_invalid", fmt.Errorf("read predecessor snapshot: %w", err))
+	}
+	backupJournal, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, backupJournalName), snapshotLimit)
+	if err != nil {
+		return refuseRecovery("retained_publication_invalid", fmt.Errorf("read predecessor journal: %w", err))
+	}
+	if !bytes.Equal(journal, backupJournal) {
+		return refuseRecovery("retained_publication_invalid", errors.New("retained journal differs from predecessor journal"))
+	}
+	doc, err := s.validatedRecoveryDocument(ctx, rawPublication{base: backupBase, journal: backupJournal})
+	if err != nil {
+		return err
+	}
+	return requirePredecessorGeneration(doc, generation)
+}
+
+func (s Store) validatedRecoveryDocument(ctx context.Context, publication rawPublication) (document, error) {
+	doc, err := publication.document(publication.content(), true)
+	if err != nil {
+		return document{}, refuseRecovery("retained_publication_invalid", err)
+	}
+	// The base header must carry this store's identity on its own: a journal
+	// op that changes the field back must not mask a foreign backup.
+	if err := s.validatePublicationBase(doc.base); err != nil {
+		return document{}, refuseRecovery("publication_identity", err)
+	}
+	if _, err := s.readParsed(ctx, doc, nil, false); err != nil {
+		return document{}, refuseRecovery("retained_publication_invalid", err)
+	}
+	return doc, nil
 }
 
 func (s Store) validateRecoveredPublication(ctx context.Context, publication rawPublication) error {
-	doc, err := publication.document(publication.content(), true)
-	if err != nil {
-		return refuseRecovery("retained_publication_invalid", err)
-	}
-	if _, err := s.readParsed(ctx, doc, nil, false); err != nil {
-		return refuseRecovery("retained_publication_invalid", err)
-	}
-	return nil
+	_, err := s.validatedRecoveryDocument(ctx, publication)
+	return err
 }
 
 func (s Store) recoveryPublication() ([]byte, []byte, error) {
@@ -208,6 +240,11 @@ func (s Store) recoveryPublication() ([]byte, []byte, error) {
 }
 
 func (s Store) applyRecovery(plan recoveryPlan) error {
+	if plan.journalAction == RecoveryJournalKeep {
+		if err := syncRetainedPublication(s.Dir, plan.journal != nil); err != nil {
+			return err
+		}
+	}
 	switch plan.journalAction {
 	case RecoveryJournalTruncate:
 		if _, err := fsq.WriteStateFile(s.Dir, journalName, plan.journal, 0o600); err != nil {
@@ -222,4 +259,31 @@ func (s Store) applyRecovery(plan recoveryPlan) error {
 		return err
 	}
 	return os.Remove(filepath.Join(s.Dir, "write-pending"))
+}
+
+// syncRetainedPublication syncs every retained publication file before
+// clearing the durable interruption marker. A complete line can be present
+// after an interrupted append before its file sync ran. The snapshot must
+// exist and sync. When validation observed a journal its sync propagates
+// every error including a later disappearance; an absent journal needs no
+// sync (an existing empty journal was still observed and is synced).
+func syncRetainedPublication(dir string, hasJournal bool) error {
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		return err
+	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.SyncRegularNoFollow("snapshot.json"); err != nil {
+		return err
+	}
+	if hasJournal {
+		if err := root.SyncRegularNoFollow(journalName); err != nil {
+			return err
+		}
+	}
+	return nil
 }

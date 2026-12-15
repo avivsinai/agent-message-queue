@@ -2225,11 +2225,17 @@ not continue the snapshot refuses unchanged with a typed reason.
 
 For `journal append pending`, recovery accepts a verified missing, empty or
 complete journal and removes only a trailing partial line. For
-`new base pending: generation N`, it validates the installed snapshot alone
-and removes the old journal only when its last generation is at or below N;
-a newer journal is conflicting data and refuses unchanged. Every recovery
-path validates the retained result's schema, identity and replayed state and
-synchronizes the directory before removing the marker.
+`new base pending: generation N`, it validates the installed snapshot alone.
+Before removing a nonempty old journal, it requires the same bytes in the
+recovery copy, replays that copy through the ordinary journal reader, and
+requires its validated generation to be N-1. Without the installed base the
+retained primary pair is itself validated through the ordinary reader and
+kept only when its effective generation is exactly N-1. Invalid operations,
+an unrelated journal, or missing provenance refuse unchanged. Every recovery path validates the retained
+result's schema, identity and replayed state, checks the directory before
+taking the writer lock and the live store identity under it. Retained
+snapshot and journal files are synchronized before the directory is
+synchronized and the marker is removed.
 
 To restore the recovery copy, copy `snapshot.backup.json` to `snapshot.json`
 and `snapshot.backup.journal.jsonl` to `journal.jsonl` (or remove
