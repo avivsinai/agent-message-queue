@@ -88,6 +88,40 @@ func TestPrepareIsZeroWriteAndDeterministic(t *testing.T) {
 	}
 }
 
+func TestPrepareRefusesDeclaredReservationWithoutChildRecord(t *testing.T) {
+	for _, existingSession := range []bool{true, false} {
+		t.Run(fmt.Sprintf("existing_session_%t", existingSession), func(t *testing.T) {
+			fixture := newPublicPrepareFixture(t, existingSession)
+			basePath := filepath.Dir(fixture.request.Target.SessionRoot)
+			identity, err := fsq.SnapshotDeliveryRoot(basePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, err := fsq.OpenDeliveryRoot(basePath, identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := internallaunch.WriteDeclaredReservation(base, "collab"); err != nil {
+				t.Fatal(err)
+			}
+			if err := base.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotTestTree(t, fixture.root)
+			result, err := Prepare(context.Background(), fixture.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Outcome != PrepareOutcomeUnsupported || result.Reason != "session_declared" {
+				t.Fatalf("reservation-only Prepare = outcome %q, reason %q", result.Outcome, result.Reason)
+			}
+			if after := snapshotTestTree(t, fixture.root); after != before {
+				t.Fatalf("refused Prepare changed filesystem snapshot: before %s, after %s", before, after)
+			}
+		})
+	}
+}
+
 func TestPrepareWrapperComposesVerbatimArgvAndChangesAllDigests(t *testing.T) {
 	fixture := newPublicPrepareFixture(t, true)
 	baseline, err := Prepare(context.Background(), fixture.request)

@@ -9,17 +9,122 @@ worktree, launch a harness, or close a team. Worktrees use `internal/workspace`;
 execution uses the staged managed-launch flow.
 
 The schema identifies the team and source repository, the child queue session,
-seat programs/models/worktree paths, and lifecycle timestamps. An open record
-binds to the exact launch subject digest. It does not contain message text.
-Records are `open` or `closed`, with canonical UTC RFC3339 timestamps. A closed
-record retains its seat declarations.
+seat programs/models/worktree paths, and lifecycle timestamps. `Origin` is
+`launched` or `declared`. An open launched record binds to the exact launch
+subject digest. An open declared record has no launch subject and may retain
+the valid, unique handles of an existing, unmanaged fleet. Declared seats
+must be distinct and cannot use the reserved human handle. Missing origin on
+an older record means `launched` in memory without rewriting that file.
+Origin cannot change. Records are `open` or `closed`, with canonical UTC RFC3339 timestamps.
+A closed record retains its seat declarations. The file does not contain
+message text or a separate confirmation count.
+
+## Declare an existing fleet
+
+Declare a session whose agents already exist without starting or restarting them:
+
+```sh
+amq team declare --lead captain=opus --coder writer=gpt-astra collab
+```
+
+Every handle must be in the session or base roster. `agentidentity` supplies the
+observed program and working directory from the roster root that declares the
+handle. Use repeated `--program HANDLE=PROGRAM` and `--worktree HANDLE=PATH`
+only to fill missing facts. Input that conflicts with a live identity is
+refused. Known live roles must agree with the declared lead/coder role, and
+coordinators cannot be declared as lead or coder. A missing identity record
+needs all program and worktree facts in the input; no provider or path is
+inferred.
+
+Worktree symlinks are resolved. Dirty worktrees are valid, but the filesystem
+root and home folder are refused. Each coder needs a distinct worktree. The
+repository is the main worktree of the lead's Git repository, including when
+the lead uses a linked worktree. Use `--repo PATH` when Git cannot derive it.
+Each model must pass its program's launch-layer validation. The exact supplied
+model string is stored; declaration does not normalize it.
+
+`--file team.json` accepts the same record shape instead of seat flags:
+
+```json
+{
+  "schema": 1,
+  "name": "collab",
+  "session": "collab",
+  "lead": {"handle": "captain", "model": "opus"},
+  "coders": [{"handle": "writer", "model": "gpt-astra"}]
+}
+```
+
+The file may also supply `repo` and per-seat `program` and `worktree` facts.
+It cannot supply timestamps, model history, or a subject digest. The command
+refuses `--file` combined with seat flags. JSON must be valid UTF-8 and cannot
+contain duplicate object keys, including case variants.
+
+History starts at the record's declaration time and has no value before it.
+An identical replay preserves the original timestamp and bytes. A later model
+change appends history at that later change. Unmanaged fleets have no launch
+binding, so task confirmation remains `declared_unconfirmed`; conversation and
+usage evidence determine the displayed `k of n confirmed` count. Declaration
+does not launch, adopt, or remap a seat.
+
+## Construction and lifecycle
+
+`NewRecord(Declaration)` validates an open declaration without writing it.
+`EnsureRecord` refuses an open declaration when its child session has
+`meta/launch/binding.json`, an unresolved or unreadable launch journal, or an
+open executable launch ticket. It returns `ErrLaunchBindingExists` without
+publishing a team record and preserves every recovery file. Refusals name an
+applicable cleanup command when one supports the saved state. Other execution
+state requires declaration in a new session because no cleanup command removes
+it.
+`CloseDeclaredRecord` closes only a declared record, keeps its model history,
+and leaves harness and launch processes alone. Close still serializes with the
+session lease when the session folder exists. If that folder is absent, close
+writes the closed team record and keeps the base name reservation. Closing a
+launched record refers the owner
+to `amq launch close --session <session>`.
+Every declared write also stores a launch-owned name reservation in the base
+root under `WithSessionCreationLock`. The reservation survives child removal,
+keeps open and closed names unavailable for launch, and is written before the
+team record. Session-lease cleanup is registered before the base reservation is
+written, and the base reservation is written before the child fact. Final model
+history is validated and marshaled before either launch blocker is published,
+so an oversized record leaves no fact, reservation, or team record. Ordinary
+`AcquireLease` checks the base reservation under its interlock even when the
+child fact or team record is missing after a failed publication. The shared
+`CheckLaunchAllowed` preflight reads the same base reservation for plain
+launch, public prepare, resume and dry-run, and board owner actions. Public Apply checks the reservation before publishing a
+replacement child and before launching into an existing child. Declaration
+recommends `amq launch close` only for a valid binding whose backend and agent
+resources make it closable. Other binding state requires a new session.
+`CheckLaunchAllowed` refuses both open and closed declared records because
+this record model has no new-generation field. It does not adopt a declared
+record or remap its seats. Declared records point to the launch-owned,
+versioned `meta/launch/declared.json` fact through `declaration_fact`. Every
+launch lease acquisition checks that fact before caller preflight or mutation,
+including public `launchapi.Apply`. A missing fact allows pre-change teams to
+launch without changing normal launch output; a present unreadable, invalid,
+or wrong-version fact fails closed. Replaying an older declaration migrates its
+missing record pointer and writes the sidecar without changing creation or
+model history.
+
+Declaration holds the child session's launch lease while checking recovery
+state, atomically writing the mode-0600 declaration fact, and writing the
+record. The fact is versioned and limited to 4 KiB. A busy lease refuses
+declaration with `ErrLaunchBindingExists`; it never waits for the launch to finish. Launch
+reconcilers, Apply, and seat replacement run their caller's preflight after
+acquiring that lease, closing the declaration-versus-launch race. Closing a
+declared record does not require the binding to be absent and does not stop
+launch processes.
 
 Each seat also has an additive `models` history, oldest first. Entries contain
 `model` and a canonical UTC RFC3339 `since`. `EnsureRecord` initializes missing
 history from `CreatedUTC` and appends one entry when a current seat model
-changes. Current model is the only mutable field; callers cannot supply or
-rewrite history. Before this change, internal/team refused every model change,
-so the reader can safely synthesize a legacy record's initial declaration from
+changes. Declared lifecycle changes update only state and closure time.
+Every seat class uses the same `record.seats()` iteration for identity
+validation and model history. Callers cannot supply or rewrite history. Before this change, internal/team
+refused every model change, so the reader can safely synthesize a legacy
+record's initial declaration from
 `CreatedUTC` in memory, without rewriting its file. No writer may change
 `Seat.Model` outside internal/team. `ModelAt(seat, t)` returns the last
 declaration in force at `t`, or `ok=false` before the first entry and for a

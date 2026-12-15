@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,7 +125,15 @@ func snapshotTree(t *testing.T, root string) []string {
 		if err != nil {
 			return err
 		}
-		names = append(names, rel+"\t"+info.Mode().String())
+		entry := rel + "\t" + info.Mode().String()
+		if info.Mode().IsRegular() {
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			entry += fmt.Sprintf("\t%x", sha256.Sum256(data))
+		}
+		names = append(names, entry)
 		return nil
 	})
 	if err != nil {
