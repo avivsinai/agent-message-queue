@@ -14,8 +14,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
-func permissionAutoAllowFixture(t *testing.T, added bool) (string, permlearn.PatternState, string) {
+func permissionAutoAllowFixture(t *testing.T, added bool, verified ...bool) (string, permlearn.PatternState, string) {
 	t.Helper()
+	applied := true
+	if len(verified) > 0 {
+		applied = verified[0]
+	}
 	home := permissionTestHome(t)
 	event := permissionTestEvent(t)
 	rule, err := permlearn.AutoAllowRule(event)
@@ -37,7 +41,7 @@ func permissionAutoAllowFixture(t *testing.T, added bool) (string, permlearn.Pat
 	defer func() { _ = root.Close() }()
 	state.Question, state.Published, state.Status = question, true, permlearn.Decided
 	state.Decision = &permlearn.Decision{Key: state.Key, Kind: permlearn.KindAllow, At: permissionTestTime().Add(time.Second),
-		AutoAllowRule: rule, RuleAdded: added, Applied: true, Proof: permlearn.OwnerProof{
+		AutoAllowRule: rule, RuleAdded: added, Applied: applied, Proof: permlearn.OwnerProof{
 			Channel: "buzz", QuestionID: question.ID, QuestionDigest: question.Digest, OptionLabel: permlearn.LabelAllow,
 			AnswerMessageID: "2026-12-13T12-01-00.000Z_pid2_abcd1235", EventID: strings.Repeat("b", 64),
 		}}
@@ -98,6 +102,19 @@ func TestPermissionsForgetLeavesPreexistingRule(t *testing.T) {
 	data, _ := os.ReadFile(settings)
 	if string(data) != original {
 		t.Fatalf("pre-existing rule changed: %s", data)
+	}
+}
+
+func TestPermissionsForgetBeforeApplyRecordsTombstone(t *testing.T) {
+	home, record, _ := permissionAutoAllowFixture(t, false, false)
+	out, err := captureStdout(t, func() error { return runPermissions([]string{"forget", string(record.Key)}) })
+	if err != nil || !strings.Contains(out, "left unchanged") {
+		t.Fatalf("forget before apply = %q, %v", out, err)
+	}
+	store := permissionOpenStore(t, home)
+	after, err := store.Show(record.Key)
+	if err != nil || !after.Decision.AutoAllowForgotten || after.Decision.Applied {
+		t.Fatalf("forget before apply state = %+v, %v", after.Decision, err)
 	}
 }
 

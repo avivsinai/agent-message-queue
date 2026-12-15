@@ -323,7 +323,7 @@ func runPermissionsForget(args []string) error {
 		return fmt.Errorf("%s has no applied auto-mode rule", key)
 	}
 	decision := *record.Decision
-	if !decision.Applied && !decision.RuleWritePending {
+	if decision.AutoAllowForgotten {
 		fmt.Printf("Auto-mode rule already forgotten for %s\n", key)
 		return nil
 	}
