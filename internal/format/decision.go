@@ -523,12 +523,15 @@ func ValidateDecisionForWrite(context map[string]any) error {
 	if err != nil || !ok {
 		return err
 	}
-	for i, option := range decision.Options {
-		switch option.Effect {
-		case "", DecisionEffectAllow, DecisionEffectDeny:
-		default:
-			return fmt.Errorf("%s.options[%d].effect: want allow or deny, got %q", decisionContextPath, i, option.Effect)
+	// Released readers refuse an unknown option key. Writers keep effect off
+	// until those readers accept it, so this refusal matches theirs.
+	options, _ := context[DecisionKey].(map[string]any)["options"].([]any)
+	for i, raw := range options {
+		if _, present := raw.(map[string]any)["effect"]; present {
+			return fmt.Errorf("%s.options[%d].effect: unknown field", decisionContextPath, i)
 		}
+	}
+	for i, option := range decision.Options {
 		if strings.ContainsFunc(option.Summary, IsControl) {
 			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)
 		}

@@ -102,13 +102,8 @@ func TestDecisionEffectValidationIsWriteOnly(t *testing.T) {
 		if _, ok, err := ParseDecision(context); !ok || err != nil {
 			t.Fatalf("read effect %q: ok %t, %v", effect, ok, err)
 		}
-		err := ValidateDecisionForWrite(context)
-		if effect == "ALLOW" {
-			if err == nil || !strings.Contains(err.Error(), "context.decision.options[0].effect") {
-				t.Fatalf("uppercase effect write error = %v", err)
-			}
-		} else if err != nil {
-			t.Fatalf("valid effect %q refused: %v", effect, err)
+		if err := ValidateDecisionForWrite(context); err == nil || err.Error() != "context.decision.options[0].effect: unknown field" {
+			t.Fatalf("write effect %q: %v", effect, err)
 		}
 	}
 }

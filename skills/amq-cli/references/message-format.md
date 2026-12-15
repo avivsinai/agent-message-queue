@@ -245,14 +245,13 @@ a received effect, not the visible label, to decide whether hiding the page
 may flush a held answer. An allow hold flushes once with `keepalive`; a
 deny, missing, or unknown effect cancels without a POST. One-way-door holds
 always cancel. Readers without `effect` support refuse it as an unknown
-option field ([#2550](https://github.com/avivsinai/agent-message-queue/pull/2550)).
+option field.
 
 `send` and `reply` refuse, as a usage error that
 names the field, a decision that is not an object with 2 to 6 options, an option that is
 not an object, or an option or decision field whose value does not have
-the contract's JSON type (including `null`); an `effect` other than `allow`,
-`deny` or empty, on a new write; a
-label that is empty, longer than 40 characters, starts or ends with white
+the contract's JSON type (including `null`); an `effect` key on a new write;
+a label that is empty, longer than 40 characters, starts or ends with white
 space, starts with `-` or `@`, repeats another label by its simple lower-case key
 (no normalization: this is not case folding, σ and ς keys differ), or holds
 a control character (C0, DEL, C1, or the Unicode line and paragraph
