@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -90,7 +91,7 @@ func Publish(root *fsq.DeliveryRoot, id string, created time.Time, p Prompt) err
 	if err := completeMailbox(root, p.To); err != nil {
 		return err
 	}
-	if _, err := fsq.DeliverToExistingInbox(root, p.To, id+".md", data); err != nil {
+	if _, err := instruction.DeliverToExistingInbox(root, p.To, id+".md", data); err != nil {
 		var uncertain *fsq.CommittedDurabilityError
 		if !errors.As(err, &uncertain) {
 			return &notDeliveredError{reason: "its inbox refused the message: " + err.Error()}

@@ -46,6 +46,10 @@ const LegacyDoorbell = ": AMQ doorbell run amq drain --include-body then act on 
 // emit path as a doorbell).
 const FallbackDoorbell = "AMQ messages may be pending; run amq drain --include-body"
 
+// UrgentSteerLine is the fixed steered message in Pi bridge protocol
+// revision 10. It is transport text, never typed owner evidence.
+const UrgentSteerLine = "AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act on the urgent mail. Do not abandon or repeat the current task."
+
 // fallbackDoorbell is the matcher-local spelling.
 const fallbackDoorbell = FallbackDoorbell
 

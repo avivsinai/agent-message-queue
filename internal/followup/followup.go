@@ -255,7 +255,13 @@ func Notice(t Timer, me string) format.Message {
 // never fires before its due time. A timer file that does not parse is
 // renamed with QuarantineSuffix and reported in the returned error; it never
 // fires.
-func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string)) error {
+// InboxDelivery publishes one follow-up notice. The CLI supplies the
+// owner-evidence-aware delivery wrapper without making this bus package depend
+// on the runtime instruction package.
+type InboxDelivery func(root *fsq.DeliveryRoot, agent, filename string, data []byte) (string, error)
+
+// PromoteWithDelivery promotes due timers with the caller's authorized inbox writer.
+func PromoteWithDelivery(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus func(Timer) (summary, detail string), deliver InboxDelivery) error {
 	timers, broken, err := scan(root, me)
 	if err != nil || (broken == 0 && !anyDue(timers, now)) {
 		return err
@@ -296,7 +302,7 @@ func Promote(root *fsq.DeliveryRoot, me string, now time.Time, recipientStatus f
 		return errors.Join(append(errs, fmt.Errorf("follow-up: scan mailbox: %w", err))...)
 	}
 	for _, t := range due {
-		if err := promoteOne(root, me, t, box, recipientStatus); err != nil {
+		if err := promoteOne(root, me, t, box, recipientStatus, deliver); err != nil {
 			errs = append(errs, fmt.Errorf("follow-up %s: %w", t.RequestID, err))
 		}
 	}
@@ -307,7 +313,7 @@ func anyDue(timers []Timer, now time.Time) bool {
 	return slices.ContainsFunc(timers, func(t Timer) bool { return !t.Due.After(now) })
 }
 
-func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipientStatus func(Timer) (summary, detail string)) error {
+func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipientStatus func(Timer) (summary, detail string), deliver InboxDelivery) error {
 	if !box.settles(t) && !box.noticeIDs[t.NoticeID] {
 		notice := Notice(t, me)
 		if recipientStatus != nil {
@@ -323,7 +329,7 @@ func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipie
 		if err != nil {
 			return err
 		}
-		if _, err := fsq.DeliverToInbox(root, me, t.NoticeID+".md", data); err != nil {
+		if _, err := deliver(root, me, t.NoticeID+".md", data); err != nil {
 			var committed *fsq.CommittedDurabilityError
 			if !errors.As(err, &committed) {
 				return err

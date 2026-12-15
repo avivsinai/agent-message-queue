@@ -3,6 +3,8 @@ package cli
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // absoluteSessionRoot resolves root against the current working directory at
@@ -25,6 +27,7 @@ func coopSessionIdentity(root, requestedSession, requestedRoot string) string {
 func buildCoopExecEnvironment(base []string, root, me, session string) []string {
 	env := setEnvVar(base, envRoot, root)
 	env = setEnvVar(env, envMe, me)
+	env = setEnvVar(env, sessionguard.ManagedSessionEnv, "1")
 	baseRoot := root
 	if session != "" {
 		baseRoot = filepath.Dir(root)
