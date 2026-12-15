@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -29,8 +30,12 @@ func TestPictureEvidenceVerifiesAndPublicFacesRedact(t *testing.T) {
 	if _, err := (Store{BaseRoot: "base"}).verifyEntry(message, entry, "base#id"); err != nil {
 		t.Fatalf("main-shaped row failed evidence verification: %v", err)
 	}
-	snapshot := Snapshot{BaseRoot: "base", labelKey: []byte("abcdef0123456789abcdef0123456789"), Messages: map[string]Message{message.Key: message}}
+	snapshot := teamEvidenceFixture(t, "evidence", entry)
 	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	ctx := context.Background()
+	if err := snapshot.ViewContext(ctx).FillModel(ctx, &model, true); err != nil {
+		t.Fatal(err)
+	}
 	var text, html bytes.Buffer
 	if err := WriteText(&text, model); err != nil {
 		t.Fatal(err)

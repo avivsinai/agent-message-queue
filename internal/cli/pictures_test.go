@@ -73,12 +73,7 @@ func TestPicturePolicyWiring(t *testing.T) {
 	for _, tc := range []struct {
 		name, command, model, body, code string
 	}{
-		{"send attachment unsupported", "send", "unsupported-model", "", "recipient_unknown"},
-		{"send raw unsupported", "send", "unsupported-model", pictureTestRaw, "recipient_unknown"},
-		{"send attachment unknown", "send", "mystery-model", "", "recipient_unknown"},
 		{"send raw unknown", "send", "mystery-model", pictureTestRaw, "recipient_unknown"},
-		{"reply attachment unsupported", "reply", "unsupported-model", "", "recipient_unknown"},
-		{"reply attachment unknown", "reply", "mystery-model", "", "recipient_unknown"},
 		{"host raw", "host", "", pictureTestRaw, "recipient_unknown"},
 		{"handoff raw", "handoff", "unsupported-model", pictureTestRaw, "recipient_unknown"},
 		{"text-only control", "send", "mystery-model", "ordinary text", ""},

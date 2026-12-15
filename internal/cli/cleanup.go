@@ -610,8 +610,7 @@ func parseByteSize(s string) (int64, error) {
 }
 
 // imageReference is the prompt line that hands a fetched remote file to an
-// agent. Retention keeps every historical form; strict policy parsing lives
-// in the picture package.
+// agent.
 var imageReference = regexp.MustCompile(`\[image: ([^\]\n]+)\]`)
 
 // historyMessageDirs are the mailbox directories that hold message files:
@@ -681,8 +680,8 @@ func referencedRemoteFiles(root string, open map[string]bool) (map[string]bool, 
 				if err != nil {
 					continue // kept as unparsable; it names nothing readable
 				}
-				for _, match := range imageReference.FindAllStringSubmatch(msg.Body, -1) {
-					names[filepath.Base(match[1])] = true
+				for _, m := range imageReference.FindAllStringSubmatch(msg.Body, -1) {
+					names[filepath.Base(m[1])] = true
 				}
 			}
 		}

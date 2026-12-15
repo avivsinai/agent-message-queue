@@ -70,15 +70,10 @@ func Validate(sourceRoot string, paths []string) ([]Picture, error) {
 		return nil, refuse("count", len(paths))
 	}
 	pictures := make([]Picture, 0, len(paths))
-	total := 0
 	for _, source := range paths {
 		data, err := readSource(sourceRoot, source)
 		if err != nil {
 			return nil, err
-		}
-		total += len(data)
-		if total > MaxMessageBytes {
-			return nil, refuse("total_size", len(paths))
 		}
 		mime := http.DetectContentType(data)
 		ext := ""

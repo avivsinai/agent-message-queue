@@ -54,6 +54,9 @@ func ContextCount(context map[string]any) int {
 // RedactBody removes local paths from public and phone projections while
 // preserving the fact that pictures exist.
 func RedactBody(body string) string {
+	if !strings.Contains(body, "[image: ") {
+		return body
+	}
 	return StoredReference.ReplaceAllString(body, "[picture attached]")
 }
 
