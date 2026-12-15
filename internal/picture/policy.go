@@ -59,8 +59,15 @@ func RedactBody(body string) string {
 
 // PublicContext removes picture references and digests from a public face.
 func PublicContext(context map[string]any) map[string]any {
-	if context == nil {
-		return nil
+	found := false
+	for key := range context {
+		if strings.EqualFold(key, ContextKey) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return context
 	}
 	out := maps.Clone(context)
 	for key := range out {
