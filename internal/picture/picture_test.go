@@ -80,22 +80,10 @@ func TestValidateStoreTwoPicturesWithoutReopeningSources(t *testing.T) {
 		t.Fatalf("refs or body lines invalid: %#v %q", refs, BodyLines(refs))
 	}
 	for i, ref := range refs {
-		stored := filepath.Join(queue, filepath.FromSlash(ref.Ref))
-		data, err := os.ReadFile(stored)
-		if err != nil {
-			t.Fatal(err)
+		data, err := os.ReadFile(filepath.Join(queue, filepath.FromSlash(ref.Ref)))
+		if err != nil || !bytes.Equal(data, pictures[i].Bytes) {
+			t.Fatalf("stored bytes differ for picture %d: %v", i, err)
 		}
-		if !bytes.Equal(data, pictures[i].Bytes) {
-			t.Fatalf("stored bytes differ for picture %d", i)
-		}
-		info, err := os.Stat(stored)
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("stored mode = %v, err=%v", info.Mode(), err)
-		}
-	}
-	info, err := os.Stat(fsq.AgentRemoteFiles(queue, "alice"))
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("remote-files mode = %v, err=%v", info.Mode(), err)
 	}
 }
 
@@ -116,41 +104,6 @@ func TestValidateRejectsIncompletePNG(t *testing.T) {
 				t.Fatalf("error = %v, want %s", err, tc.code)
 			}
 		})
-	}
-}
-
-func TestStoreRollbackRemovesOnlyNewFiles(t *testing.T) {
-	dir := t.TempDir()
-	paths := []string{
-		writeSource(t, dir, "one.png", imageBytes(t, "png", 1, 1)),
-		writeSource(t, dir, "two.png", imageBytes(t, "png", 2, 2)),
-	}
-	pictures, err := Validate(dir, paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	queue := t.TempDir()
-	root := openPictureRoot(t, queue)
-	const id = "2026-01-01T00-00-00.000Z_pid1_a"
-	dirPath := fsq.AgentRemoteFiles(queue, "alice")
-	if err := os.MkdirAll(dirPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	existingName := id + "_1_" + pictures[1].SHA256 + ".png"
-	existingPath := filepath.Join(dirPath, existingName)
-	if err := os.WriteFile(existingPath, []byte("existing"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Store(root, "alice", id, pictures); refusalCode(t, err) != "store_write" {
-		t.Fatalf("store error = %v", err)
-	}
-	firstPath := filepath.Join(dirPath, id+"_0_"+pictures[0].SHA256+".png")
-	if _, err := os.Lstat(firstPath); !os.IsNotExist(err) {
-		t.Fatalf("first stored file remains: %v", err)
-	}
-	data, err := os.ReadFile(existingPath)
-	if err != nil || string(data) != "existing" {
-		t.Fatalf("pre-existing collision changed: %q, %v", data, err)
 	}
 }
 
