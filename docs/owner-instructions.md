@@ -342,9 +342,11 @@ and journal. A generation-bound mode-0600 sidecar reattaches them only after
 the owner-proof check, so a non-owner reading an owner-generated snapshot gets
 no instruction rows in static HTML or JSON. An independent mode-0600 revision
 marks every quiet owner-state update. Live-view caching reloads when that
-revision changes, even at one snapshot generation and freshness stamp. The
-revision changes before the sidecar write, so a failed write leaves older rows
-ineligible. Shared history `derived.summary`
+revision changes, even at one snapshot generation and freshness stamp. An
+unchanged owner result keeps its revision. A pending revision precedes the
+sidecar write and the matching revision follows it, so readers cannot cache a
+new revision with old content. A failed write removes the revision and leaves
+older rows ineligible. Shared history `derived.summary`
 can retain capture words on main and in this version; that existing storage
 limit is unchanged. A missing, corrupt, or mismatched sidecar or revision is
 not-read evidence. The sidecar uses the same local OS-user trust

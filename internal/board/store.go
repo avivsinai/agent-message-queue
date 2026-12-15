@@ -1109,9 +1109,9 @@ func (s Store) write(state *Snapshot, data []byte, prev document) error {
 }
 
 func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh *passFreshness) error {
-	if err := s.publishOwnerInstructions(state); err != nil {
-		return err
-	}
+	// Owner state is optional for a new generation. Its generation check
+	// already keeps older rows off this publication.
+	_ = s.publishOwnerInstructions(state)
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}

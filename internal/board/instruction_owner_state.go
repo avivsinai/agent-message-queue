@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"reflect"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -64,8 +63,9 @@ func (s Store) OwnerInstructionStateRevision() (string, error) {
 
 // publishOwnerInstructions writes the owner state for state.Generation. Only
 // an owner-proof writer can read instructions, so only it writes them. The
-// revision changes before the sidecar. A failed sidecar write therefore leaves
-// the old document ineligible instead of resurrecting its rows.
+// A pending revision precedes the sidecar, and its matching revision follows
+// it. Readers never cache a new revision with the previous document. A failed
+// write removes the revision and leaves older rows ineligible.
 func (s Store) publishOwnerInstructions(state *Snapshot) error {
 	if ownerproof.GuardWrite(s.BaseRoot, thread.HumanHandle) != nil {
 		return nil
@@ -86,31 +86,50 @@ func (s Store) publishOwnerInstructions(state *Snapshot) error {
 		}
 		current, _ := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, ownerInstructionStateFile), ownerInstructionStateLimit)
 		var previous ownerInstructionState
-		if json.Unmarshal(current, &previous) == nil && previous.Schema == doc.Schema && previous.Generation == doc.Generation &&
-			previous.Read == doc.Read && reflect.DeepEqual(previous.Instructions, doc.Instructions) && reflect.DeepEqual(previous.Roots, doc.Roots) {
-			return nil
+		if revision, err := readOwnerInstructionRevision(s.Dir); err == nil && revision != "" && json.Unmarshal(current, &previous) == nil && previous.Revision == revision {
+			doc.Revision = revision
+			if same, err := json.Marshal(doc); err == nil && bytes.Equal(same, current) {
+				return nil
+			}
 		}
-		random := make([]byte, 16)
-		if _, err := rand.Read(random); err != nil {
+		newRevision := func() (string, error) {
+			random := make([]byte, 16)
+			if _, err := rand.Read(random); err != nil {
+				return "", err
+			}
+			return hex.EncodeToString(random), nil
+		}
+		pending, err := newRevision()
+		if err != nil {
 			return err
 		}
-		doc.Revision = hex.EncodeToString(random)
+		doc.Revision, err = newRevision()
+		if err != nil {
+			return err
+		}
 		data, err := json.Marshal(doc)
 		if err != nil || len(data) > ownerInstructionStateLimit {
 			log.Printf("amq-board: owner instruction state unavailable")
 			return errors.New("owner instruction state unavailable")
 		}
-		if _, err := s.writeFile(ownerInstructionRevisionFile, []byte(doc.Revision+"\n"), 0o600); err != nil {
-			log.Printf("amq-board: owner instruction state unavailable")
-			return err
+		if _, err := s.writeFile(ownerInstructionRevisionFile, []byte(pending+"\n"), 0o600); err != nil {
+			return s.ownerInstructionStateWriteError(err)
 		}
 		if _, err := s.writeFile(ownerInstructionStateFile, data, 0o600); err != nil {
-			log.Printf("amq-board: owner instruction state unavailable")
-			return err
+			return s.ownerInstructionStateWriteError(err)
+		}
+		if _, err := s.writeFile(ownerInstructionRevisionFile, []byte(doc.Revision+"\n"), 0o600); err != nil {
+			return s.ownerInstructionStateWriteError(err)
 		}
 		return nil
 	}
 	return nil
+}
+
+func (s Store) ownerInstructionStateWriteError(err error) error {
+	log.Printf("amq-board: owner instruction state unavailable")
+	_ = os.Remove(filepath.Join(s.Dir, ownerInstructionRevisionFile))
+	return err
 }
 
 func clearOwnerInstructions(state *Snapshot) {

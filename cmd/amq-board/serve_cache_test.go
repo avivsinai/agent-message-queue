@@ -226,7 +226,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	clock := func() time.Time { return now }
-	pass := func(read bool, held board.Snapshot, expectError bool) board.Snapshot {
+	pass := func(read bool, held board.Snapshot) board.Snapshot {
 		t.Helper()
 		amq := board.Result{Status: board.StatusOK}
 		if read {
@@ -236,41 +236,45 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		}
 		state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig(),
 			Results: []board.NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}}}, held, clock)
-		if (err != nil) != expectError {
-			t.Fatalf("quiet pass error = %v, want error = %v", err, expectError)
+		if err != nil {
+			t.Fatal(err)
 		}
 		return state
 	}
 	cache := &serveSnapshot{store: &store, now: clock}
-	build := serveBuilder(cache, clock, t.Logf, func() { t.Fatal("unexpected stop") })
-	cfg := board.DefaultFileConfig()
+	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: clock, Ctx: t.Context(),
+		Logf: func(string, ...any) {}, Build: serveBuilder(cache, clock, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
+	l.ReadRequests()
+	h := l.Handler("token", "host")
 	assertRows := func(wantRead bool, want int) {
 		t.Helper()
-		model := build(t.Context(), cfg, false)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
+		var model board.Model
+		if err := json.Unmarshal(w.Body.Bytes(), &model); err != nil {
+			t.Fatal(err)
+		}
 		if model.InstructionsRead != wantRead || len(model.Instructions) != want {
 			t.Fatalf("cached owner instructions = read %v rows %d, want %v %d", model.InstructionsRead, len(model.Instructions), wantRead, want)
 		}
 	}
-	first := pass(true, initial, false)
+	first := pass(true, initial)
+	l.Refresh(t.Context(), false)
 	assertRows(true, 1)
-	failed := pass(false, first, false)
+	failed := pass(false, first)
 	if failed.Generation != first.Generation {
 		t.Fatalf("quiet owner update advanced generation %d to %d", first.Generation, failed.Generation)
 	}
 	assertRows(false, 0)
-	populated := pass(true, failed, false)
+	_ = pass(true, failed)
 	assertRows(true, 1)
 
-	// The revision must invalidate the cached rows even when the following
-	// sidecar replacement fails. The directory makes that write fail closed.
-	sidecar := filepath.Join(store.Dir, "owner-instructions.json")
-	if err := os.Remove(sidecar); err != nil {
+	// This is the exact disk state a failed sidecar write leaves: a fresh
+	// revision over the old populated document. Both ready and attach must
+	// reject it instead of serving or resurrecting the old owner words.
+	if err := os.WriteFile(filepath.Join(store.Dir, "owner-instructions-revision.json"), []byte("ffeeddccbbaa99887766554433221100\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(sidecar, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pass(false, populated, true)
 	assertRows(false, 0)
 }
 
