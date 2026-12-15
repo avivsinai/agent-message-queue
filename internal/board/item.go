@@ -433,6 +433,8 @@ type Result struct {
 	UnboundClaudeLists []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
 	Namespace          string                 `json:"namespace,omitempty"`
 	Items              []Item
+	Instructions       []OwnerInstruction `json:"-"`
+	InstructionsRead   bool               `json:"-"`
 	Roster             []RosterEntry
 	AMQ                *AMQContext
 	Status             SourceStatus
@@ -472,11 +474,12 @@ type Runner interface {
 
 // Env is what a source may use.
 type Env struct {
-	Dir      string
-	Now      func() time.Time
-	Run      Runner
-	LookPath func(string) (string, error)
-	IsDir    func(string) bool
+	Dir                     string
+	HasInstructionLifecycle bool
+	Now                     func() time.Time
+	Run                     Runner
+	LookPath                func(string) (string, error)
+	IsDir                   func(string) bool
 	// LabelKey is the store-bound identity for public path references.
 	LabelKey []byte
 }

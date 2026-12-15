@@ -69,6 +69,9 @@ func (f fakeRunner) Run(_ context.Context, dir string, argv []string) ([]byte, e
 		}
 		return nil, err
 	}
+	if strings.HasPrefix(key, "amq instruction list ") && f.outputs[key] == "" {
+		return []byte("[]"), nil
+	}
 	if key == "bd --readonly --sandbox info --json" {
 		return fmt.Appendf(nil, `{"database_path":%q}`, f.beadsBackend()), nil
 	}

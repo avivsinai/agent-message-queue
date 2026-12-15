@@ -45,6 +45,7 @@ func init() {
 			Examples:    []string{"amq instruction show <message-id> --json --verify-owner"},
 			Handler:     runInstruction,
 			Children: []CommandInfo{
+				{Name: "list", Summary: "List all owner records and their lifecycle as JSON"},
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
 				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},

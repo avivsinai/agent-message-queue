@@ -108,14 +108,17 @@ type Model struct {
 	BaseRoot string `json:"-"`
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
-	Known       map[string]string    `json:"-"`
-	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
-	Redirects   map[string]string    `json:"redirects"`
-	Historical  []Card               `json:"historical"`
-	Schema      string               `json:"schema"`
-	Generation  uint64               `json:"generation,omitempty"`
-	PublishedAt time.Time            `json:"published_at,omitempty"`
-	ConfirmedAt time.Time            `json:"confirmed_at,omitzero"`
+	Known      map[string]string    `json:"-"`
+	Catalogue  []TaskCatalogueEntry `json:"catalogue"`
+	Redirects  map[string]string    `json:"redirects"`
+	Historical []Card               `json:"historical"`
+	Schema     string               `json:"schema"`
+	Generation uint64               `json:"generation,omitempty"`
+	// OverlayRevision changes when owner-only overlay content or its degraded
+	// state changes. It is an opaque hash, never overlay words.
+	OverlayRevision string    `json:"overlay_revision,omitempty"`
+	PublishedAt     time.Time `json:"published_at,omitempty"`
+	ConfirmedAt     time.Time `json:"confirmed_at,omitzero"`
 	// Stale says the confirmed publication is older than Config.LivenessWindow.
 	// They remain a valid historical view, not facts about the floor now.
 	Stale               bool   `json:"stale"`
@@ -152,6 +155,9 @@ type Model struct {
 	// named; the door_without_go rule drops exactly these.
 	AnsweredDoors map[string]bool `json:"-"`
 	withdrawnPRs  map[string]bool
+	// Instructions are promoted owner records and their read-only lifecycle.
+	Instructions     []OwnerInstruction `json:"instructions"`
+	InstructionsRead bool               `json:"instructions_read"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way
@@ -446,15 +452,16 @@ func hasLaunchEvidence(session SessionInfo, conversations []Conversation) bool {
 // Build turns source results into the board model.
 func Build(in Input) Model {
 	m := Model{
-		Schema:      Schema,
-		GeneratedAt: in.Now.UTC(),
-		Known:       in.Known,
-		Version:     in.Version,
-		Dir:         in.Dir,
-		Sessions:    []string{},
-		Asks:        []Ask{},
-		Gates:       []Gate{},
-		Roster:      []RosterSession{},
+		Schema:       Schema,
+		GeneratedAt:  in.Now.UTC(),
+		Known:        in.Known,
+		Version:      in.Version,
+		Dir:          in.Dir,
+		Sessions:     []string{},
+		Instructions: []OwnerInstruction{},
+		Asks:         []Ask{},
+		Gates:        []Gate{},
+		Roster:       []RosterSession{},
 	}
 	var amqCtx *AMQContext
 	var roster []RosterEntry
@@ -471,10 +478,15 @@ func Build(in Input) Model {
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {
 			amqStatus, amqDetail = r.Status, r.Detail
+			m.InstructionsRead = r.InstructionsRead
 			if r.AMQ != nil {
 				amqCtx = r.AMQ
 			}
 			roster = r.Roster
+		}
+		for _, instruction := range r.Instructions {
+			instruction.Overdue = ownerInstructionIsOverdue(instruction, in.Now)
+			m.Instructions = append(m.Instructions, instruction)
 		}
 		for _, it := range r.Items {
 			it.Source = nr.Name
