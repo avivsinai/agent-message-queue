@@ -246,6 +246,27 @@ exporting data or pausing the queue. For an explicit exception, repeat
 `--no-handoff SEAT` for base mailboxes or `--no-handoff session/NAME:SEAT`
 for child mailboxes on both plan and push. Pull accepts no waivers.
 
+To inspect the facts needed for one worker without selecting a family for
+transfer, use a seat preview:
+
+```sh
+amq-zap seat preview demo --seat child/builder --to hostb/builder \
+  --worktree trees/app --json
+```
+
+`--seat` selects a local mailbox. Qualify its session when necessary to
+resolve exactly one local root; `--to` is a separate remote host/agent alias.
+The worktree is its explicit, relative key in the committed `.amq/zap.json`.
+`--repo` is required when the scope has multiple repositories. A preview
+cannot widen to sibling worktrees.
+
+The report names the local seat and session, selected worktree and base
+commit, and the peer pinned in that local root. The pin proves the peer host
+only. It does not prove a remote workspace, remote mailbox or worker
+availability. This command does not probe the peer, create a transaction,
+export data, reserve a seat or close the queue. It has no retry, timeout or
+remote-dial options.
+
 On macOS and Linux, a current AMQ Remote login service can keep running
 on a separate queue. The [process scan](../../internal/zapprocess/writers.go)
 checks the supervisor and child against the user-owned `amq-remote` installed
