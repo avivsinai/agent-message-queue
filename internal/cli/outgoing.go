@@ -132,12 +132,19 @@ func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessa
 	})
 }
 
-func canonicalEvidenceRootPath(root *fsq.DeliveryRoot) (string, error) {
-	path, err := filepath.EvalSymlinks(root.Base())
-	if err != nil {
-		return "", fmt.Errorf("resolve owner evidence root %s: %w; re-run against the current root", root.Base(), err)
+// evidenceRootOrderKey orders locks by physical directory identity, the same
+// identity the dedupe uses, so every alias sorts the same in every process.
+// SHORTCUT: where identity is unavailable (Windows) it falls back to the
+// resolved path, then the raw path; bounded locks make a mismatched order a
+// busy retry. Use the volume serial and file index for the same guarantee.
+func evidenceRootOrderKey(root *fsq.DeliveryRoot) string {
+	if id, err := fsq.StableTreeIdentityInfo(root.FileInfo()); err == nil {
+		return "id:" + id
 	}
-	return path, nil
+	if path, err := filepath.EvalSymlinks(root.Base()); err == nil {
+		return "path:" + path
+	}
+	return "path:" + root.Base()
 }
 
 func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver func() error) error {
@@ -160,14 +167,12 @@ func deliverHandoffWithOwnerReferenceLock(first, second outgoingMessage, deliver
 		}
 		roots[index].refs = append(roots[index].refs, message.refs...)
 	}
-	for i := range roots {
-		path, err := canonicalEvidenceRootPath(roots[i].root)
-		if err != nil {
-			return err
+	if len(roots) > 1 {
+		for i := range roots {
+			roots[i].path = evidenceRootOrderKey(roots[i].root)
 		}
-		roots[i].path = path
+		slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
 	}
-	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
 	var deliverAt func(int) error
 	deliverAt = func(index int) error {
 		if index == len(roots) {
@@ -206,14 +211,12 @@ func withOwnerSendEvidenceLocks(m outgoingMessage, send func() error) error {
 	if m.deliveryFS != nil && slices.Contains(m.recipients, thread.HumanHandle) {
 		add(m.deliveryFS, m.refs, false)
 	}
-	for i := range roots {
-		path, err := canonicalEvidenceRootPath(roots[i].root)
-		if err != nil {
-			return err
+	if len(roots) > 1 {
+		for i := range roots {
+			roots[i].path = evidenceRootOrderKey(roots[i].root)
 		}
-		roots[i].path = path
+		slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
 	}
-	slices.SortFunc(roots, func(a, b evidenceRoot) int { return strings.Compare(a.path, b.path) })
 	var lockAt func(int) error
 	lockAt = func(index int) error {
 		if index == len(roots) {
