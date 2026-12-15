@@ -366,6 +366,7 @@ const maxPromptHookInputBytes = 4 << 20
 // PromptHookInput is what the prompt hook reads from its input.
 type PromptHookInput struct {
 	SessionID string
+	Harness   string
 	Mode      string
 	// Words are the unmodified native prompt. They are evidence only when the
 	// endpoint also verifies the live terminal described by the same report.

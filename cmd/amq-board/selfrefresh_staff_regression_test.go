@@ -161,29 +161,39 @@ func TestShutdownDeadlineReturnsToServingWithoutArmOrReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	admitted := newServeAdmissions()
-	states := make(chan http.ConnState, 4)
-	server := &http.Server{ConnState: func(_ net.Conn, state http.ConnState) { states <- state }}
+	entered, release := make(chan struct{}), make(chan struct{})
+	oldServer := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	})}
+	server := oldServer
+	var conn net.Conn
+	t.Cleanup(func() {
+		close(release)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		_ = oldServer.Close()
+	})
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ln) }()
-	conn, err := net.Dial("tcp", ln.Addr().String())
+	go func() { done <- oldServer.Serve(ln) }()
+	conn, err = net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.Write([]byte("POST / HTTP/1.1\r\nHost: board\r\nContent-Length: 100\r\n\r\n")); err != nil {
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: board\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		select {
-		case state := <-states:
-			if state == http.StateActive {
-				goto admittedConnection
-			}
-		case <-time.After(time.Second):
-			t.Fatal("partial request did not become active")
-		}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("handler did not start")
 	}
-admittedConnection:
+	// Bypass the application admission wrapper in this fixture so the live
+	// handler blocks http.Server.Shutdown, not the earlier admission drain.
+	if got := admitted.count(); got != 0 {
+		t.Fatalf("admissions = %d, want 0", got)
+	}
 	ctrl := &recordingRefreshController{}
 	next, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &server, ln: ln, admitted: admitted,
@@ -200,5 +210,4 @@ admittedConnection:
 	if len(ctrl.arms) != 0 || ctrl.replaces != 0 {
 		t.Fatalf("timed out Shutdown reached Arm=%d Replace=%d", len(ctrl.arms), ctrl.replaces)
 	}
-	_ = server.Close()
 }

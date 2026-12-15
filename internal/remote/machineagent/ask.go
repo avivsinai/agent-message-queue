@@ -77,6 +77,7 @@ type askState struct {
 	mu              sync.Mutex
 	edits           map[string]mirrorBackoff
 	roots           map[string]askQuiet
+	headers         map[string]askHeaders
 	pruneAt         time.Time
 	tombstoneFailed map[string]bool // ask record path -> failure already logged
 }
@@ -84,6 +85,44 @@ type askState struct {
 type askQuiet struct {
 	dirs  map[string]fsq.FileVersion
 	until time.Time
+}
+
+type askHeaders struct {
+	headers map[string]thread.CachedHeader
+}
+
+// Header returns the last settled header read for path. collectAll validates
+// its complete file version again before reusing it; this cache is advisory.
+func (c askHeaders) Header(path string) (thread.CachedHeader, bool) {
+	header, ok := c.headers[path]
+	return header, ok
+}
+
+// remember retains successful reads for the next reconciliation of this root.
+// A busy mailbox otherwise reopens every in-window header after each change.
+func (c *askHeaders) remember(scan thread.ScanResult, root string) {
+	c.headers = make(map[string]thread.CachedHeader, len(scan.Entries))
+	for _, entry := range scan.Entries {
+		if len(entry.Occurrences) == 0 {
+			continue
+		}
+		occurrence := entry.Occurrences[0]
+		if !occurrence.Version.Fields().Exists {
+			continue
+		}
+		path, err := filepath.Rel(root, occurrence.Path)
+		if err != nil {
+			continue
+		}
+		c.headers[filepath.ToSlash(path)] = thread.CachedHeader{Header: format.Header{
+			ID: entry.ID, From: entry.From, To: entry.To,
+			Thread: entry.Thread, Subject: entry.Subject, Created: entry.Created,
+			Priority: entry.Priority, Kind: entry.Kind, Labels: entry.Labels, Refs: entry.Refs,
+			ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject,
+			ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, Notify: entry.Notify,
+			ContextError: entry.ContextError,
+		}, Version: occurrence.Version}
+	}
 }
 
 func (s *Agent) askLead() bool { return s.workerLead("ask", &s.asks.release) }
@@ -103,9 +142,13 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 	if s.asks.roots == nil {
 		s.asks.roots = map[string]askQuiet{}
 	}
-	for root := range s.asks.roots {
+	if s.asks.headers == nil {
+		s.asks.headers = map[string]askHeaders{}
+	}
+	for root := range s.asks.headers {
 		if _, ok := targets[root]; !ok {
 			delete(s.asks.roots, root)
+			delete(s.asks.headers, root)
 		}
 	}
 	p.watch = s.sessionWatch()
@@ -122,7 +165,8 @@ func (s *Agent) askTick(now time.Time) (p pace) {
 			continue
 		}
 		delete(s.asks.roots, root)
-		settled := s.scanAsks(root, group, now)
+		cache := s.asks.headers[root]
+		settled := s.scanAsks(root, group, now, cache)
 		if settled && stable {
 			if after, ok := askVersions(dirs, time.Now()); ok && maps.Equal(before, after) {
 				until := now.Add(sessionViewReconcile)
@@ -152,14 +196,22 @@ func askVersions(dirs []string, now time.Time) (map[string]fsq.FileVersion, bool
 	return versions, true
 }
 
-func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time) bool {
+func collectAskHeaders(root string, now time.Time, cache thread.HeaderCache) (thread.ScanResult, error) {
 	cutoff := now.Add(-thread.DefaultObligationMaxAge)
-	roots := []thread.ScanRoot{{Root: root}}
-	scan, err := thread.CollectAll(roots, cutoff, nil, func(string, error) error { return nil })
+	roots := []thread.ScanRoot{{Root: root, CountReads: true}}
+	return thread.CollectAllCached(roots, cutoff, cache, func(string, error) error { return nil })
+}
+
+func (s *Agent) scanAsks(root string, targets []dialogTarget, now time.Time, cache thread.HeaderCache) bool {
+	scan, err := collectAskHeaders(root, now, cache)
 	if err != nil {
 		return false
 	}
-	obligations := thread.ReduceObligations(roots, scan.Entries, cutoff, nil).Obligations
+	if q, ok := cache.(askHeaders); ok {
+		q.remember(scan, root)
+		s.asks.headers[root] = q
+	}
+	obligations := thread.ReduceObligations([]thread.ScanRoot{{Root: root}}, scan.Entries, now.Add(-thread.DefaultObligationMaxAge), nil).Obligations
 	settled := true
 	for _, t := range targets {
 		byID := map[string]*thread.Obligation{}
