@@ -76,7 +76,7 @@ func (s Store) readRawPublication() (rawPublication, error) {
 // checkPending runs under the publication lock before either hashing or reading.
 func (s Store) checkPending() error {
 	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
-		return errors.New("board publication interrupted; recovery required")
+		return errors.New(publicationInterruptedMessage)
 	}
 	return nil
 }
