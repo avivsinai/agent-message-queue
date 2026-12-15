@@ -867,8 +867,8 @@ func forge(words []string) []match {
 	}
 	target := strings.Join(words[:min(3, len(words))], " ")
 	unit, noun := words[0], words[1]
-	if unit == "gh" {
-		// gh accepts inherited repository flags before the command group.
+	if unit == "gh" || unit == "glab" {
+		// Both forge CLIs accept inherited repository flags before the command group.
 		lead := 1
 		for lead < len(words) && (words[lead] == "-R" || words[lead] == "--repo" ||
 			strings.HasPrefix(words[lead], "-R") || strings.HasPrefix(words[lead], "--repo=")) {
@@ -877,8 +877,13 @@ func forge(words []string) []match {
 			}
 			lead++
 		}
-		if lead > 1 && lead < len(words) && words[lead] == "pr" {
-			if out := forge(slices.Concat([]string{"gh", "pr"}, words[1:lead], words[lead+1:])); slices.ContainsFunc(out, func(item match) bool { return item.pullRequest != nil }) {
+		group := "pr"
+		if unit == "glab" {
+			group = "mr"
+		}
+		if lead > 1 && lead < len(words) && words[lead] == group {
+			out := forge(slices.Concat([]string{unit, group}, words[1:lead], words[lead+1:]))
+			if slices.ContainsFunc(out, func(item match) bool { return item.pullRequest != nil || item.action == "mr_merge" }) {
 				return out
 			}
 			return []match{{action: "repository_routing_change", target: target}}
