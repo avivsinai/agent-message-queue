@@ -3,18 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
@@ -194,6 +198,314 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	if m := get(); hasDegradedBoardSource(m) {
 		t.Fatal("degraded bytes remained cached after the publication recovered")
 	}
+}
+
+func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
+	for _, name := range []string{"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_SESSION",
+		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	entry := thread.Entry{ID: "public-request", Thread: "review", From: "worker", To: []string{"user"}, Kind: "review_request",
+		Subject: "Review public work", Body: "Keep public facts visible.", Created: now.Add(-time.Minute).Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+	publicMessage := board.MessageFromEntry(base, base, "", entry, digest)
+	evidencePath := filepath.Join(store.Dir, "evidence", digest+".json")
+	clock := func() time.Time { return now }
+	pass := func(read bool, held board.Snapshot) board.Snapshot {
+		t.Helper()
+		amq := board.Result{Status: board.StatusOK}
+		if read {
+			amq.InstructionsRead = true
+			amq.Instructions = []board.OwnerInstruction{{ID: "quiet-live-order", Root: base, Type: "instruction", State: "open",
+				Created: now.Format(time.RFC3339Nano), Words: "Quiet live owner wording."}}
+		}
+		state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig(),
+			Results: []board.NamedResult{{Name: "amq", Result: amq}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}},
+			Messages: []board.Message{publicMessage}, Evidence: [][]byte{raw}}, held, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	cache := &serveSnapshot{store: &store, now: clock}
+	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: clock, Ctx: t.Context(),
+		Logf: func(string, ...any) {}, Build: serveBuilder(cache, clock, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
+	l.ReadRequests()
+	h := l.Handler("token", "host")
+	lastOverlay := ""
+	overlayMustChange := true
+	assertRows := func(wantRead bool, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://host/token/model.json", nil))
+		var model board.Model
+		if err := json.Unmarshal(w.Body.Bytes(), &model); err != nil {
+			t.Fatal(err)
+		}
+		if model.InstructionsRead != wantRead || len(model.Instructions) != want {
+			t.Fatalf("cached owner instructions = read %v rows %d, want %v %d", model.InstructionsRead, len(model.Instructions), wantRead, want)
+		}
+		if len(model.Requests.Recent)+len(model.Requests.Older)+len(model.Requests.Undated) == 0 {
+			t.Fatal("degraded owner state dropped public request facts")
+		}
+		if overlayMustChange && model.OverlayRevision == lastOverlay {
+			t.Fatalf("owner state changed without an overlay revision: %q", model.OverlayRevision)
+		}
+		lastOverlay = model.OverlayRevision
+	}
+	first := pass(true, initial)
+	l.Refresh(t.Context(), false)
+	assertRows(true, 1)
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, httptest.NewRequest("GET", "http://host/token/", nil))
+	const modelOpen = `<script type="application/json" id="model">`
+	start := strings.Index(page.Body.String(), modelOpen)
+	if start < 0 {
+		t.Fatal("rendered page has no embedded model")
+	}
+	end := strings.Index(page.Body.String()[start:], "</script>")
+	if end < 0 {
+		t.Fatal("rendered page has no embedded model terminator")
+	}
+	var embedded struct {
+		Overlay string `json:"overlay_revision"`
+	}
+	if err := json.Unmarshal(page.Body.Bytes()[start+len(modelOpen):start+end], &embedded); err != nil {
+		t.Fatal(err)
+	}
+	pane := httptest.NewRecorder()
+	h.ServeHTTP(pane, httptest.NewRequest("GET", "http://host/token/pane.json", nil))
+	var paneModel board.PaneModel
+	if err := json.Unmarshal(pane.Body.Bytes(), &paneModel); err != nil {
+		t.Fatal(err)
+	}
+	if embedded.Overlay == "" || embedded.Overlay != paneModel.OverlayRevision {
+		t.Fatalf("embedded overlay %q != pane overlay %q", embedded.Overlay, paneModel.OverlayRevision)
+	}
+	failed := pass(false, first)
+	if failed.Generation != first.Generation {
+		t.Fatalf("quiet owner update advanced generation %d to %d", first.Generation, failed.Generation)
+	}
+	assertRows(false, 0)
+	populated := pass(true, failed)
+	assertRows(true, 1)
+
+	// A degraded reload must not project the cached owner rows. Exercise both
+	// an interrupted publication and a non-regular journal before the GET,
+	// then recover each in the same clock bucket.
+	unavailable := populated
+	for i, failure := range []string{"non-regular-journal", "write-pending"} {
+		if i > 0 {
+			populated = pass(true, unavailable)
+			assertRows(true, 1)
+		}
+		unavailable = pass(false, populated)
+		writePending := filepath.Join(store.Dir, "write-pending")
+		journal := filepath.Join(store.Dir, "journal.jsonl")
+		switch failure {
+		case "write-pending":
+			if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		case "non-regular-journal":
+			if _, err := os.Stat(journal); os.IsNotExist(err) {
+				if err := os.WriteFile(journal, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(journal, journal+".regular"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(journal, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertRows(false, 0)
+		switch failure {
+		case "write-pending":
+			if err := os.Remove(writePending); err != nil {
+				t.Fatal(err)
+			}
+		case "non-regular-journal":
+			if err := os.Remove(journal); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(journal+".regular", journal); err != nil {
+				t.Fatal(err)
+			}
+			unavailable, err = store.ReadPublication(t.Context(), unavailable)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertRows(false, 0)
+	}
+	populated = pass(true, unavailable)
+	assertRows(true, 1)
+
+	// A valid revision never validates a lost or damaged sidecar. Every shape
+	// must clear private rows and recover after repair, without following a
+	// symlink or reading an oversized document.
+	for _, shape := range []string{"deleted", "mode000", "directory", "truncated", "oversized", "other-revision", "symlink"} {
+		if runtime.GOOS == "windows" && (shape == "mode000" || shape == "symlink") {
+			continue
+		}
+		sidecarPath := filepath.Join(store.Dir, "owner-instructions.json")
+		sidecarData, err := os.ReadFile(sidecarPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revisionPath := filepath.Join(store.Dir, "owner-instructions-revision.json")
+		revisionBefore, err := os.ReadFile(revisionPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch shape {
+		case "deleted":
+			err = os.Remove(sidecarPath)
+		case "mode000":
+			err = os.Chmod(sidecarPath, 0)
+		case "directory":
+			if err = os.Remove(sidecarPath); err == nil {
+				err = os.Mkdir(sidecarPath, 0o700)
+			}
+		case "truncated":
+			err = os.WriteFile(sidecarPath, sidecarData[:len(sidecarData)/2], 0o600)
+		case "oversized":
+			err = os.WriteFile(sidecarPath, append(sidecarData, []byte(strings.Repeat(" ", 16<<20))...), 0o600)
+		case "other-revision":
+			var doc map[string]any
+			if err = json.Unmarshal(sidecarData, &doc); err == nil {
+				doc["revision"] = "00112233445566778899aabbccddeeff"
+				var changed []byte
+				changed, err = json.Marshal(doc)
+				if err == nil {
+					err = os.WriteFile(sidecarPath, changed, 0o600)
+				}
+			}
+		case "symlink":
+			if err = os.Rename(sidecarPath, sidecarPath+".real"); err == nil {
+				err = os.Symlink(sidecarPath+".real", sidecarPath)
+			}
+		}
+		if err != nil {
+			t.Fatalf("%s setup: %v", shape, err)
+		}
+		if revisionAfter, err := os.ReadFile(revisionPath); err != nil || !bytes.Equal(revisionBefore, revisionAfter) {
+			t.Fatalf("%s changed the revision: %q -> %q (%v)", shape, revisionBefore, revisionAfter, err)
+		}
+		assertRows(false, 0)
+		now = now.Add(time.Minute)
+		overlayMustChange = false
+		assertRows(false, 0)
+		overlayMustChange = true
+		switch shape {
+		case "deleted", "truncated", "oversized", "other-revision":
+			err = os.WriteFile(sidecarPath, sidecarData, 0o600)
+		case "mode000":
+			err = os.Chmod(sidecarPath, 0o600)
+		case "directory":
+			if err = os.Remove(sidecarPath); err == nil {
+				err = os.WriteFile(sidecarPath, sidecarData, 0o600)
+			}
+		case "symlink":
+			if err = os.Remove(sidecarPath); err == nil {
+				err = os.Rename(sidecarPath+".real", sidecarPath)
+			}
+		}
+		if err != nil {
+			t.Fatalf("%s repair: %v", shape, err)
+		}
+		assertRows(true, 1)
+	}
+
+	// A revision change plus a FillModel error must not restore cached rows.
+	unavailable = pass(false, populated)
+	if err := os.WriteFile(evidencePath, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+	if err := os.WriteFile(evidencePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+	populated = pass(true, unavailable)
+	assertRows(true, 1)
+
+	// The same loss at one revision must invalidate the cache before
+	// FillModel runs. Repair both the sidecar and public evidence in place.
+	sidecarPath := filepath.Join(store.Dir, "owner-instructions.json")
+	sidecarData, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(sidecarPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(evidencePath, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+	if err := os.WriteFile(sidecarPath, sidecarData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(evidencePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(true, 1)
+
+	// This is the exact disk state a failed sidecar write leaves: a fresh
+	// revision over the old populated document. Both ready and attach must
+	// reject it instead of serving or resurrecting the old owner words.
+	if err := os.WriteFile(filepath.Join(store.Dir, "owner-instructions-revision.json"), []byte("ffeeddccbbaa99887766554433221100\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertRows(false, 0)
+
+	// A failed sidecar write keeps the rows unavailable without stopping the
+	// quiet pass, so the board's freshness stamp still advances.
+	sidecar := filepath.Join(store.Dir, "owner-instructions.json")
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sidecar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	pass(true, populated)
+	if stamped := store.Freshness().At; !stamped.Equal(now) {
+		t.Fatalf("quiet pass with a failed owner-state write stamped %v, want %v", stamped, now)
+	}
+	assertRows(false, 0)
 }
 
 func hasDegradedBoardSource(m board.Model) bool {

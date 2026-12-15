@@ -14,15 +14,16 @@ import (
 type ProblemKind string
 
 const (
-	ProblemSeatStalled    ProblemKind = "seat_stalled"
-	ProblemSeatAtLimit    ProblemKind = "seat_at_limit"
-	ProblemAccountNearCap ProblemKind = "account_near_cap"
-	ProblemReadyNotBegun  ProblemKind = "ready_not_started"
-	ProblemNotWorked      ProblemKind = "in_progress_not_worked"
-	ProblemReplyOverdue   ProblemKind = "reply_overdue"
-	ProblemNewsOverdue    ProblemKind = "news_overdue"
-	ProblemBoardStale     ProblemKind = "board_stale"
-	ProblemSourceFailed   ProblemKind = "source_failed"
+	ProblemSeatStalled        ProblemKind = "seat_stalled"
+	ProblemSeatAtLimit        ProblemKind = "seat_at_limit"
+	ProblemAccountNearCap     ProblemKind = "account_near_cap"
+	ProblemReadyNotBegun      ProblemKind = "ready_not_started"
+	ProblemNotWorked          ProblemKind = "in_progress_not_worked"
+	ProblemReplyOverdue       ProblemKind = "reply_overdue"
+	ProblemNewsOverdue        ProblemKind = "news_overdue"
+	ProblemInstructionOverdue ProblemKind = "instruction_overdue"
+	ProblemBoardStale         ProblemKind = "board_stale"
+	ProblemSourceFailed       ProblemKind = "source_failed"
 	// ProblemDecisionWithoutOptions: a decision task waits on the owner and
 	// no question carries its options, so the owner cannot decide. The
 	// notifier tells the lead once per task.
@@ -112,7 +113,7 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.CardID)
 	case ProblemPRReviewRounds:
 		parts = append(parts, p.Session, p.Request, p.CardID, fmt.Sprint(p.Rounds))
-	case ProblemReplyOverdue, ProblemNewsOverdue:
+	case ProblemReplyOverdue, ProblemNewsOverdue, ProblemInstructionOverdue:
 		parts = append(parts, p.Request)
 	case ProblemSeatWakeDead:
 		// One incident per affected handle set: a fleet-wide drop notifies
@@ -529,6 +530,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		}
 	}
 	problems = append(problems, mergedReviewProblems(m)...)
+	problems = append(problems, ownerInstructionProblems(m, now)...)
 	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
@@ -571,7 +573,7 @@ func problemSeverity(k ProblemKind) int {
 		return 13
 	case ProblemPRCIFailed:
 		return 14
-	case ProblemReplyOverdue:
+	case ProblemReplyOverdue, ProblemInstructionOverdue:
 		return 15
 	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead, ProblemMergedPRReviewOpen:
 		return 16
