@@ -38,13 +38,13 @@ type TeamViewPage struct {
 }
 
 type TeamSessionPage struct {
-	Session         string           `json:"session"`
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	Repo            string           `json:"repo,omitempty"`
-	Created         string           `json:"created,omitempty"`
-	RecordReadError bool             `json:"record_read_error,omitempty"`
-	RecordReadNote  string           `json:"-"`
+	Session         string `json:"session"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Repo            string `json:"repo,omitempty"`
+	Created         string `json:"created,omitempty"`
+	RecordReadError bool   `json:"record_read_error,omitempty"`
+	recordReadNote  string
 	QuestionErrors  []string         `json:"question_errors,omitempty"`
 	ThreadErrors    []string         `json:"thread_errors,omitempty"`
 	PresenceErrors  []string         `json:"presence_errors,omitempty"`
@@ -62,12 +62,12 @@ type TeamSessionPage struct {
 }
 
 type teamAgentFace struct {
-	Handle        string                 `json:"handle"`
-	Role          string                 `json:"role"`
-	RoleLabel     string                 `json:"-"`
-	Directory     string                 `json:"cwd"`
-	Model         string                 `json:"model"`
-	ModelDisplay  string                 `json:"-"`
+	Handle        string `json:"handle"`
+	Role          string `json:"role"`
+	RoleLabel     string `json:"-"`
+	Directory     string `json:"cwd"`
+	Model         string `json:"model"`
+	modelDisplay  string
 	Harness       string                 `json:"harness,omitempty"`
 	State         string                 `json:"state"`
 	StateWord     string                 `json:"-"`
@@ -196,7 +196,7 @@ func teamAgentStateWord(agent teamAgentFace) string {
 }
 
 func teamRoleLine(agent teamAgentFace) string {
-	label := agent.ModelDisplay
+	label := agent.modelDisplay
 	if label == "" && agent.Model != "" {
 		label = modelLabelText(agent.Model)
 	}
@@ -226,6 +226,13 @@ func teamAskLine(questions []TeamOwnerQuestion) string {
 	return line
 }
 
+func (page TeamSessionPage) RecordFallbackNote() string {
+	if page.recordReadNote != "" {
+		return page.recordReadNote
+	}
+	return "record unreadable."
+}
+
 func writeTeam(b *strings.Builder, view TeamViewPage) {
 	view.Sessions = openTeamSessions(view.Sessions)
 	b.WriteString("\n== Team ==\n")
@@ -241,11 +248,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
 		if session.RecordReadError {
-			note := session.RecordReadNote
-			if note == "" {
-				note = "record unreadable."
-			}
-			b.WriteString("  " + clean(note) + "\n")
+			b.WriteString("  " + clean(session.RecordFallbackNote()) + "\n")
 		}
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
 		for _, detail := range session.QuestionErrors {

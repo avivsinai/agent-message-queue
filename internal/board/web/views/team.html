@@ -35,7 +35,7 @@
         <span class="session-launch-result" role="status" aria-live="polite"></span>
       {{end}}
     </div>{{end}}
-    {{if $team.RecordReadError}}<p class="read-error" data-team-record-error>{{if $team.RecordReadNote}}{{$team.RecordReadNote}}{{else}}record unreadable.{{end}}</p>{{end}}
+    {{if $team.RecordReadError}}<p class="read-error" data-team-record-error>{{$team.RecordFallbackNote}}</p>{{end}}
     {{range $team.QuestionErrors}}<p class="read-error">Questions: {{.}}.</p>{{end}}
     {{range $team.ThreadErrors}}<p class="org-warn">Some messages were not read: {{.}}.</p>{{end}}
     {{range $team.PresenceErrors}}<p class="org-warn">On and off are unknown: {{.}}.</p>{{end}}

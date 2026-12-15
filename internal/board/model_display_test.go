@@ -37,8 +37,8 @@ func TestDeclaredModelLabelRules(t *testing.T) {
 				Model: test.declared, ObservedModel: test.observed,
 			}}}
 			updateSeatModelLabels(&page)
-			if got := page.Agents[0].ModelDisplay; got != test.want {
-				t.Fatalf("ModelDisplay = %q, want %q", got, test.want)
+			if got := page.Agents[0].modelDisplay; got != test.want {
+				t.Fatalf("modelDisplay = %q, want %q", got, test.want)
 			}
 		})
 	}
@@ -57,12 +57,12 @@ func TestModelLabelTextIsCleanAndRuneSafe(t *testing.T) {
 func TestDeclaredModelLabelSharesTextFaces(t *testing.T) {
 	observed := &ObservedModel{Model: "sonnet"}
 	label := DeclaredModelLabel("opus", observed)
-	coder := CoderRow{ModelAlias: "opus", ModelDisplay: label, ObservedModel: observed}
+	coder := CoderRow{ModelAlias: "opus", modelDisplay: label, ObservedModel: observed}
 	if got := coderModelText(coder); !strings.Contains(got, "opus requested · running sonnet") {
 		t.Fatalf("coder text = %q", got)
 	}
 	for _, role := range []string{"lead", "coder", "consultant"} {
-		agent := teamAgentFace{Role: role, RoleLabel: teamRoleLabel(role), Model: "opus", ModelDisplay: label}
+		agent := teamAgentFace{Role: role, RoleLabel: teamRoleLabel(role), Model: "opus", modelDisplay: label}
 		if got := teamRoleLine(agent); !strings.Contains(got, "opus requested · running sonnet") {
 			t.Fatalf("%s role line = %q", role, got)
 		}
@@ -83,8 +83,8 @@ func TestTeamDeclaredModelLabelsCleanEverySeatWithoutDerivedJSON(t *testing.T) {
 	(Snapshot{BaseRoot: t.TempDir()}).fillTeam(&model)
 	expected := modelLabelText(hostile) + " requested · not yet reported"
 	for _, agent := range model.TeamPage.Sessions[0].Agents {
-		if agent.ModelDisplay != expected {
-			t.Errorf("%s display = %q, want %q", agent.Handle, agent.ModelDisplay, expected)
+		if agent.modelDisplay != expected {
+			t.Errorf("%s display = %q, want %q", agent.Handle, agent.modelDisplay, expected)
 		}
 		if agent.Model != hostile {
 			t.Errorf("%s raw declaration changed", agent.Handle)
@@ -148,15 +148,15 @@ func TestUnreadableTeamRecordUsesPlainRosterFallbackWithoutDerivedJSON(t *testin
 	snapshot.prepareCoders(&model)
 	snapshot.fillTeam(&model)
 	session := model.TeamPage.Sessions[0]
-	if !session.RecordReadError || session.RecordReadNote != teamRecordFallbackNote {
+	if !session.RecordReadError || session.recordReadNote != teamRecordFallbackNote {
 		t.Fatalf("Team read note = %+v", session)
 	}
 	for _, agent := range session.Agents {
-		if agent.Model != rosterModel || agent.ObservedModel == nil || agent.ModelDisplay != modelLabelText(rosterModel) {
+		if agent.Model != rosterModel || agent.ObservedModel == nil || agent.modelDisplay != modelLabelText(rosterModel) {
 			t.Errorf("Team fallback for %s = %+v", agent.Handle, agent)
 		}
 	}
-	if model.Coders == nil || len(model.Coders.Rows) != 1 || model.Coders.Rows[0].ModelDisplay != modelLabelText(rosterModel) {
+	if model.Coders == nil || len(model.Coders.Rows) != 1 || model.Coders.Rows[0].modelDisplay != modelLabelText(rosterModel) {
 		t.Fatalf("Coders fallback = %+v", model.Coders)
 	}
 	var html bytes.Buffer

@@ -25,12 +25,12 @@ type CodersView struct {
 }
 
 type CoderRow struct {
-	Session       string         `json:"session"`
-	Handle        string         `json:"handle"`
-	Role          string         `json:"role,omitempty"`
-	Cwd           string         `json:"cwd,omitempty"`
-	ModelAlias    string         `json:"model"`
-	ModelDisplay  string         `json:"-"`
+	Session       string `json:"session"`
+	Handle        string `json:"handle"`
+	Role          string `json:"role,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	ModelAlias    string `json:"model"`
+	modelDisplay  string
 	ModelIDs      []string       `json:"model_ids"`
 	ObservedModel *ObservedModel `json:"observed_model,omitempty"`
 	ModelChoices  []string       `json:"model_choices"`
@@ -183,11 +183,15 @@ func coderText(value string) string {
 	return clean(value)
 }
 
-func coderModelText(row CoderRow) string {
-	alias := row.ModelDisplay
-	if alias == "" {
-		alias = row.ModelAlias
+func (row CoderRow) ModelLabel() string {
+	if row.modelDisplay != "" {
+		return row.modelDisplay
 	}
+	return row.ModelAlias
+}
+
+func coderModelText(row CoderRow) string {
+	alias := row.ModelLabel()
 	if strings.TrimSpace(alias) == "" {
 		alias = coderNotSet
 	}
@@ -260,14 +264,14 @@ func (s Snapshot) prepareCoders(m *Model) {
 		}
 		record, recorded := records[row.Session]
 		if recordErr != nil || recorded && record.unreadable {
-			row.ModelDisplay = modelLabelText(row.ModelAlias)
-			if row.ModelDisplay == "" && row.ObservedModel != nil {
-				row.ModelDisplay = modelLabelText(row.ObservedModel.Model)
+			row.modelDisplay = modelLabelText(row.ModelAlias)
+			if row.modelDisplay == "" && row.ObservedModel != nil {
+				row.modelDisplay = modelLabelText(row.ObservedModel.Model)
 			}
 			recordFallback = true
 			continue
 		}
-		row.ModelDisplay = DeclaredModelLabel(row.ModelAlias, row.ObservedModel)
+		row.modelDisplay = DeclaredModelLabel(row.ModelAlias, row.ObservedModel)
 	}
 	if recordFallback {
 		view.ReadNotes = append(view.ReadNotes, teamRecordFallbackNote)

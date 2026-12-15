@@ -166,7 +166,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			closed: record.closed, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
-			page.RecordReadNote = teamRecordFallbackNote
+			page.recordReadNote = teamRecordFallbackNote
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
 		if !record.closed && !record.unreadable && conversation.LeadCount == 1 {
@@ -203,13 +203,13 @@ func updateSeatModelLabels(page *TeamSessionPage) {
 	for i := range page.Agents {
 		agent := &page.Agents[i]
 		if page.RecordReadError {
-			agent.ModelDisplay = modelLabelText(agent.Model)
-			if agent.ModelDisplay == "" && agent.ObservedModel != nil {
-				agent.ModelDisplay = modelLabelText(agent.ObservedModel.Model)
+			agent.modelDisplay = modelLabelText(agent.Model)
+			if agent.modelDisplay == "" && agent.ObservedModel != nil {
+				agent.modelDisplay = modelLabelText(agent.ObservedModel.Model)
 			}
 			continue
 		}
-		agent.ModelDisplay = DeclaredModelLabel(agent.Model, agent.ObservedModel)
+		agent.modelDisplay = DeclaredModelLabel(agent.Model, agent.ObservedModel)
 	}
 }
 
