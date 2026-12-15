@@ -82,6 +82,10 @@ func learningNoticeLocked(dir, id string) (askPost, bool, error) {
 // reconcileLearningAskLocked consumes only the decision question's delivered
 // claim or closed state. The caller holds asks.mu. Relay sends happen after it returns.
 func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
+	return s.reconcileLearningAskLockedWithConsent(dir, id, now, permlearn.AutoAllowConsentEnabled())
+}
+
+func (s *Agent) reconcileLearningAskLockedWithConsent(dir, id string, now time.Time, enabled bool) bool {
 	record, found, err := readAskPost(dir, id)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "machine agent: learning answer %s: read claim: %v\n", id, err)
@@ -108,7 +112,11 @@ func (s *Agent) reconcileLearningAskLocked(dir, id string, now time.Time) bool {
 			err = permlearn.RecordPhoneDecision(root, id, record.Answer.MessageID, record.Answer.Event,
 				record.Answer.Label, record.QuestionDigest, record.Answer.At)
 			if err == nil && record.Answer.Label == permlearn.WriteDecisionLabel() {
-				err = applyLearningAutoAllow(root, id)
+				if enabled {
+					err = applyLearningAutoAllowEnabled(root, id, true)
+				} else {
+					err = applyLearningAutoAllow(root, id)
+				}
 				record.LearningApplyFailed = err != nil
 				if err != nil && !errors.Is(err, permlearn.ErrRecordLockBusy) {
 					record.LearningRecorded = true

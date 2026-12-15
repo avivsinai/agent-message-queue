@@ -84,6 +84,50 @@ func learningQuestion(t *testing.T) (*standaloneFixture, *fsq.DeliveryRoot, perm
 	return learningQuestionInHome(t, nil)
 }
 
+// replyToLearningWritePost first exercises the real closed-gate owner path,
+// then replays that signed claim through the enabled inner reconciliation.
+func replyToLearningWritePost(t *testing.T, f *standaloneFixture, root *fsq.DeliveryRoot, event permlearn.Event, post nostr.Event, at time.Time) {
+	t.Helper()
+	replyToDecisionPost(t, f, post, "2", at)
+	reconcileLearningWriteForTest(t, f, root, event, at, true)
+}
+
+func reconcileLearningWriteForTest(t *testing.T, f *standaloneFixture, root *fsq.DeliveryRoot, event permlearn.Event, now time.Time, initial bool) {
+	t.Helper()
+	questionID := learningRecord(t, root, event).Question.ID
+	route, ok := f.s.channelRoute(machineChanA)
+	if !ok {
+		t.Fatal("ask route is missing")
+	}
+	dir := f.s.askDir(route.Name)
+	f.s.asks.mu.Lock()
+	defer f.s.asks.mu.Unlock()
+	for _, candidate := range []string{dir, filepath.Join(dir, "done")} {
+		claim, found, err := readAskPost(candidate, questionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found {
+			continue
+		}
+		if initial {
+			claim.LearningAttempts = 0
+			claim.LearningAfter = time.Time{}
+			claim.LearningNotice = false
+		}
+		claim.LearningRecorded = false
+		claim.LearningFailed = false
+		claim.LearningApplyFailed = false
+		claim.LearningConflict = false
+		if !f.s.writeLearningStateLocked(candidate, questionID, claim) {
+			t.Fatal("could not reset the test learning claim")
+		}
+		f.s.reconcileLearningAskLockedWithConsent(candidate, questionID, now, true)
+		return
+	}
+	t.Fatal("learning claim is missing")
+}
+
 func shortLearningConsentForTest(t *testing.T, root *fsq.DeliveryRoot, event permlearn.Event, settingsPath, settingsVia string) {
 	t.Helper()
 	record := learningRecord(t, root, event)
@@ -198,7 +242,6 @@ func learningQuestionInHome(t *testing.T, setupSettings func(home string)) (*sta
 	if err := permlearn.PublishWithSettings(root, binding.Handle, event, now, settingsPath, settingsVia); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(permlearn.SetAutoAllowConsentEnabledForTest(true))
 	shortLearningConsentForTest(t, root, event, settingsPath, settingsVia)
 	f.s.askTick(now)
 	messages := f.agentMessages(machineChanA)
@@ -249,7 +292,7 @@ func TestLearningNonWriteAnswersLeaveSettingsUntouched(t *testing.T) {
 func TestLearningWriteConsentWritesExactShownRule(t *testing.T) {
 	f, root, event, post, _ := learningQuestion(t)
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	record := learningRecord(t, root, event)
 	if record.Decision == nil {
 		t.Fatalf("decision = %+v", record.Decision)
@@ -288,7 +331,7 @@ func TestLearningAllowInvalidSettingsKeepsDecisionUnapplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed || !first.LearningRecorded || !first.LearningFailed {
 		t.Fatalf("first apply failure = %+v", first)
@@ -325,7 +368,7 @@ func TestLearningAllowWrongClassifyTypeStaysUnapplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("wrong-type apply = %+v", first)
@@ -352,14 +395,14 @@ func TestLearningWriteChoiceSurvivesStateLockRetries(t *testing.T) {
 		t.Fatalf("learning lock = %t, %v", locked, err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || first.LearningAttempts != 1 || first.LearningFailed {
 		t.Fatalf("first locked write answer = %+v", first)
 	}
 	base := first.LearningAfter
-	f.s.askTick(base)
-	f.s.askTick(base.Add(2 * time.Second))
+	reconcileLearningWriteForTest(t, f, root, event, base, false)
+	reconcileLearningWriteForTest(t, f, root, event, base.Add(2*time.Second), false)
 	lockedState := learningClaimState(t, f, claim.TaskRef)
 	if lockedState.LearningAttempts != 3 || lockedState.LearningFailed {
 		t.Fatalf("locked write answer became terminal = %+v", lockedState)
@@ -367,7 +410,7 @@ func TestLearningWriteChoiceSurvivesStateLockRetries(t *testing.T) {
 	if err := amqlock.Unlock(held); err != nil {
 		t.Fatal(err)
 	}
-	f.s.askTick(base.Add(4 * time.Second))
+	reconcileLearningWriteForTest(t, f, root, event, base.Add(4*time.Second), false)
 	record := learningRecord(t, root, event)
 	if record.Decision == nil || !record.Decision.Applied {
 		t.Fatalf("released-lock decision = %+v", record.Decision)
@@ -384,7 +427,7 @@ func TestLearningWriteChoiceSurvivesStateLockRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.s.askTick(base.Add(6 * time.Second))
+	reconcileLearningWriteForTest(t, f, root, event, base.Add(6*time.Second), false)
 	settingsAfter, err := os.ReadFile(record.Question.SettingsPath)
 	if err != nil || !bytes.Equal(settingsBefore, settingsAfter) {
 		t.Fatalf("second tick rewrote settings: %v", err)
@@ -407,7 +450,7 @@ func TestLearningApplyReplaysAfterWriteDuringStateLock(t *testing.T) {
 		t.Fatalf("learning lock = %t, %v", locked, err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil {
 		t.Fatal("answer claim is missing")
@@ -452,14 +495,14 @@ func TestLearningApplyReplaysAfterWriteDuringStateLock(t *testing.T) {
 	if err := f.s.writeAskPostState(dir, questionID, state); err != nil {
 		t.Fatal(err)
 	}
-	f.s.askTick(time.Now().Add(time.Minute))
+	reconcileLearningWriteForTest(t, f, root, event, time.Now().Add(time.Minute), false)
 	if state := learningClaimState(t, f, claim.TaskRef); state.LearningRecorded {
 		t.Fatalf("claim completed while the state lock was held: %+v", state)
 	}
 	if err := amqlock.Unlock(held); err != nil {
 		t.Fatal(err)
 	}
-	f.s.askTick(time.Now().Add(2 * time.Minute))
+	reconcileLearningWriteForTest(t, f, root, event, time.Now().Add(2*time.Minute), false)
 	record := learningRecord(t, root, event)
 	if record.Decision == nil || !record.Decision.Applied || record.Decision.RuleWritePending {
 		t.Fatalf("post-write replay decision = %+v", record.Decision)
@@ -637,7 +680,7 @@ func TestLearningQuestionTerminalConflictSendsOneNotice(t *testing.T) {
 		t.Fatalf("learning lock = %t, %v", locked, err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	if err := amqlock.Unlock(held); err != nil {
 		t.Fatal(err)
 	}

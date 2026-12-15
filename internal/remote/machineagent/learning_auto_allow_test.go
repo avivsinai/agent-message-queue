@@ -17,7 +17,6 @@ import (
 
 func TestLearningWriteChoiceWaitsForConsentGate(t *testing.T) {
 	f, root, event, post, claim := learningQuestion(t)
-	t.Cleanup(permlearn.SetAutoAllowConsentEnabledForTest(false))
 	startAskOwner(t, f)
 	replyToDecisionPost(t, f, post, "2", time.Now())
 	state := learningClaimState(t, f, claim.TaskRef)
@@ -48,7 +47,7 @@ func TestLearningOutsideSaveDoesNotRecordOwnership(t *testing.T) {
 		}
 	}))
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	state := learningClaimState(t, f, claim.TaskRef)
 	if state.Answer == nil || !state.LearningApplyFailed {
 		t.Fatalf("outside-save apply state = %+v", state)
@@ -115,7 +114,7 @@ func TestLearningApplyUsesStoredPathNotServiceEnv(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	record = learningRecord(t, root, event)
 	inSession, _ := os.ReadFile(filepath.Join(session, "settings.json"))
 	inDefault, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
@@ -161,7 +160,7 @@ func TestLearningApplyRefusesMovedSettingsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	if state := learningClaimState(t, f, claim.TaskRef); state.Answer == nil || !state.LearningApplyFailed {
 		t.Fatalf("moved-target state = %+v", state)
 	}
@@ -201,7 +200,7 @@ func TestLearningApplyKeepsUnchangedSettingsLink(t *testing.T) {
 		t.Fatalf("unchanged-link consent = %+v", record.Question)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	record = learningRecord(t, root, event)
 	if record.Decision == nil || !record.Decision.Applied || !record.Decision.RuleAdded {
 		t.Fatalf("unchanged-link decision = %+v", record.Decision)
@@ -271,7 +270,6 @@ func TestLearningTwoOpenQuestionsBothApply(t *testing.T) {
 		shortLearningConsentForTest(t, root, event, settingsPath, settingsVia)
 		events = append(events, event)
 	}
-	t.Cleanup(permlearn.SetAutoAllowConsentEnabledForTest(true))
 	f.s.askTick(now)
 	messages := f.agentMessages(machineChanA)
 	if len(messages) != 2 {
@@ -279,7 +277,17 @@ func TestLearningTwoOpenQuestionsBothApply(t *testing.T) {
 	}
 	startAskOwner(t, f)
 	for _, message := range messages {
-		replyToDecisionPost(t, f, message, "2", time.Now())
+		matched := false
+		for _, event := range events {
+			if strings.Contains(message.Content, "exactly `"+event.Part+"`") {
+				replyToLearningWritePost(t, f, root, event, message, time.Now())
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("phone question did not match an event: %q", message.Content)
+		}
 	}
 	for i := 0; i < 4; i++ {
 		f.s.askTick(time.Now().Add(time.Duration(i+1) * time.Minute))
@@ -321,7 +329,7 @@ func TestLearningApplyRefusesForgedStoredPath(t *testing.T) {
 			}
 			setLearningStoredPath(t, root, event, victim)
 			startAskOwner(t, f)
-			replyToDecisionPost(t, f, post, "2", time.Now())
+			replyToLearningWritePost(t, f, root, event, post, time.Now())
 			got, _ := os.ReadFile(victim)
 			if string(got) != string(original) {
 				t.Fatalf("forged stored path %s was written: %s", victim, got)
@@ -348,7 +356,7 @@ func TestLearningApplyCorruptRegistryDoesNotWrite(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Remove(registryPath) })
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("corrupt-registry apply = %+v", first)
@@ -369,7 +377,7 @@ func TestLearningApplyMissingParentStaysUnapplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	startAskOwner(t, f)
-	replyToDecisionPost(t, f, post, "2", time.Now())
+	replyToLearningWritePost(t, f, root, event, post, time.Now())
 	first := learningClaimState(t, f, claim.TaskRef)
 	if first.Answer == nil || !first.LearningApplyFailed {
 		t.Fatalf("missing-parent apply = %+v", first)
