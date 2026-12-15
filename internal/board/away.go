@@ -228,7 +228,7 @@ func (s *Snapshot) retainAwayPeriods(ctx context.Context, now time.Time) error {
 		}
 		created := obligation.Opener.RawTime.UTC()
 		replyBy := replyTime(message)
-		if replyBy.IsZero() && s.Input.Config.OwnerQuestionReminder > 0 {
+		if replyBy.IsZero() && s.Input.Config.OwnerQuestionReminder > 0 && !slices.Contains(message.Labels, "permlearn") {
 			replyBy = created.Add(s.Input.Config.OwnerQuestionReminder)
 		}
 		if replyBy.IsZero() {

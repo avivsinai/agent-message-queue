@@ -173,10 +173,16 @@ the refreshed value for new holds after a live update.
 queue into a reminder time for questions to the owner that have no
 explicit `reply_by`. For example, `{"owner_question_reminder":"48h"}`
 creates a `reply_overdue` problem after 48 hours and uses the existing
-notification path. Unset keeps the previous behavior: no reminder time.
-The question still has no default answer. Explicit reply clocks, rulings,
-and non-owner questions are unchanged. A malformed or
-non-positive duration is ignored with a warning.
+notification path. The notice goes to the `--notify` recipients; `user` must
+be in that list to remind the owner. Unset keeps the previous behavior: no
+reminder time. `0s` disables a user-file setting in a project file. The
+question still has no default answer. Explicit reply clocks, rulings,
+permission-learning questions, and non-owner questions are unchanged. A
+malformed or negative duration is ignored with a warning.
+
+A reminder at or above `obligation_max_age` (default 14 d) never fires
+because the request expires first. The first enablement sends one notice for
+each open question already past the limit.
 
 ## Hot reload
 

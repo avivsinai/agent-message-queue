@@ -65,6 +65,11 @@ func TestOwnerQuestionReminderRequiresOptIn(t *testing.T) {
 	if problems := check(ruling, cfg, now); len(problems) != 0 {
 		t.Fatalf("ruling without a deadline received the default: %+v", problems)
 	}
+	permissionLearning := question(now.Add(-96 * time.Hour))
+	permissionLearning.Labels = []string{"permlearn"}
+	if problems := check(permissionLearning, cfg, now); len(problems) != 0 {
+		t.Fatalf("permission-learning question received the default: %+v", problems)
+	}
 }
 
 func TestOwnerQuestionReminderAwayPauseSurvivesFullWrite(t *testing.T) {

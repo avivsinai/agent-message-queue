@@ -474,7 +474,8 @@ stays marked as answered. Restart and offline reads use the same snapshot.
 Retention drops an ended period only when it overlaps neither an open
 non-ruling owner question's creation-to-paused-deadline interval nor a
 decision still inside its paused window. Dismissed open questions still count.
-Questions without `reply_by` do not retain periods. An incremental Watch
+Questions without `reply_by` retain periods only when
+`owner_question_reminder` gives them a reminder time. An incremental Watch
 commit holds only changed messages, so it drops no period; the next full
 board write applies the rule.
 
@@ -1254,8 +1255,13 @@ but their notification history is retained until the incident resolves.
   unanswered question, or takes the stated default for an unanswered
   ruling. Set `owner_question_reminder` (for example `48h`) to give owner
   questions without an explicit deadline a reminder time. Unset leaves
-  reminder times off. The question still has no default answer, and explicit
-  clocks and rulings are unchanged.
+  reminder times off, and `0s` disables a user-file setting in a project
+  file. The notice goes to the `--notify` recipients; `user` must be in that
+  list to remind the owner. The question still has no default answer, and
+  explicit clocks, rulings, and permission-learning questions are unchanged.
+  A reminder at or above `obligation_max_age` (default 14 d) never fires
+  because the request expires first. The first enablement sends one notice
+  for each open question already past the limit.
 - `news_overdue`: a request's first-news clock passed without news
   from its owner. The floor skips a local request whose task reference names
   a closed Beads card.

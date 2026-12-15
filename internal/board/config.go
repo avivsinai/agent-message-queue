@@ -413,7 +413,13 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	setDuration("ready_grace", raw.ReadyGrace, &cfg.Board.ReadyGrace)
 	setDuration("shipped_window", raw.ShippedWindow, &cfg.Board.ShippedWindow)
 	setDuration("dialog_wait", raw.DialogWait, &cfg.Board.DialogWait)
-	setDuration("owner_question_reminder", raw.OwnerQuestionReminder, &cfg.Board.OwnerQuestionReminder)
+	if v := raw.OwnerQuestionReminder; v != nil {
+		if d, err := ParseDuration(*v); err != nil || d < 0 {
+			warn("%s: owner_question_reminder %q is not a non-negative duration; ignored", path, *v)
+		} else {
+			cfg.Board.OwnerQuestionReminder = d
+		}
+	}
 	if v := raw.AnswerHold; v != nil {
 		if d, err := ParseDuration(*v); err != nil || d < 0 || d > 10*time.Minute {
 			warn("%s: answer_hold %q is not a duration from 0s to 10m; ignored", path, *v)

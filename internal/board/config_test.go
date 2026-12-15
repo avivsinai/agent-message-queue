@@ -51,6 +51,11 @@ func TestLoadConfigRefusals(t *testing.T) {
 				t.Fatalf("answer_hold = %v, warnings = %v; want the 15s default and one refusal", cfg.Board.AnswerHold, warnings)
 			}
 		}},
+		{"zero owner question reminder disables", `{"owner_question_reminder":"0s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if cfg.Board.OwnerQuestionReminder != 0 || len(warnings) != 0 {
+				t.Fatalf("owner_question_reminder = %v, warnings = %v; want disabled without a warning", cfg.Board.OwnerQuestionReminder, warnings)
+			}
+		}},
 		{"negative owner question reminder is refused", `{"owner_question_reminder":"-1s"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if cfg.Board.OwnerQuestionReminder != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "owner_question_reminder") {
 				t.Fatalf("owner_question_reminder = %v, warnings = %v", cfg.Board.OwnerQuestionReminder, warnings)
@@ -104,6 +109,21 @@ func TestLoadConfigRefusals(t *testing.T) {
 			tc.check(t, cfg, warnings)
 		})
 	}
+	t.Run("project zero overrides user reminder", func(t *testing.T) {
+		dir := t.TempDir()
+		userPath := filepath.Join(dir, "user.json")
+		projectPath := filepath.Join(dir, "project.json")
+		if err := os.WriteFile(userPath, []byte(`{"owner_question_reminder":"48h"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(projectPath, []byte(`{"owner_question_reminder":"0s"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, warnings := LoadConfig(userPath, projectPath)
+		if cfg.Board.OwnerQuestionReminder != 0 || len(warnings) != 0 {
+			t.Fatalf("owner_question_reminder = %v, warnings = %v; want project override off", cfg.Board.OwnerQuestionReminder, warnings)
+		}
+	})
 }
 
 func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
