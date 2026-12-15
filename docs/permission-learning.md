@@ -27,7 +27,7 @@ flow renders its phone buttons and verifies the signed answer. Every phone quest
 owner. While readers are mixed, a soft class publishes the released four
 answers: `Allow (remember only)`, `Tool (remember only)`,
 `Teach (remember only)`, and the recommended `Keep blocked`. Hard and unknown
-classes publish only `Keep blocked`. These answers remain record-only.
+classes publish no question. These answers remain record-only.
 
 The new three-answer shape adds `Remember and write user rule` with the exact
 rule and final settings path in its signed option text. That shape and its
@@ -36,7 +36,9 @@ them and their longer summaries. The write option is also absent when the
 approved action has no faithful bounded shape. Records still carry
 `project_root` and `action_exact` while the gate is closed so events recorded
 by this release retain their project and exact-action eligibility when the
-later gate opens. Those fields do not authorize a write.
+later gate opens. Those fields do not authorize a write. An older v0.274.0
+rewrite drops both fields, and repeating the same event does not restore them.
+This fails closed; the gate-opening change must handle it.
 Terminal `amq read` displays the option text in JSON frontmatter, so `&`,
 `<`, `>`, and quotes use JSON escapes; board and phone show the same bytes
 through their normal renderers.
