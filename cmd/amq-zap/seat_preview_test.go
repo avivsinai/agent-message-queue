@@ -43,6 +43,7 @@ func TestSeatPreviewSelectsOneWorktreeAndKeepsSiblingQueueOpen(t *testing.T) {
 	planPeer(t, root)
 	planPeer(t, filepath.Join(root, "child"))
 	control := filepath.Join(dir, "control")
+	mustOK(t, os.Mkdir(control, 0o700))
 	incarnation := strings.Repeat("a", 32)
 	identity, err := fsq.StableTreeIdentity(root)
 	mustOK(t, err)
