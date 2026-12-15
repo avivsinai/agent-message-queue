@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // Bead agent-message-queue-uue (lead ruling on the codex-cli 0.164.0 live
@@ -57,11 +58,7 @@ func TestSubmitIsHeldWhileTheSeatStartupMarkerIsOpen(t *testing.T) {
 				serveHome = tc.serveHome(t)
 			}
 			t.Setenv("CODEX_HOME", serveHome)
-			sockDir, err := os.MkdirTemp("", "amqcx")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+			sockDir := testenv.ShortSocketDir(t, "amqcx")
 			root := t.TempDir()
 			if err := fsq.EnsureAgentDirs(root, "cx"); err != nil {
 				t.Fatal(err)
