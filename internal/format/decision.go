@@ -23,13 +23,17 @@ const DecisionKey = "decision"
 // must carry an exact rule and final settings identity.
 const DecisionSettingsConsentSummaryPrefix = "Remember and write this user-wide rule: "
 
+// DecisionWriteSummaryMax is the deployed-reader limit every writer enforces.
+// SHORTCUT: raise this to the consent limit after deployed readers accept longer summaries.
+const DecisionWriteSummaryMax = 200
+
 // Limits of a decision object. Every limit counts Unicode code points, so a
 // combining sequence or an emoji can use several.
 const (
 	decisionMinOptions        = 2
 	decisionMaxOptions        = 6
 	decisionLabelMax          = 40
-	decisionSummaryMax        = 200
+	decisionSummaryMax        = DecisionWriteSummaryMax
 	decisionConsentSummaryMax = 2300
 	decisionPointsMax         = 5
 	decisionPointMax          = 120
@@ -528,7 +532,18 @@ func ValidateDecisionForWrite(context map[string]any) error {
 	if err != nil || !ok {
 		return err
 	}
+	// Released readers refuse an unknown option key. Writers keep effect off
+	// until those readers accept it, so this refusal matches theirs.
+	options, _ := context[DecisionKey].(map[string]any)["options"].([]any)
+	for i, raw := range options {
+		if _, present := raw.(map[string]any)["effect"]; present {
+			return fmt.Errorf("%s.options[%d].effect: unknown field", decisionContextPath, i)
+		}
+	}
 	for i, option := range decision.Options {
+		if utf8.RuneCountInString(option.Summary) > DecisionWriteSummaryMax {
+			return fmt.Errorf("%s.options[%d].summary: longer than %d code points", decisionContextPath, i, DecisionWriteSummaryMax)
+		}
 		if strings.ContainsFunc(option.Summary, IsControl) {
 			return fmt.Errorf("%s.options[%d].summary: contains a control character", decisionContextPath, i)
 		}

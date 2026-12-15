@@ -134,10 +134,11 @@ the recorded write to finish. A non-lock settings failure leaves the choice
 remembered with `applied=false`, sends `Choice remembered. Auto-mode rule was
 not verified.`, and does not enter a retry loop.
 
-The option text is identical on the terminal, board, and phone. No option
-writes an `effect` key yet: older readers reject unknown fields. The decision
-reader accepts and validates that field for compatibility, and a later change
-can enable it after deployed readers accept it.
+The option text is identical on the terminal, board, and phone. No writer
+emits an `effect` key or an option summary over 200 codepoints yet. This
+includes `amq send` and `amq reply` decision files. The decision reader still
+accepts that field and longer consent summaries for compatibility. A later
+change can enable them after deployed readers accept them.
 
 Publication commits the question ID, thread, creation time, actor, content
 digest, and any exact rule and settings path before delivery. A restart after that commit republishes the same bytes

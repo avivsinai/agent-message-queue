@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The door, decided, why and undo rules, at the JSON boundary: presence and
@@ -93,6 +94,48 @@ func TestDecisionSummaryControlIsWriteOnly(t *testing.T) {
 	if err := ValidateDecisionForWrite(context); err == nil || !strings.Contains(err.Error(), "context.decision.options[0].summary") {
 		t.Fatalf("new write error = %v", err)
 	}
+}
+
+// Regression: released readers refuse every effect key and summaries over 200
+// code points. New writers must refuse the same fields even though this build
+// can read them for rolling-version compatibility.
+func TestDecisionRollingVersionWriteGate(t *testing.T) {
+	for _, effect := range []string{"", "allow", "deny", "zzz"} {
+		t.Run("effect "+effect, func(t *testing.T) {
+			context := map[string]any{"decision": map[string]any{
+				"options": []any{
+					map[string]any{"label": "On", "effect": effect},
+					map[string]any{"label": "Off"},
+				},
+				"blocking": true,
+			}}
+			decision, ok, err := ParseDecision(context)
+			if err != nil || !ok || decision.Options[0].Effect != effect {
+				t.Fatalf("read effect %q: %+v, %t, %v", effect, decision, ok, err)
+			}
+			if err := ValidateDecisionForWrite(context); err == nil || err.Error() != "context.decision.options[0].effect: unknown field" {
+				t.Fatalf("write effect %q: %v", effect, err)
+			}
+		})
+	}
+
+	t.Run("consent 201", func(t *testing.T) {
+		prefix := DecisionSettingsConsentSummaryPrefix
+		summary := prefix + strings.Repeat("x", 201-utf8.RuneCountInString(prefix))
+		context := map[string]any{"decision": map[string]any{
+			"options": []any{
+				map[string]any{"label": "On", "summary": summary},
+				map[string]any{"label": "Off"},
+			},
+			"blocking": true,
+		}}
+		if _, ok, err := ParseDecision(context); err != nil || !ok {
+			t.Fatalf("read 201-codepoint consent: %t, %v", ok, err)
+		}
+		if err := ValidateDecisionForWrite(context); err == nil || err.Error() != "context.decision.options[0].summary: longer than 200 code points" {
+			t.Fatalf("write 201-codepoint consent: %v", err)
+		}
+	})
 }
 
 // A decision record with decided on a one-way door is refused at read: an
