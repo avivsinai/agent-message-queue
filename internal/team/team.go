@@ -173,23 +173,28 @@ func ReadAll(rootPath string) (ListResult, error) {
 }
 
 func readRecord(teams *fsq.DeliveryRoot, name string) (Record, error) {
+	record, _, err := readRecordRaw(teams, name)
+	return record, err
+}
+
+func readRecordRaw(teams *fsq.DeliveryRoot, name string) (Record, []byte, error) {
 	file, _, err := teams.OpenRegularNoFollow(name)
 	if err != nil {
-		return Record{}, err
+		return Record{}, nil, err
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
 	if err != nil {
-		return Record{}, err
+		return Record{}, nil, err
 	}
 	if len(data) > maxRecordBytes {
-		return Record{}, fmt.Errorf("%w: team record exceeds 256 KiB", ErrRecordUnreadable)
+		return Record{}, nil, fmt.Errorf("%w: team record exceeds 256 KiB", ErrRecordUnreadable)
 	}
 	record, err := decodeRecord(data)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w: %v", ErrRecordUnreadable, err)
+		return Record{}, nil, fmt.Errorf("%w: %v", ErrRecordUnreadable, err)
 	}
-	return record, nil
+	return record, data, nil
 }
 
 func decodeRecord(data []byte) (Record, error) {
@@ -439,6 +444,10 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
 func writeRecord(root *fsq.DeliveryRoot, record Record) error {
+	return writeRecordIntent(root, record, false)
+}
+
+func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool) error {
 	if record.Origin == OriginDeclared && record.DeclarationFact == "" {
 		record.DeclarationFact = launch.DeclaredFactPath
 	}
@@ -472,7 +481,17 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 			}
 			return data, nil
 		}
-		stored, readErr := readRecord(teams, record.Name+".json")
+		stored, raw, readErr := readRecordRaw(teams, record.Name+".json")
+		if readErr == nil && reopen {
+			if stored.Name != record.Name {
+				return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
+			}
+			if stored.Origin != OriginDeclared {
+				return fmt.Errorf("this team was launched; use amq session resume %s", record.Session)
+			}
+			record = stored
+			record.State, record.ClosedUTC = "open", ""
+		}
 		if readErr == nil && stored.Origin != record.Origin {
 			// SHORTCUT: launch never adopts a declared team. Add an explicit
 			// adopt transition (handle map + history carry-over) only when a
@@ -488,6 +507,39 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 		var err error
 		manifest := false
 		switch {
+		case readErr == nil && reopen:
+			if stored.State == "closed" {
+				if err := record.validate(); err != nil {
+					return fmt.Errorf("invalid team record: %w", err)
+				}
+				if err := record.validateCurrentModels(); err != nil {
+					return fmt.Errorf("invalid team record: %w", err)
+				}
+				var document map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &document); err != nil {
+					return err
+				}
+				for key := range document {
+					if strings.EqualFold(key, "state") || strings.EqualFold(key, "closed_utc") {
+						delete(document, key)
+					}
+				}
+				document["state"] = json.RawMessage(`"open"`)
+				finalData, err = json.MarshalIndent(document, "", "  ")
+				if err == nil && len(finalData)+1 > maxRecordBytes {
+					err = errors.New("team record exceeds 256 KiB")
+				}
+				if err == nil {
+					var published Record
+					published, err = decodeRecord(append(finalData, '\n'))
+					if err == nil && !recordsEqual(published, record) {
+						err = errors.New("reopen would change fields other than state and closure time")
+					}
+				}
+				if err != nil {
+					return fmt.Errorf("invalid team record: %w", err)
+				}
+			}
 		case readErr == nil && stored.Origin == OriginDeclared && record.State == "closed":
 			if !recordsEqual(stored, record) {
 				if stored.State != "open" {
